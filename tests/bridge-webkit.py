@@ -61,6 +61,7 @@ FIXTURE = """<!doctype html><html>
   <button type="button" data-testid="desk-search" aria-label="Search">Search</button>
   </div><nav class="desk-seg" role="tablist" aria-label="Build sections">
    <button id="tab-tree" role="tab" data-desk-view="tree">Tree</button>
+   <button id="tab-items" role="tab" data-desk-view="items">Items</button>
    <button id="tab-compare" role="tab" data-desk-view="compare" aria-label="Compare">Compare</button>
   </nav><div class="desk-tb-r">
    <a data-testid="header-game-poe1" href="/poe1">PoE 1</a>
@@ -84,7 +85,10 @@ FIXTURE = """<!doctype html><html>
      </div>
     </div>
    </div>
-   <div id="tabpanel-items" role="tabpanel" hidden><div id="parked-item-card" data-state="open">Retained item list</div></div>
+   <div id="tabpanel-items" role="tabpanel" hidden>
+    <label>Item name <input id="fixture-item-name" /></label>
+    <div id="parked-item-card" data-state="open">Retained item list</div>
+   </div>
   </main>
   <aside class="desk-insp">Inspector
    <button data-testid="node-power-mode-dps" aria-pressed="true">DPS</button>
@@ -112,6 +116,8 @@ FIXTURE = """<!doctype html><html>
   context.strokeStyle='#4cda81';context.lineWidth=7;
   context.beginPath();context.moveTo(570,300);context.lineTo(674,300);context.stroke();
   window.siteClicks=[];
+  window.siteTrustedClicks=[];
+  window.treeTabClicks=0;
   window.siteWheels=[];
   window.siteDrags=0;
   window.inputEvents=[];
@@ -127,6 +133,18 @@ FIXTURE = """<!doctype html><html>
       item.addEventListener(event,e=>{window.toolbarActions[key]++;e.preventDefault()});
   }
   document.querySelector('#tab-compare').addEventListener('click',()=>window.toolbarActions.compare++);
+  document.querySelector('header.desk-toolbar').addEventListener('click',e=>{
+    const tab=e.target.closest('button[role=tab][data-desk-view]');
+    if(!tab||tab.disabled||!['tree','items'].includes(tab.dataset.deskView))return;
+    const tree=tab.dataset.deskView==='tree';
+    if(tree)window.treeTabClicks++;
+    document.querySelector('main').dataset.deskTab=tab.dataset.deskView;
+    document.querySelector('#tabpanel-tree').hidden=!tree;
+    const items=document.querySelector('#tabpanel-items');
+    items.hidden=tree;
+    items.classList.toggle('se-tab-parked',tree);
+    items.style.opacity=tree?'0':'1';
+  });
   const searchPalette=document.querySelector('[data-testid=desk-palette]');
   const searchInput=searchPalette.querySelector('input');
   document.querySelector('[data-testid=desk-search]').addEventListener('click',()=>{
@@ -143,7 +161,8 @@ FIXTURE = """<!doctype html><html>
   for(const type of ['pointerdown','pointerup','mousedown','mouseup','click'])
     document.addEventListener(type,e=>window.inputEvents.push([type,e.isTrusted,e.clientX,e.clientY]),true);
   document.querySelector('[data-testid=tree-input-surface]').addEventListener('click',e=>{
-    if(e.target===e.currentTarget)window.siteClicks.push([e.clientX,e.clientY]);
+    if(e.isTrusted&&(e.target===e.currentTarget||e.target===canvas))window.siteTrustedClicks.push([e.clientX,e.clientY]);
+    if(!e.isTrusted&&e.target===e.currentTarget)window.siteClicks.push([e.clientX,e.clientY]);
   });
   document.querySelector('[data-testid=tree-input-surface]').addEventListener('wheel',e=>window.siteWheels.push(e.deltaY));
   document.querySelector('[data-testid=tree-input-surface]').addEventListener('mousemove',e=>{if(e.buttons===1)window.siteDrags++;});
@@ -165,6 +184,7 @@ capture = """(() => {
  const show=document.querySelector('[data-overexile-restore]');
  const trigger=document.querySelector('[data-overexile-trigger]');
  const options=document.querySelector('[data-overexile-control]');
+ const status=document.querySelector('[data-overexile-status]');
  const compare=document.querySelector('#tab-compare');
  const p1=document.querySelector('[data-testid=header-game-poe1]');
  const r=e=>{const b=e?.getBoundingClientRect();return b?[b.x,b.y,b.width,b.height]:null};
@@ -177,6 +197,8 @@ capture = """(() => {
  const closeAttr=document.querySelector('#attr-close');
  const closeAttrRect=closeAttr.getBoundingClientRect();
  const closeAttrHit=document.elementFromPoint(closeAttrRect.x+closeAttrRect.width/2,closeAttrRect.y+closeAttrRect.height/2);
+ const treeSurface=document.querySelector('[data-testid=tree-input-surface]');
+ const itemName=document.querySelector('#fixture-item-name');
  const hudButton=document.querySelector('[data-tree-hud-band] button');
  const hudRect=hudButton?.getBoundingClientRect();
  const hudTop=hudRect&&document.elementFromPoint(hudRect.x+hudRect.width/2,hudRect.y+hudRect.height/2);
@@ -187,6 +209,7 @@ capture = """(() => {
    canvasVisibility:getComputedStyle(document.querySelector('.se-tree-bleed-canvas')).visibility,
    toolbarVisibility:getComputedStyle(document.querySelector('.desk-toolbar')).visibility,
    markerPointer:getComputedStyle(document.querySelector('[data-overexile-markers]')).pointerEvents,
+   markerDisplay:getComputedStyle(cv).display,
    messageCount:window.messages.length,
    markerAlpha:p,
    markerPixel:at(550,300),
@@ -194,6 +217,11 @@ capture = """(() => {
    pathPixel:at(600,300),
    outsidePixel:at(590,400),
    siteClicks:window.siteClicks,
+   siteTrustedClicks:window.siteTrustedClicks,
+   treeTabClicks:window.treeTabClicks,
+   treeHit:treeSurface.contains(document.elementFromPoint(550,300)),
+   activeTab:document.querySelector('main').dataset.deskTab,
+   itemNameValue:itemName.value,itemNameHit:realHit(itemName),
    siteWheels:window.siteWheels,
    siteDrags:window.siteDrags,
    inputEvents:window.inputEvents.slice(-12),
@@ -220,6 +248,7 @@ capture = """(() => {
    restoreVisible:!!show&&getComputedStyle(show).display!=='none'&&getComputedStyle(show).visibility!=='hidden',
    restoreText:show?.textContent??'',
    controlsVisibility:getComputedStyle(document.querySelector('[data-overexile-control]')).visibility,
+   dialogOpen:!document.querySelector('#dialoghost').hidden,
    portalVisibility:getComputedStyle(document.querySelector('#dialoghost')).visibility,
    popupVisibility:getComputedStyle(document.querySelector('#popover')).visibility,
    parkedItemsVisibility:getComputedStyle(document.querySelector('#tabpanel-items')).visibility,
@@ -231,7 +260,9 @@ capture = """(() => {
    triggerCount:document.querySelectorAll('[data-overexile-trigger]').length,
    navConfigClicks:window.navConfigClicks,
    triggerExpanded:trigger?.getAttribute('aria-expanded'),menuBg:getComputedStyle(options).backgroundColor,
+   statusText:status?.textContent,statusTitle:status?.title,statusVisible:realVisible(status),triggerTitle:trigger?.title,
    menuOptions:[...options.querySelectorAll('button')].map(e=>e.textContent),
+   chosenMode:[...options.querySelectorAll('button[aria-pressed="true"]')].find(b=>!b.hasAttribute('data-overexile-show-allocated'))?.textContent??null,
    menuHit:realHit(options),toolbarActions:window.toolbarActions,
    poe1:{disabled:p1.getAttribute('aria-disabled'),title:p1.title,tabIndex:p1.tabIndex,href:p1.getAttribute('href')},
    poe2Href:document.querySelector('[data-testid=header-game-poe2]').getAttribute('href'),
@@ -312,6 +343,8 @@ def parked_items(state):
 
 OPEN_OPTIONS="document.querySelector('[data-overexile-trigger]').click()"
 ESCAPE_OPTIONS="document.querySelector('[data-overexile-trigger]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))"
+def choose_mode(label):
+    return OPEN_OPTIONS+";[...document.querySelectorAll('[data-overexile-control] button')].find(b=>b.textContent==="+json.dumps(label)+").click()"
 
 def toolbar_closed(state):
     game(state)
@@ -334,13 +367,50 @@ def toolbar_open(state,color="rgb(38, 48, 56)"):
     assert my>=y+h and abs(mx-x)<8,state
     assert covers(state["s"]["panel_rects"],mx+mw/2,my+mh/2),state
     assert any(r["x"]<=mx and r["y"]<=my and r["x"]+r["width"]>=mx+mw-1 and r["y"]+r["height"]>=my+mh-1 for r in state["s"]["panel_rects"]),state
-    assert set(state["menuOptions"])=={"Planning","Actual allocation","Full planner","Allocated: Off","Hide","Quit"},state
+    assert set(state["menuOptions"])=={"Planning","Actual allocation","Allocated: Off","Hide","Quit"},state
     assert state["menuBg"]==color,state
 
 def toolbar_planning(state):
-    assert state["s"]["mode"]=="planning",state
+    planner(state)
     assert not state["menuOpen"] and state["triggerExpanded"]=="false",state
-    assert state["planningHit"],state
+    assert state["chosenMode"]=="Planning",state
+    assert not state["planningHit"] and state["markerDisplay"]=="none",state
+    assert state["treeHit"] and state["s"]["tree"] is True,state
+    w,h=state["s"]["viewport"]
+    assert state["s"]["rects"]==state["s"]["panel_rects"]==[{"x":0,"y":0,"width":w,"height":h}],state
+
+def full_planner_clicked(state):
+    toolbar_planning(state)
+    assert state["siteTrustedClicks"]==[[550,300]],state
+    assert state["planMessageCount"]==0,state
+
+def items_mode(state,preferred):
+    assert state["s"]["mode"]=="planner" and state["s"]["tree"] is False,state
+    assert state["s"]["interactive"] is True and state["activeTab"]=="items",state
+    assert state["htmlBg"]!="rgba(0, 0, 0, 0)" and state["itemNameHit"],state
+    assert state["itemNameValue"]=="Test edit" and state["chosenMode"]==preferred,state
+
+def full_planner_return_tree(state):
+    toolbar_planning(state)
+    assert state["treeTabClicks"]==1,state
+
+def actual_return_tree(clicks):
+    def expected(state):
+        toolbar_closed(state)
+        assert state["chosenMode"]=="Actual allocation" and state["activeTab"]=="tree",state
+        assert state["treeTabClicks"]==clicks and state["itemNameValue"]=="Test edit",state
+    return expected
+
+def blocked_tree_switch(clicks):
+    def expected(state):
+        assert state["s"]["mode"]=="planner" and state["activeTab"]=="items",state
+        assert state["chosenMode"]=="Actual allocation" and state["treeTabClicks"]==clicks,state
+        assert state["itemNameValue"]=="Test edit",state
+    return expected
+
+def dialog_blocks_tree_switch(state):
+    blocked_tree_switch(4)(state)
+    assert state["dialogOpen"] and state["portalVisibility"]=="visible",state
 
 def toolbar_fallback(state):
     game(state)
@@ -352,27 +422,55 @@ def unsupported_game(state):
     toolbar_closed(state)
     assert state["toolbarActions"]=={"compare":1,"poe1":0,"poe2":1,"ptr":1},state
 
+IMPORT_ERROR = "Unable to import browser builds: the saved library is too large."
+
+def visible_status(message):
+    def expected(state):
+        game(state)
+        assert state["menuOpen"] and state["statusVisible"],state
+        assert state["statusText"]==state["statusTitle"]==message,state
+        assert state["triggerTitle"]=="OverExile settings · "+message,state
+    return expected
+
 toolbar_checks=[
     ("closed toolbar contains only the adjacent OverExile button, with shell entrance disabled", "", toolbar_closed),
     ("all OverExile options open in an anchored transparent-mode popover", OPEN_OPTIONS, toolbar_open),
     ("popover follows the site's active theme tokens","document.documentElement.style.setProperty('--se-surface-solid','#47515b')",lambda s:toolbar_open(s,"rgb(71, 81, 91)")),
     ("Escape dismisses only the OverExile popover",ESCAPE_OPTIONS,toolbar_closed),
     ("outside click closes the menu without capturing the center",OPEN_OPTIONS+";document.querySelector('#panel-button').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))",toolbar_closed),
-    ("selecting Planning from the popover closes it and preserves planning capture",OPEN_OPTIONS+";[...document.querySelectorAll('[data-overexile-control] button')].find(b=>b.textContent==='Planning').click()",toolbar_planning),
-    ("actual allocation is selected from the same toolbar",OPEN_OPTIONS+";[...document.querySelectorAll('[data-overexile-control] button')].find(b=>b.textContent==='Actual allocation').click()",toolbar_closed),
+    ("selecting Planning opens the real opaque tree without native projections",choose_mode("Planning"),toolbar_planning),
+    ("a real pointer click reaches the site's own tree in Planning", "@trusted-click",full_planner_clicked),
+    ("Planning can edit the full Items pane","document.querySelector('#tab-items').click();document.querySelector('#fixture-item-name').value='Test edit'",lambda s:items_mode(s,"Planning")),
+    ("clicking Tree from Items preserves explicit Planning", "@tree-tab-click",full_planner_return_tree),
+    ("Planning keeps item edits when switching site sections", "document.querySelector('#tab-items').click()",lambda s:items_mode(s,"Planning")),
+    ("Actual allocation navigates to the real Tree tab from Items",choose_mode("Actual allocation"),actual_return_tree(2)),
+    ("Actual allocation allows temporary full Items editing without changing preference", "document.querySelector('#tab-items').click()",lambda s:items_mode(s,"Actual allocation")),
+    ("clicking Tree from a temporary Items tab resumes the game overlay", "@tree-tab-click",actual_return_tree(3)),
+    ("Actual allocation does not activate a disabled Tree tab", "document.querySelector('#tab-items').click();document.querySelector('#tab-tree').disabled=true;"+choose_mode("Actual allocation"),blocked_tree_switch(3)),
+    ("Actual allocation does not activate an aria-disabled Tree tab", "const tree=document.querySelector('#tab-tree');tree.disabled=false;tree.setAttribute('aria-disabled','true');"+choose_mode("Actual allocation"),blocked_tree_switch(3)),
+    ("Actual allocation does not click through a popup covering the Tree tab", "document.querySelector('#tab-tree').removeAttribute('aria-disabled');const cover=document.createElement('div');cover.id='tree-tab-cover';cover.style.cssText='position:fixed;left:0;top:0;width:400px;height:44px;z-index:20';document.body.append(cover);"+choose_mode("Actual allocation"),blocked_tree_switch(3)),
+    ("re-enabled Tree remains usable after the blocked mode switch", "document.querySelector('#tree-tab-cover').remove();"+choose_mode("Actual allocation"),actual_return_tree(4)),
+    ("Actual allocation leaves any open site dialog untouched", "document.querySelector('#tab-items').click();document.querySelector('#dialoghost').hidden=false;window.__overexile.setMode('game')",dialog_blocks_tree_switch),
+    ("closing the dialog does not auto-navigate away from the site's Items pane", "document.querySelector('#dialoghost').hidden=true",lambda s:items_mode(s,"Actual allocation")),
+    ("manual Tree selection restores the game after the dialog closes", "@tree-tab-click",actual_return_tree(5)),
     ("fallback remains reachable when responsive site removes Compare","document.querySelector('#tab-compare').style.display='none'",toolbar_fallback),
     ("Compare and OverExile re-anchor when the desktop tab returns","document.querySelector('#tab-compare').style.display=''",toolbar_closed),
     ("PoE1 button is inert for click, pointer and keyboard; others remain functional",
      "const p=document.querySelector('[data-testid=header-game-poe1]');p.click();p.dispatchEvent(new MouseEvent('auxclick',{button:1,bubbles:true,cancelable:true}));p.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));document.querySelector('[data-testid=header-game-poe2]').click();document.querySelector('[data-testid=ptr-open-current-build]').click();document.querySelector('#tab-compare').click()",unsupported_game),
     ("replacing site's complete toolbar section reattaches one owned normal-flow button",
-     "const nav=document.querySelector('nav.desk-seg');const replacement=nav.cloneNode(true);replacement.querySelector('[data-overexile-trigger]').remove();nav.replaceWith(replacement)",toolbar_closed)
+     "const nav=document.querySelector('nav.desk-seg');const replacement=nav.cloneNode(true);replacement.querySelector('[data-overexile-trigger]').remove();nav.replaceWith(replacement)",toolbar_closed),
+    ("browser import failure remains visible despite ordinary native status updates",
+     "window.__overexileImportError="+json.dumps("  "+IMPORT_ERROR+"  ")+";window.__overexile.setStatus('Actual allocation · differences only');"+OPEN_OPTIONS,visible_status(IMPORT_ERROR)),
+    ("ordinary status is visible when the browser import has no error",
+     "delete window.__overexileImportError;window.__overexile.setStatus('Waiting for linked build…')",visible_status("Waiting for linked build…")),
+    ("close status popover",ESCAPE_OPTIONS,toolbar_closed)
 ]
 
-if "--planner" in sys.argv:
-    checks.extend([
-        ("native startup preference uses full planner mode", "", planner),
+startup_checks = [
+        ("native startup preference uses full planner mode", "", toolbar_planning),
         ("planner can opt into game mode", "window.__overexile.setMode('game')", game),
-    ])
+] if "--planner" in sys.argv else []
+checks.extend(startup_checks)
 checks.extend(toolbar_checks)
 
 def linked_game(state):
@@ -383,7 +481,7 @@ def linked_game(state):
     assert state["legendMode"] == "actual", state
     assert state["legend"] == "Needs allocationIncorrect allocation", state
     assert state["legendColors"] == ["rgb(0, 229, 255)", "rgb(255, 53, 69)"], state
-    assert state["legendDisplay"] != "none", state
+    assert state["menuOpen"] and state["legendDisplay"] != "none", state
 
 def painted(state):
     game(state)
@@ -429,6 +527,7 @@ def captured(state):
 
 def allocated_on(state):
     game(state)
+    assert state["menuOpen"], state
     assert state["s"].get("show_allocated") is True, state
     assert state["allocatedToggleVisible"] and state["allocatedTogglePressed"] == "true", state
     assert state["allocatedPreference"] == "true", state
@@ -519,6 +618,14 @@ def signed_in_comparison(state):
         assert r<=2 and g>=220 and b>=250 and a>0, state
     assert state["outsidePixel"][3] == 0, state
 
+SIGNED_IN_COMPARISON = "const f=window.powerCapture;window.actionResult=window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[{x:540,y:290,width:23,height:23}],nodes:[{x:630,y:300,r:12,kind:'missing',color:'#00e5ff'}],paths:[{points:[[570,300],[630,300]],width:6,kind:'missing',color:'#00e5ff'}]},f.revision,701)"
+
+def signed_in_planner(state):
+    toolbar_planning(state)
+    assert state["s"]["build"]["id"]=="b_fixture" and state["s"]["build"]["nodes"]==[77],state
+    assert state["s"]["node_power"] is True and state["markerAlpha"]==0,state
+    assert state["actionResult"] is False,state
+
 def power_cleared(state):
     game(state)
     assert state["markerPixel"][3] == 0, state
@@ -561,15 +668,16 @@ def attribute_closed(state):
     assert not state["attrVisible"] and state["s"]["build"]["nodes"] == [77,88], state
 
 checks.extend([
-    ("initial transparent tree with validated build and own legend", "", linked_game),
+    ("initial transparent tree with validated build and own legend", OPEN_OPTIONS, linked_game),
     ("show allocated includes completed guide nodes and stores preference", "document.querySelector('[data-overexile-show-allocated]')?.click()", allocated_on),
-    ("completed node preference survives switching planning modes", "window.__overexile.setMode('planning');window.__overexile.setMode('game')", allocated_on),
+    ("completed node preference survives full Planning mode", "window.__overexile.setMode('planner');window.__overexile.setMode('game');"+OPEN_OPTIONS, allocated_on),
     ("disable show allocated restores difference-only legend and state", "document.querySelector('[data-overexile-show-allocated]')?.click()", allocated_off),
+    ("close allocation options before projecting the guide", ESCAPE_OPTIONS, toolbar_closed),
     ("matching snapshot revision draws a filled fallback", "window.oldRevision=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;window.__overexile.setMarkers([{x:550,y:300,r:10,color:'#ffd36c'}],window.oldRevision)", painted),
     ("new calculation clears prior marks", "const key='solved_exile_poe2_display_v1';const d=JSON.parse(localStorage.getItem(key));d.shown.view.nodes=[77];d.shown.view.node_modes=[];localStorage.setItem(key,JSON.stringify(d))", invalidated),
     ("late old-revision marks cannot be painted", "window.__overexile.setMarkers([{x:550,y:300,r:10,color:'#ffd36c'}],window.oldRevision)", invalidated),
     ("matching revision can paint again", "window.__overexile.setMarkers([{x:550,y:300,r:10,color:'#ffd36c'}],window.messages.filter(m=>m.type==='snapshot').at(-1).revision)", painted),
-    ("planning intercepts the whole center but preserves actual site panels", "window.__overexile.setMode('planning')", planning),
+    ("internal direct planning intercepts the whole center but preserves actual site panels", "window.__overexile.setMode('planning')", planning),
     ("registered target accepts bounded native frame and rejects synthetic hit", "window.actionResult=window.__overexile.setPlanTargets([{id:77,x:550,y:300,r:20}],window.messages.filter(m=>m.type==='snapshot').at(-1).revision,345);document.querySelector('[data-overexile-plan-hit]').dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:550,clientY:300}))", targets_ready),
     ("trusted planning click sends authenticated node identity", "@trusted-click", hit_message),
     ("capture reads the hidden real site canvas", "window.storedCapture=window.__overexile.captureTree(640)", captured),
@@ -614,7 +722,11 @@ checks.extend([
     ("sign-in removing the local library keeps the linked build and current Node power frame",
      "localStorage.removeItem('solved_exile_poe2_builds_v1')", signed_in_power),
     ("signed-in comparison and Node power draw together on the transparent game tree",
-     "const f=window.powerCapture;window.actionResult=window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[{x:540,y:290,width:23,height:23}],nodes:[{x:630,y:300,r:12,kind:'missing',color:'#00e5ff'}],paths:[{points:[[570,300],[630,300]],width:6,kind:'missing',color:'#00e5ff'}]},f.revision,701)", signed_in_comparison),
+     SIGNED_IN_COMPARISON, signed_in_comparison),
+    ("Planning preserves the linked build and site's Node power but rejects stale game projection",
+     choose_mode("Planning")+";"+SIGNED_IN_COMPARISON,signed_in_planner),
+    ("Actual allocation restores comparison and Node power using a fresh mapped frame",
+     choose_mode("Actual allocation")+";window.powerCapture=window.__overexile.captureTree(640,null,true);"+SIGNED_IN_COMPARISON,signed_in_comparison),
     ("switching from DPS to Defence invalidates the old effect during calculation",
      "const f=window.powerCapture;document.querySelector('[data-testid=node-power-mode-dps]').setAttribute('aria-pressed','false');document.querySelector('[data-testid=node-power-mode-defence]').setAttribute('aria-pressed','true');document.querySelector('[data-testid=node-power-metric]').textContent='Defence';document.querySelector('[data-testid=node-power-door-computing]').hidden=false;window.actionResult=window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[{x:540,y:290,width:23,height:23}],nodes:[],paths:[]},f.revision,702)", defence_switch),
     ("Defence projects the actual blue/cyan renderer pixels",
@@ -636,11 +748,12 @@ checks.extend([
     ("sidebar resize becomes interactive",
      "document.querySelector('.desk-side-pane').style.width='230px'", resized),
     ("planner edit mode", "window.__overexile.setMode('planner')", planner),
-    ("clicking the real Tree tab returns from Full planner to the game", "@tree-tab-click", resized),
+    ("clicking the real Tree tab preserves explicit planner mode", "@tree-tab-click", planner),
+    ("Actual allocation restores game mode at the resized layout", "window.__overexile.setMode('game')", resized),
     ("populated Items tab remains fully interactive",
-     "document.querySelector('main').dataset.deskTab='items';document.querySelector('#tabpanel-items').hidden=false;document.querySelector('#tabpanel-items').style.opacity='1'", planner),
+     "document.querySelector('#tab-items').click()", lambda s:items_mode(s,"Actual allocation")),
     ("Tree excludes parked Items descendants with zero-opacity ancestor",
-     "document.querySelector('main').dataset.deskTab='tree';document.querySelector('#tabpanel-items').style.opacity='0';document.querySelector('#tabpanel-items').classList.add('se-tab-parked')", parked_items),
+     "document.querySelector('#tab-tree').click();document.querySelector('#tabpanel-items').hidden=false", parked_items),
     ("inactive fading Items tab cannot reclaim the transparent center",
      "document.querySelector('#tabpanel-items').style.opacity='.5'", parked_items),
     ("zero-opacity popup ancestor does not expose invisible child hit regions",
@@ -728,12 +841,12 @@ checks.extend([
     ("search again refocuses rather than toggling or replacing the existing query",
      "const input=document.querySelector('[data-testid=desk-palette-input]');input.value='fixture query';input.blur();window.actionResult=window.__overexile.openSearch()", search_refocused),
     ("site Escape restores Actual allocation mode after global search", ESCAPE_SEARCH, search_closed(game,1)),
-    ("native search opens the site palette from Planning mode",
+    ("native search opens the site palette from internal direct planning",
      "window.__overexile.setMode('planning');window.actionResult=window.__overexile.openSearch()", search_opened(2)),
-    ("site Escape restores Planning input capture after global search", ESCAPE_SEARCH, search_closed(planning,2)),
-    ("native search remains available in Full planner mode",
-     "window.__overexile.setMode('planner');window.actionResult=window.__overexile.openSearch()", search_opened(3)),
-    ("site Escape preserves explicit Full planner preference", ESCAPE_SEARCH, search_closed(planner,3)),
+    ("site Escape restores internal direct-planning input capture after global search", ESCAPE_SEARCH, search_closed(planning,2)),
+    ("native search remains available in full Planning mode",
+     choose_mode("Planning")+";window.actionResult=window.__overexile.openSearch()", search_opened(3)),
+    ("site Escape preserves explicit Planning preference", ESCAPE_SEARCH, search_closed(toolbar_planning,3)),
     ("native search cannot expand a collapsed overlay",
      "window.__overexile.setMode('collapsed');window.actionResult=window.__overexile.openSearch()", search_unavailable(collapsed,3)),
     ("unavailable site search control is not activated",
@@ -744,7 +857,7 @@ checks.extend([
     ("idle page refreshes native snapshot", "", heartbeat, 1500),
 ])
 if "--toolbar-only" in sys.argv:
-    checks=toolbar_checks
+    checks=startup_checks+toolbar_checks
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
@@ -845,7 +958,7 @@ def loaded(v, event):
 
 
 view.connect("load-changed", loaded)
-GLib.timeout_add_seconds(45, lambda: fail(RuntimeError("WebKit fixture timed out")))
+GLib.timeout_add_seconds(60, lambda: fail(RuntimeError("WebKit fixture timed out")))
 view.load_html(FIXTURE, "https://app.solvedexile.com/poe2")
 Gtk.main()
 if errors:

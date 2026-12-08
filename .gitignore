@@ -39,3 +39,6 @@ rustc-ice-*.txt
 # Python test and packaging caches
 __pycache__/
 *.pyc
+
+# User-exported browser build libraries
+overexile-local-builds*.json

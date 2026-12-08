@@ -473,6 +473,8 @@ html[data-overexile-mode="collapsed"] [popover]::backdrop {
 html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block !important; }
 `;
 
+  // Keep the internal direct-hit planning protocol for compatibility.
+  // The user-facing Planning preference uses the real site ('planner').
   const transparentMode = mode => mode === 'game' || mode === 'planning';
   let preferredMode = ['planner','planning','collapsed'].includes(win.__overexileStartMode) ? win.__overexileStartMode : 'game';
   let effectiveMode = 'planner';
@@ -859,7 +861,8 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
 
   function refreshStatus() {
     if (!controls) return;
-    const text = restore ? 'Opening imported build…' : nativeStatus;
+    const text = boundedText(win.__overexileImportError,180) ||
+      (restore ? 'Opening imported build…' : nativeStatus);
     if (statusNode.textContent !== text) statusNode.textContent = text;
     if (statusNode.title !== text) statusNode.title = text;
     if (controlsTrigger) setAttr(controlsTrigger,'title','OverExile settings · '+text);
@@ -1249,6 +1252,22 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     } finally {c.restore();}
   }
 
+  function selectTreeForAllocation() {
+    if (!liveRoute()) return;
+    const viewport=[win.innerWidth,win.innerHeight];
+    const layout=websiteLayout(viewport);
+    const tab=layout.main?.getAttribute('data-desk-tab');
+    if (!tab||tab==='tree'||layout.dialog) return;
+    const button=layout.header?.querySelector('button#tab-tree[role="tab"][data-desk-view="tree"]');
+    if (!visible(button,viewport,true)||button.disabled||button.getAttribute('aria-disabled')==='true') return;
+    const rect=box(button,viewport);
+    // Only use the real, available tab. A modal or another popup may
+    // cover it; don't click through a backdrop or dismiss any dialog.
+    if (!rect||!button.contains(doc.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return;
+    try { button.click(); } catch (_) { return; }
+    schedule();
+  }
+
   function setMode(mode) {
     if (!['game','planning','planner','collapsed'].includes(mode)) return false;
     setControlsOpen(false);
@@ -1258,6 +1277,10 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     }
     preferredMode = mode;
     update();
+    // An explicit switch to Actual allocation should return to the game
+    // tree, even from Items/Skills/etc. Do this once after revealing the
+    // site's current layout, not on every temporary full-website tab.
+    if (mode==='game') selectTreeForAllocation();
     return true;
   }
 
@@ -1435,9 +1458,8 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       brand.textContent = 'OverExile settings';
       modeButtons=new Map();
       for (const [mode,label,title] of [
-        ['planning','Planning','Edit desired passives by clicking the visible game tree; game input is blocked'],
-        ['game','Actual allocation','Let all tree clicks and camera gestures go to the game'],
-        ['planner','Full planner','Open the complete Solved Exile tree and all website tools']
+        ['planner','Planning','Open the complete Solved Exile tree and all website tools'],
+        ['game','Actual allocation','Let all tree clicks and camera gestures go to the game']
       ]) {
         const button=doc.createElement('button');button.type='button';button.textContent=label;button.title=title;
         button.addEventListener('click',()=>setMode(mode));modeButtons.set(mode,button);
@@ -1573,6 +1595,8 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       doc.documentElement.setAttribute('data-overexile-mode','planner');
     const layout = websiteLayout(viewport);
     const full = [{x: 0, y: 0, width: viewport[0], height: viewport[1]}];
+    // Non-tree tabs and dialogs temporarily need the full website. This
+    // does not change what the user selected in OverExile settings.
     let mode = preferredMode==='collapsed'?'collapsed':
       layout.tree && !layout.dialog && transparentMode(preferredMode) ? preferredMode : 'planner';
     if (controlsOpen&&(layout.dialog||mode==='collapsed')) setControlsOpen(false);
@@ -1602,7 +1626,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       visiblePanels=full;
       doc.documentElement.setAttribute('data-overexile-mode', mode);
     }
-    for (const [value,button] of modeButtons) button.setAttribute('aria-pressed',String(mode===value));
+    for (const [value,button] of modeButtons) setAttr(button,'aria-pressed',String(preferredMode===value));
     const build = liveRoute() ? readSelection(storage(), readUi(viewport)) : null;
     updateRestore(viewport, build);
 
@@ -1713,16 +1737,6 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
         update();
       }
     },{capture:true});
-    // The real site's Tree tab is the fast route back to the game. Let its
-    // normal click handler select the web tab, then measure its layout with
-    // Actual allocation preferred. Full planner is still an explicit mode.
-    if (win.__overexileStartMode !== 'planner') {
-      doc.addEventListener('click',event=>{
-        if (!event.isTrusted || !(event.target instanceof win.Element)) return;
-        const treeTab=event.target.closest('header.desk-toolbar button#tab-tree[role="tab"][data-desk-view="tree"]');
-        if (treeTab && !treeTab.disabled) { preferredMode='game'; schedule(); }
-      },{capture:true,passive:true});
-    }
     // Same-document localStorage changes do not dispatch a storage event.
     // A bounded poll catches those and CSS-only layout changes without
     // modifying the site's browser APIs or reading its network traffic.

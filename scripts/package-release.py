@@ -154,6 +154,19 @@ def copy_public_documents(stage: Path) -> None:
         (stage / name).chmod(0o644)
 
 
+def copy_browser_companion(stage: Path) -> None:
+    # Explicit public source list: never package exported build files,
+    # browser profiles, private test data or extension signing keys.
+    folder = stage / "browser-import"
+    folder.mkdir()
+    for name in ("manifest.json", "collect.js", "popup.html", "popup.css", "popup.js", "README.md"):
+        source = ROOT / "browser-import" / name
+        if not source.is_file() or source.is_symlink():
+            raise ValueError(f"Missing public browser companion file: {name}")
+        shutil.copyfile(source, folder / name)
+        (folder / name).chmod(0o644)
+
+
 def write_app(stage: Path, binary: Path, version: str, arch: str) -> Path:
     if sys.platform != "darwin":
         raise ValueError("macOS bundles must be packaged and signed on a native macOS runner.")
@@ -208,6 +221,7 @@ def package(args: argparse.Namespace) -> None:
         stage = Path(temporary) / f"overexile-{tag}-{platform}"
         stage.mkdir()
         copy_public_documents(stage)
+        copy_browser_companion(stage)
         if platform.startswith("linux-"):
             executable = stage / "overexile"
             shutil.copyfile(binary, executable)

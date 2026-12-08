@@ -26,7 +26,8 @@ how a repository maintainer can enable the pipeline:
 
 Check the assets actually listed on the release, verify them against
 `SHA256SUMS`, and read the included `RUNTIME.md` for installation details.
-The archives include this README and the MIT license. They do not include
+The archive build script includes this README, the MIT license, and the
+`browser-import` companion. The archives do not include
 user profiles, private build libraries, game artwork, or game executables.
 No Rust compiler is needed to run a prebuilt archive. Local Linux builds
 can target Ubuntu 26.10, rather than the native pipeline's Ubuntu 26.04
@@ -80,8 +81,10 @@ overlay. Tree highlights stay within the exposed passive-tree area.
   Solved Exile toolbar. Its menu contains the overlay-specific options.
 - **PoE1:** disabled inside OverExile until its PoE1 adapter is available.
 - **Builds:** use the real website's build selector. The first launch
-  imports the saved Firefox library and attempts to open its active build.
-  If the build library requires a selection, select your saved build once.
+  can import the saved Firefox library and open its active build.
+  For Chrome, Chromium, Edge, Opera, or a different Firefox profile,
+  use the [browser export companion](browser-import/README.md).
+  If necessary, select your saved build once.
 - **Sign in:** open Solved Exile's Settings and choose Sign in. The real
   provider page opens in a separate native browser window. The game overlay
   releases input until you return or close the sign-in window. Both views
@@ -98,15 +101,12 @@ overlay. Tree highlights stay within the exposed passive-tree area.
 - **Node power:** use the site's real Node power button and metric controls.
   OverExile projects the site's dots, percentage labels, and marker rings
   onto PoE2's tree. The game tree remains visible and click-through.
-- **Planning:** click the real game-rendered nodes to edit the intended
-  Solved Exile tree. The center accepts planner clicks instead of game
-  clicks. Site dialogs, including Choose attribute, take input when open.
-  After a dialog closes, Planning resumes automatically. Return to Actual
-  allocation to pan, zoom, or allocate in the game.
-- **Full planner:** reveal the original interactive website tree for
-  advanced visualizations, Items, Skills, Config, Calcs and other tools.
-  All normal site dialogs and panels remain available.
-- **Tree:** click the website's Tree tab to return to Actual allocation.
+- **Planning:** show the real, fully interactive Solved Exile planner.
+  Use all its tree tools, allocation controls, Items, Skills, Config,
+  Calcs, and dialogs. The game tree does not receive planner clicks.
+  Choose **Actual allocation** to return to the click-through game overlay.
+- **Tree:** in Actual allocation, return from other site tabs to the
+  in-game tree. In Planning, stay in the interactive site planner.
 - **Ctrl+K:** opens Solved Exile's real search palette. The desktop
   shortcut is registered only while the expanded overlay is ready and
   PoE2 or OverExile has focus. It does not send the shortcut to the game.
@@ -118,10 +118,25 @@ overlay. Tree highlights stay within the exposed passive-tree area.
 - **Quit:** close OverExile; the game continues running.
 
 The current site build and local edits remain in OverExile's separate
-browser profile. The Qt and Wry browser engines keep separate local stores. Firefox's storage is never modified. OverExile does not
-copy login tokens, cookies, or unrelated site data. The first-run import
-uses a read-only copy of the origin-specific storage database; the live
-website can recalculate the build independently.
+browser profile. The Qt and Wry browser engines keep separate local stores.
+OverExile does not modify source browsers or copy login tokens, cookies,
+or unrelated site data. The Firefox importer uses a read-only copy of the
+origin-specific database. The live site recalculates the imported build.
+
+### Import builds from other browsers
+
+Chrome, Chromium, Edge, and Opera share the [browser companion](browser-import/README.md).
+Load the companion in the profile that contains your saved builds.
+Open Solved Exile PoE2, select **Prepare build export**, then
+**Save build file**. Save your work in OverExile and quit it.
+Start OverExile with `--import-builds` and the exported JSON file.
+Firefox also supports this procedure.
+
+The companion uses the browser's user-triggered active-tab permission.
+It reads only the local saved-build library and matching active selection.
+It does not inspect the shared Chromium storage database or require login.
+The file contains complete saved build codes, not drafts or account data.
+OverExile merges the file with its existing saved library.
 
 ### Useful command options
 
@@ -129,6 +144,7 @@ website can recalculate the build independently.
 ./scripts/run.sh --help
 ./scripts/run.sh --inspect
 ./scripts/run.sh --reimport
+./scripts/run.sh --import-builds ~/Downloads/overexile-local-builds.json
 ./scripts/run.sh --no-native-guide
 ./scripts/run.sh --firefox-profile /path/to/firefox/profile
 ./scripts/run.sh --build-planner "/path/to/My Games/Path of Exile 2/BuildPlanner"
@@ -139,6 +155,8 @@ website can recalculate the build independently.
   native guide path without opening a browser or writing a guide.
 - `--reimport` explicitly refreshes builds from Firefox; the library is
   merged by ID and saved timestamp.
+- `--import-builds FILE` merges the selected browser export once.
+  It keeps the current active build and more recent saved copies.
 - `--focus-only` optionally hides the overlay when neither the game nor its panels own focus. The default does not require game focus.
 - `--backend qt` selects the KDE native helper; `--backend gtk` selects
   the GTK/Wry backend explicitly.
@@ -186,8 +204,8 @@ validation does not imply tested compatibility on another OS.
 3. A small site adapter observes the real planner's active selection and
    corresponding calculated node list, and reports live panel bounds.
    The native window limits mouse input to those bounds in Actual
-   allocation mode. Planning intercepts the tree center and routes only
-   verified node choices to the site's own input surface. The KDE
+   allocation mode. Planning shows the original website and its normal
+   input surface. The KDE
    browser host displays only the measured visual regions. A separate
    native drawing window replaces its entire transparent frame on each update.
    The drawing window discards superseded camera frames instead of rendering
@@ -226,9 +244,9 @@ pinned SHA-256 digest. No game artwork is bundled.
   and Both. OverExile does not calculate its own node-power scores.
   If the site changes the effect renderer or the geometry is uncertain,
   OverExile omits the effect instead of showing a misaligned result.
-- Planning can match exposed search IDs or search the public passive names
-  and stats. Advanced search results can differ from the site. Full planner
-  preserves the site's complete visual effects and tools.
+- In Actual allocation, projected search effects depend on exposed site
+  data and verified game geometry. Planning shows the site's complete
+  visual effects and tools directly.
 - Linux currently captures Proton/XWayland game windows. Native Wayland
   games and compositors without layer-shell need a separate authorized
   screen-capture/overlay adapter.
@@ -240,7 +258,7 @@ pinned SHA-256 digest. No game artwork is bundled.
 source scripts/env.sh # Linux local dev dependencies, if used
 cargo test
 cargo test --no-default-features --lib
-node --test tests/bridge.test.cjs
+node --test tests/bridge.test.cjs tests/browser-import.test.cjs
 ./scripts/build-kde-overlay.sh
 ctest --test-dir target/kde-overlay --output-on-failure
 python3 native/kde-overlay/test_protocol.py
@@ -296,6 +314,8 @@ the official WebView2 SDK loader's redistribution license and notices.
 ## Source layout
 
 - `src/build.rs`: browser import, versioned passive data, native guide.
+- `src/build/browser_bundle.rs`: portable browser build file validation.
+- `browser-import/`: origin-limited WebExtension exporter.
 - `src/vision.rs`: rendered-tree recognition, registration, comparison.
 - `src/vision/power.rs`: geometry registration for the site's power render.
 - `src/overlay.rs`: IPC validation, input regions, visibility rules.

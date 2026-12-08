@@ -237,13 +237,13 @@ try:
     wait_snapshot("game", tree=True, timeout=8)
     require_center("restored-actual", screenshot("site-restored"), opaque=False)
 
-    # An actual site dialog temporarily expands Planning to the full
-    # planner. Closing it must restore transparent center input without
-    # preserving the dialog pixels (same transition as attribute selection).
+    # Planning reveals the complete website, including its real tree and
+    # dialogs. Closing a dialog must preserve that explicit preference.
     click("Planning")
-    planning = wait_snapshot("planning", tree=True, timeout=8)
-    assert len(planning["rects"]) >= len(planning["panel_rects"])
-    require_center("planning", screenshot("site-planning"), opaque=False)
+    planning = wait_snapshot("planner", tree=True, timeout=8)
+    w, h = planning["viewport"]
+    assert planning["rects"] == planning["panel_rects"] == [{"x": 0, "y": 0, "width": w, "height": h}]
+    require_center("planning", screenshot("site-planning"), opaque=True)
     opened = evaluate(r"""(() => {
       const header=document.querySelector('header.desk-toolbar');
       const b=[...header.querySelectorAll('button')].find(button=>
@@ -261,12 +261,24 @@ try:
       b.click();return true;
     })()""")
     assert cancelled, "Missing Character dialog Cancel button"
-    wait_snapshot("planning", tree=True, timeout=8)
-    require_center("closed-dialog-planning", screenshot("site-dialog-closed"), opaque=False)
-
-    click("Full planner")
     wait_snapshot("planner", tree=True, timeout=8)
-    require_center("full-planner-again", screenshot("site-full-again"), opaque=True)
+    require_center("closed-dialog-planning", screenshot("site-dialog-closed"), opaque=True)
+
+    def site_tab(name):
+        selector = f'header.desk-toolbar button[role="tab"][data-desk-view="{name}"]'
+        assert evaluate("""(() => {
+            const b=document.querySelector("""+json.dumps(selector)+""");
+            if(!b||b.disabled||!b.getBoundingClientRect().width)return false;
+            b.click();return true;
+        })()"""), f"Actual {name} tab unavailable"
+
+    site_tab("items")
+    wait_snapshot("planner", tree=False, timeout=8)
+    site_tab("tree")
+    wait_snapshot("planner", tree=True, timeout=8)
+    require_center("planning-return-to-tree", screenshot("site-full-again"), opaque=True)
+    site_tab("items")
+    wait_snapshot("planner", tree=False, timeout=8)
     click("Actual allocation")
     wait_snapshot("game", tree=True, timeout=8)
     require_center("actual-allocation-again", screenshot("site-game-again"), opaque=False)

@@ -1,0 +1,31 @@
+{
+  "format": "overexile-local-builds-v1",
+  "origin": "https://app.solvedexile.com",
+  "builds": [
+    {
+      "id": "b_fixture",
+      "name": "Éclair Spark",
+      "code": "SEB1:fixture-one",
+      "createdAt": 10,
+      "savedAt": 20,
+      "summary": {"className": "Sorceress", "ascendancy": "Stormweaver", "level": 74, "mainSkill": "Spark"},
+      "autoNamed": true,
+      "notes": "Keep this build note",
+      "tags": ["league start"],
+      "pinned": false
+    },
+    {
+      "id": "b_second",
+      "name": "Second build",
+      "code": "SEB1:fixture-two"
+    }
+  ],
+  "active": {
+    "id": "b_fixture",
+    "name": "Éclair Spark",
+    "scope": "local",
+    "libraryCode": "SEB1:fixture-one",
+    "sourceValue": "code:fixture-fingerprint",
+    "autoNamed": true
+  }
+}

@@ -216,7 +216,7 @@ pub(super) fn run(
     let channel = private_channel()?;
     let script = format!(
         "{}\nwindow.__overexileStartMode='game';\n{}\n{}",
-        import_script(imported, options.reimport)?,
+        import_script(imported, options.reimport, options.browser_bundle.is_some())?,
         channel_script(&channel),
         include_str!("../../assets/bridge.js")
     );

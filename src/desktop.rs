@@ -37,6 +37,7 @@ const TREE_FILE: &str = "poe2-0.5.5.json";
 #[derive(Default)]
 struct Options {
     profile: Option<PathBuf>,
+    browser_bundle: Option<PathBuf>,
     planner_dir: Option<PathBuf>,
     tree_data: Option<PathBuf>,
     data_dir: Option<PathBuf>,
@@ -61,6 +62,10 @@ impl Options {
             };
             match arg.as_str() {
                 "--firefox-profile" => o.profile = Some(value(&mut args)?),
+                "--import-builds" => {
+                    o.browser_bundle = Some(value(&mut args)?);
+                    o.reimport = true;
+                }
                 "--build-planner" => o.planner_dir = Some(value(&mut args)?),
                 "--tree-data" => o.tree_data = Some(value(&mut args)?),
                 "--data-dir" => o.data_dir = Some(value(&mut args)?),
@@ -82,6 +87,7 @@ impl Options {
                     println!("OverExile — Solved Exile over the real PoE2 passive tree\n\
                         --firefox-profile PATH    Import from this Firefox profile\n\
                         --reimport                Refresh local library from Firefox\n\
+                        --import-builds FILE      Merge a local browser build export (Chrome, Chromium, Edge, Firefox, Opera)\n\
                         --build-planner PATH      Override PoE2 BuildPlanner directory\n\
                         --no-native-guide         Do not write an optional native guide\n\
                         --tree-data PATH          Override public PoE2 tree metadata\n\
@@ -96,6 +102,9 @@ impl Options {
                 }
                 _ => bail!("unknown option {arg}; use --help"),
             }
+        }
+        if o.profile.is_some() && o.browser_bundle.is_some() {
+            bail!("Choose either --firefox-profile or --import-builds");
         }
         Ok(o)
     }
@@ -304,16 +313,15 @@ fn load_graph(options: &Options, dir: &Path) -> Result<TreeGraph> {
 
 /// Seed only the explicitly imported build data into a newly isolated
 /// origin store. Never overwrite the browser's original store.
-fn import_script(storage: &BTreeMap<String, String>, force: bool) -> Result<String> {
+fn import_script(
+    storage: &BTreeMap<String, String>,
+    force: bool,
+    preserve_active: bool,
+) -> Result<String> {
     if storage.is_empty() {
         return Ok(String::new());
     }
-    let active = storage
-        .get("solved_exile_poe2_active_build")
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|value| value.get("id")?.as_str().map(str::to_owned));
     let data = serde_json::to_string(storage)?;
-    let active = serde_json::to_string(&active)?;
     let run_id = serde_json::to_string(&format!(
         "{}-{}",
         std::process::id(),
@@ -324,38 +332,82 @@ fn import_script(storage: &BTreeMap<String, String>, force: bool) -> Result<Stri
     ))?;
     Ok(format!(
         r#"(() => {{
-      if (location.origin !== "https://app.solvedexile.com" || window.top !== window) return;
+      if (location.origin !== "https://app.solvedexile.com" || window.top !== window ||
+          !(location.pathname === "/poe2" || location.pathname.startsWith("/poe2/"))) return;
       const marker = "overexile:firefox-import-v1";
       const pending = "overexile:initial-build-pending";
       const run = {run_id};
-      const savedRun = localStorage.getItem(marker);
-      if (savedRun && (!{force} || savedRun === run)) {{
-        window.__overexileInitialBuild = localStorage.getItem(pending);
-        return;
-      }}
-      const incoming = {data};
+      window.__overexileImportError = "";
       try {{
+        const savedRun = localStorage.getItem(marker);
+        if (savedRun && (!{force} || savedRun === run)) {{
+          window.__overexileInitialBuild = localStorage.getItem(pending);
+          return;
+        }}
+        const incoming = {data};
         // Merge libraries by id so a refresh does not erase overlay-only builds.
         const key = "solved_exile_poe2_builds_v1";
-        const existing = JSON.parse(localStorage.getItem(key) || "[]");
-        const fresh = JSON.parse(incoming[key] || "[]");
-        if (Array.isArray(existing) && Array.isArray(fresh)) {{
-          const combined = new Map(existing.filter(x=>x && typeof x.id==="string").map(x=>[x.id,x]));
+        const activeKey = "solved_exile_poe2_active_build";
+        let selected = null, restoreId = null;
+        const activeRaw = incoming[activeKey];
+        try {{ selected = JSON.parse(activeRaw || "null"); }} catch (_) {{}}
+        delete incoming[activeKey];
+        const currentActiveRaw = localStorage.getItem(activeKey);
+        let retained = null;
+        if ({preserve_active}) {{
+          try {{ retained = JSON.parse(currentActiveRaw || "null"); }} catch (_) {{}}
+        }}
+        if (incoming[key] !== undefined) {{
+          const existing = JSON.parse(localStorage.getItem(key) || "[]");
+          const fresh = JSON.parse(incoming[key]);
+          const validRows = rows => Array.isArray(rows) && rows.every(x=>x && typeof x.id==="string" && x.id) &&
+            new Set(rows.map(x=>x.id)).size===rows.length;
+          if (!validRows(existing) || !validRows(fresh)) {{
+            window.__overexileImportError = "Cannot merge an unreadable or ambiguous saved build library.";
+            return;
+          }}
+          const combined = new Map(existing.map(x=>[x.id,x]));
+          const stamp = x => Number.isFinite(Number(x?.savedAt)) ? Number(x.savedAt) : 0;
           for (const x of fresh) {{
-            if (!x || typeof x.id!=="string") continue;
+            // Preserve the currently linked local row as well as its active
+            // record. A different code would break an in-progress guide,
+            // including a local record retained through account migration.
+            if (retained?.scope==="local" && retained.id===x.id &&
+                typeof retained.libraryCode==="string" && retained.libraryCode!==x.code) continue;
             const old = combined.get(x.id);
-            if (!old || Number(x.savedAt||0) >= Number(old.savedAt||0)) combined.set(x.id,x);
+            if (!old || stamp(x) > stamp(old)) combined.set(x.id,x);
           }}
           incoming[key] = JSON.stringify([...combined.values()]);
+          if (combined.size > 1024 || new TextEncoder().encode(incoming[key]).length > 2*1024*1024) {{
+            window.__overexileImportError = "Merged saved build library exceeds the overlay limit. Import fewer builds.";
+            return;
+          }}
+          // A newer local row may have won the merge. Never attach an old
+          // active-code record to that row or restore a cloud selection.
+          const source = fresh.find(row => row.id === selected?.id);
+          const winner = combined.get(selected?.id);
+          const sameSavedCopy = source && winner && source.code===winner.code &&
+            stamp(source)===stamp(winner) && source.name===winner.name;
+          if (selected?.scope === "local" && typeof selected.id === "string" &&
+              typeof selected.sourceValue === "string" && selected.sourceValue &&
+              typeof selected.libraryCode === "string" && selected.libraryCode.startsWith("SEB1:") &&
+              sameSavedCopy && source.code === selected.libraryCode &&
+              (({force} && !{preserve_active}) || currentActiveRaw === null || currentActiveRaw === "null")) {{
+            incoming[activeKey] = activeRaw;
+            restoreId = selected.id;
+          }}
         }}
         for (const [key, value] of Object.entries(incoming)) {{
           if (key === "solved_exile_poe2_builds_v1" || {force}
               || localStorage.getItem(key) === null) localStorage.setItem(key,value);
         }}
         localStorage.setItem(marker,run);
-        window.__overexileInitialBuild = {active};
-        if (window.__overexileInitialBuild) localStorage.setItem(pending,window.__overexileInitialBuild);
-      }} catch (_) {{ /* leave the native site usable if storage is unavailable */ }}
+        window.__overexileInitialBuild = restoreId;
+        if (restoreId) localStorage.setItem(pending,restoreId);
+        else localStorage.removeItem(pending);
+      }} catch (_) {{
+        window.__overexileImportError = "Browser build import could not complete. Check the planner's available storage.";
+      }}
     }})();"#
     ))
 }
@@ -794,16 +846,24 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let dir = data_dir(&options)?;
-    let import = match build::import_firefox(options.profile.as_deref()) {
+    let (source, imported) = if let Some(file) = options.browser_bundle.as_ref() {
+        ("Browser build file", build::import_browser_bundle(file))
+    } else {
+        ("Firefox", build::import_firefox(options.profile.as_deref()))
+    };
+    let import = match imported {
         Ok(storage) => {
             eprintln!(
-                "Firefox import: {} allowlisted values available (no credentials).",
+                "{source} import: {} allowlisted values available (no credentials).",
                 storage.len()
             );
             storage
         }
+        Err(error) if options.browser_bundle.is_some() => {
+            return Err(error.context("Cannot import the selected browser build file"));
+        }
         Err(error) => {
-            eprintln!("Firefox import unavailable: {error:#}. The live site's own import controls remain available.");
+            eprintln!("{source} import unavailable: {error:#}. The live site's own import controls remain available.");
             BTreeMap::new()
         }
     };
@@ -878,7 +938,7 @@ pub fn run() -> Result<()> {
         );
     }
 
-    // Site data lives in a separate persistent profile. No Firefox
+    // Site data lives in a separate persistent profile. No source-browser
     // cookies/session credentials are copied.
     let mut event_builder = EventLoopBuilder::<UserEvent>::with_user_event();
     #[cfg(target_os = "linux")]
@@ -918,7 +978,7 @@ pub fn run() -> Result<()> {
         &window,
         &mut context,
         event_loop.create_proxy(),
-        import_script(&import, options.reimport)?,
+        import_script(&import, options.reimport, options.browser_bundle.is_some())?,
         options.planner_only,
     )?;
     let world: Arc<Vec<WorldNode>> = Arc::new(
@@ -1395,21 +1455,22 @@ mod tests {
         let storage = BTreeMap::from([
             (
                 "solved_exile_poe2_builds_v1".to_owned(),
-                r#"[{"id":"fixture","name":"Imported","savedAt":10}]"#.to_owned(),
+                r#"[{"id":"fixture","name":"Imported","code":"SEB1:fixture","savedAt":10}]"#.to_owned(),
             ),
             (
                 "solved_exile_poe2_active_build".to_owned(),
-                r#"{"id":"fixture","scope":"local"}"#.to_owned(),
+                r#"{"id":"fixture","scope":"local","name":"Imported","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"}"#.to_owned(),
             ),
         ]);
-        let script = import_script(&storage, true).unwrap();
+        let script = import_script(&storage, true, false).unwrap();
         let test = format!(
             r#"
-            global.location={{origin:"https://app.solvedexile.com"}};
+            global.location={{origin:"https://app.solvedexile.com",pathname:"/poe2"}};
             global.window={{}};window.top=window;
-            const m=new Map();global.localStorage={{getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,String(v))}};
+            const m=new Map();global.localStorage={{getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)}};
             const run=()=>{{ {script} }};
-            run();
+            location.pathname="/auth/callback";run();if(m.size)process.exit(4);
+            location.pathname="/poe2";run();if(m.get("overexile:initial-build-pending")!=="fixture")process.exit(5);
             if(!m.get("solved_exile_poe2_builds_v1")?.includes("Imported")) process.exit(2);
             m.set("solved_exile_poe2_active_build",'{{"id":"user-edit","scope":"local"}}');
             run();
@@ -1425,5 +1486,99 @@ mod tests {
             status.success(),
             "an explicit import must not overwrite later edits on navigation"
         );
+    }
+
+    #[test]
+    fn portable_import_preserves_newer_local_copy_and_only_restores_a_linked_selection() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        use std::io::Write;
+        file.write_all(include_bytes!(
+            "../tests/fixtures/browser-build-bundle.json"
+        ))
+        .unwrap();
+        file.flush().unwrap();
+        let storage = build::import_browser_bundle(file.path()).unwrap();
+        let script = import_script(&storage, true, true).unwrap();
+        let test = format!(
+            r#"
+            global.location={{origin:"https://app.solvedexile.com",pathname:"/poe2"}};
+            global.window={{}};window.top=window;
+            const m=new Map(),library="solved_exile_poe2_builds_v1",active="solved_exile_poe2_active_build",pending="overexile:initial-build-pending";
+            global.localStorage={{getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)}};
+            const newer={{id:"b_fixture",name:"Newer local edit",code:"SEB1:newer",savedAt:30}};
+            const existing=JSON.stringify({{id:"b_fixture",scope:"local",libraryCode:newer.code,sourceValue:"code:newer",name:newer.name}});
+            m.set(library,JSON.stringify([newer]));m.set(active,existing);
+            const run=()=>{{{script}}};
+            run();
+            let rows=JSON.parse(m.get(library));
+            if(rows.length!==2||rows.find(r=>r.id==="b_fixture").code!=="SEB1:newer")process.exit(2);
+            if(m.get(active)!==existing||m.has(pending)||window.__overexileInitialBuild)process.exit(3);
+            m.clear();run();
+            if(JSON.parse(m.get(active)).id!=="b_fixture"||m.get(pending)!=="b_fixture")process.exit(4);
+            m.clear();
+            const other=JSON.stringify({{id:"cloud_current",scope:"cloud",name:"Account build"}});
+            m.set(active,other);run();
+            if(m.get(active)!==other||m.has(pending)||JSON.parse(m.get(library)).length!==2)process.exit(5);
+            m.clear();
+            m.set(library,JSON.stringify([{{...newer,code:"SEB1:fixture-one"}}]));run();
+            if(m.has(active)||m.has(pending))process.exit(6);
+            m.clear();
+            const retainedRow={{...newer,savedAt:1,code:"SEB1:retained"}};
+            const retainedActive=JSON.stringify({{id:retainedRow.id,scope:"local",name:retainedRow.name,libraryCode:retainedRow.code,sourceValue:"code:retained"}});
+            m.set(library,JSON.stringify([retainedRow]));m.set(active,retainedActive);run();
+            if(m.get(active)!==retainedActive||JSON.parse(m.get(library)).find(r=>r.id===retainedRow.id).code!==retainedRow.code)process.exit(7);
+        "#
+        );
+        assert!(std::process::Command::new("node")
+            .args(["-e", &test])
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    #[test]
+    fn merged_browser_library_is_bounded_without_erasing_existing_data() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let storage = BTreeMap::from([(
+            "solved_exile_poe2_builds_v1".into(),
+            r#"[{"id":"b_fixture","name":"Imported","code":"SEB1:fixture"}]"#.into(),
+        )]);
+        let script = import_script(&storage, true, true).unwrap();
+        let test = format!(
+            r#"
+            global.location={{origin:"https://app.solvedexile.com",pathname:"/poe2"}};
+            global.window={{}};window.top=window;
+            const m=new Map(),key="solved_exile_poe2_builds_v1";
+            global.localStorage={{getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)}};
+            const run=()=>{{{script}}};
+            const base={{id:"b_large",name:"Existing",code:"SEB1:"}};
+            base.code+="x".repeat(2*1024*1024-JSON.stringify([base]).length-8);
+            const prior=JSON.stringify([base]);m.set(key,prior);
+            run();
+            if(m.get(key)!==prior||!window.__overexileImportError)process.exit(2);
+            m.clear();window.__overexileImportError='';
+            const many=JSON.stringify(Array.from({{length:1024}},(_,i)=>({{id:"b_"+i,code:"SEB1:x",name:"Existing"}})));
+            m.set(key,many);run();
+            if(m.get(key)!==many||!window.__overexileImportError)process.exit(3);
+        "#
+        );
+        assert!(std::process::Command::new("node")
+            .args(["-e", &test])
+            .status()
+            .unwrap()
+            .success());
     }
 }

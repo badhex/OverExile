@@ -33,7 +33,7 @@ jobs:
       - run: cargo test --locked --no-default-features --lib
       - run: cargo check --locked --all-targets
       - run: cargo test --locked
-      - run: node --test tests/bridge.test.cjs
+      - run: node --test tests/bridge.test.cjs tests/browser-import.test.cjs
       - name: Release orchestration tests
         if: runner.os == 'Linux'
         run: python3 scripts/test-release.py

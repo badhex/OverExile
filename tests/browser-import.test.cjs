@@ -1,0 +1,128 @@
+'use strict';
+const assert=require('node:assert/strict');
+const test=require('node:test');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const extension=path.join(__dirname,'../browser-import');
+const {collectLocalBuilds}=require(path.join(extension,'collect.js'));
+const fixture=JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/browser-build-bundle.json'),'utf8'));
+const LIB='solved_exile_poe2_builds_v1', ACTIVE='solved_exile_poe2_active_build';
+
+function run(values={}, {origin=fixture.origin,pathname='/poe2',framed=false}={}){
+  const reads=[];
+  const window={location:{origin,pathname}};
+  window.top=framed?{}:window;
+  window.localStorage={
+    getItem(key){reads.push(key);assert.ok([LIB,ACTIVE].includes(key),'Unexpected storage read');return values[key]??null;},
+    setItem(){throw Error('Must not write browser storage');},
+    key(){throw Error('Must not enumerate browser storage');},
+    get length(){throw Error('Must not enumerate browser storage');}
+  };
+  const result=vm.runInNewContext('('+collectLocalBuilds.toString()+')()', {window,TextEncoder});
+  return {result:JSON.parse(JSON.stringify(result)),reads};
+}
+const values=()=>({[LIB]:JSON.stringify(fixture.builds),[ACTIVE]:JSON.stringify(fixture.active)});
+
+test('companion uses only user-triggered active-tab scripting, no persistent host access',()=>{
+  const manifest=JSON.parse(fs.readFileSync(path.join(extension,'manifest.json'),'utf8'));
+  assert.equal(manifest.manifest_version,3);
+  assert.deepEqual([...manifest.permissions].sort(),['activeTab','scripting']);
+  for(const key of ['host_permissions','optional_host_permissions','background','content_scripts','externally_connectable'])
+    assert.equal(manifest[key],undefined,key);
+  assert.equal(manifest.action.default_popup,'popup.html');
+});
+
+test('wrong origin, route or frame cannot read storage',()=>{
+  for(const options of [
+    {origin:'http://app.solvedexile.com'},
+    {origin:'https://app.solvedexile.com.evil.invalid'},
+    {pathname:'/poe1'}, {pathname:'/account'}, {framed:true}
+  ]){
+    const {result,reads}=run(values(),options);
+    assert.ok(result.error);
+    assert.deepEqual(reads,[]);
+  }
+});
+
+test('export preserves only code-backed local build metadata and the verified active record',()=>{
+  const builds=structuredClone(fixture.builds);
+  builds[0].authToken='not-exported';
+  builds[0].summary.access_token='not-exported';
+  builds[0].unknownPrivateField='not-exported';
+  builds.push({id:'b_opaque',name:'Draft',model:{token:'not-exported'}});
+  builds.push({id:'b_cloud',scope:'cloud',name:'Account',code:'SEB1:example'});
+  const active={...fixture.active,token:'not-exported'};
+  const {result,reads}=run({[LIB]:JSON.stringify(builds),[ACTIVE]:JSON.stringify(active)});
+  assert.deepEqual(reads,[LIB,ACTIVE]);
+  assert.deepEqual(result.bundle,fixture);
+  assert.equal(result.skipped,2);
+  assert.ok(!JSON.stringify(result).includes('not-exported'));
+});
+
+test('missing or stale local selection never becomes an exported active record',()=>{
+  for(const active of [
+    undefined, '{malformed', JSON.stringify({...fixture.active,scope:'cloud'}),
+    JSON.stringify({...fixture.active,id:'b_missing'}),
+    JSON.stringify({...fixture.active,libraryCode:'SEB1:old'}),
+    JSON.stringify({...fixture.active,sourceValue:'opaque-model'})
+  ]){
+    const {result}=run({[LIB]:JSON.stringify(fixture.builds),[ACTIVE]:active});
+    assert.deepEqual(result.bundle.builds,fixture.builds);
+    assert.equal(result.bundle.active,null);
+  }
+});
+
+test('invalid, oversized, empty or duplicate libraries fail before reading active',()=>{
+  for(const library of [undefined,'null','{}','[broken','[]','x'.repeat(2*1024*1024+1),
+    JSON.stringify([fixture.builds[0],fixture.builds[0]]),
+    JSON.stringify([{id:'b_model',name:'Unbacked draft'}])]){
+    const {result,reads}=run({[LIB]:library,[ACTIVE]:JSON.stringify(fixture.active)});
+    assert.ok(result.error);
+    assert.deepEqual(reads,[LIB]);
+  }
+});
+
+test('a valid library without optional metadata still preserves the complete saved code',()=>{
+  const row={id:'b_simple',name:'Simple',code:'SEB1:complete-code'};
+  const {result}=run({[LIB]:JSON.stringify([row])});
+  assert.deepEqual(result.bundle.builds,[row]);
+});
+
+test('popup requires a trusted click, checks the active route, and prepares a real download',async()=>{
+  for (const namespace of ['browser','chrome']) {
+    const calls=[],listeners={};
+    const tab={id:7,url:'https://other.invalid/poe2'};
+    const prepare={disabled:false,addEventListener(type,listener){listeners[type]=listener;}};
+    const status={textContent:'',toggleAttribute(_key,enabled){this.failed=enabled;}};
+    const download={hidden:true,removeAttribute(key){delete this[key];}};
+    const elements={prepare,status,download};
+    let captured;
+    class TestURL extends URL {
+      static createObjectURL(blob){captured=blob;return 'blob:fixture';}
+      static revokeObjectURL(){}
+    }
+    const api={
+      tabs:{async query(query){calls.push(['tabs',query]);return [tab];}},
+      scripting:{async executeScript(options){calls.push(['script',options]);return [{frameId:0,result:{bundle:fixture,skipped:0}}];}}
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(extension,'popup.js'),'utf8'),{
+      [namespace]:api,document:{getElementById:id=>elements[id]},URL:TestURL,Blob,collectLocalBuilds
+    });
+    await listeners.click({isTrusted:false});
+    assert.equal(calls.length,0);
+    await listeners.click({isTrusted:true});
+    assert.equal(calls.length,1); // no script access to another site
+    assert.equal(download.hidden,true);
+    assert.equal(status.failed,true);
+    tab.url=fixture.origin+'/poe2';
+    await listeners.click({isTrusted:true});
+    assert.equal(calls.length,3);
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[2][1].target)),{tabId:7,frameIds:[0]});
+    assert.equal(calls[2][1].func,collectLocalBuilds);
+    assert.deepEqual(JSON.parse(await captured.text()),fixture);
+    assert.equal(download.href,'blob:fixture');
+    assert.equal(download.hidden,false);
+    assert.equal(status.failed,false);
+  }
+});

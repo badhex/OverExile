@@ -1,4 +1,4 @@
-//! Read-only Firefox import and the public PoE2 passive-tree / Build Planner formats.
+//! Read-only browser build import and the public PoE2 passive-tree / Build Planner formats.
 //!
 //! The embedded website remains the source of truth for calculated selections.
 //! This module never connects to the browser or game processes.
@@ -13,6 +13,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tempfile::{NamedTempFile, TempDir};
+
+mod browser_bundle;
+pub use browser_bundle::import_browser_bundle;
 
 const ORIGIN_DB: &str = "storage/default/https+++app.solvedexile.com/ls/data.sqlite";
 const LIBRARY_KEY: &str = "solved_exile_poe2_builds_v1";

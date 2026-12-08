@@ -103,4 +103,15 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):pack.checksums(SimpleNamespace(version=TAG,output=directory))
             self.assertFalse((directory/'SHA256SUMS').exists())
 
+    def test_companion_packaging_contains_only_public_exporter_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage=Path(tmp)
+            pack.copy_browser_companion(stage)
+            folder=stage/'browser-import'
+            self.assertEqual({p.name for p in folder.iterdir()},
+                {'manifest.json','collect.js','popup.html','popup.css','popup.js','README.md'})
+            manifest=json.loads((folder/'manifest.json').read_text())
+            self.assertEqual(set(manifest['permissions']),{'activeTab','scripting'})
+            self.assertNotIn('host_permissions',manifest)
+
 if __name__=='__main__':unittest.main()

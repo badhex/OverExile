@@ -128,7 +128,7 @@ jobs:
           cargo test --locked --release --target "$RUST_TARGET"
       - name: Bridge tests
         if: runner.os == 'Linux'
-        run: node --test tests/bridge.test.cjs
+        run: node --test tests/bridge.test.cjs tests/browser-import.test.cjs
       - name: Build and verify KDE native helper
         if: runner.os == 'Linux'
         run: |
