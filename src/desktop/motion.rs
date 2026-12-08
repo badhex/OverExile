@@ -253,7 +253,13 @@ impl RegistrationWorker {
 }
 
 const COMPARISON_INTERVAL: Duration = Duration::from_millis(90);
+const MOVING_COMPARISON_INTERVAL: Duration = Duration::from_millis(30);
 const EVIDENCE_TTL: Duration = Duration::from_millis(750);
+// The same open tree can temporarily move outside the viewport or be
+// covered by native UI. Its confirmed allocations are still useful for
+// clipping/re-entry, but never remain indefinitely without new evidence.
+const CROPPED_EVIDENCE_TTL: Duration = Duration::from_secs(10);
+const TOOLTIP_STABILITY_MIN: Duration = Duration::from_millis(180);
 // A moving, sampled icon can briefly lose its link brightness evidence.
 // Preserve an established allocation through a short zoom transition
 // while that icon remains visible. Contrary confirmed evidence wins
@@ -287,6 +293,122 @@ struct NodeEvidence {
     seen_at: Instant,
     confirmed_at: Option<Instant>,
     partial_at: Option<Instant>,
+    stable_since: Option<Instant>,
+    confirmations: u8,
+    crop_until: Option<Instant>,
+    cropped: bool,
+    returned_at: Option<Instant>,
+    masked: bool,
+}
+
+impl NodeEvidence {
+    fn crop_hold(&self, now: Instant) -> bool {
+        self.allocation != Allocation::Unknown
+            && self.crop_until.is_some_and(|until| now <= until)
+            && (self.cropped
+                || self
+                    .returned_at
+                    .is_some_and(|at| now.saturating_duration_since(at) <= UNKNOWN_GRACE))
+    }
+
+    fn recent(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.seen_at) <= EVIDENCE_TTL || self.crop_hold(now)
+    }
+
+    fn allocation_at(&self, now: Instant) -> Allocation {
+        if self.crop_hold(now) {
+            return self.allocation;
+        }
+        if !self.recent(now)
+            || (self.confirmed_at.is_some_and(|at| {
+                self.seen_at > at && now.saturating_duration_since(at) > UNKNOWN_GRACE
+            }) && !self
+                .partial_at
+                .is_some_and(|at| now.saturating_duration_since(at) <= PARTIAL_EVIDENCE_TTL))
+        {
+            Allocation::Unknown
+        } else {
+            self.allocation
+        }
+    }
+
+    fn established_before_tooltip(&self, now: Instant) -> bool {
+        self.confirmations >= 2
+            && self
+                .stable_since
+                .zip(self.confirmed_at)
+                .is_some_and(|(first, last)| {
+                    last.saturating_duration_since(first) >= TOOLTIP_STABILITY_MIN
+                })
+            && self.allocation_at(now) != Allocation::Unknown
+    }
+
+    fn begin_crop(&mut self, now: Instant) {
+        if self.cropped || self.allocation_at(now) == Allocation::Unknown {
+            return;
+        }
+        // Returning and leaving again without a confirmed scan must not
+        // continually renew the original hold deadline.
+        if self.crop_until.is_none_or(|until| now > until) {
+            self.crop_until = Some(now + CROPPED_EVIDENCE_TTL);
+        }
+        self.cropped = true;
+        self.returned_at = None;
+    }
+
+    fn end_crop(&mut self, now: Instant) {
+        if self.cropped {
+            self.cropped = false;
+            self.returned_at = Some(now);
+        }
+    }
+}
+
+fn icon_sampling_pad(reg: &Registration, height: u32) -> f64 {
+    let unit = (f64::from(height) / 720.0).clamp(0.75, 3.0);
+    // The allocation detector must see the icon plus its outer rim, not
+    // merely the center. A partially clipped confirmed icon is not a
+    // disappeared interior icon.
+    (reg.scale * 110.0).clamp(3.0 * unit, 45.0 * unit) * 1.3 + 2.0 * unit
+}
+
+fn tooltip_affected_nodes(
+    surface: TreeSurface,
+    positions: &HashMap<u32, (f64, f64)>,
+    edges: &[WorldEdge],
+    reg: &Registration,
+    size: (u32, u32),
+) -> HashSet<u32> {
+    if surface.tooltip_bounds(1., 1.).is_none() {
+        return HashSet::new();
+    }
+    let unit = (f64::from(size.1) / 720.).clamp(0.75, 3.);
+    let (w, h) = (f64::from(size.0), f64::from(size.1));
+    let pad = vision::allocation_icon_sample_extent(reg.scale, size.1);
+    let pixel = |id: &u32| positions.get(id).map(|&(x, y)| reg.position(x, y));
+    let mut affected: HashSet<u32> = positions
+        .iter()
+        .filter_map(|(&id, &(wx, wy))| {
+            let (x, y) = reg.position(wx, wy);
+            surface.tooltip_occludes(x, y, w, h, pad).then_some(id)
+        })
+        .collect();
+    // Even if both endpoint icons remain clear, the tooltip rim can
+    // imitate a connecting link. Use the public line/arc geometry.
+    for edge in edges {
+        if affected.contains(&edge.from) && affected.contains(&edge.to) {
+            continue;
+        }
+        let (Some(a), Some(b)) = (pixel(&edge.from), pixel(&edge.to)) else {
+            continue;
+        };
+        let center = edge.center.map(|(x, y)| reg.position(x, y));
+        if vision::edge_touches_tooltip(surface, a, b, center, size, 5. * unit) {
+            affected.insert(edge.from);
+            affected.insert(edge.to);
+        }
+    }
+    affected
 }
 
 #[derive(Default)]
@@ -294,6 +416,8 @@ struct AllocationCache {
     epoch: u64,
     nodes: BTreeMap<u32, NodeEvidence>,
     tooltip: Option<[f64; 4]>,
+    tooltip_registration: Option<Registration>,
+    tooltip_affected: HashSet<u32>,
 }
 
 impl AllocationCache {
@@ -301,10 +425,13 @@ impl AllocationCache {
         self.epoch = self.epoch.wrapping_add(1);
         self.nodes.clear();
         self.tooltip = None;
+        self.tooltip_registration = None;
+        self.tooltip_affected.clear();
     }
 
     /// Discard evidence potentially established by a newly recognized
-    /// tooltip, but keep unrelated allocations through this UI transition.
+    /// tooltip, but keep established pre-hover allocations: only their
+    /// exposed portions may be rendered while the mask is active.
     /// Older scans must not repopulate the cache after the tooltip closes.
     fn update_tooltip(
         &mut self,
@@ -313,6 +440,7 @@ impl AllocationCache {
         edges: &[WorldEdge],
         reg: &Registration,
         size: (u32, u32),
+        now: Instant,
     ) -> bool {
         let current = surface.tooltip_bounds(1.0, 1.0);
         let unit = (f64::from(size.1) / 720.0).clamp(0.75, 3.0);
@@ -324,46 +452,109 @@ impl AllocationCache {
             }),
             _ => true,
         };
-        if !changed {
+        let moved = current.is_some()
+            && self.tooltip_registration.as_ref().is_none_or(|previous| {
+                comparison_interval(Some(previous), reg, size) == MOVING_COMPARISON_INTERVAL
+            });
+        if !changed && !moved {
             return false;
         }
         self.tooltip = current;
-        self.epoch = self.epoch.wrapping_add(1);
-        if current.is_none() {
-            return true;
+        // A mask transition invalidates pending work. Camera movement
+        // beneath the same mask does not: a delayed scan has its own
+        // registration and must be judged in that historical frame.
+        if changed {
+            self.epoch = self.epoch.wrapping_add(1);
         }
-        let (w, h) = (f64::from(size.0), f64::from(size.1));
-        let pad = vision::allocation_icon_sample_extent(reg.scale, size.1);
-        let pixel = |id: &u32| positions.get(id).map(|&(x, y)| reg.position(x, y));
-        let mut affected: HashSet<u32> = self
-            .nodes
-            .keys()
-            .copied()
-            .filter(|id| pixel(id).is_some_and(|(x, y)| surface.tooltip_occludes(x, y, w, h, pad)))
-            .collect();
-        // A tooltip edge can also mimic a link between two otherwise
-        // visible icons. Invalidate those endpoints using public arcs/lines.
-        for edge in edges {
-            if !self.nodes.contains_key(&edge.from) && !self.nodes.contains_key(&edge.to) {
-                continue;
+        self.tooltip_registration = current.map(|_| *reg);
+        self.tooltip_affected = tooltip_affected_nodes(surface, positions, edges, reg, size);
+        let affected = &self.tooltip_affected;
+        self.nodes.retain(|id, evidence| {
+            if !affected.contains(id) {
+                evidence.masked = false;
+                return true;
             }
-            let (Some(a), Some(b)) = (pixel(&edge.from), pixel(&edge.to)) else {
-                continue;
-            };
-            let center = edge.center.map(|(x, y)| reg.position(x, y));
-            if vision::edge_touches_tooltip(surface, a, b, center, size, 5.0 * unit) {
-                affected.insert(edge.from);
-                affected.insert(edge.to);
+            // A lone or recently changed classification could have read
+            // a tooltip rim before the complete tooltip was recognizable.
+            // Preserve only repeat-confirmed, established earlier states.
+            if !evidence.masked && !evidence.established_before_tooltip(now) {
+                return false;
             }
-        }
-        self.nodes.retain(|id, _| !affected.contains(id));
-        true
+            evidence.masked = true;
+            evidence.begin_crop(now);
+            true
+        });
+        changed
     }
 
+    fn refresh_visibility(
+        &mut self,
+        positions: &HashMap<u32, (f64, f64)>,
+        reg: &Registration,
+        size: (u32, u32),
+        surface: TreeSurface,
+        now: Instant,
+    ) {
+        let (w, h) = (f64::from(size.0), f64::from(size.1));
+        let pad = icon_sampling_pad(reg, size.1);
+        let tooltip_pad = vision::allocation_icon_sample_extent(reg.scale, size.1);
+        let has_tooltip = surface.tooltip_bounds(1., 1.).is_some();
+        let affected = &self.tooltip_affected;
+        self.nodes.retain(|id, evidence| {
+            let Some(&(wx, wy)) = positions.get(id) else {
+                return false;
+            };
+            let (x, y) = reg.position(wx, wy);
+            // Recheck the icon footprint even between significant camera
+            // movements; the cached mask also includes incident links.
+            let masked = has_tooltip
+                && (affected.contains(id) || surface.tooltip_occludes(x, y, w, h, tooltip_pad));
+            if masked && !evidence.masked && !evidence.established_before_tooltip(now) {
+                return false;
+            }
+            evidence.masked = masked;
+            if evidence.masked || !surface.contains(x, y, w, h, pad) {
+                evidence.begin_crop(now);
+            } else {
+                evidence.end_crop(now);
+            }
+            evidence.recent(now)
+        });
+    }
+
+    fn camera_lost(&mut self, now: Instant) {
+        // Do not expose any points while registration is absent. Preserve
+        // ID-based evidence only for the next independently verified
+        // camera in this same tree/window, never old camera coordinates.
+        self.epoch = self.epoch.wrapping_add(1);
+        self.tooltip = None;
+        self.tooltip_registration = None;
+        self.tooltip_affected.clear();
+        self.nodes.retain(|_, e| {
+            if e.allocation_at(now) == Allocation::Unknown {
+                return false;
+            }
+            e.masked = false;
+            e.begin_crop(now);
+            e.recent(now)
+        });
+    }
+
+    #[cfg(test)]
     fn accept(
         &mut self,
         result: ComparisonResult,
         positions: &HashMap<u32, (f64, f64)>,
+        now: Instant,
+    ) -> bool {
+        self.accept_with_edges(result, positions, &[], now)
+    }
+
+    fn accept_with_edges(
+        &mut self,
+        result: ComparisonResult,
+        positions: &HashMap<u32, (f64, f64)>,
+        edges: &[WorldEdge],
         now: Instant,
     ) -> bool {
         if result.epoch != self.epoch
@@ -372,25 +563,48 @@ impl AllocationCache {
             return false;
         }
         let observed: HashSet<_> = result.nodes.iter().map(|n| n.id).collect();
+        let masked_in_result = tooltip_affected_nodes(
+            result.surface,
+            positions,
+            edges,
+            &result.registration,
+            result.size,
+        );
         self.nodes.retain(|id, e| {
-            if now.saturating_duration_since(e.seen_at) > EVIDENCE_TTL {
+            if !e.recent(now) {
                 return false;
+            }
+            if masked_in_result.contains(id) {
+                return true;
             }
             // Retain recently observed off-screen nodes so a short reverse
             // pan can use them immediately. A disappeared on-screen icon
             // expires much faster and is not treated as newly verified.
             let visible = positions.get(id).is_some_and(|&(wx, wy)| {
                 let (x, y) = result.registration.position(wx, wy);
-                result
-                    .surface
-                    .content_position(x, y, result.size.0, result.size.1)
+                result.surface.contains(
+                    x,
+                    y,
+                    f64::from(result.size.0),
+                    f64::from(result.size.1),
+                    icon_sampling_pad(&result.registration, result.size.1),
+                )
             });
             !visible
                 || observed.contains(id)
                 || now.saturating_duration_since(e.seen_at) <= ICON_GRACE
+                || (e.cropped && e.crop_hold(now))
+                || (e.crop_hold(now)
+                    && e.returned_at
+                        .is_some_and(|at| now.saturating_duration_since(at) <= ICON_GRACE))
         });
         for node in result.nodes {
             let old = self.nodes.get(&node.id).copied();
+            // Judge the historical scan in its own camera and mask, not
+            // the current camera. It may have completed after panning.
+            if masked_in_result.contains(&node.id) {
+                continue;
+            }
             let partial = result.partial_dim.contains(&node.id);
             let retained = old.filter(|e| {
                 node.allocation == Allocation::Unknown
@@ -398,7 +612,8 @@ impl AllocationCache {
                     && (e
                         .confirmed_at
                         .is_some_and(|at| now.saturating_duration_since(at) <= UNKNOWN_GRACE)
-                        || (e.allocation == Allocation::Unallocated && partial))
+                        || (e.allocation == Allocation::Unallocated && partial)
+                        || e.crop_hold(now))
             });
             let evidence = if let Some(mut e) = retained {
                 e.seen_at = result.captured_at;
@@ -411,12 +626,31 @@ impl AllocationCache {
                     .then_some(result.captured_at);
                 e
             } else {
+                let strong = node.allocation != Allocation::Unknown;
+                let same = old.filter(|e| {
+                    strong
+                        && e.allocation_at(result.captured_at) == node.allocation
+                        && e.confirmed_at.is_some_and(|at| at < result.captured_at)
+                });
                 NodeEvidence {
                     allocation: node.allocation,
                     seen_at: result.captured_at,
                     confirmed_at: (node.allocation != Allocation::Unknown)
                         .then_some(result.captured_at),
                     partial_at: None,
+                    stable_since: strong.then(|| {
+                        same.and_then(|e| e.stable_since)
+                            .unwrap_or(result.captured_at)
+                    }),
+                    confirmations: if strong {
+                        same.map_or(1, |e| e.confirmations.saturating_add(1))
+                    } else {
+                        0
+                    },
+                    crop_until: None,
+                    cropped: false,
+                    returned_at: None,
+                    masked: false,
                 }
             };
             self.nodes.insert(node.id, evidence);
@@ -443,22 +677,7 @@ impl AllocationCache {
         surface: TreeSurface,
         now: Instant,
     ) -> Vec<VisibleNode> {
-        let tooltip = surface.tooltip_bounds(f64::from(size.0), f64::from(size.1));
-        let unit = (f64::from(size.1) / 720.0).clamp(0.75, 3.0);
-        self.nodes.retain(|id, e| {
-            now.saturating_duration_since(e.seen_at) <= EVIDENCE_TTL
-                && (tooltip.is_none()
-                    || !positions.get(id).is_some_and(|&(wx, wy)| {
-                        let (x, y) = reg.position(wx, wy);
-                        surface.tooltip_occludes(
-                            x,
-                            y,
-                            f64::from(size.0),
-                            f64::from(size.1),
-                            3.0 * unit,
-                        )
-                    }))
-        });
+        self.refresh_visibility(positions, reg, size, surface, now);
         self.nodes
             .iter()
             .filter_map(|(&id, e)| {
@@ -467,16 +686,38 @@ impl AllocationCache {
                 if !surface.content_position(x, y, size.0, size.1) {
                     return None;
                 }
-                let allocation = if e.confirmed_at.is_some_and(|at| {
-                    e.seen_at > at && now.saturating_duration_since(at) > UNKNOWN_GRACE
-                }) && !e
-                    .partial_at
-                    .is_some_and(|at| now.saturating_duration_since(at) <= PARTIAL_EVIDENCE_TTL)
+                let allocation = e.allocation_at(now);
+                Some(VisibleNode {
+                    id,
+                    x,
+                    y,
+                    allocation,
+                })
+            })
+            .collect()
+    }
+
+    fn known_endpoints(
+        &self,
+        positions: &HashMap<u32, (f64, f64)>,
+        reg: &Registration,
+        size: (u32, u32),
+        surface: TreeSurface,
+        now: Instant,
+    ) -> Vec<VisibleNode> {
+        self.nodes
+            .iter()
+            .filter_map(|(&id, evidence)| {
+                let &(wx, wy) = positions.get(&id)?;
+                let (x, y) = reg.position(wx, wy);
+                let allocation = evidence.allocation_at(now);
+                if allocation == Allocation::Unknown
+                    || surface.content_position(x, y, size.0, size.1)
+                    || (surface.tooltip_occludes(x, y, f64::from(size.0), f64::from(size.1), 0.)
+                        && !evidence.masked)
                 {
-                    Allocation::Unknown
-                } else {
-                    e.allocation
-                };
+                    return None;
+                }
                 Some(VisibleNode {
                     id,
                     x,
@@ -498,6 +739,7 @@ pub(super) struct ComparisonWorker {
     edges: Arc<Vec<WorldEdge>>,
     pending: bool,
     last_request: Option<Instant>,
+    last_registration: Option<Registration>,
     pub(super) last_elapsed: Duration,
 }
 
@@ -546,6 +788,7 @@ impl ComparisonWorker {
             edges,
             pending: false,
             last_request: None,
+            last_registration: None,
             last_elapsed: Duration::ZERO,
         }
     }
@@ -553,8 +796,15 @@ impl ComparisonWorker {
     pub(super) fn reset(&mut self) {
         self.cache.reset();
         self.last_request = None;
+        self.last_registration = None;
         // A previously queued scan may finish, but its epoch no longer
         // matches. Do not queue a second unbounded job while it runs.
+    }
+
+    pub(super) fn camera_lost(&mut self) {
+        self.cache.camera_lost(Instant::now());
+        self.last_request = None;
+        self.last_registration = None;
     }
 
     pub(super) fn project(
@@ -567,21 +817,31 @@ impl ComparisonWorker {
         acquired: bool,
     ) -> Vec<VisibleNode> {
         let now = Instant::now();
-        if self
-            .cache
-            .update_tooltip(surface, positions, &self.edges, reg, image.dimensions())
-        {
+        if self.cache.update_tooltip(
+            surface,
+            positions,
+            &self.edges,
+            reg,
+            image.dimensions(),
+            captured_at,
+        ) {
             self.last_request = None;
         }
         while let Ok(result) = self.receiver.try_recv() {
             self.pending = false;
             self.last_elapsed = result.elapsed;
-            self.cache.accept(result, positions, now);
+            // The result describes its own historical frame; its absent
+            // endpoint may already be cropped in the current camera.
+            self.cache
+                .refresh_visibility(positions, reg, image.dimensions(), surface, now);
+            self.cache
+                .accept_with_edges(result, positions, &self.edges, now);
         }
         let due = acquired
-            || self
-                .last_request
-                .is_none_or(|at| now.saturating_duration_since(at) >= COMPARISON_INTERVAL);
+            || self.last_request.is_none_or(|at| {
+                now.saturating_duration_since(at)
+                    >= comparison_interval(self.last_registration.as_ref(), reg, image.dimensions())
+            });
         if !self.pending && due && now.saturating_duration_since(captured_at) <= EVIDENCE_TTL {
             let job = ComparisonJob {
                 epoch: self.cache.epoch,
@@ -593,10 +853,56 @@ impl ComparisonWorker {
             if self.sender.try_send(job).is_ok() {
                 self.pending = true;
                 self.last_request = Some(now);
+                self.last_registration = Some(*reg);
             }
         }
         self.cache
             .project_in(positions, reg, image.dimensions(), surface, now)
+    }
+
+    /// Additional ID-based evidence for clipped path/glow rendering only.
+    /// Hit testing and fresh visible node observations keep the normal,
+    /// conservative content-area contract above.
+    pub(super) fn known_endpoints(
+        &mut self,
+        positions: &HashMap<u32, (f64, f64)>,
+        reg: &Registration,
+        size: (u32, u32),
+        surface: TreeSurface,
+        now: Instant,
+    ) -> Vec<VisibleNode> {
+        self.cache
+            .known_endpoints(positions, reg, size, surface, now)
+    }
+}
+
+fn comparison_interval(
+    previous: Option<&Registration>,
+    current: &Registration,
+    size: (u32, u32),
+) -> Duration {
+    let Some(previous) = previous else {
+        return COMPARISON_INTERVAL;
+    };
+    // Measure camera movement in viewport pixels (also detects centered
+    // zoom) rather than treating tiny fractional registration jitter as
+    // a new pan. At most one bounded scan stays in flight.
+    let ratio = current.scale / previous.scale;
+    let dx = current.tx - previous.tx * ratio;
+    let dy = current.ty - previous.ty * ratio;
+    let movement = [0., f64::from(size.0)]
+        .into_iter()
+        .flat_map(|x| {
+            [0., f64::from(size.1)]
+                .into_iter()
+                .map(move |y| ((ratio - 1.) * x + dx).hypot((ratio - 1.) * y + dy))
+        })
+        .fold(0., f64::max);
+    let unit = (f64::from(size.1) / 720.).clamp(0.75, 3.);
+    if movement >= 2. * unit {
+        MOVING_COMPARISON_INTERVAL
+    } else {
+        COMPARISON_INTERVAL
     }
 }
 
@@ -1014,23 +1320,23 @@ mod tests {
         let mask = TreeSurface::default()
             .with_tooltip_fractions([0.35, 0.35, 0.55, 0.55])
             .unwrap();
-        assert!(cache.update_tooltip(mask, &positions, &edges, &reg, size));
+        assert!(cache.update_tooltip(mask, &positions, &edges, &reg, size, now));
         // Both ends of the line and arc are outside the padded rectangle.
         // The arc bows into the tooltip even though its chord never crosses.
         assert_eq!(cache.nodes.keys().copied().collect::<Vec<_>>(), vec![5]);
         assert!(!cache.accept(response(old_epoch), &positions, now));
         assert!(
-            !cache.update_tooltip(mask, &positions, &edges, &reg, size),
+            !cache.update_tooltip(mask, &positions, &edges, &reg, size, now),
             "stationary hover does not churn evidence"
         );
         let slight = TreeSurface::default()
             .with_tooltip_fractions([0.35 + 1. / 1280., 0.35, 0.55, 0.55])
             .unwrap();
         assert!(
-            !cache.update_tooltip(slight, &positions, &edges, &reg, size),
+            !cache.update_tooltip(slight, &positions, &edges, &reg, size, now),
             "one-pixel edge jitter is harmless"
         );
-        assert!(cache.update_tooltip(TreeSurface::default(), &positions, &edges, &reg, size));
+        assert!(cache.update_tooltip(TreeSurface::default(), &positions, &edges, &reg, size, now));
         assert_eq!(
             cache
                 .project(&positions, &reg, size, now)
@@ -1089,8 +1395,8 @@ mod tests {
         let mask = TreeSurface::default()
             .with_tooltip_fractions([300. / 1280., 240. / 720., 465. / 1280., 380. / 720.])
             .unwrap();
-        assert!(cache.update_tooltip(mask, &positions, &[], &reg, size));
-        assert!(cache.update_tooltip(TreeSurface::default(), &positions, &[], &reg, size));
+        assert!(cache.update_tooltip(mask, &positions, &[], &reg, size, now));
+        assert!(cache.update_tooltip(TreeSurface::default(), &positions, &[], &reg, size, now));
         let reopened = cache.project(&positions, &reg, size, now);
         assert_eq!(reopened.iter().map(|n| n.id).collect::<Vec<_>>(), vec![2]);
     }
@@ -1365,5 +1671,443 @@ mod tests {
                 expired + Duration::from_secs(1)
             )
             .is_empty());
+    }
+
+    #[test]
+    fn confirmed_allocations_reappear_immediately_after_leaving_the_viewport() {
+        let now = Instant::now();
+        let positions = HashMap::from([(1, (100., 100.))]);
+        let size = (800, 600);
+        let start = registration(100., 100.);
+        let away = registration(-900., 100.);
+        let mut cache = AllocationCache::default();
+        let scan = |at, reg: Registration, allocation: Option<Allocation>| ComparisonResult {
+            epoch: 0,
+            captured_at: at,
+            size,
+            surface: TreeSurface::default(),
+            registration: reg,
+            nodes: allocation
+                .map(|allocation| {
+                    let (x, y) = reg.position(100., 100.);
+                    VisibleNode {
+                        id: 1,
+                        x,
+                        y,
+                        allocation,
+                    }
+                })
+                .into_iter()
+                .collect(),
+            partial_dim: HashSet::new(),
+            elapsed: Duration::from_millis(30),
+        };
+        cache.accept(
+            scan(now, start, Some(Allocation::Allocated)),
+            &positions,
+            now,
+        );
+        let leave = now + Duration::from_millis(100);
+        assert!(cache.project(&positions, &away, size, leave).is_empty());
+        let offscreen = now + Duration::from_secs(2);
+        cache.accept(scan(offscreen, away, None), &positions, offscreen);
+        assert!(cache.project(&positions, &away, size, offscreen).is_empty());
+        let endpoints =
+            cache.known_endpoints(&positions, &away, size, TreeSurface::default(), offscreen);
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(
+            (endpoints[0].x, endpoints[0].allocation),
+            (-800., Allocation::Allocated)
+        );
+        let return_at = offscreen + Duration::from_millis(50);
+        let current = cache.project(&positions, &start, size, return_at);
+        assert_eq!(
+            current.len(),
+            1,
+            "a previously confirmed node must reappear without waiting for a scan"
+        );
+        assert_eq!(current[0].allocation, Allocation::Allocated);
+        assert!(cache
+            .known_endpoints(&positions, &start, size, TreeSurface::default(), return_at)
+            .is_empty());
+        let confirmed_change = return_at + Duration::from_millis(60);
+        cache.accept(
+            scan(confirmed_change, start, Some(Allocation::Unallocated)),
+            &positions,
+            confirmed_change,
+        );
+        assert_eq!(
+            cache.project(&positions, &start, size, confirmed_change)[0].allocation,
+            Allocation::Unallocated,
+            "fresh contrary evidence must take effect immediately"
+        );
+    }
+
+    #[test]
+    fn an_icon_without_sampling_room_at_screen_edge_does_not_blink() {
+        let now = Instant::now();
+        let positions = HashMap::from([(1, (100., 100.))]);
+        let size = (1280, 720);
+        let center = registration(200., 210.);
+        let edge = registration(-95., 210.);
+        let mut cache = AllocationCache::default();
+        let (x, y) = center.position(100., 100.);
+        cache.accept(
+            ComparisonResult {
+                epoch: 0,
+                captured_at: now,
+                size,
+                surface: TreeSurface::default(),
+                registration: center,
+                nodes: vec![VisibleNode {
+                    id: 1,
+                    x,
+                    y,
+                    allocation: Allocation::Unallocated,
+                }],
+                partial_dim: HashSet::new(),
+                elapsed: Duration::ZERO,
+            },
+            &positions,
+            now,
+        );
+        let first_edge = now + Duration::from_millis(40);
+        assert_eq!(cache.project(&positions, &edge, size, first_edge).len(), 1);
+        let clipped = now + Duration::from_millis(300);
+        cache.accept(
+            ComparisonResult {
+                epoch: 0,
+                captured_at: clipped,
+                size,
+                surface: TreeSurface::default(),
+                registration: edge,
+                nodes: vec![],
+                partial_dim: HashSet::new(),
+                elapsed: Duration::ZERO,
+            },
+            &positions,
+            clipped,
+        );
+        assert_eq!(
+            cache
+                .project(&positions, &edge, size, clipped)
+                .first()
+                .map(|n| n.allocation),
+            Some(Allocation::Unallocated),
+            "the rendered portion of a confirmed icon is still at the screen edge"
+        );
+        assert!(cache
+            .project(&positions, &edge, size, now + Duration::from_secs(12))
+            .is_empty());
+    }
+
+    #[test]
+    fn tooltip_does_not_discard_twice_confirmed_pre_hover_path() {
+        let now = Instant::now();
+        let size = (1280, 720);
+        let reg = registration(0., 0.);
+        let positions = HashMap::from([(1, (400., 310.)), (2, (850., 310.))]);
+        let edges = [WorldEdge {
+            from: 1,
+            to: 2,
+            center: None,
+        }];
+        let mut cache = AllocationCache::default();
+        for at in [now, now + Duration::from_millis(180)] {
+            cache.accept(
+                ComparisonResult {
+                    epoch: 0,
+                    captured_at: at,
+                    size,
+                    surface: TreeSurface::default(),
+                    registration: reg,
+                    nodes: positions
+                        .iter()
+                        .map(|(&id, &(x, y))| VisibleNode {
+                            id,
+                            x,
+                            y,
+                            allocation: Allocation::Allocated,
+                        })
+                        .collect(),
+                    partial_dim: HashSet::new(),
+                    elapsed: Duration::ZERO,
+                },
+                &positions,
+                at,
+            );
+        }
+        let opened = now + Duration::from_millis(200);
+        let mask = TreeSurface::default()
+            .with_tooltip_fractions([0.25, 0.33, 0.5, 0.6])
+            .unwrap();
+        assert!(cache.update_tooltip(mask, &positions, &edges, &reg, size, opened));
+        assert_eq!(
+            cache
+                .project_in(&positions, &reg, size, mask, opened)
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            vec![2],
+            "the visible endpoint's confirmed evidence must survive the tooltip"
+        );
+        let hidden = cache.known_endpoints(&positions, &reg, size, mask, opened);
+        assert_eq!(hidden.iter().map(|n| n.id).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(hidden[0].allocation, Allocation::Allocated);
+        // An active tooltip cannot turn an earlier known allocation into a
+        // new classification or refresh its confirmation deadline.
+        let scanned = opened + Duration::from_millis(250);
+        assert!(cache.accept_with_edges(
+            ComparisonResult {
+                epoch: cache.epoch,
+                captured_at: scanned,
+                size,
+                surface: mask,
+                registration: reg,
+                nodes: vec![VisibleNode {
+                    id: 2,
+                    x: 850.,
+                    y: 310.,
+                    allocation: Allocation::Unallocated
+                }],
+                partial_dim: HashSet::new(),
+                elapsed: Duration::ZERO,
+            },
+            &positions,
+            &edges,
+            scanned
+        ));
+        assert_eq!(
+            cache.project_in(&positions, &reg, size, mask, scanned)[0].allocation,
+            Allocation::Allocated
+        );
+        let closed = opened + Duration::from_secs(2);
+        assert!(cache.update_tooltip(
+            TreeSurface::default(),
+            &positions,
+            &edges,
+            &reg,
+            size,
+            closed
+        ));
+        assert_eq!(
+            cache
+                .project(&positions, &reg, size, closed)
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            vec![1, 2],
+            "pre-hover allocation evidence can return before the next scan"
+        );
+    }
+
+    #[test]
+    fn tooltip_does_not_preserve_classifications_established_during_opening_animation() {
+        let now = Instant::now();
+        let size = (1280, 720);
+        let reg = registration(0., 0.);
+        let positions = HashMap::from([(1, (400., 310.))]);
+        let mask = TreeSurface::default()
+            .with_tooltip_fractions([0.25, 0.33, 0.5, 0.6])
+            .unwrap();
+        let mut cache = AllocationCache::default();
+        for at in [now, now + Duration::from_millis(30)] {
+            cache.accept(
+                ComparisonResult {
+                    epoch: cache.epoch,
+                    captured_at: at,
+                    size,
+                    surface: TreeSurface::default(),
+                    registration: reg,
+                    nodes: vec![VisibleNode {
+                        id: 1,
+                        x: 400.,
+                        y: 310.,
+                        allocation: Allocation::Allocated,
+                    }],
+                    partial_dim: HashSet::new(),
+                    elapsed: Duration::ZERO,
+                },
+                &positions,
+                at,
+            );
+        }
+        // Merely waiting after a pair of rapid votes is not independent
+        // confirmation across the required observation span.
+        let opened = now + Duration::from_millis(250);
+        assert!(cache.update_tooltip(mask, &positions, &[], &reg, size, opened));
+        assert!(cache
+            .project_in(&positions, &reg, size, mask, opened)
+            .is_empty());
+        assert!(cache
+            .known_endpoints(&positions, &reg, size, mask, opened)
+            .is_empty());
+    }
+
+    #[test]
+    fn temporary_camera_loss_preserves_only_recent_confirmed_ids() {
+        let start = Instant::now();
+        let size = (1280, 720);
+        let old = registration(0., 0.);
+        let current = registration(100., 20.);
+        let positions = HashMap::from([(1, (300., 310.)), (2, (400., 310.))]);
+        let mut cache = AllocationCache::default();
+        let response = |epoch, at| ComparisonResult {
+            epoch,
+            captured_at: at,
+            size,
+            surface: TreeSurface::default(),
+            registration: old,
+            nodes: vec![
+                VisibleNode {
+                    id: 1,
+                    x: 300.,
+                    y: 310.,
+                    allocation: Allocation::Allocated,
+                },
+                VisibleNode {
+                    id: 2,
+                    x: 400.,
+                    y: 310.,
+                    allocation: Allocation::Unknown,
+                },
+            ],
+            partial_dim: HashSet::new(),
+            elapsed: Duration::ZERO,
+        };
+        cache.accept(response(cache.epoch, start), &positions, start);
+        let old_epoch = cache.epoch;
+        let lost = start + Duration::from_millis(250);
+        cache.camera_lost(lost);
+        assert_ne!(cache.epoch, old_epoch);
+        assert!(!cache.accept(response(old_epoch, lost), &positions, lost));
+        let reacquired = start + Duration::from_secs(2);
+        let nodes = cache.project(&positions, &current, size, reacquired);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(
+            (nodes[0].id, nodes[0].x, nodes[0].y, nodes[0].allocation),
+            (1, 400., 330., Allocation::Allocated)
+        );
+        cache.reset();
+        assert!(cache
+            .project(&positions, &current, size, reacquired)
+            .is_empty());
+    }
+
+    #[test]
+    fn allocation_scan_cadence_accelerates_for_meaningful_pan_or_zoom() {
+        let size = (1280, 720);
+        let center = registration(0., 0.);
+        assert_eq!(
+            comparison_interval(Some(&center), &center, size),
+            COMPARISON_INTERVAL
+        );
+        let jitter = registration(0.25, -0.5);
+        assert_eq!(
+            comparison_interval(Some(&center), &jitter, size),
+            COMPARISON_INTERVAL
+        );
+        let pan = registration(8., 0.);
+        assert_eq!(
+            comparison_interval(Some(&center), &pan, size),
+            MOVING_COMPARISON_INTERVAL
+        );
+        let zoom = Registration {
+            scale: 1.1,
+            tx: -64.,
+            ty: -36.,
+            confidence: 1.,
+        };
+        assert_eq!(
+            comparison_interval(Some(&center), &zoom, size),
+            MOVING_COMPARISON_INTERVAL
+        );
+    }
+
+    #[test]
+    fn pan_updates_incident_masks_and_historical_scans_use_their_own_camera() {
+        let start = Instant::now();
+        let size = (1280, 720);
+        let clear = registration(0., 0.);
+        let crossing = registration(0., 220.);
+        let positions = HashMap::from([(1, (350., 100.)), (2, (850., 100.))]);
+        let edges = [WorldEdge {
+            from: 1,
+            to: 2,
+            center: None,
+        }];
+        let mask = TreeSurface::default()
+            .with_tooltip_fractions([0.4, 0.3, 0.6, 0.6])
+            .unwrap();
+        let mut cache = AllocationCache::default();
+        let scan = |epoch, at, reg: Registration, surface, allocation| ComparisonResult {
+            epoch,
+            captured_at: at,
+            size,
+            surface,
+            registration: reg,
+            nodes: positions
+                .iter()
+                .map(|(&id, &(wx, wy))| {
+                    let (x, y) = reg.position(wx, wy);
+                    VisibleNode {
+                        id,
+                        x,
+                        y,
+                        allocation,
+                    }
+                })
+                .collect(),
+            partial_dim: HashSet::new(),
+            elapsed: Duration::ZERO,
+        };
+        for at in [start, start + Duration::from_millis(180)] {
+            cache.accept(
+                scan(
+                    cache.epoch,
+                    at,
+                    clear,
+                    TreeSurface::default(),
+                    Allocation::Allocated,
+                ),
+                &positions,
+                at,
+            );
+        }
+        let opened = start + Duration::from_millis(200);
+        cache.update_tooltip(mask, &positions, &edges, &clear, size, opened);
+        assert!(!cache.nodes[&1].masked && !cache.nodes[&2].masked);
+        let crossed = opened + Duration::from_millis(70);
+        // Both icons remain outside the tooltip as their connecting line
+        // crosses it. Camera movement must update the affected endpoints.
+        cache.update_tooltip(mask, &positions, &edges, &crossing, size, crossed);
+        assert!(cache.nodes[&1].masked && cache.nodes[&2].masked);
+        let delayed = scan(
+            cache.epoch,
+            crossed,
+            crossing,
+            mask,
+            Allocation::Unallocated,
+        );
+        let returned = crossed + Duration::from_millis(40);
+        cache.update_tooltip(mask, &positions, &edges, &clear, size, returned);
+        cache.project_in(&positions, &clear, size, mask, returned);
+        assert!(!cache.nodes[&1].masked && !cache.nodes[&2].masked);
+        assert!(cache.accept_with_edges(delayed, &positions, &edges, returned));
+        assert!(cache
+            .project_in(&positions, &clear, size, mask, returned)
+            .iter()
+            .all(|n| n.allocation == Allocation::Allocated));
+        let fresh = returned + Duration::from_millis(30);
+        cache.accept_with_edges(
+            scan(cache.epoch, fresh, clear, mask, Allocation::Unallocated),
+            &positions,
+            &edges,
+            fresh,
+        );
+        assert!(cache
+            .project_in(&positions, &clear, size, mask, fresh)
+            .iter()
+            .all(|n| n.allocation == Allocation::Unallocated));
     }
 }

@@ -174,6 +174,12 @@ overlay. Tree highlights stay within the exposed passive-tree area.
   Matching or unverified nodes have no highlight by default.
   Native game tooltips are excluded from allocation evidence and drawing
   so their borders cannot count as allocated passive paths.
+  Verified allocations remain available briefly when a node moves behind
+  the native HUD or offscreen. The overlay clips visible path and node
+  fragments at those boundaries instead of removing the whole connection.
+  Established evidence is retained through tooltip transitions, while
+  recently uncertain evidence is discarded. Comparison scans run more
+  frequently during camera movement.
 - **Allocated: Off/On:** also shows correctly allocated nodes and paths
   in soft cyan when On. OverExile remembers this preference.
 - **Node power:** use the site's real Node power button and metric controls.

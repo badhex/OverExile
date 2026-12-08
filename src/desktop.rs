@@ -139,6 +139,9 @@ struct FrameUpdate {
     surface: TreeSurface,
     registration: Option<Registration>,
     nodes: Vec<VisibleNode>,
+    // Confirmed allocation endpoints retained beyond the visible icon
+    // area. They are comparison geometry only, never input targets.
+    known_endpoints: Vec<VisibleNode>,
     locked: bool,
 }
 impl FrameUpdate {
@@ -151,6 +154,7 @@ impl FrameUpdate {
             surface: TreeSurface::default(),
             registration: None,
             nodes: Vec::new(),
+            known_endpoints: Vec::new(),
             locked,
         }
     }
@@ -724,6 +728,7 @@ fn start_capture(
                     surface,
                     registration: None,
                     nodes: Vec::new(),
+                    known_endpoints: Vec::new(),
                     locked: false,
                 };
                 if !tree || world.is_empty() {
@@ -756,7 +761,11 @@ fn start_capture(
                         // briefly but never returns it as a current frame.
                         if tracker.as_ref().is_none_or(|t| !t.can_retry()) {
                             if tracker.is_some() {
-                                comparison.reset();
+                                // The camera is being recovered, not the
+                                // character reset. Keep recent allocation
+                                // evidence by public ID; never publish it
+                                // without a freshly verified transform.
+                                comparison.camera_lost();
                             }
                             tracker = None;
                             acquisition.request(&frame.image, previous);
@@ -764,10 +773,14 @@ fn start_capture(
                         acquisition.record(&frame.image);
                     }
                 }
-                let nodes = if let Some(reg) = registration.as_ref() {
-                    comparison.project(&frame.image, reg, surface, now, &positions, acquired)
+                let (nodes, known_endpoints) = if let Some(reg) = registration.as_ref() {
+                    let nodes =
+                        comparison.project(&frame.image, reg, surface, now, &positions, acquired);
+                    let known =
+                        comparison.known_endpoints(&positions, reg, size, surface, Instant::now());
+                    (nodes, known)
                 } else {
-                    Vec::new()
+                    (Vec::new(), Vec::new())
                 };
                 if registration.is_some() {
                     previous = registration;
@@ -783,6 +796,7 @@ fn start_capture(
                     surface,
                     registration,
                     nodes,
+                    known_endpoints,
                     locked: false,
                 })
             })();

@@ -111,6 +111,76 @@ impl TreeSurface {
         let unit = (f64::from(height) / 720.0).clamp(0.75, 3.0);
         self.contains(x, y, f64::from(width), f64::from(height), 3.0 * unit)
     }
+
+    /// Draw-only mask, without the evidence padding needed to identify
+    /// an icon/link. Rectangles are disjoint [x,y,width,height] in capture
+    /// coordinates. Additional site-owned exclusions use the same space.
+    pub fn projection_regions(
+        self,
+        width: f64,
+        height: f64,
+        exclusions: &[[f64; 4]],
+    ) -> Vec<[f64; 4]> {
+        if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+            return Vec::new();
+        }
+        let (left, right) = self.bounds(width);
+        let mut regions = vec![[left, 0., right - left, height * 0.965]];
+        // The fixed HUD geometry in tree_area, with pad=0.
+        let fixed = [
+            [
+                width * 0.5 - height * 0.34,
+                0.,
+                height * 0.68,
+                height * 0.058,
+            ],
+            [width - height * 0.28, 0., height * 0.28, height * 0.27],
+            [0., height * 0.72, height * 0.26, height],
+            [width - height * 0.30, height * 0.72, height * 0.30, height],
+            [0., height * 0.845, height * 0.50, height],
+            [width - height * 0.49, height * 0.845, height * 0.49, height],
+        ];
+        let tooltip = self
+            .tooltip_bounds(width, height)
+            .map(|[l, t, r, b]| [l, t, r - l, b - t]);
+        for cut in fixed
+            .into_iter()
+            .chain(tooltip)
+            .chain(exclusions.iter().copied())
+        {
+            let [x, y, w, h] = cut;
+            if !cut.iter().all(|v| v.is_finite()) || w <= 0. || h <= 0. {
+                return Vec::new();
+            }
+            // Remove a rectangle by retaining four nonoverlapping bands.
+            // A malformed/extremely fragmented mask fails closed instead
+            // of drawing over a site or game UI element.
+            let mut next = Vec::new();
+            for [l, t, rw, rh] in regions {
+                let (r, b) = (l + rw, t + rh);
+                let (il, it, ir, ib) = (l.max(x), t.max(y), r.min(x + w), b.min(y + h));
+                if il >= ir || it >= ib {
+                    next.push([l, t, rw, rh]);
+                } else {
+                    next.extend(
+                        [
+                            [l, t, rw, it - t],
+                            [l, ib, rw, b - ib],
+                            [l, it, il - l, ib - it],
+                            [ir, it, r - ir, ib - it],
+                        ]
+                        .into_iter()
+                        .filter(|p| p[2] > 0. && p[3] > 0.),
+                    );
+                }
+                if next.len() > 4096 {
+                    return Vec::new();
+                }
+            }
+            regions = next;
+        }
+        regions
+    }
 }
 
 fn warm_gold(p: &[u8; 3]) -> bool {

@@ -1085,13 +1085,25 @@ impl PlanningState {
         let frame_id = self.map.as_ref().map(|m| m.frame_id).unwrap_or(0);
         // Ignore sub-pixel stationary camera jitter. Movement and changed
         // evidence generate a fresh single-frame projection, never append.
-        let evidence = frame.nodes.iter().fold(0u64, |a, n| {
-            a.wrapping_add(u64::from(n.id).wrapping_mul(match n.allocation {
-                Allocation::Allocated => 3,
-                Allocation::Unallocated => 5,
-                Allocation::Unknown => 7,
-            }))
-        });
+        let evidence = frame
+            .nodes
+            .iter()
+            .map(|n| (n, false))
+            .chain(frame.known_endpoints.iter().map(|n| (n, true)))
+            .fold(0u64, |a, (n, hidden)| {
+                // Order-independent mixed identity avoids simple sum
+                // collisions and includes visible↔clipped transitions.
+                let mut key = (u64::from(n.id) << 3)
+                    | (u64::from(hidden) << 2)
+                    | match n.allocation {
+                        Allocation::Allocated => 1,
+                        Allocation::Unallocated => 2,
+                        Allocation::Unknown => 3,
+                    };
+                key = (key ^ (key >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+                key = (key ^ (key >> 27)).wrapping_mul(0x94d049bb133111eb);
+                a.wrapping_add(key ^ (key >> 31))
+            });
         let (clip_left, clip_right) = frame.surface.bounds(dims.0);
         let signature = (
             revision,
@@ -1286,9 +1298,134 @@ fn path_occluded_by_tooltip(
     })
 }
 
+fn actual_clip_regions(frame: &FrameUpdate, snapshot: &Snapshot, dims: (f64, f64)) -> Vec<Rect> {
+    let (w, h) = (f64::from(frame.size.0), f64::from(frame.size.1));
+    if w <= 0. || h <= 0. || dims.0 <= 0. || dims.1 <= 0. {
+        return Vec::new();
+    }
+    let (sx, sy) = (dims.0 / w, dims.1 / h);
+    let exclusions: Vec<_> = snapshot
+        .panel_regions(dims.0, dims.1)
+        .iter()
+        .map(|r| [r.x / sx, r.y / sy, r.width / sx, r.height / sy])
+        .collect();
+    frame
+        .surface
+        .projection_regions(w, h, &exclusions)
+        .into_iter()
+        .map(|[x, y, width, height]| Rect {
+            x: x * sx,
+            y: y * sy,
+            width: width * sx,
+            height: height * sy,
+        })
+        .collect()
+}
+
+fn disk_exposed(regions: &[Rect], x: f64, y: f64, radius: f64) -> bool {
+    regions.iter().any(|r| {
+        let px = x.clamp(r.x, r.x + r.width);
+        let py = y.clamp(r.y, r.y + r.height);
+        (x - px).hypot(y - py) < radius
+    })
+}
+
+fn segment_range(a: [f64; 2], b: [f64; 2], rect: Rect, pad: f64) -> Option<(f64, f64)> {
+    let (mut enter, mut exit) = (0.0f64, 1.0f64);
+    for (start, delta, low, high) in [
+        (a[0], b[0] - a[0], rect.x - pad, rect.x + rect.width + pad),
+        (a[1], b[1] - a[1], rect.y - pad, rect.y + rect.height + pad),
+    ] {
+        if delta == 0. {
+            if start < low || start > high {
+                return None;
+            }
+        } else {
+            let (p, q) = ((low - start) / delta, (high - start) / delta);
+            enter = enter.max(p.min(q));
+            exit = exit.min(p.max(q));
+            if enter > exit {
+                return None;
+            }
+        }
+    }
+    Some((enter, exit))
+}
+
+fn exposed_paths(
+    points: Vec<[f64; 2]>,
+    width: f64,
+    dims: (f64, f64),
+    regions: &[Rect],
+) -> Vec<Vec<[f64; 2]>> {
+    if points.iter().flatten().any(|v| !v.is_finite()) {
+        return Vec::new();
+    }
+    let exposed = |p: &[[f64; 2]]| {
+        p.windows(2).any(|ab| {
+            regions
+                .iter()
+                .any(|r| segment_range(ab[0], ab[1], *r, width / 2. + 1.).is_some())
+        })
+    };
+    let (w, h) = dims;
+    if points
+        .iter()
+        .all(|[x, y]| *x >= -w && *x <= 2. * w && *y >= -h && *y <= 2. * h)
+    {
+        return if exposed(&points) {
+            vec![points]
+        } else {
+            Vec::new()
+        };
+    }
+    // Cached known neighbors can be very far outside the viewport. Trim
+    // only that far geometry to the renderer's bounded coordinate range,
+    // preserving joins of each connected polyline. The draw mask handles
+    // the actual visible boundary, without changing the stroke's ends.
+    let bounds = Rect {
+        x: -w,
+        y: -h,
+        width: 3. * w,
+        height: 3. * h,
+    };
+    let mut fragments = Vec::new();
+    let mut current = Vec::new();
+    for ab in points.windows(2) {
+        let Some((enter, exit)) = segment_range(ab[0], ab[1], bounds, 0.) else {
+            if current.len() > 1 {
+                fragments.push(std::mem::take(&mut current));
+            }
+            continue;
+        };
+        let at = |t: f64| {
+            [
+                (ab[0][0] + (ab[1][0] - ab[0][0]) * t).clamp(-w, 2. * w),
+                (ab[0][1] + (ab[1][1] - ab[0][1]) * t).clamp(-h, 2. * h),
+            ]
+        };
+        if enter > 0. && current.len() > 1 {
+            fragments.push(std::mem::take(&mut current));
+        }
+        if current.is_empty() {
+            current.push(at(enter));
+        }
+        current.push(at(exit));
+        if exit < 1. {
+            fragments.push(std::mem::take(&mut current));
+        }
+    }
+    if current.len() > 1 {
+        fragments.push(current);
+    }
+    fragments.retain(|p| exposed(p));
+    fragments
+}
+
 /// Actual allocation is a comparison, not a second painted copy of the
 /// build. Retain matching nodes only as endpoints of differing connections.
-/// Unknown, occluded and ambiguous allocations never assert a difference.
+/// Unknown/ambiguous allocations never assert a difference. Previously
+/// confirmed clipped endpoints can retain exposed portions of their marks.
 fn make_difference_projection(
     frame: &FrameUpdate,
     selection: &BuildSelection,
@@ -1296,6 +1433,7 @@ fn make_difference_projection(
     snapshot: &Snapshot,
     dims: (f64, f64),
     reg: &Registration,
+    clip_regions: &[Rect],
 ) -> Value {
     if frame.size.0 == 0 || frame.size.1 == 0 {
         return Value::Null;
@@ -1303,10 +1441,15 @@ fn make_difference_projection(
     let planned: HashSet<_> = selection.nodes.iter().copied().collect();
     let sx = dims.0 / f64::from(frame.size.0);
     let sy = dims.1 / f64::from(frame.size.1);
-    let panels = snapshot.panel_regions(dims.0, dims.1);
     let radius = (reg.scale * sx * 53.).clamp(7., 28.);
     let mut unique = HashMap::<(i64, i64), Option<ComparedNode>>::new();
-    for visible in &frame.nodes {
+    let visible_ids: HashSet<_> = frame.nodes.iter().map(|n| n.id).collect();
+    for visible in frame.nodes.iter().chain(
+        frame
+            .known_endpoints
+            .iter()
+            .filter(|n| n.allocation != Allocation::Unknown && !visible_ids.contains(&n.id)),
+    ) {
         let Some(node) = graph.nodes.get(&visible.id).filter(|n| n.is_playable()) else {
             continue;
         };
@@ -1317,15 +1460,7 @@ fn make_difference_projection(
             } else {
                 1.
             };
-        if !x.is_finite()
-            || !y.is_finite()
-            || x < 0.
-            || y < 0.
-            || x >= dims.0
-            || y >= dims.1
-            || panels.iter().any(|r| r.contains(x, y))
-            || frame.surface.tooltip_occludes(x, y, dims.0, dims.1, r + 1.)
-        {
+        if !x.is_finite() || !y.is_finite() {
             continue;
         }
         let candidate = ComparedNode {
@@ -1356,6 +1491,7 @@ fn make_difference_projection(
         .collect();
     let nodes: Vec<_> = points
         .values()
+        .filter(|n| disk_exposed(clip_regions, n.x, n.y, n.r))
         .filter_map(|n| {
             let (kind, color) = match (n.planned, n.allocation) {
                 (true, Allocation::Unallocated) => MISSING_STYLE,
@@ -1365,6 +1501,7 @@ fn make_difference_projection(
             };
             Some(json!({"x":n.x,"y":n.y,"r":n.r,"kind":kind,"color":color}))
         })
+        .take(MAX_PROJECTION_SHAPES)
         .collect();
     let paths: Vec<_> = graph
         .edges
@@ -1394,11 +1531,11 @@ fn make_difference_projection(
             };
             let points = edge_points(edge, graph, reg, sx, sy, (a.x, a.y), (b.x, b.y));
             let width = (reg.scale * sx * 24.).clamp(4., 14.);
-            if path_occluded_by_tooltip(frame.surface, dims, &points, width) {
-                return None;
-            }
-            Some(json!({"points":points,"width":width,"kind":kind,"color":color}))
+            Some(exposed_paths(points,width,dims,clip_regions).into_iter()
+                .map(move |points|json!({"points":points,"width":width,"kind":kind,"color":color})))
         })
+        .flatten()
+        .take(MAX_PROJECTION_SHAPES)
         .collect();
     json!({"matrix":[1.,0.,0.,1.,0.,0.],"source_rect":Rect{x:0.,y:0.,width:dims.0,height:dims.1},
         "frame_id":null,"nodes":nodes,"paths":paths})
@@ -1593,13 +1730,15 @@ fn make_projection(
         height: dims.1,
     };
     if snapshot.mode == Mode::Game {
+        let clip_regions = actual_clip_regions(frame, snapshot, dims);
         let mut comparison = if let Some(selection) = selection {
-            make_difference_projection(frame, selection, graph, snapshot, dims, reg)
+            make_difference_projection(frame, selection, graph, snapshot, dims, reg, &clip_regions)
         } else {
             json!({"matrix":[1.,0.,0.,1.,0.,0.],
                 "source_rect":Rect{x:0.,y:0.,width:dims.0,height:dims.1},
                 "frame_id":null,"nodes":[],"paths":[]})
         };
+        comparison["clip_regions"] = json!(clip_regions);
         if let Some(nodes) = comparison["nodes"].as_array_mut() {
             // Never reject a full comparison due to extra search rings
             // exceeding the native or portable renderer's shape budget.
@@ -1742,6 +1881,168 @@ mod tests {
         )
     }
 
+    fn exposed_at(projection: &Value, x: f64, y: f64) -> bool {
+        projection["clip_regions"]
+            .as_array()
+            .expect("Actual projection carries a draw-only visible tree mask")
+            .iter()
+            .any(|v| {
+                serde_json::from_value::<Rect>(v.clone())
+                    .unwrap()
+                    .contains(x, y)
+            })
+    }
+
+    #[test]
+    fn confirmed_hidden_endpoints_keep_exposed_paths_and_partial_glows() {
+        let graph = TreeGraph::from_json(
+            r#"{"tree":"Default","nodes":{
+              "1":{"id":"one","name":"One","x":200,"y":540,"out":[2]},
+              "2":{"id":"two","name":"Two","x":200,"y":620},
+              "3":{"id":"three","name":"Three","x":500,"y":720,"out":[4,5]},
+              "4":{"id":"four","name":"Four","x":500,"y":780},
+              "5":{"id":"five","name":"Five","x":500,"y":900},
+              "6":{"id":"six","name":"Six","x":50,"y":900}
+            }}"#,
+        )
+        .unwrap();
+        let selection: BuildSelection = serde_json::from_value(json!({
+            "id":"fixture","name":"Fixture","tree_version":5,"nodes":[1,3,4,5]
+        }))
+        .unwrap();
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "mode":"game","tree":true,"revision":1,"viewport":[1000,800],
+            "panel_rects":[{"x":480,"y":740,"width":40,"height":15}]
+        }))
+        .unwrap();
+        let visible = |id, allocation| {
+            let node = &graph.nodes[&id];
+            VisibleNode {
+                id,
+                x: node.x,
+                y: node.y,
+                allocation,
+            }
+        };
+        let mut frame = FrameUpdate {
+            target: None,
+            tree: true,
+            captured_at: Instant::now(),
+            size: (1000, 800),
+            surface: TreeSurface::default(),
+            registration: Some(Registration {
+                scale: 1.,
+                tx: 0.,
+                ty: 0.,
+                confidence: 1.,
+            }),
+            nodes: vec![
+                visible(1, Allocation::Allocated),
+                visible(3, Allocation::Allocated),
+            ],
+            known_endpoints: vec![
+                visible(2, Allocation::Allocated),
+                visible(4, Allocation::Unallocated),
+                visible(5, Allocation::Unknown),
+                visible(6, Allocation::Allocated),
+            ],
+            locked: false,
+        };
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let mut render = |frame: &FrameUpdate| {
+            state
+                .tick(
+                    Some(&snapshot),
+                    Some(&selection),
+                    Some(&graph),
+                    frame,
+                    (1000., 800.),
+                    true,
+                    false,
+                )
+                .into_iter()
+                .find_map(|c| match c {
+                    HostCommand::Projection { projection, .. } => Some(projection),
+                    _ => None,
+                })
+        };
+        let p = render(&frame).unwrap();
+        assert_eq!(
+            p["nodes"].as_array().unwrap().len(),
+            2,
+            "keep two partial glows without painting fully hidden or unknown nodes"
+        );
+        assert!(p["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "incorrect" && n["x"] == 200. && n["y"] == 620.));
+        assert!(p["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "missing" && n["x"] == 500. && n["y"] == 780.));
+        assert_eq!(
+            p["paths"].as_array().unwrap().len(),
+            2,
+            "only confirmed endpoints can establish a comparison path"
+        );
+        assert!(p["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path["kind"] == "incorrect"
+                && path["points"] == json!([[200., 540.], [200., 620.]])));
+        assert!(p["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path["kind"] == "missing"
+                && path["points"] == json!([[500., 720.], [500., 780.]])));
+        assert!(
+            exposed_at(&p, 200., 550.) && !exposed_at(&p, 200., 590.),
+            "red stroke keeps visible segment above bottom corner HUD"
+        );
+        assert!(
+            exposed_at(&p, 215., 620.),
+            "part of a HUD-clipped node glow remains exposed"
+        );
+        assert!(
+            !exposed_at(&p, 500., 745.)
+                && exposed_at(&p, 500., 760.)
+                && exposed_at(&p, 500., 769.)
+                && !exposed_at(&p, 500., 776.),
+            "cyan stroke clips against both site panel and bottom HUD"
+        );
+        // Moving a point back into the independently visible list must
+        // not leave a second glow at its cached offscreen position.
+        frame.nodes.push(VisibleNode {
+            id: 2,
+            x: 240.,
+            y: 550.,
+            allocation: Allocation::Allocated,
+        });
+        frame.known_endpoints.retain(|n| n.id != 2);
+        let moved = render(&frame).expect("endpoint visibility transition republishes immediately");
+        assert_eq!(
+            moved["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| n["kind"] == "incorrect")
+                .count(),
+            1
+        );
+        assert!(moved["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "incorrect" && n["x"] == 240. && n["y"] == 550.));
+        assert!(moved["paths"].as_array().unwrap().iter().any(
+            |p| p["kind"] == "incorrect" && p["points"] == json!([[200., 540.], [240., 550.]])
+        ));
+    }
+
     fn search_fixture() -> (TreeGraph, FrameUpdate, BuildSelection, Snapshot) {
         let graph = TreeGraph::from_json(
             r#"{
@@ -1794,6 +2095,7 @@ mod tests {
                 confidence: 1.,
             }),
             nodes,
+            known_endpoints: Vec::new(),
             locked: false,
         };
         let snapshot = serde_json::from_value(json!({
@@ -2076,6 +2378,7 @@ mod tests {
                     },
                 })
                 .collect(),
+            known_endpoints: Vec::new(),
             locked: false,
         };
         let area = Rect {
@@ -2129,9 +2432,11 @@ mod tests {
             .with_tooltip_fractions([450. / 1200., 250. / 800., 570. / 1200., 400. / 800.])
             .unwrap();
         let occluded = render(&frame).expect("immediate native tooltip reclip");
-        let paths = occluded["paths"].as_array().unwrap();
-        assert_eq!(paths.len(), 1);
-        assert_eq!(paths[0]["points"], json!([[250., 300.], [400., 500.]]));
+        assert_eq!(
+            occluded["paths"], exposed["paths"],
+            "confirmed paths keep their exposed segments around a game tooltip"
+        );
+        assert!(exposed_at(&occluded, 440., 300.) && !exposed_at(&occluded, 500., 300.));
         let missing: Vec<_> = occluded["nodes"]
             .as_array()
             .unwrap()
@@ -2139,7 +2444,11 @@ mod tests {
             .filter(|n| n["kind"] == "missing")
             .map(|n| n["x"].as_f64().unwrap() as u64)
             .collect();
-        assert_eq!(missing, vec![800, 400, 605]);
+        assert_eq!(missing, vec![800, 400, 580, 605]);
+        assert!(
+            exposed_at(&occluded, 580., 350.) && !exposed_at(&occluded, 565., 350.),
+            "the glow keeps its exposed footprint without tinting the tooltip"
+        );
         assert_eq!(
             projected_search_positions(&occluded),
             vec![(400, 500), (800, 300)]
@@ -2156,7 +2465,16 @@ mod tests {
             projected_search_positions(&moved),
             vec![(400, 500), (580, 350), (605, 350)]
         );
-        assert_eq!(moved["paths"], occluded["paths"]);
+        assert_eq!(moved["paths"], exposed["paths"]);
+        assert!(exposed_at(&moved, 500., 300.) && !exposed_at(&moved, 800., 300.));
+        assert!(
+            !moved["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["x"] == 800.),
+            "only fully hidden node glows disappear"
+        );
         assert_eq!(moved["power_clip"].as_array().unwrap().len(), 4);
         frame.surface = TreeSurface::default();
         assert_eq!(
@@ -2246,6 +2564,7 @@ mod tests {
             surface: TreeSurface::default(),
             registration: Some(reg),
             nodes,
+            known_endpoints: Vec::new(),
             locked: false,
         };
         let snapshot = Snapshot {
@@ -2342,6 +2661,7 @@ mod tests {
                     },
                 })
                 .collect(),
+            known_endpoints: Vec::new(),
             locked: false,
         };
         let snapshot = Snapshot {
@@ -2642,6 +2962,7 @@ mod tests {
                     allocation: Allocation::Unallocated,
                 },
             ],
+            known_endpoints: Vec::new(),
             locked: false,
         };
         let mut snapshot: Snapshot = serde_json::from_value(json!({
@@ -2705,7 +3026,12 @@ mod tests {
             height: 80.,
         });
         let hovered = project(&snapshot).expect("immediate tooltip reclip");
-        assert!(hovered["nodes"].as_array().unwrap().is_empty());
+        assert_eq!(
+            hovered["nodes"], ordinary["nodes"],
+            "keep a partial glow at the site's tooltip edge"
+        );
+        assert_eq!(hovered["paths"], ordinary["paths"]);
+        assert!(!exposed_at(&hovered, 200., 100.) && exposed_at(&hovered, 175., 100.));
         assert_eq!(hovered["frame_id"], 88);
         snapshot.panel_rects.pop();
         assert_eq!(
@@ -2793,6 +3119,7 @@ mod tests {
                 y: 220.,
                 allocation: Allocation::Unallocated,
             }],
+            known_endpoints: Vec::new(),
             locked: false,
         };
         let snapshot: Snapshot =

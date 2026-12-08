@@ -291,6 +291,32 @@ public:
         if (clip.isEmpty())
             return true;
 
+        // A draw-only mask can contain disjoint exposed pieces around
+        // fixed HUD controls, a tooltip, and site panels. Keep the
+        // conservative evidence padding out of this pixel clip.
+        std::optional<QRegion> drawRegion;
+        const auto regionsValue=projection.value("clip_regions");
+        if (!regionsValue.isUndefined()) {
+            if (!regionsValue.isArray())
+                return false;
+            const auto regions=regionsValue.toArray();
+            if (regions.size()>MaxShapes)
+                return false;
+            for (const auto &region:regions)
+                if (!jsonRect(region))
+                    return false;
+            drawRegion=powerClipRegion(regions,clip,scale,pixels);
+            if (drawRegion->isEmpty())
+                return true;
+        }
+        auto applyDrawClip=[&](QPainter &painter) {
+            if (drawRegion)
+                painter.setClipRegion(*drawRegion);
+            painter.scale(scale,scale);
+            if (!drawRegion)
+                painter.setClipRect(clip);
+        };
+
         double sx = 0, sy = 0, tx = 0, ty = 0;
         const auto matrix = projection.value("matrix").toArray();
         const auto sourceRect = jsonRect(projection.value("source_rect"));
@@ -329,11 +355,14 @@ public:
             const auto n = item.toObject();
             const QPointF p(number(n["x"]), number(n["y"]));
             const double r = number(n["r"]);
+            const QString kind = n["kind"].toString();
             if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || !std::isfinite(r)
-                || p.x() < 0 || p.x() > viewport.width() || p.y() < 0 || p.y() > viewport.height()
                 || r <= 0 || r > 160)
                 continue;
-            const QString kind = n["kind"].toString();
+            const double margin=drawRegion && (differenceKind(kind)||kind==QStringLiteral("completed")) ? r : 0.;
+            if (p.x() < -margin || p.x() > viewport.width()+margin
+                || p.y() < -margin || p.y() > viewport.height()+margin)
+                continue;
             const bool fromSource = !powerLayer && covered(p) && !fallbackKind(kind);
             nodes.push_back({p, r, projectionColor(n["color"]), fromSource, differenceKind(kind),
                              kind == QStringLiteral("search")});
@@ -401,8 +430,7 @@ public:
 
             QPainter maskPainter(&mask_);
             maskPainter.setRenderHint(QPainter::Antialiasing);
-            maskPainter.scale(scale, scale);
-            maskPainter.setClipRect(clip);
+            applyDrawClip(maskPainter);
             maskPainter.setBrush(Qt::white);
             maskPainter.setPen(Qt::NoPen);
             for (const auto &node : nodes)
@@ -426,8 +454,7 @@ public:
         // receive filled color. Search uses its own hollow outline below.
         QPainter fallback(&image_);
         fallback.setRenderHint(QPainter::Antialiasing);
-        fallback.scale(scale, scale);
-        fallback.setClipRect(clip);
+        applyDrawClip(fallback);
         fallback.setBrush(Qt::NoBrush);
         for (const auto &path : paths) {
             if (path.fromSource)
@@ -476,6 +503,8 @@ public:
             const auto regions = projection.value("power_clip").toArray();
             if (regions.size() <= MaxShapes) {
                 QRegion allowed = powerClipRegion(regions, clip, scale, pixels);
+                if (drawRegion)
+                    allowed &= *drawRegion;
                 if (!allowed.isEmpty()) {
                     if (const auto sparse = powerTiles_.region(*source, *sourceRect,
                             scale*sx,scale*sy,scale*tx,scale*ty,allowed.boundingRect()))

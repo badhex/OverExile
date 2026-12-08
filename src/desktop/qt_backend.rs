@@ -77,7 +77,19 @@ mod shortcut_tests {
         let owner = shortcut_lock_in(dir.path()).expect("first shortcut owner");
         assert!(shortcut_lock_in(dir.path()).is_none());
         drop(owner);
-        assert!(shortcut_lock_in(dir.path()).is_some());
+        // Parallel process-launch tests may temporarily inherit a
+        // close-on-exec lock descriptor between fork and exec.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if shortcut_lock_in(dir.path()).is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "released shortcut lock remained held"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 

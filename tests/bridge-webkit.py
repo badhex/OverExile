@@ -268,6 +268,7 @@ capture = """(() => {
    toolbarVisibility:getComputedStyle(document.querySelector('.desk-toolbar')).visibility,
    markerPointer:getComputedStyle(document.querySelector('[data-overexile-markers]')).pointerEvents,
    markerDisplay:getComputedStyle(cv).display,
+   edgeClipPixels:window.edgeClipPoints?.map(([x,y])=>at(x,y))??null,
    messageCount:window.messages.length,
    markerAlpha:p,
    markerPixel:at(550,300),
@@ -1675,7 +1676,48 @@ paste_checks=[
     ("a real click on another control cancels pending import autofocus","@import-open-then-other",import_other_focus,600),
 ]
 
-if "--paste-only" in sys.argv:
+EDGE_CLIP_POINTS = [[400,610],[400,650],[475,690],[460,690],[600,734],
+                    [400,300],[720,300],[550,300],[550,731],[550,737]]
+EDGE_CLIP_PROJECTION = {
+    "clip_regions":[{"x":300,"y":100,"width":500,"height":180},
+                    {"x":300,"y":280,"width":160,"height":50},
+                    {"x":640,"y":280,"width":160,"height":50},
+                    {"x":300,"y":330,"width":500,"height":290},
+                    {"x":470,"y":620,"width":160,"height":115}],
+    "nodes":[{"x":465,"y":690,"r":12,"kind":"incorrect","color":"#ff3545"},
+             {"x":600,"y":742,"r":12,"kind":"missing","color":"#00e5ff"}],
+    "paths":[{"points":[[400,590],[400,700]],"width":6,"kind":"incorrect","color":"#ff3545"},
+             {"points":[[350,300],[750,300]],"width":6,"kind":"missing","color":"#00e5ff"},
+             {"points":[[550,660],[550,760]],"width":6,"kind":"missing","color":"#00e5ff"}],
+}
+
+def edge_fragments(state):
+    game(state)
+    assert state["actionResult"] is True,state
+    alpha=[p[3] for p in state["edgeClipPixels"]]
+    assert alpha[0]>170 and alpha[1]==0,alpha
+    assert alpha[2]>0 and alpha[3]==0 and alpha[4]>0,alpha
+    assert alpha[5]>170 and alpha[6]>170 and alpha[7]==0,alpha
+    assert alpha[8]>170 and alpha[9]==0,alpha
+
+def edge_hidden(state):
+    game(state)
+    assert state["actionResult"] is True,state
+    assert all(p[3]==0 for p in state["edgeClipPixels"]),state
+
+edge_clip_checks = [
+    ("restore full fixture viewport before edge clipping", "@restore-viewport", game),
+    ("keep exposed portions of HUD/tooltip-clipped comparisons",
+     "window.edgeClipPoints="+json.dumps(EDGE_CLIP_POINTS)+";window.edgeProjection="+json.dumps(EDGE_CLIP_PROJECTION)
+     +";window.actionResult=window.__overexile.setProjection(window.edgeProjection,"+SEARCH_SNAPSHOT+".revision,901)",edge_fragments),
+    ("empty clip union clears every previously painted fragment",
+     "window.actionResult=window.__overexile.setProjection({...window.edgeProjection,clip_regions:[]},"
+     +SEARCH_SNAPSHOT+".revision,902)",edge_hidden),
+]
+
+if "--edge-clip-only" in sys.argv:
+    checks=edge_clip_checks
+elif "--paste-only" in sys.argv:
     checks=paste_checks
 elif "--node-search-only" in sys.argv:
     checks=node_search_checks
@@ -1690,7 +1732,7 @@ elif "--camera-sync-only" in sys.argv:
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+node_search_checks+paste_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+node_search_checks+paste_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},

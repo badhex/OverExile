@@ -1508,10 +1508,22 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     if (!projection || typeof projection!=='object') return null;
     const color = v => typeof v==='string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v) ? v : '#ffd36c';
     const kind = v => boundedText(v,40);
+    let clip_regions=null;
+    if (projection.clip_regions!==undefined) {
+      if (!Array.isArray(projection.clip_regions)||projection.clip_regions.length>MAX_MARKERS||
+          projection.clip_regions.some(r=>!r||![r.x,r.y,r.width,r.height].every(Number.isFinite)||
+            Math.abs(r.x)>1e6||Math.abs(r.y)>1e6||r.width<=0||r.height<=0||
+            r.width>32768||r.height>32768)) return null;
+      // Preserve fractional boundaries. Quantize the union at device
+      // pixel centers during drawing rather than widening into the HUD.
+      clip_regions=projection.clip_regions.map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
+    }
     const nodes=(Array.isArray(projection.nodes)?projection.nodes:[]).slice(0,MAX_MARKERS).flatMap(n=>{
-      if (!n || ![n.x,n.y,n.r].every(Number.isFinite) || n.r<=0 || n.r>160 ||
-          n.x<0||n.x>viewport[0]||n.y<0||n.y>viewport[1]) return [];
-      return [{x:n.x,y:n.y,r:n.r,color:color(n.color),kind:kind(n.kind)}];
+      if (!n || ![n.x,n.y,n.r].every(Number.isFinite) || n.r<=0 || n.r>160) return [];
+      const k=kind(n.kind);
+      const margin=clip_regions&&['missing','incorrect','completed'].includes(k)?n.r:0;
+      if (n.x< -margin||n.x>viewport[0]+margin||n.y< -margin||n.y>viewport[1]+margin) return [];
+      return [{x:n.x,y:n.y,r:n.r,color:color(n.color),kind:k}];
     });
     const paths=(Array.isArray(projection.paths)?projection.paths:[]).slice(0,MAX_MARKERS).flatMap(p=>{
       if (!p||!Array.isArray(p.points)||p.points.length<2||p.points.length>64||
@@ -1530,7 +1542,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     const clip=projection.clip==null?null:clipRect(projection.clip,viewport);
     if(projection.clip!=null&&!clip)return null;
     return {nodes,paths,matrix,frame_id:projection.frame_id,source_rect:projection.source_rect,
-      power_layer:projection.power_layer===true,power_clip,clip};
+      power_layer:projection.power_layer===true,power_clip,clip,clip_regions};
   }
 
   function paintProjection(ctx,dpr,width,height,projection) {
@@ -1611,6 +1623,19 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       if (projectionData) {
         const r=projectionData.clip;
         if(r){c.beginPath();c.rect(r.x,r.y,r.width,r.height);c.clip();}
+        if (projectionData.clip_regions!==null) {
+          const pixel=(v,limit)=>Math.max(0,Math.min(limit,Math.ceil(v*dpr-.5)));
+          let count=0;
+          c.beginPath();
+          for(const region of projectionData.clip_regions) {
+            const l=pixel(region.x,w),t=pixel(region.y,h),
+              right=pixel(region.x+region.width,w),bottom=pixel(region.y+region.height,h);
+            if(right<=l||bottom<=t)continue;
+            c.rect(l/dpr,t/dpr,(right-l)/dpr,(bottom-t)/dpr);count++;
+          }
+          if(!count)return;
+          c.clip();
+        }
         paintProjection(c,dpr,width,height,projectionData);
       } else {
         for (const marker of markerData) if (marker.kind!=='search') glow(c,marker);

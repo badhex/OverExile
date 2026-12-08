@@ -230,6 +230,49 @@ int main(int argc, char **argv)
         require(raster.image()==comparison,"clearing search changed comparison pixels");
     }
 
+    // Draw-only disjoint visible regions preserve path/glow fragments at
+    // HUD boundaries and around a tooltip. Confirmed comparison centers
+    // may leave the viewport while part of their glow remains visible.
+    {
+        const QSize clippedSize(160,100);
+        const auto clipped=object(R"JSON({
+          "clip_regions":[
+            {"x":0,"y":0,"width":160,"height":20},
+            {"x":0,"y":20,"width":60,"height":20},
+            {"x":100,"y":20,"width":60,"height":20},
+            {"x":0,"y":40,"width":160,"height":20},
+            {"x":40,"y":60,"width":80,"height":37}
+          ],
+          "nodes":[{"x":80,"y":-4,"r":8,"kind":"missing","color":"#00e5ff"},
+                   {"x":38,"y":80,"r":12,"kind":"incorrect","color":"#ff3545"}],
+          "paths":[{"points":[[25,44],[25,83]],"width":6,"kind":"incorrect","color":"#ff3545"},
+                   {"points":[[20,30],[140,30]],"width":6,"kind":"missing","color":"#00e5ff"},
+                   {"points":[[80,70],[80,112]],"width":6,"kind":"missing","color":"#00e5ff"}]
+        })JSON");
+        require(raster.render(clippedSize,1,clipped,nullptr),"visible-fragment render failed");
+        verifyDamage(raster);
+        require(raster.image().pixelColor(25,54).alpha()>170
+                && raster.image().pixelColor(25,72).alpha()==0,
+                "red path should stay visible until entering bottom HUD");
+        require(raster.image().pixelColor(43,80).alpha()>0
+                && raster.image().pixelColor(35,80).alpha()==0,
+                "partially visible node glow should clip, not disappear or cover HUD");
+        require(raster.image().pixelColor(80,2).alpha()>0,
+                "part of a glow with its center offscreen should remain visible");
+        require(raster.image().pixelColor(30,30).alpha()>170
+                && raster.image().pixelColor(130,30).alpha()>170
+                && raster.image().pixelColor(80,30).alpha()==0,
+                "tooltip must clip only the covered stroke fragment");
+        require(raster.image().pixelColor(80,95).alpha()>170
+                && raster.image().pixelColor(80,98).alpha()==0,
+                "offscreen path endpoint should retain its visible stroke");
+        auto hidden=clipped;
+        hidden["clip_regions"]=QJsonArray{};
+        require(raster.render(clippedSize,1,hidden,nullptr),"empty visible mask failed");
+        require(raster.image().pixelColor(25,54).alpha()==0,
+                "empty visible mask must not paint stale pixels");
+    }
+
     QImage power(100,60,QImage::Format_ARGB32_Premultiplied);
     power.fill(Qt::transparent);
     power.setPixelColor(30,20,QColor(40,255,80));
