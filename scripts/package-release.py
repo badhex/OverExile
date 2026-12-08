@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""Package only the built native executables and public release documents."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+PLATFORMS = ("linux-x86_64", "windows-x86_64", "macos-arm64", "macos-x86_64")
+VERSION = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
+WEBVIEW2_LOADER_SHA256 = "86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5"
+MARKER = re.compile(r"\[release (v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\]")
+
+
+def release_version(requested: str) -> tuple[str, str]:
+    match = VERSION.fullmatch(requested)
+    if match is None:
+        raise ValueError("Release version must be vMAJOR.MINOR.PATCH (for example v0.1.0).")
+    version = ".".join(match.groups())
+    manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    if version != manifest["package"]["version"]:
+        raise ValueError(f"Release version {version} does not match Cargo.toml {manifest['package']['version']}.")
+    return version, "v" + version
+
+
+def requested_version(requested: str, event: Path | None) -> str:
+    if requested:
+        return requested
+    if event is None:
+        raise ValueError("Supply a release version or a GitHub event file.")
+    payload = json.loads(event.read_text(encoding="utf-8"))
+    message = (payload.get("head_commit") or {}).get("message", "")
+    matches = MARKER.findall(message)
+    if len(matches) != 1:
+        raise ValueError("The main-branch commit must have exactly one [release vMAJOR.MINOR.PATCH] marker.")
+    return matches[0]
+
+
+def archive_name(tag: str, platform: str) -> str:
+    return f"overexile-{tag}-{platform}" + (".tar.gz" if platform.startswith("linux-") else ".zip")
+
+
+def expect_binary(path: Path, platform: str) -> None:
+    if not path.is_file() or path.stat().st_size == 0:
+        raise ValueError(f"Missing executable: {path}")
+    # Inspect the native architecture directly; don't accidentally archive a
+    # cross-compiled binary, a shell script, or an executable for another OS.
+    with path.open("rb") as stream:
+        head = stream.read(64)
+        if platform == "linux-x86_64":
+            valid = len(head) >= 20 and head[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H", head, 18)[0] == 62
+        elif platform == "windows-x86_64":
+            valid = False
+            if len(head) >= 64 and head[:2] == b"MZ":
+                offset = struct.unpack_from("<I", head, 60)[0]
+                if offset <= path.stat().st_size - 6:
+                    stream.seek(offset)
+                    pe = stream.read(6)
+                    valid = pe[:4] == b"PE\0\0" and struct.unpack_from("<H", pe, 4)[0] == 0x8664
+        else:
+            cpu = 0x0100000C if platform == "macos-arm64" else 0x01000007
+            valid = len(head) >= 8 and head[:4] == b"\xcf\xfa\xed\xfe" and struct.unpack_from("<I", head, 4)[0] == cpu
+    if not valid:
+        raise ValueError(f"{path} is not a native {platform} executable.")
+
+
+LINUX_RUNTIME = """# Run OverExile on Linux
+
+This archive targets x86-64 Ubuntu 26.04 LTS or a compatible newer Linux
+distribution. It uses your distribution's GTK/WebKitGTK and Qt/KDE runtime
+libraries; it does not contain system libraries or require a Rust compiler.
+
+On Ubuntu 26.04, install these runtime packages from the official repositories:
+
+```sh
+sudo apt update
+sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 libgtk-layer-shell0 \\
+  layer-shell-qt liblayershellqtinterface6 libkf6globalaccel6 \\
+  qt6-wayland qt6-qpa-plugins qml6-module-qtquick \\
+  qml6-module-qtquick-window qml6-module-qtqml-workerscript \\
+  qml6-module-qtwebengine qml6-module-qtwebchannel \\
+  curl libglib2.0-bin xdg-utils
+```
+
+Keep `overexile` and `overexile-kde-host` next to each other. From the extracted
+folder, run:
+
+```sh
+./overexile
+```
+
+Use a normal windowed or borderless PoE2 window. KDE Wayland uses the native
+layer-shell helper. X11 uses the GTK/WebKitGTK adapter. Native Wayland game
+capture is not yet supported. See README.md for controls and current limits.
+"""
+WINDOWS_RUNTIME = """# Run OverExile on Windows
+
+This is the portable x86-64 Windows build. Extract the entire ZIP, then run
+`overexile.exe` from the extracted folder. No Rust compiler is required.
+
+- Keep the included `WebView2Loader.dll` next to `overexile.exe`. The loader is from Microsoft's WebView2 SDK 1.0.3800.47; its redistribution license and notices are included.
+- Install the official Microsoft Edge [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if it is missing.
+- If a Microsoft C++ runtime DLL is missing, install the official [x64 Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
+- Windows' bundled `curl.exe` is used for the verified first-run public tree download.
+- Use a windowed or borderless PoE2 window. The Windows runtime adapter is experimental; Linux testing does not establish Windows game compatibility.
+
+The executable is not signed with an Authenticode publisher certificate. Verify
+its release checksum and use your normal Windows security controls.
+"""
+MAC_RUNTIME = """# Run OverExile on macOS
+
+This archive contains a native {architecture} application bundle for macOS 15
+or newer. Extract the ZIP and open `OverExile.app`. You can also run its
+executable from a terminal to use command-line options:
+
+```sh
+./OverExile.app/Contents/MacOS/overexile --help
+```
+
+The app uses the system WKWebView and screen-recording APIs. Grant OverExile
+Screen & System Audio Recording permission in System Settings > Privacy &
+Security when macOS requests it; restart the application if macOS asks. Use
+a windowed or borderless PoE2 window.
+
+The application is ad hoc signed, **not notarized** and not signed with an
+Apple Developer ID certificate. macOS may block a quarantined download. Verify
+its release checksum and use the normal Privacy & Security approval process
+only if you trust the release. Do not disable Gatekeeper globally.
+
+The macOS runtime adapter is experimental; native compilation and unit tests
+are not a substitute for testing gameplay on a real Mac.
+"""
+
+
+def copy_public_documents(stage: Path) -> None:
+    for name in ("README.md", "LICENSE"):
+        source = ROOT / name
+        if not source.is_file():
+            raise ValueError(f"Missing public release document: {source}")
+        shutil.copyfile(source, stage / name)
+        (stage / name).chmod(0o644)
+
+
+def write_app(stage: Path, binary: Path, version: str, arch: str) -> Path:
+    if sys.platform != "darwin":
+        raise ValueError("macOS bundles must be packaged and signed on a native macOS runner.")
+    app = stage / "OverExile.app"
+    contents = app / "Contents"
+    executable = contents / "MacOS" / "overexile"
+    executable.parent.mkdir(parents=True)
+    shutil.copyfile(binary, executable)
+    executable.chmod(0o755)
+    plist = {
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleDisplayName": "OverExile",
+        "CFBundleExecutable": "overexile",
+        "CFBundleIdentifier": "dev.overexile.OverExile",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "OverExile",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
+        "LSMinimumSystemVersion": "15.0",
+        "NSHighResolutionCapable": True,
+    }
+    with (contents / "Info.plist").open("wb") as stream:
+        plistlib.dump(plist, stream, sort_keys=True)
+    subprocess.run(["plutil", "-lint", str(contents / "Info.plist")], check=True)
+    architectures = subprocess.check_output(["lipo", "-archs", str(executable)], text=True).split()
+    if architectures != [arch]:
+        raise ValueError(f"Unexpected Mach-O architectures: {architectures}")
+    subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(app)], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)], check=True)
+    return executable
+
+
+def package(args: argparse.Namespace) -> None:
+    version, tag = release_version(args.version)
+    platform = args.platform
+    binary = args.binary.resolve(strict=True)
+    expect_binary(binary, platform)
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    destination = output / archive_name(tag, platform)
+    if destination.exists():
+        raise ValueError(f"Refusing to overwrite existing archive {destination}")
+    if platform.startswith("linux-"):
+        if args.kde_helper is None:
+            raise ValueError("The Linux release must include the KDE native helper.")
+        helper = args.kde_helper.resolve(strict=True)
+        expect_binary(helper, platform)
+    elif args.kde_helper is not None:
+        raise ValueError("The KDE helper is only available for Linux releases.")
+    with tempfile.TemporaryDirectory(prefix="overexile-package-") as temporary:
+        stage = Path(temporary) / f"overexile-{tag}-{platform}"
+        stage.mkdir()
+        copy_public_documents(stage)
+        if platform.startswith("linux-"):
+            executable = stage / "overexile"
+            shutil.copyfile(binary, executable)
+            shutil.copyfile(helper, stage / "overexile-kde-host")
+            executable.chmod(0o755)
+            (stage / "overexile-kde-host").chmod(0o755)
+            runtime = LINUX_RUNTIME
+            if args.linux_baseline == "26.10":
+                runtime = runtime.replace("26.04 LTS or a compatible newer Linux", "26.10 (local fallback; 26.04 compatibility unverified) or a compatible newer Linux").replace("On Ubuntu 26.04,", "On Ubuntu 26.10,")
+        elif platform.startswith("windows-"):
+            executable = stage / "overexile.exe"
+            shutil.copyfile(binary, executable)
+            candidates = ([args.webview2_loader] if args.webview2_loader else
+                sorted((binary.parent / "build").glob("webview2-com-sys-*/out/x64/WebView2Loader.dll")))
+            if not candidates:
+                raise ValueError("Missing x64 WebView2Loader.dll in the Cargo build output.")
+            for candidate in candidates:
+                expect_binary(candidate, platform)
+                if digest(candidate) != WEBVIEW2_LOADER_SHA256:
+                    raise ValueError("WebView2Loader.dll differs from the licensed SDK 1.0.3800.47. Update the pinned notice and digest with the dependency.")
+            shutil.copyfile(candidates[0], stage / "WebView2Loader.dll")
+            for notice in ("WebView2-LICENSE.txt", "WebView2-NOTICE.txt"):
+                shutil.copyfile(ROOT / "scripts" / "licenses" / notice, stage / notice)
+            runtime = WINDOWS_RUNTIME
+        else:
+            architecture = platform.removeprefix("macos-")
+            executable = write_app(stage, binary, version, architecture)
+            runtime = MAC_RUNTIME.format(architecture="Apple Silicon (arm64)" if architecture == "arm64" else "Intel (x86-64)")
+        if args.skip_smoke_test:
+            if not platform.startswith("windows-") or sys.platform == "win32":
+                raise ValueError("Skipping the smoke test is allowed only for an explicitly packaged Windows cross-build.")
+            runtime += "\nThis fallback was cross-built and has not been run on a native Windows runner.\n"
+        (stage / "RUNTIME.md").write_text(runtime, encoding="utf-8")
+        # This only exercises the early command-line parser; it does not
+        # open the game, load the website, import profiles, or read captures.
+        if not args.skip_smoke_test:
+            subprocess.run([str(executable), "--help"], cwd=stage, check=True, timeout=30)
+        # Write into a temporary path beside the intended archive so a
+        # failed archiving operation cannot leave a partial release asset.
+        with tempfile.TemporaryDirectory(prefix=".package-", dir=output) as archive_tmp:
+            temporary_archive = Path(archive_tmp) / destination.name
+            if platform.startswith("linux-"):
+                with tarfile.open(temporary_archive, "w:gz") as archive:
+                    archive.add(stage, arcname=stage.name)
+            elif platform.startswith("macos-"):
+                subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(stage), str(temporary_archive)], check=True)
+            else:
+                with zipfile.ZipFile(temporary_archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+                    for file in sorted(stage.rglob("*")):
+                        if file.is_file():
+                            archive.write(file, arcname=file.relative_to(stage.parent).as_posix())
+            temporary_archive.rename(destination)
+    print(f"Packaged {destination} ({destination.stat().st_size:,} bytes)")
+
+
+def digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def checksums(args: argparse.Namespace) -> None:
+    _, tag = release_version(args.version)
+    output = args.output.resolve()
+    expected = {archive_name(tag, platform) for platform in PLATFORMS}
+    actual = {entry.name for entry in output.iterdir() if entry.is_file()}
+    if actual != expected:
+        raise ValueError(f"Release archives missing or unexpected: missing={sorted(expected-actual)}, extra={sorted(actual-expected)}")
+    lines = []
+    for name in sorted(expected):
+        path = output / name
+        if path.stat().st_size == 0:
+            raise ValueError(f"Empty release archive: {name}")
+        lines.append(f"{digest(path)}  {name}\n")
+    (output / "SHA256SUMS").write_text("".join(lines), encoding="ascii", newline="\n")
+    print("Verified all four release archives and wrote SHA256SUMS.")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True, dest="command")
+    validate = commands.add_parser("version", help="Validate the requested version against Cargo.toml.")
+    validate.add_argument("--requested", default="")
+    validate.add_argument("--event", type=Path)
+    pack = commands.add_parser("package", help="Package a built native executable.")
+    pack.add_argument("--version", required=True)
+    pack.add_argument("--platform", choices=PLATFORMS, required=True)
+    pack.add_argument("--binary", type=Path, required=True)
+    pack.add_argument("--kde-helper", type=Path)
+    pack.add_argument("--linux-baseline", choices=("26.04", "26.10"), default="26.04", help="Use 26.10 for a local fallback built on Ubuntu 26.10.")
+    pack.add_argument("--webview2-loader", type=Path)
+    pack.add_argument("--skip-smoke-test", action="store_true", help="Windows cross-build fallback only; never used in release CI.")
+    pack.add_argument("--output", type=Path, default=ROOT / "dist")
+    sums = commands.add_parser("checksums", help="Require the four release archives and write checksums.")
+    sums.add_argument("--version", required=True)
+    sums.add_argument("--output", type=Path, default=ROOT / "dist")
+    args = parser.parse_args()
+    try:
+        if args.command == "version":
+            version, tag = release_version(requested_version(args.requested, args.event))
+            print(f"version={version}\ntag={tag}")
+        elif args.command == "package":
+            package(args)
+        else:
+            checksums(args)
+    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        print(f"Release packaging: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

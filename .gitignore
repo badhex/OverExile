@@ -35,3 +35,7 @@ rustc-ice-*.txt
 /.agents/
 /.env
 /.env.*
+
+# Python test and packaging caches
+__pycache__/
+*.pyc

@@ -10,6 +10,36 @@ PoE2 draws the tree and receives mouse input. OverExile matches visible
 nodes to the public passive graph. It draws allocation differences and
 the site's Node power highlights without accessing game memory.
 
+## Release downloads
+
+For a prebuilt installation, use the repository's [Releases page](../../releases).
+The native release pipeline produces these archives when all platform builds
+and tests succeed. The [workflow templates](docs/release-workflows/) describe
+how a repository maintainer can enable the pipeline:
+
+| Archive | Target | Start the app |
+| --- | --- | --- |
+| `overexile-v0.1.0-linux-x86_64.tar.gz` | Ubuntu 26.04-compatible x86-64 Linux | Extract and run `./overexile`. Keep `overexile-kde-host` beside it. |
+| `overexile-v0.1.0-windows-x86_64.zip` | x86-64 Windows | Extract and run `overexile.exe`. Keep `WebView2Loader.dll` beside it. |
+| `overexile-v0.1.0-macos-arm64.zip` | Apple Silicon, macOS 15+ | Extract and open `OverExile.app`. |
+| `overexile-v0.1.0-macos-x86_64.zip` | Intel, macOS 15+ | Extract and open `OverExile.app`. |
+
+Check the assets actually listed on the release, verify them against
+`SHA256SUMS`, and read the included `RUNTIME.md` for installation details.
+The archives include this README and the MIT license. They do not include
+user profiles, private build libraries, game artwork, or game executables.
+No Rust compiler is needed to run a prebuilt archive. The initial draft
+can contain local Ubuntu 26.10 and Windows cross-builds while native
+runner access is pending; see the draft notes for their exact status.
+
+Linux requires the system GTK/WebKitGTK and Qt/KDE runtime packages listed
+in `RUNTIME.md`. Windows requires the official Microsoft WebView2 Evergreen
+Runtime. macOS uses the system WKWebView and requires Screen & System Audio
+Recording permission. The macOS bundles are ad hoc signed, not notarized;
+use the normal OS security approval process only for a trusted download.
+Windows and macOS native builds and automated tests do not establish live
+game compatibility; both runtime adapters remain experimental.
+
 ## Start on Ubuntu/KDE
 
 Use a normal borderless or windowed game on X11 or KDE Wayland. Proton's
@@ -103,7 +133,7 @@ website can recalculate the build independently.
 - `--backend qt` selects the KDE native helper; `--backend gtk` selects
   the GTK/Wry backend explicitly.
 
-## Windows and macOS
+## Windows and macOS (build from source)
 
 The Rust desktop frontend uses Wry/Tao, with WebView2 on Windows and
 WKWebView on macOS. The portable capture adapter uses native desktop
@@ -228,6 +258,30 @@ scale factors `1`, `1.25`, and `2`.
 Use `cargo run --release -- --capture /tmp/poe2.png` for an explicit
 development capture of the game window. Screenshots and local build
 data should not be committed.
+
+## Release maintenance
+
+Keep the version in `Cargo.toml` and `Cargo.lock` in sync. Activate the
+[workflow templates](docs/release-workflows/) with a credential that has
+Workflows write permission. Once active, a main-branch commit with the
+exact marker `[release v0.1.0]` starts the native release workflow for
+that version. Maintainers can also dispatch **Native release** with a
+matching version from GitHub Actions. Ordinary pushes and pull requests
+run the separate CI checks.
+
+The workflow creates an unpublished progress draft, builds and tests on
+native Linux, Windows, Apple Silicon macOS, and Intel macOS runners, then
+attaches all four archives and `SHA256SUMS`. Only a complete verified set
+is published. Failed builds leave the draft unpublished with the platform
+status; another release-marked commit can retry it before a tag exists.
+Existing published releases and tags are not replaced.
+
+To package a local Linux build for testing, use
+`scripts/package-release.py package` with the built Rust executable and
+native KDE helper. The script checks the executable format/architecture,
+includes only the public documents and named binaries, and runs `--help`
+without accessing the game or browser profile. The Windows package includes
+the official WebView2 SDK loader's redistribution license and notices.
 
 ## Source layout
 
