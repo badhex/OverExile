@@ -189,7 +189,9 @@ def publish(api: GitHub, args) -> None:
     assert_tag_target(api, args.tag, args.commit)
     notes = f"""{marker(args.tag)}
 
-First early OverExile release: an independent desktop companion for PoE2 and the actual Solved Exile planner. It uses rendered desktop pixels and public passive data, not game memory or input injection.
+OverExile is an independent desktop companion for PoE2 and the actual Solved Exile planner. It uses rendered desktop pixels and public passive data, not game memory or input injection.
+
+The release includes the managed updater, system tray controls, and the planner's update-ready button. Existing installations without the updater require a manual upgrade. A private GitHub repository does not support anonymous automatic update checks.
 
 ### Native builds
 

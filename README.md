@@ -21,10 +21,10 @@ how a repository maintainer can enable the pipeline:
 
 | Archive | Target | Start the app |
 | --- | --- | --- |
-| `overexile-v0.1.0-linux-x86_64.tar.gz` | Ubuntu x86-64 Linux (see `RUNTIME.md` for the supported baseline) | Extract and run `./overexile`. Keep `overexile-kde-host` beside it. |
-| `overexile-v0.1.0-windows-x86_64.zip` | x86-64 Windows | Extract and run `overexile.exe`. Keep `WebView2Loader.dll` beside it. |
-| `overexile-v0.1.0-macos-arm64.zip` | Apple Silicon, macOS 15+ | Extract and open `OverExile.app`. |
-| `overexile-v0.1.0-macos-x86_64.zip` | Intel, macOS 15+ | Extract and open `OverExile.app`. |
+| `overexile-v0.2.0-linux-x86_64.tar.gz` | Ubuntu x86-64 Linux (see `RUNTIME.md` for the supported baseline) | Extract and run `./overexile`. Keep `overexile-kde-host` beside it. |
+| `overexile-v0.2.0-windows-x86_64.zip` | x86-64 Windows | Extract and run `overexile.exe`. Keep `WebView2Loader.dll` beside it. |
+| `overexile-v0.2.0-macos-arm64.zip` | Apple Silicon, macOS 15+ | Extract and open `OverExile.app`. |
+| `overexile-v0.2.0-macos-x86_64.zip` | Intel, macOS 15+ | Extract and open `OverExile.app`. |
 
 Check the assets actually listed on the release, verify them against
 `SHA256SUMS`, and read the included `RUNTIME.md` for installation details.
@@ -45,6 +45,8 @@ Windows and macOS native builds and automated tests do not establish live
 game compatibility; both runtime adapters remain experimental.
 
 ## Tray controls and automatic updates
+
+Version 0.2.0 is the first release with the managed auto-updater and tray controls.
 
 OverExile has a native system tray icon on Linux and Windows. On macOS,
 the icon is in the menu bar. The icon remains available when the game or
@@ -428,7 +430,7 @@ data should not be committed.
 Keep the version in `Cargo.toml` and `Cargo.lock` in sync. Activate the
 [workflow templates](docs/release-workflows/) with a credential that has
 Workflows write permission. Once active, a main-branch commit with the
-exact marker `[release v0.1.0]` starts the native release workflow for
+exact marker `[release v0.2.0]` starts the native release workflow for
 that version. Maintainers can also dispatch **Native release** with a
 matching version from GitHub Actions. Ordinary pushes and pull requests
 run the separate CI checks.

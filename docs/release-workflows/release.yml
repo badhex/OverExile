@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release version matching Cargo.toml (for example v0.1.0)
+        description: Release version matching Cargo.toml (for example v0.2.0)
         required: true
-        default: v0.1.0
+        default: v0.2.0
         type: string
 
 # A release-marked main push works without Actions API access. Normal pushes

@@ -20,7 +20,7 @@ mkdir -p .github/workflows
 cp docs/release-workflows/ci.yml .github/workflows/ci.yml
 cp docs/release-workflows/release.yml .github/workflows/release.yml
 git add .github/workflows/ci.yml .github/workflows/release.yml
-git commit -m 'ci: enable native release builds [release v0.1.0]'
+git commit -m 'ci: enable native release builds [release v0.2.0]'
 git push origin main
 ```
 
