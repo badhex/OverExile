@@ -1867,6 +1867,18 @@ def edge_hidden(state):
     assert state["actionResult"] is True,state
     assert all(p[3]==0 for p in state["edgeClipPixels"]),state
 
+CURVED_PROJECTION = {
+    "clip_regions":[{"x":300,"y":100,"width":500,"height":500}],
+    "nodes":[],"paths":[{"points":[[450,300],[457,262],[479,229],[512,207],
+        [550,200],[588,207],[621,229],[643,262],[650,300]],
+        "width":5,"kind":"missing","color":"#00e5ff"}],
+}
+
+def curved_path(state):
+    game(state)
+    assert state["actionResult"] is True,state
+    assert state["edgeClipPixels"][0][3]>170 and state["edgeClipPixels"][1][3]==0,state
+
 edge_clip_checks = [
     ("restore full fixture viewport before edge clipping", "@restore-viewport", game),
     ("keep exposed portions of HUD/tooltip-clipped comparisons",
@@ -1875,6 +1887,12 @@ edge_clip_checks = [
     ("empty clip union clears every previously painted fragment",
      "window.actionResult=window.__overexile.setProjection({...window.edgeProjection,clip_regions:[]},"
      +SEARCH_SNAPSHOT+".revision,902)",edge_hidden),
+    ("curved comparison paints the arc instead of its chord",
+     "window.edgeClipPoints=[[550,200],[550,300]];window.edgeProjection="+json.dumps(CURVED_PROJECTION)
+     +";window.actionResult=window.__overexile.setProjection(window.edgeProjection,"+SEARCH_SNAPSHOT+".revision,903)",curved_path),
+    ("clear the curved comparison without leaving old arc pixels",
+     "window.actionResult=window.__overexile.setProjection({...window.edgeProjection,clip_regions:[]},"
+     +SEARCH_SNAPSHOT+".revision,904)",edge_hidden),
 ]
 
 if "--edge-clip-only" in sys.argv:

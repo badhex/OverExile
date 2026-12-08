@@ -1201,16 +1201,7 @@ pub fn run() -> Result<()> {
     let edges = Arc::new(
         graph
             .as_ref()
-            .map(|g| {
-                g.edges
-                    .iter()
-                    .map(|e| WorldEdge {
-                        from: e.from,
-                        to: e.to,
-                        center: e.center,
-                    })
-                    .collect()
-            })
+            .map(|g| g.edges.iter().map(WorldEdge::from).collect())
             .unwrap_or_default(),
     );
     let frames = new_frames();

@@ -3,6 +3,7 @@
 //! The embedded website remains the source of truth for calculated selections.
 //! This module never connects to the browser or game processes.
 
+use crate::geometry::CircularArc;
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -129,6 +130,9 @@ pub struct TreeEdge {
     pub from: u32,
     pub to: u32,
     pub center: Option<(f64, f64)>,
+    /// True for the default orbit of a shared node group, not an explicit
+    /// edge-specific center. The distinction resolves opposite orbit slots.
+    pub shared_orbit: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -171,11 +175,19 @@ struct ExportGraph {
     classes: Vec<ExportClass>,
     nodes: BTreeMap<String, ExportNode>,
     #[serde(default)]
+    groups: BTreeMap<u32, ExportGroup>,
+    #[serde(default)]
     edges: Vec<ExportEdge>,
     #[serde(default, rename = "skillOverrides")]
     skill_overrides: BTreeMap<u32, ExportSkillOverride>,
     #[serde(default)]
     tree_version: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct ExportGroup {
+    x: Option<f64>,
+    y: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -238,6 +250,8 @@ struct ExportNode {
     stats: Option<Vec<String>>,
     x: Option<f64>,
     y: Option<f64>,
+    group: Option<u32>,
+    orbit: Option<u32>,
     ascendancy_id: Option<String>,
     class_start_index: Option<Vec<u32>>,
     #[serde(default)]
@@ -280,8 +294,34 @@ impl ExportNodeId {
 struct ExportEdge {
     from: ExportNodeId,
     to: ExportNodeId,
+    orbit: Option<u32>,
     orbit_x: Option<f64>,
     orbit_y: Option<f64>,
+}
+
+fn shared_orbit_center(
+    from: u32,
+    to: u32,
+    node_orbits: &BTreeMap<u32, (u32, u32)>,
+    groups: &BTreeMap<u32, ExportGroup>,
+    nodes: &BTreeMap<u32, TreeNode>,
+) -> Option<(f64, f64)> {
+    let &(group, orbit) = node_orbits.get(&from)?;
+    if orbit == 0 || node_orbits.get(&to) != Some(&(group, orbit)) {
+        return None;
+    }
+    let group = groups.get(&group)?;
+    let center = (group.x?, group.y?);
+    if ![center.0, center.1]
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= 1e7)
+    {
+        return None;
+    }
+    let a = nodes.get(&from)?;
+    let b = nodes.get(&to)?;
+    CircularArc::new((a.x, a.y), (b.x, b.y), center, true)?;
+    Some(center)
 }
 
 impl TreeGraph {
@@ -309,6 +349,7 @@ impl TreeGraph {
         );
 
         let mut nodes = BTreeMap::new();
+        let mut node_orbits = BTreeMap::new();
         let mut edges = BTreeSet::new();
         let mut passive_ids = BTreeSet::new();
         for (key, node) in raw.nodes {
@@ -327,6 +368,9 @@ impl TreeGraph {
                 "Invalid passive node coordinate"
             );
             let passive_id = node.id.filter(|id| !id.is_empty());
+            if let Some(group_orbit) = node.group.zip(node.orbit) {
+                node_orbits.insert(id, group_orbit);
+            }
             if let Some(passive_id) = &passive_id {
                 ensure!(
                     passive_ids.insert(passive_id.clone()),
@@ -375,22 +419,39 @@ impl TreeGraph {
                 if from == to {
                     continue;
                 }
-                let center = match (edge.orbit_x, edge.orbit_y) {
+                let (center, shared_orbit) = match (edge.orbit_x, edge.orbit_y) {
                     (Some(x), Some(y)) => {
                         ensure!(
                             x.is_finite() && y.is_finite() && x.abs() <= 1e7 && y.abs() <= 1e7,
                             "Invalid passive edge orbit center"
                         );
-                        Some((x, y))
+                        (Some((x, y)), false)
                     }
-                    (None, None) => None,
+                    (None, None) if edge.orbit.is_none() => {
+                        // No edge override means the default shared group
+                        // orbit. In particular, an absent orbit is not the
+                        // same as an explicit orbit:0 straight connector.
+                        let center =
+                            shared_orbit_center(from, to, &node_orbits, &raw.groups, &nodes);
+                        (center, center.is_some())
+                    }
+                    (None, None) if edge.orbit == Some(0) => (None, false),
+                    (None, None) => bail!("Missing passive edge orbit center"),
                     _ => bail!("Incomplete passive edge orbit center"),
                 };
                 let key = (from.min(to), from.max(to));
                 edges.insert(key);
                 ensure!(
                     explicit_edges
-                        .insert(key, TreeEdge { from, to, center })
+                        .insert(
+                            key,
+                            TreeEdge {
+                                from,
+                                to,
+                                center,
+                                shared_orbit
+                            }
+                        )
                         .is_none(),
                     "Duplicate explicit passive tree edge"
                 );
@@ -404,10 +465,14 @@ impl TreeGraph {
             );
             nodes.get_mut(&a).unwrap().neighbors.push(b);
             nodes.get_mut(&b).unwrap().neighbors.push(a);
-            graph_edges.push(explicit_edges.remove(&(a, b)).unwrap_or(TreeEdge {
-                from: a,
-                to: b,
-                center: None,
+            graph_edges.push(explicit_edges.remove(&(a, b)).unwrap_or_else(|| {
+                let center = shared_orbit_center(a, b, &node_orbits, &raw.groups, &nodes);
+                TreeEdge {
+                    from: a,
+                    to: b,
+                    center,
+                    shared_orbit: center.is_some(),
+                }
             }));
         }
         for node in nodes.values_mut() {
@@ -1460,26 +1525,17 @@ struct AscendancyGuidePath {
 fn guide_edge_points(edge: &TreeEdge, a: &TreeNode, b: &TreeNode) -> Option<Vec<[f64; 2]>> {
     let start = [a.x, a.y];
     let end = [b.x, b.y];
-    let Some((cx, cy)) = edge.center else {
+    let Some(center) = edge.center else {
         return Some(vec![start, end]);
     };
-    let r1 = (a.x - cx).hypot(a.y - cy);
-    let r2 = (b.x - cx).hypot(b.y - cy);
-    let radius = (r1 + r2) / 2.;
-    if radius <= 0. || (r1 - r2).abs() > (0.02 * radius).max(0.8) {
-        return None;
-    }
-    let angle = (a.y - cy).atan2(a.x - cx);
-    let whole_turn = std::f64::consts::TAU;
-    let half_turn = std::f64::consts::PI;
-    let turn = ((b.y - cy).atan2(b.x - cx) - angle + half_turn).rem_euclid(whole_turn) - half_turn;
-    if turn.abs() < 0.0001 || (half_turn - turn.abs()).abs() < 0.003 {
+    let arc = CircularArc::new((a.x, a.y), (b.x, b.y), center, edge.shared_orbit)?;
+    if !edge.shared_orbit && arc.near_half_turn() {
         return None;
     }
     let mut points: Vec<_> = (0..=16)
         .map(|i| {
-            let theta = angle + turn * f64::from(i) / 16.;
-            [cx + radius * theta.cos(), cy + radius * theta.sin()]
+            let (x, y) = arc.point(f64::from(i) / 16.);
+            [x, y]
         })
         .collect();
     // Export coordinates may be rounded. Keep exact public endpoints so
@@ -2101,6 +2157,73 @@ mod tests {
             .iter()
             .any(|edge| (edge.from == 10 && edge.to == 20) || (edge.from == 20 && edge.to == 10)));
         assert_eq!(graph.edges.len(), 4);
+    }
+
+    #[test]
+    fn graph_resolves_implicit_group_orbits_without_overriding_explicit_links() {
+        let graph = TreeGraph::from_json(
+            r#"{
+          "tree":"Default",
+          "groups":{"7":{"x":0,"y":0},"8":{"x":200,"y":0}},
+          "nodes":{
+            "1":{"id":"a","name":"A","x":100,"y":0,"group":7,"orbit":2,"out":[4]},
+            "2":{"id":"b","name":"B","x":0,"y":100,"group":7,"orbit":2},
+            "3":{"id":"c","name":"C","x":-100,"y":0,"group":7,"orbit":2},
+            "4":{"id":"d","name":"D","x":0,"y":-100,"group":7,"orbit":2},
+            "5":{"id":"e","name":"E","x":200,"y":100,"group":8,"orbit":2},
+            "6":{"id":"f","name":"F","x":0,"y":150,"group":7,"orbit":3},
+            "7":{"id":"g","name":"G","x":0,"y":160,"group":7,"orbit":2}
+          },
+          "edges":[
+            {"from":1,"to":2},
+            {"from":2,"to":3,"orbit":0},
+            {"from":3,"to":4,"orbit":0,"orbitX":-100,"orbitY":-100},
+            {"from":1,"to":5},
+            {"from":1,"to":6},
+            {"from":1,"to":7}
+          ]
+        }"#,
+        )
+        .unwrap();
+        let center = |a, b| {
+            graph
+                .edges
+                .iter()
+                .find(|e| e.from.min(e.to) == a && e.from.max(e.to) == b)
+                .unwrap()
+                .center
+        };
+        assert_eq!(
+            center(1, 2),
+            Some((0., 0.)),
+            "implicit shared orbit is an arc"
+        );
+        assert_eq!(
+            center(1, 4),
+            Some((0., 0.)),
+            "adjacency-only links retain the shared orbit"
+        );
+        assert_eq!(
+            center(2, 3),
+            None,
+            "explicit orbit zero is a straight override"
+        );
+        assert_eq!(
+            center(3, 4),
+            Some((-100., -100.)),
+            "explicit center takes precedence, even at orbit zero"
+        );
+        assert_eq!(
+            center(1, 5),
+            None,
+            "different groups are not an implicit arc"
+        );
+        assert_eq!(center(1, 6), None, "different orbits remain straight");
+        assert_eq!(
+            center(1, 7),
+            None,
+            "inconsistent radii cannot establish a curve"
+        );
     }
 
     #[cfg(unix)]
