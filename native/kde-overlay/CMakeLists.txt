@@ -31,3 +31,7 @@ add_test(NAME native_projection_mailbox COMMAND overexile-projection-mailbox-tes
 # Private compositor test fixture, not part of the application runtime.
 add_executable(overexile-hotkey-test-owner test_hotkey_owner.cpp)
 target_link_libraries(overexile-hotkey-test-owner PRIVATE Qt6::Core Qt6::Gui KF6::GlobalAccel)
+
+add_executable(overexile-auth-navigation-tests test_auth_navigation.cpp)
+target_link_libraries(overexile-auth-navigation-tests PRIVATE Qt6::Core)
+add_test(NAME native_auth_navigation COMMAND overexile-auth-navigation-tests)

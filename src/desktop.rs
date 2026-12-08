@@ -22,6 +22,7 @@ use tao::{
 };
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
+mod auth_window;
 mod motion;
 mod planning;
 #[cfg(target_os = "linux")]
@@ -219,6 +220,7 @@ fn current_target(monitor: &TargetMonitor, frame: &FrameUpdate) -> (bool, bool, 
 enum UserEvent {
     Website(Message),
     PageReset,
+    Authentication(String),
     Evaluation(u64, Value),
     FrameReady,
     SearchHotkey,
@@ -402,6 +404,8 @@ fn webview(
         include_str!("../assets/bridge.js")
     );
     let reset_proxy = proxy.clone();
+    let auth_proxy = proxy.clone();
+    let auth_popup_proxy = proxy.clone();
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(PLANNER_URL)
         .with_transparent(!planner_only)
@@ -432,16 +436,24 @@ fn webview(
                 let _ = proxy.send_event(UserEvent::Website(message));
             }
         })
-        .with_navigation_handler(|url| {
+        .with_navigation_handler(move |url| {
             if overlay::is_site_url(&url) {
                 true
             } else {
-                open_external(&url);
+                if overexile::auth::starts_site_authentication(&url) {
+                    let _ = auth_proxy.send_event(UserEvent::Authentication(url));
+                } else {
+                    open_external(&url);
+                }
                 false
             }
         })
-        .with_new_window_req_handler(|url, _| {
-            open_external(&url);
+        .with_new_window_req_handler(move |url, _| {
+            if overexile::auth::starts_site_authentication(&url) {
+                let _ = auth_popup_proxy.send_event(UserEvent::Authentication(url));
+            } else {
+                open_external(&url);
+            }
             NewWindowResponse::Deny
         });
     #[cfg(target_os = "linux")]
@@ -969,20 +981,50 @@ pub fn run() -> Result<()> {
     let mut frame_dirty = true;
     let mut page_ready = false;
     let mut site_layout = overlay::SiteLayoutGate::default();
+    let mut authentication = None::<auth_window::AuthWindow>;
     eprintln!("OverExile running. Open the passive tree to show the overlay.");
-    event_loop.run(move |event, _, flow| {
+    event_loop.run(move |event, target, flow| {
         // Keep the persistent WebContext alive for the WebView.
         let _ = (&context, &instance_lock);
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(10));
         match event {
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                search_hotkey.set_active(false);
-                *flow = ControlFlow::Exit;
+                if authentication.as_ref().is_some_and(|auth| auth.window.id() == window_id) {
+                    authentication = None;
+                    site_layout.reset();snapshot=None;page_ready=false;frame_dirty=true;
+                    let _ = view.load_url(PLANNER_URL);
+                    if options.planner_only { window.set_visible(true); }
+                } else if window_id == window.id() {
+                    search_hotkey.set_active(false);
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            Event::UserEvent(UserEvent::Authentication(url)) => {
+                if let Some(auth) = authentication.as_ref() {
+                    auth.window.set_focus();
+                } else if let Ok(auth) = auth_window::AuthWindow::open(target, &mut context, &url) {
+                    search_hotkey.set_active(false);
+                    if let Some(native) = surface.as_ref() {
+                        native.apply_input(&window, &[]);
+                        native.set_ready(&window, false);
+                        native.show(&window, false);
+                    } else {
+                        window.set_visible(false);
+                    }
+                    visible=false;page_ready=false;last_regions.clear();
+                    planning.reset();clear_projection(&view);
+                    authentication=Some(auth);
+                    eprintln!("Opened a separate Solved Exile sign-in window.");
+                } else {
+                    eprintln!("Could not open the sign-in window; the planner remains available.");
+                }
             }
             Event::UserEvent(UserEvent::SearchHotkey) => {
+                if authentication.is_some() { return; }
                 let (_, game_focused, locked) = target_monitor.as_ref()
                     .map(|m| current_target(m, &frame))
                     .unwrap_or((false, false, true));
@@ -1062,6 +1104,19 @@ pub fn run() -> Result<()> {
                 frame_dirty = true;
             }
             Event::MainEventsCleared => {
+                if let Some(auth) = authentication.as_mut() {
+                    if auth.returned() {
+                        authentication=None;
+                        site_layout.reset();snapshot=None;page_ready=false;frame_dirty=true;
+                        let _=view.load_url(PLANNER_URL);
+                        if options.planner_only {window.set_visible(true);}
+                        eprintln!("Sign-in window returned to the Solved Exile planner.");
+                    } else {
+                        // The normal provider window owns input while it is
+                        // open; never map the game overlay above it.
+                        return;
+                    }
+                }
                 if let Some(update) = take_frame(&frames) {
                     frame = update;
                     frame_dirty = true;

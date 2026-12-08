@@ -1170,6 +1170,7 @@ mod tests {
         let snapshot = Snapshot {
             mode: Mode::Game,
             tree: true,
+            interactive: false,
             show_allocated: false,
             node_power: false,
             node_power_loading: false,
@@ -1260,6 +1261,7 @@ mod tests {
         let snapshot = Snapshot {
             mode: Mode::Game,
             tree: true,
+            interactive: false,
             show_allocated: false,
             node_power: false,
             node_power_loading: false,
@@ -1526,6 +1528,7 @@ mod tests {
         let snapshot = Snapshot {
             mode: Mode::Collapsed,
             tree: false,
+            interactive: false,
             show_allocated: false,
             node_power: false,
             node_power_loading: false,

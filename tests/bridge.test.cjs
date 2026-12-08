@@ -122,6 +122,79 @@ test('linked dirty build keeps its identity when the live title changes', () => 
   assert.equal(readSelection(f.storage, f.ui), null);
 });
 
+test('the currently linked guide survives sign-in removing its local library row', () => {
+  const {readSelection} = load();
+  for (const library of [[], undefined, [{id:'another_build',code:'SEB1:other'}]]) {
+    const f = fixture();
+    const before = readSelection(f.storage, f.ui);
+    f.values.builds_v1 = library;
+    assert.deepEqual(readSelection(f.storage, f.ui), before);
+  }
+});
+
+test('a cloud selection uses its own linked calculation, not the local library', () => {
+  const {readSelection} = load();
+  const f = fixture();
+  const before = readSelection(f.storage, f.ui);
+  f.values.active_build.scope = 'cloud';
+  // A local record with the same ID belongs to a different library.
+  f.values.builds_v1[0].code = 'SEB1:local';
+  assert.deepEqual(readSelection(f.storage, f.ui), before);
+});
+
+test('a linked dirty guide still follows edits after sign-in migrates the library', () => {
+  const {readSelection} = load();
+  const f = fixture();
+  f.values.builds_v1 = [];
+  f.values.model_v1.saved = {token:'model-state-A', item_view:'item-state-A'};
+  f.values.model_v1.token = 'edited-state';
+  f.values.display_v1.token = 'edited-state';
+  f.values.display_v1.shown.view.main_group = 6;
+  f.values.display_v1.shown.view.nodes.push(88);
+  f.ui.name = 'Renamed from current skill';
+  f.ui.skillGroup = 6;
+  const selected = readSelection(f.storage, f.ui);
+  assert.equal(selected.id, 'b_test');
+  assert.equal(selected.name, f.ui.name);
+  assert.deepEqual(selected.nodes, [11,19,42,88]);
+  f.ui.skillGroup = 2;
+  assert.equal(readSelection(f.storage, f.ui), null);
+  delete f.ui.skillGroup;
+  assert.equal(readSelection(f.storage, f.ui), null);
+});
+
+test('missing local rows do not allow stale, unrelated or unverified build calculations', () => {
+  const {readSelection} = load();
+  for (const corrupt of [
+    f => f.values.active_build.scope = 'unknown',
+    f => delete f.values.active_build.libraryCode,
+    f => f.values.model_v1.savedSource = 'code:another',
+    f => f.values.display_v1.token = 'stale',
+    f => f.values.display_v1.item_view = 'stale',
+    f => f.ui.name = 'Pending clean build switch',
+    f => { delete f.ui.name; delete f.values.active_build.name; },
+    f => f.ui.loading = true
+  ]) {
+    const f = fixture();
+    f.values.builds_v1 = [];
+    corrupt(f);
+    assert.equal(readSelection(f.storage, f.ui), null);
+  }
+});
+
+test('an unreadable library cannot be mistaken for an absent, migrated library', () => {
+  const {readSelection} = load();
+  for (const raw of ['null', '{broken', '', 'x'.repeat(2*1024*1024+1), undefined]) {
+    const f=fixture();
+    const storage={getItem(key) {
+      if (key!==KEY+'builds_v1') return f.storage.getItem(key);
+      if (raw===undefined) throw Error('Storage unavailable');
+      return raw;
+    }};
+    assert.equal(readSelection(storage, f.ui), null);
+  }
+});
+
 test('the imported active ID paired with a default draft cannot become a guide', () => {
   const {readSelection} = load();
   const f = fixture();
@@ -137,6 +210,8 @@ test('no snapshot is sent when the item/calculation pair, library identity or ga
   for (const corrupt of [
     f => f.values.display_v1.item_view = 'stale-items',
     f => f.values.builds_v1[0].code = 'SEB1:different',
+    f => f.values.builds_v1.push({...f.values.builds_v1[0]}),
+    f => f.values.builds_v1 = {},
     f => f.values.display_v1.shown.view.game = 1,
     f => f.values.display_v1.shown.view.tree_version = 0,
     f => f.values.display_v1.shown.view.nodes = [1, 'bad'],

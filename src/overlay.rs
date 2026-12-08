@@ -67,6 +67,10 @@ pub enum Mode {
 pub struct Snapshot {
     pub mode: Mode,
     pub tree: bool,
+    /// A usable site-owned dialog or non-tree pane, as opposed to a
+    /// loading skeleton. It can establish a fresh browser surface.
+    #[serde(default)]
+    pub interactive: bool,
     #[serde(default)]
     pub show_allocated: bool,
     #[serde(default)]
@@ -122,7 +126,9 @@ pub struct SiteLayoutGate {
 
 impl SiteLayoutGate {
     pub fn observe(&mut self, snapshot: &Snapshot) -> bool {
-        self.established |= snapshot.tree || snapshot.mode == Mode::Collapsed;
+        self.established |= snapshot.tree
+            || snapshot.mode == Mode::Collapsed
+            || (snapshot.mode == Mode::Planner && snapshot.interactive);
         self.established
     }
 
@@ -346,6 +352,7 @@ mod tests {
         let snapshot = |mode, tree| Snapshot {
             mode,
             tree,
+            interactive: false,
             show_allocated: false,
             node_power: false,
             node_power_loading: false,
@@ -366,6 +373,20 @@ mod tests {
         );
         gate.reset();
         assert!(!gate.observe(&snapshot(Mode::Planner, false)));
+    }
+
+    #[test]
+    fn a_ready_login_dialog_can_reestablish_the_overlay_after_navigation() {
+        let Message::Snapshot(login) = parse_message(
+            SITE,
+            r#"{"type":"snapshot","mode":"planner","tree":false,"interactive":true,"viewport":[1280,720],"rects":[{"x":0,"y":0,"width":1280,"height":720}]}"#,
+        ).unwrap() else { panic!("site login snapshot") };
+        let mut gate = SiteLayoutGate::default();
+        gate.reset();
+        assert!(
+            gate.observe(&login),
+            "a real interactive sign-in sheet must not be hidden while waiting for the tree canvas"
+        );
     }
 
     #[test]

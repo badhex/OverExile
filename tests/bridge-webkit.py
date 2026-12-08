@@ -297,6 +297,14 @@ def unknown(state):
     assert state["s"]["tree"] is False, state
     planner(state)
 
+def interactive_login(state):
+    unknown(state)
+    assert state["s"]["interactive"] is True, state
+
+def noninteractive_loading(state):
+    unknown(state)
+    assert state["s"]["interactive"] is False, state
+
 def parked_items(state):
     game(state)
     assert state["parkedItemsVisibility"] == "hidden",state
@@ -495,6 +503,22 @@ def power_painted(state):
     assert state["markerPixel"] == [238,54,30,255], state
     assert state["outsidePixel"][3] == 0 and state["pathPixel"][3] == 0, state
 
+def signed_in_power(state):
+    power_painted(state)
+    power_captured(state)
+    assert state["s"]["build"]["id"] == "b_fixture", state
+    assert state["s"]["build"]["nodes"] == [77], state
+    assert state["s"]["revision"] == state["powerCapture"]["revision"], state
+
+def signed_in_comparison(state):
+    power_captured(state)
+    assert state["actionResult"] is True and state["s"]["build"]["nodes"] == [77], state
+    assert state["markerPixel"] == [238,54,30,255], state
+    for key in ("movedPixel", "pathPixel"):
+        r,g,b,a=state[key]
+        assert r<=2 and g>=220 and b>=250 and a>0, state
+    assert state["outsidePixel"][3] == 0, state
+
 def power_cleared(state):
     game(state)
     assert state["markerPixel"][3] == 0, state
@@ -587,6 +611,10 @@ checks.extend([
      "document.querySelector('[data-testid=node-power-door-computing]').hidden=true;const c=document.querySelector('canvas[data-tree-stage=passive]').getContext('2d');c.clearRect(0,0,1100,740);c.fillStyle='#444444';c.fillRect(300,150,500,500);c.fillStyle='#ee361e';c.fillRect(548,298,5,5);c.fillStyle='#33ff77';c.fillRect(597,275,10,7);c.fillStyle='#f3f4ee';c.fillRect(597,298,7,7);window.powerCapture=window.__overexile.captureTree(640,null,true)", power_captured),
     ("power projection draws original effect pixels only within verified clip union",
      "const f=window.powerCapture;window.actionResult=window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[{x:540,y:290,width:23,height:23}],nodes:[],paths:[]},f.revision,700)", power_painted),
+    ("sign-in removing the local library keeps the linked build and current Node power frame",
+     "localStorage.removeItem('solved_exile_poe2_builds_v1')", signed_in_power),
+    ("signed-in comparison and Node power draw together on the transparent game tree",
+     "const f=window.powerCapture;window.actionResult=window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[{x:540,y:290,width:23,height:23}],nodes:[{x:630,y:300,r:12,kind:'missing',color:'#00e5ff'}],paths:[{points:[[570,300],[630,300]],width:6,kind:'missing',color:'#00e5ff'}]},f.revision,701)", signed_in_comparison),
     ("switching from DPS to Defence invalidates the old effect during calculation",
      "const f=window.powerCapture;document.querySelector('[data-testid=node-power-mode-dps]').setAttribute('aria-pressed','false');document.querySelector('[data-testid=node-power-mode-defence]').setAttribute('aria-pressed','true');document.querySelector('[data-testid=node-power-metric]').textContent='Defence';document.querySelector('[data-testid=node-power-door-computing]').hidden=false;window.actionResult=window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[{x:540,y:290,width:23,height:23}],nodes:[],paths:[]},f.revision,702)", defence_switch),
     ("Defence projects the actual blue/cyan renderer pixels",
@@ -622,6 +650,10 @@ checks.extend([
      "document.querySelector('main').dataset.deskTab='items'", unknown),
     ("unknown center structure falls back to planner mode",
      "document.querySelector('main').dataset.deskTab='tree';document.querySelector('canvas').dataset.treeStage='unknown'", unknown),
+    ("a noninteractive loading surface cannot establish readiness", "", noninteractive_loading),
+    ("a usable sign-in sheet is reported even without the tree canvas",
+     "const d=document.createElement('div');d.id='fixture-signin';d.dataset.testid='settings-sheet';d.setAttribute('role','dialog');d.style.cssText='position:fixed;left:400px;top:180px;width:240px;height:160px;z-index:1000;background:#222';d.innerHTML='<button data-testid=signin-poe>Continue with Path of Exile</button>';document.body.append(d)", interactive_login),
+    ("closing sign-in restores the loading gate when the tree is unavailable", "document.querySelector('#fixture-signin').remove()", noninteractive_loading),
 ])
 
 def heartbeat(state):

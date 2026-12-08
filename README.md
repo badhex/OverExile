@@ -82,6 +82,13 @@ overlay. Tree highlights stay within the exposed passive-tree area.
 - **Builds:** use the real website's build selector. The first launch
   imports the saved Firefox library and attempts to open its active build.
   If the build library requires a selection, select your saved build once.
+- **Sign in:** open Solved Exile's Settings and choose Sign in. The real
+  provider page opens in a separate native browser window. The game overlay
+  releases input until you return or close the sign-in window. Both views
+  use the same isolated site profile; OverExile does not read or transfer
+  credentials, authorization codes, or session tokens. Some identity
+  providers may refuse embedded browsers. Use another supported sign-in
+  provider if that occurs; OverExile does not bypass provider restrictions.
 - **Actual allocation:** the in-game tree stays fully click-through.
   Pan, zoom, or allocate with PoE2's usual controls. Cyan marks missing
   planned nodes and paths. Red marks incorrect allocations and paths.

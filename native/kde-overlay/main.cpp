@@ -38,6 +38,7 @@
 #include <QWebChannel>
 #include <QWebEngineDownloadRequest>
 #include <QWebEngineNavigationRequest>
+#include "auth_navigation.h"
 #include <QWebEngineScript>
 #include <QWindow>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
@@ -96,7 +97,9 @@ public slots:
         const QUrl current = url_();
         if (body.size() > MaxWebsite || body.toUtf8().size() > MaxWebsite || !isSite(current))
             return;
-        report({{"kind", "website"}, {"url", current.toString(QUrl::FullyEncoded)}, {"body", body}});
+        // The controller checks the origin; it does not need callback
+        // queries, fragments, or share-code URLs in its IPC messages.
+        report({{"kind", "website"}, {"url", QStringLiteral("https://app.solvedexile.com/")}, {"body", body}});
     }
 
 private:
@@ -113,27 +116,77 @@ public:
     std::function<void(bool, QUrl)> loadingFinished;
     std::function<void(QWebEngineDownloadRequest *)> download;
     std::function<void()> terminated;
+    std::function<void(bool)> authentication;
 
 public slots:
     bool allowNavigation(const QUrl &destination, int type, bool mainFrame, const QUrl &current);
+    bool openAuthentication(const QUrl &destination, bool userInitiated, const QUrl &current);
+    bool allowAuthenticationNavigation(const QUrl &destination, bool mainFrame);
+    bool authenticationReturned(const QUrl &url);
+    QString authenticationOrigin(const QUrl &url);
+    void authenticationVisibility(bool active) { if (authentication) authentication(active); }
     void newWindowRequested(const QUrl &destination, bool userInitiated, const QUrl &current);
     void navigationStarted();
     void loadFinished(bool success, const QUrl &url);
     void downloadRequested(QObject *request);
     void rendererTerminated();
     void evaluated(double id, const QVariant &result);
+
+private:
+    // The PoE provider begins with a first-party request before redirecting
+    // to the official OAuth endpoint. Preserve only a short user-input grant
+    // across that accepted navigation; never preserve arbitrary external URLs.
+    QElapsedTimer authenticationIntent_;
 };
 
 bool BrowserControl::allowNavigation(const QUrl &destination, int type, bool mainFrame, const QUrl &current)
 {
-    if (isSite(destination))
+    if (isSite(destination)) {
+        if (mainFrame && isSite(current) && recentInput && recentInput())
+            authenticationIntent_.start();
         return true;
+    }
     if (!mainFrame)
         return destination == QUrl(QStringLiteral("about:blank")) || destination.scheme() == QStringLiteral("https");
+    if (qEnvironmentVariableIsSet("OVEREXILE_DEBUG_AUTH"))
+        std::fprintf(stderr, "OverExile: blocked top-level navigation to %s\n",
+                     qPrintable(overexile::authenticationOrigin(destination)));
     if (isSite(current) && type == QWebEngineNavigationRequest::LinkClickedNavigation
         && isExternalHttp(destination) && recentInput && recentInput())
         QDesktopServices::openUrl(destination);
     return false;
+}
+
+bool BrowserControl::openAuthentication(const QUrl &destination, bool userInitiated, const QUrl &current)
+{
+    const bool valid = overexile::startsSiteAuthentication(destination);
+    const bool recent = recentInput && recentInput();
+    const bool redirectedIntent = authenticationIntent_.isValid() && !authenticationIntent_.hasExpired(15000);
+    if (qEnvironmentVariableIsSet("OVEREXILE_DEBUG_AUTH") && valid)
+        std::fprintf(stderr, "OverExile: authentication request origin=%s trusted-input=%d\n",
+                     qPrintable(overexile::authenticationOrigin(destination)), userInitiated || recent || redirectedIntent);
+    const bool allowed = valid && (isSite(current) || redirectedIntent)
+        && (userInitiated || recent || redirectedIntent);
+    if (allowed)
+        authenticationIntent_.invalidate();
+    return allowed;
+}
+
+bool BrowserControl::allowAuthenticationNavigation(const QUrl &destination, bool mainFrame)
+{
+    if (!mainFrame)
+        return destination == QUrl(QStringLiteral("about:blank")) || destination.scheme() == QStringLiteral("https");
+    return overexile::authenticationNavigation(destination);
+}
+
+bool BrowserControl::authenticationReturned(const QUrl &url)
+{
+    return overexile::authenticationReturned(url);
+}
+
+QString BrowserControl::authenticationOrigin(const QUrl &url)
+{
+    return overexile::authenticationOrigin(url);
 }
 
 void BrowserControl::newWindowRequested(const QUrl &destination, bool userInitiated, const QUrl &current)
@@ -520,6 +573,22 @@ private:
         bridge_ = std::make_unique<WebsiteBridge>([this]() { return pageUrl(); });
         control_->recentInput = [this]() { return recentUserInput(); };
         control_->download = [this](QWebEngineDownloadRequest *request) { download(request); };
+        control_->authentication = [this](bool active) {
+            authenticationActive_ = active;
+            hotkeyRequested_ = false;
+            releaseHotkey(true);
+            lastUserInput_.invalidate();
+            clearProjection();
+            if (!active && !plannerOnly_) {
+                // The original document is about to reload. Never expose
+                // old login-sheet pixels or hit regions in the meantime.
+                ready_ = false;
+                regions_ = {};
+                visualRegions_ = {};
+            }
+            applyVisibility();
+            report({{"kind", "authentication"}, {"active", active}});
+        };
         control_->terminated = [this]() { if (!stopping_) fail("Chromium renderer terminated"); };
         control_->navigation = [this]() {
             if (stopping_) return;
@@ -794,7 +863,7 @@ private:
 
     bool projectionEligible() const
     {
-        return projection_ && visible_ && ready_ && visualInitialized_ && !lastVisualRegion_.isEmpty()
+        return projection_ && !authenticationActive_ && visible_ && ready_ && visualInitialized_ && !lastVisualRegion_.isEmpty()
             && mode_ != QStringLiteral("planner") && mode_ != QStringLiteral("collapsed");
     }
 
@@ -987,9 +1056,9 @@ private:
         // global hotkey. This avoids KWin window-add/remove animations and
         // Chromium/scenegraph recreation on every tree/focus transition.
         // Ordinary (non-layer) windows retain their normal visibility.
-        const bool mapped = shell_ ? configured_ : visible_;
+        const bool mapped = shell_ ? configured_ : (visible_ && !authenticationActive_);
         if (projection_) {
-            if (!ready_ || !visible_)
+            if (!ready_ || !visible_ || authenticationActive_)
                 clearProjection();
             projection_->setVisible(mapped);
         }
@@ -1033,7 +1102,7 @@ private:
         if (!window_)
             return;
         QRegion input, visual;
-        if (ready_ && visible_ && (!shell_ || configured_)) {
+        if (ready_ && visible_ && !authenticationActive_ && (!shell_ || configured_)) {
             if (plannerOnly_) {
                 input = visual = QRegion(window_->rect());
             } else {
@@ -1109,7 +1178,7 @@ private:
     {
         const bool validMode = plannerOnly_ || mode_ == QStringLiteral("game")
             || mode_ == QStringLiteral("planning") || mode_ == QStringLiteral("planner");
-        return hotkeyRequested_ && !stopping_ && window_ && visible_ && ready_
+        return hotkeyRequested_ && !stopping_ && !authenticationActive_ && window_ && visible_ && ready_
             && window_->isExposed() && validMode && !lastVisualRegion_.isEmpty() && isSite(pageUrl());
     }
 
@@ -1229,7 +1298,7 @@ private:
     {
         if (!window_ || stopping_)
             return QObject::eventFilter(watched, event);
-        if (event->spontaneous() && visible_ && ready_ && window_->isVisible()) {
+        if (event->spontaneous() && !authenticationActive_ && visible_ && ready_ && window_->isVisible()) {
             const auto type = event->type();
             if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease
                 || type == QEvent::KeyPress || type == QEvent::TouchBegin) {
@@ -1287,7 +1356,7 @@ private:
 
     void publishFocus()
     {
-        const bool native = window_ && visible_ && window_->isVisible()
+        const bool native = window_ && !authenticationActive_ && visible_ && window_->isVisible()
             && QGuiApplication::focusWindow() == window_->windowHandle();
         const bool requestedRecently = focusRequest_.isValid() && !focusRequest_.hasExpired(800);
         if (shell_ && keyboardRequested_ && !native && !requestedRecently) {
@@ -1295,7 +1364,7 @@ private:
             focusRequest_.invalidate();
             applyRegions();
         }
-        const bool active = window_ && visible_ && window_->isVisible()
+        const bool active = window_ && !authenticationActive_ && visible_ && window_->isVisible()
             && (shell_ ? (keyboardRequested_ && (native || requestedRecently)) : native);
         if (active != lastFocus_ || native != lastNativeFocus_) {
             lastFocus_ = active;
@@ -1316,7 +1385,7 @@ private:
         // Qt does not expose a user-gesture flag on download requests. A
         // recent native event in this visible host is required, and only
         // one export is accepted per event. No background download prompts.
-        if (!isSite(pageUrl()) || !visible_ || !ready_ || !recentUserInput()) {
+        if (authenticationActive_ || !isSite(pageUrl()) || !visible_ || !ready_ || !recentUserInput()) {
             request->cancel();
             return;
         }
@@ -1379,6 +1448,7 @@ private:
     QRegion lastVisualRegion_;
     bool visualInitialized_ = false;
     bool initialized_ = false, configured_ = false, stopping_ = false, plannerOnly_ = false;
+    bool authenticationActive_ = false;
     bool ready_ = false, visible_ = false, lastFocus_ = false, lastNativeFocus_ = false;
     QSize lastSize_;
     qreal lastScale_ = 0;

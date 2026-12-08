@@ -62,15 +62,39 @@
     return [...new Set(values.filter(validNode))].sort((a, b) => a - b);
   }
 
+  function readLocalLibrary(storage) {
+    try {
+      const raw = storage.getItem(PREFIX + 'builds_v1');
+      // An absent key can result from an account migration. A present but
+      // corrupt, oversized, or inaccessible library is not that evidence.
+      if (raw === null) return [];
+      if (typeof raw !== 'string' || !raw || raw.length > MAX_STORAGE) return null;
+      const library = JSON.parse(raw);
+      return Array.isArray(library) ? library : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function readActive(storage) {
     const active = readJson(storage, 'active_build');
-    const library = readJson(storage, 'builds_v1');
-    if (!active || active.scope !== 'local' || !validId(active.id) ||
+    if (!active || !['local','cloud'].includes(active.scope) || !validId(active.id) ||
         typeof active.sourceValue !== 'string' || !active.sourceValue ||
-        typeof active.libraryCode !== 'string' || !active.libraryCode.startsWith('SEB1:') ||
-        !Array.isArray(library)) return null;
-    const row = library.find(entry => entry && entry.id === active.id);
-    if (!row || row.code !== active.libraryCode) return null;
+        typeof active.libraryCode !== 'string' || !active.libraryCode.startsWith('SEB1:')) return null;
+    // Account sign-in can migrate the local library while retaining a
+    // valid active calculation. A missing row is not a code mismatch.
+    // Check local records when present; cloud records are a separate
+    // namespace. readSelection still verifies the current calculation.
+    let row = null;
+    if (active.scope === 'local') {
+      const library = readLocalLibrary(storage);
+      if (!library) return null;
+      for (const entry of library) {
+        if (!entry || entry.id !== active.id) continue;
+        if (row || entry.code !== active.libraryCode) return null;
+        row = entry;
+      }
+    }
     return {active, row};
   }
 
@@ -94,8 +118,11 @@
         !view || view.reply !== 'view' || view.game !== 2 ||
         !Number.isSafeInteger(view.tree_version) || view.tree_version < 1 || view.tree_version > 255) return null;
 
-    const savedName = boundedText(active.name, 240) || boundedText(row.name, 240);
+    const savedName = boundedText(active.name, 240) || boundedText(row?.name, 240);
     const liveName = boundedText(ui.name, 240);
+    // Without a library row, also require evidence of the live build
+    // title. Do not link a retained active record to a loading draft.
+    if (!row && (!savedName || !liveName)) return null;
     // A dirty Solved Exile model retains the saved calculation as an
     // object; the current title may be auto-generated from the newly
     // selected skill (or edited) without changing the saved library
@@ -111,8 +138,8 @@
       // On the live site the active-skill combobox group is zero based;
       // view.main_group is one based. If both are exposed but disagree,
       // the title/calculation is still catching up with a UI transition.
-      if (Number.isSafeInteger(ui.skillGroup) && Number.isSafeInteger(view.main_group) &&
-          ui.skillGroup!==view.main_group) return null;
+      const groupKnown = Number.isSafeInteger(ui.skillGroup) && Number.isSafeInteger(view.main_group);
+      if ((groupKnown && ui.skillGroup!==view.main_group) || (!row && !groupKnown)) return null;
     }
     const name = liveName || savedName;
     const nodes = ids(view.nodes, true);
@@ -143,7 +170,7 @@
     // official graph or infers it from allocated ascendancy nodes.
     if (view.ascend > 0) {
       const ascendancy = boundedText(ui.ascendancy, 100) ||
-        (model.savedClean ? boundedText(row.summary?.ascendancy, 100) : '');
+        (model.savedClean ? boundedText(row?.summary?.ascendancy, 100) : '');
       if (ascendancy) build.ascendancy = ascendancy;
     }
     return build;
@@ -620,7 +647,19 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       (!shell || shell.getAttribute('data-insp') !== 'true' || right)
     );
     const dialog = siteDialogOpen(pane,viewport);
-    return {tree, dialog, header, main, pane, canvas};
+    // A legitimate sign-in/settings sheet or another interactive site
+    // dialog may exist without a passive canvas during navigation. Report
+    // it as usable only when real enabled controls are actually visible;
+    // a loading skeleton alone still cannot reveal the native surface.
+    const interactiveDialog = [...doc.querySelectorAll(DIALOG+', [data-testid="settings-sheet"]')].some(element=>
+      visible(element,viewport) && [...element.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]')]
+        .some(control=>visible(control,viewport,true)));
+    const tab=main?.getAttribute('data-desk-tab');
+    const activePane=tab&&tab!=='tree'?main.querySelector('[id="tabpanel-'+tab.replace(/[^a-zA-Z0-9_-]/g,'')+'"]'):null;
+    const interactivePane=liveRoute()&&visible(header,viewport)&&visible(main,viewport)&&visible(activePane,viewport)&&
+      [...activePane.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]')]
+        .some(control=>visible(control,viewport,true));
+    return {tree, dialog, interactive:tree||interactiveDialog||interactivePane, header, main, pane, canvas};
   }
 
   function addRect(rects, element, viewport) {
@@ -1485,7 +1524,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       return;
     }
     const linked = readActive(storage());
-    if (!linked || linked.active.id !== restore.id) {
+    if (!linked || linked.active.scope !== 'local' || !linked.row || linked.active.id !== restore.id) {
       finishRestore(!!linked);
       return;
     }
@@ -1567,7 +1606,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     const build = liveRoute() ? readSelection(storage(), readUi(viewport)) : null;
     updateRestore(viewport, build);
 
-    const state = {mode, tree: mode==='collapsed'?false:layout.tree, show_allocated:showAllocated,
+    const state = {mode, tree: mode==='collapsed'?false:layout.tree, interactive:mode!=='collapsed'&&layout.interactive, show_allocated:showAllocated,
       ...readNodePower(viewport),rects,panel_rects:visiblePanels,build,viewport};
     const stateKey = JSON.stringify(state);
     if (stateKey !== lastStateKey) {

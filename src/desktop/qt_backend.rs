@@ -269,6 +269,7 @@ pub(super) fn run(
     let mut native_focus = false;
     let mut visible = false;
     let mut ready = false;
+    let mut authenticating = false;
     let mut search_hotkey_enabled = false;
     let mut site_layout = overlay::SiteLayoutGate::default();
     let mut last_layout = None::<(Vec<Rect>, Vec<Rect>, Option<Mode>)>;
@@ -307,6 +308,24 @@ pub(super) fn run(
                         thread::sleep(Duration::from_millis(20));
                     }
                     return Ok(());
+                }
+                "authentication" => {
+                    authenticating = event
+                        .get("active")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    planning.reset();
+                    helper.clear_projection()?;
+                    last_layout = None;
+                    dirty = true;
+                    eprintln!(
+                        "{}",
+                        if authenticating {
+                            "Opened separate Solved Exile sign-in window."
+                        } else {
+                            "Returned from sign-in to Solved Exile."
+                        }
+                    );
                 }
                 "focus" => {
                     focus = event
@@ -586,7 +605,7 @@ pub(super) fn run(
             .unwrap_or(dimensions);
         let layout = snapshot
             .as_ref()
-            .filter(|_| visible && ready)
+            .filter(|_| visible && ready && !authenticating)
             .map(|s| {
                 (
                     s.regions(dims.0, dims.1),
@@ -600,7 +619,8 @@ pub(super) fn run(
             last_layout = Some(layout);
             dirty = true;
         }
-        let wanted_hotkey = helper.shortcut_lock.is_some()
+        let wanted_hotkey = !authenticating
+            && helper.shortcut_lock.is_some()
             && !locked
             && search_shortcut_active(
                 visible,
@@ -613,7 +633,7 @@ pub(super) fn run(
             helper.send(json!({"cmd":"hotkey-enabled","enabled":wanted_hotkey}))?;
             search_hotkey_enabled = wanted_hotkey;
         }
-        if visible && last_snapshot.elapsed() > Duration::from_secs(7) {
+        if visible && !authenticating && last_snapshot.elapsed() > Duration::from_secs(7) {
             guide_sync.update(guide_dir.as_deref(), None, graph.as_deref());
         }
         let commands = planning.tick(
@@ -622,7 +642,7 @@ pub(super) fn run(
             graph.as_deref(),
             &frame,
             dims,
-            visible && ready,
+            visible && ready && !authenticating,
             dirty,
         );
         for command in commands {

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import QtWebEngine
 import QtWebChannel
 
@@ -15,6 +16,39 @@ Item {
     function nativeRegions(rects) { visualRects = rects }
     function nativeFocus() { web.forceActiveFocus() }
     function nativeKeepActive() { web.lifecycleState = WebEngineView.LifecycleState.Active }
+
+    // Provider navigation must not replace the game overlay or its trusted
+    // bridge. Use a normal, explicitly labeled browser window with the same
+    // isolated site profile. It has no native web channel or injected script.
+    property bool authenticationActive: false
+    function beginAuthentication(url, loadPage = true) {
+        if (authenticationActive) {
+            authWindow.requestActivate()
+            return false
+        }
+        authenticationActive = true
+        nativeControl.authenticationVisibility(true)
+        authNotice.text = "Sign in directly with the provider. OverExile never reads your credentials."
+        if (loadPage) authWeb.url = url
+        authWindow.show()
+        authWindow.requestActivate()
+        return true
+    }
+    function finishAuthentication() {
+        if (!authenticationActive) return
+        authenticationActive = false
+        authReturn.stop()
+        authWindow.hide()
+        authWeb.stop()
+        authWeb.url = "about:blank"
+        nativeControl.authenticationVisibility(false)
+        // The site owns the session and its browser storage. Reload the
+        // original planner after returning or cancelling, not a copied token.
+        if (nativeControl.authenticationReturned(web.url))
+            web.reload()
+        else
+            web.url = "https://app.solvedexile.com/poe2"
+    }
 
     WebEngineProfile {
         id: isolatedProfile
@@ -48,19 +82,33 @@ Item {
         settings.focusOnNavigationEnabled: false
 
         onNavigationRequested: request => {
-            if (nativeControl.allowNavigation(request.url, request.navigationType, request.isMainFrame, web.url))
-                request.accept()
-            else
+            const destination = request.url
+            if (request.isMainFrame && nativeControl.openAuthentication(destination, false, web.url)) {
                 request.reject()
+                root.beginAuthentication(destination)
+            } else if (nativeControl.allowNavigation(destination, request.navigationType, request.isMainFrame, web.url)) {
+                // A rejected redirect may still produce LoadStarted/Stopped.
+                // Only accepted main-document navigation invalidates crops.
+                if (request.isMainFrame)
+                    nativeControl.navigationStarted()
+                request.accept()
+            } else {
+                request.reject()
+            }
         }
-        onNewWindowRequested: request =>
-            nativeControl.newWindowRequested(request.requestedUrl, request.userInitiated, web.url)
+        onNewWindowRequested: request => {
+            const destination = request.requestedUrl
+            if (nativeControl.openAuthentication(destination, request.userInitiated, web.url)) {
+                if (root.beginAuthentication(destination, false))
+                    request.openIn(authWeb)
+            } else {
+                nativeControl.newWindowRequested(destination, request.userInitiated, web.url)
+            }
+        }
         onPermissionRequested: request => request.deny()
         onContextMenuRequested: request => { request.accepted = true }
         onLoadingChanged: info => {
-            if (info.status === WebEngineView.LoadStartedStatus)
-                nativeControl.navigationStarted()
-            else if (info.status === WebEngineView.LoadSucceededStatus)
+            if (info.status === WebEngineView.LoadSucceededStatus)
                 nativeControl.loadFinished(true, info.url)
             else if (info.status === WebEngineView.LoadFailedStatus)
                 nativeControl.loadFinished(false, info.url)
@@ -70,6 +118,114 @@ Item {
         Component.onCompleted: {
             channel.registerObjects({"bridge": nativeBridge})
             userScripts.insert(nativeStartup)
+        }
+    }
+
+    Window {
+        id: authWindow
+        visible: false
+        title: "OverExile sign-in — " + nativeControl.authenticationOrigin(authWeb.url)
+        width: 920
+        height: 760
+        minimumWidth: 560
+        minimumHeight: 440
+        color: "#171b23"
+        flags: Qt.Window
+        transientParent: null
+        onClosing: root.finishAuthentication()
+
+        Rectangle {
+            id: authHeader
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 68
+            color: "#171b23"
+            Text {
+                x: 16; y: 8
+                width: parent.width - 205
+                text: nativeControl.authenticationOrigin(authWeb.url)
+                color: "#dce7f1"
+                font.pixelSize: 15
+                font.bold: true
+                elide: Text.ElideRight
+            }
+            Text {
+                id: authNotice
+                x: 16; y: 35
+                width: parent.width - 205
+                color: "#aebbc8"
+                font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+            Rectangle {
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                width: 168; height: 40; radius: 5
+                color: cancelMouse.containsMouse ? "#465466" : "#2f3b4a"
+                Text {
+                    anchors.centerIn: parent
+                    color: "white"
+                    text: nativeControl.authenticationOrigin(authWeb.url) === "https://app.solvedexile.com" ? "Return to OverExile" : "Cancel sign-in"
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: "Return to OverExile"
+                MouseArea {
+                    id: cancelMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onClicked: root.finishAuthentication()
+                }
+            }
+        }
+        WebEngineView {
+            id: authWeb
+            anchors.top: authHeader.bottom
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            profile: isolatedProfile
+            url: "about:blank"
+            backgroundColor: "white"
+            settings.localContentCanAccessFileUrls: false
+            settings.localContentCanAccessRemoteUrls: false
+            settings.screenCaptureEnabled: false
+            settings.javascriptCanAccessClipboard: false
+            settings.javascriptCanPaste: false
+            onPermissionRequested: request => request.deny()
+            onNavigationRequested: request => {
+                if (nativeControl.allowAuthenticationNavigation(request.url, request.isMainFrame)) {
+                    request.accept()
+                } else {
+                    request.reject()
+                    authNotice.text = "An unexpected sign-in destination was blocked. You can cancel and return to the planner."
+                }
+            }
+            onNewWindowRequested: request => {
+                if (request.userInitiated && nativeControl.allowAuthenticationNavigation(request.requestedUrl, true))
+                    authWeb.url = request.requestedUrl
+            }
+            onUrlChanged: {
+                if (root.authenticationActive && nativeControl.authenticationReturned(url) && !loading)
+                    authReturn.restart()
+            }
+            onLoadingChanged: info => {
+                if (root.authenticationActive && info.status === WebEngineView.LoadSucceededStatus && nativeControl.authenticationReturned(info.url))
+                    authReturn.restart()
+                else if (root.authenticationActive && info.status === WebEngineView.LoadFailedStatus)
+                    authNotice.text = "The provider could not finish loading. Cancel to return to the planner."
+            }
+            onRenderProcessTerminated: (status, code) => root.finishAuthentication()
+        }
+        Timer {
+            id: authReturn
+            interval: 1600
+            repeat: false
+            onTriggered: {
+                if (root.authenticationActive && !authWeb.loading && nativeControl.authenticationReturned(authWeb.url))
+                    root.finishAuthentication()
+            }
         }
     }
 

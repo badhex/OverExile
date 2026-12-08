@@ -12,6 +12,7 @@ default = ["desktop"]
 desktop = ["dep:tao", "dep:wry", "dep:gtk", "dep:gtk-layer-shell", "dep:x11rb", "dep:xcap", "dep:global-hotkey"]
 [dependencies]
 anyhow = "1"
+url = "2.5.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.38", features = ["bundled"] }
