@@ -1,0 +1,150 @@
+# OverExile user guide
+
+[Back to README](../README.md)
+
+OverExile currently supports the Path of Exile 2 passive tree. Path of Exile 1 support is planned.
+
+## Installation
+
+Download the archive for your platform from [GitHub Releases](https://github.com/badhex/OverExile/releases). See the release notes for the builds available and their test status.
+
+Verify the download against `SHA256SUMS`. Extract the complete archive into a separate writable folder. Keep the executable, updater, release inventory, and dependent files together. Do not store personal files in this installation.
+
+Each release contains a platform-specific `RUNTIME.md` with system requirements. A prebuilt archive does not require a Rust compiler.
+
+| Platform | Requirements and launch |
+| --- | --- |
+| Linux x86-64 | Install the GTK/WebKitGTK and Qt/KDE runtime packages listed in `RUNTIME.md`. Start `./overexile`. Keep `overexile-kde-host` beside it. |
+| Windows x64 | Install the official Microsoft WebView2 Evergreen Runtime. Start `overexile.exe`. Keep `WebView2Loader.dll` beside it. |
+| macOS 15+ | Use a native archive for Apple Silicon or Intel when available. Open `OverExile.app` and grant Screen & System Audio Recording permission. Keep the complete app bundle intact in a writable Applications folder. |
+
+The Linux adapter supports X11 and KDE Wayland with Proton/XWayland game windows. Native Wayland game capture needs a separate adapter. Use a windowed or borderless game; the KDE host also supports Proton's XWayland fullscreen window.
+
+Windows and macOS adapters remain experimental. Native compilation or automated tests do not establish live game compatibility. The macOS bundles use ad hoc signing, not notarization. Follow normal OS security checks for trusted downloads.
+
+For build instructions and development tools, see the [development guide](development.md).
+
+## Use the overlay
+
+1. Start OverExile and open Path of Exile 2.
+2. Open the game's passive skill tree.
+3. Select a build in Solved Exile's **Builds** menu.
+4. Select **OverExile** beside **Compare** to open the overlay settings.
+
+The overlay appears when it detects the passive tree. It stays visible when focus moves to another monitor. Closing the tree or minimizing the game hides it. Opening the native Character or Inventory window leaves the overlay visible and clips highlights to the exposed tree.
+
+### Actual allocation and Planning
+
+**Actual allocation** leaves the game tree visible and click-through. Use the game's normal controls to pan, zoom, and allocate passives.
+
+| Highlight | Meaning |
+| --- | --- |
+| Cyan | Planned node or path that needs allocation. |
+| Red | Verified allocation outside the selected build. |
+| Soft cyan | Correctly allocated node or path, if **Allocated: On** is enabled. |
+| No highlight | Matching or unverified allocation, by default. |
+| Coral ring | Passive-tree search result. |
+
+Use **Allocated: Off/On** to show or hide correctly allocated nodes and paths. OverExile remembers this setting.
+
+Use Solved Exile's **Node power** button to display its real DPS, Defence, or Both effects. The dots, percentage labels, and marker rings appear on the game tree. Type into **Search nodes** to mark matching passives.
+
+**Planning** opens the complete Solved Exile planner, including its interactive tree, Items, Skills, Config, Calcs, and dialogs. Planner clicks do not reach the game. OverExile uses the current game camera to align the planner when it can verify the geometry. Switch to **Actual allocation** to restore the click-through overlay. The game camera and allocations do not change during alignment.
+
+Select **Tree** from another planner section to return to the game tree in Actual allocation mode. In Planning, Tree returns to the interactive planner.
+
+### Other controls
+
+- **Ctrl+K:** open Solved Exile's search palette. The shortcut is active only when the expanded overlay is ready and the game or overlay has focus. It does not reach the game. OverExile leaves shortcuts already owned by another application unchanged.
+- **Hide:** collapse the overlay to a small **Show OverExile** button. Select that button to restore the overlay without closing the tree.
+- **Planned ascendancy:** view the selected guide's ascendancy locations. This diagram is a reference, not a comparison of the actual ascendancy wheel.
+- **Report bug:** open the [GitHub issue template](https://github.com/badhex/OverExile/issues/new?template=bug_report.md) in your browser. No logs or saved builds are submitted automatically.
+- **Quit:** close OverExile without closing the game.
+
+On supported KDE sessions, desktop panels stay behind the fullscreen game while OverExile takes focus. OverExile restores the original window stacking when interaction ends.
+
+## Saved builds and sign-in
+
+### Import builds
+
+The first launch can import the local Firefox build library and restore its active build. If necessary, select your saved build from **Builds**. Live and PTR each keep their own planner state. OverExile remembers the last selected realm.
+
+For Chrome, Chromium, Edge, Opera, or a different Firefox profile, use the [browser export companion](../browser-import/README.md):
+
+1. Load the companion in the browser profile that contains your builds.
+2. Open Solved Exile PoE2. Select **Prepare build export**, then **Save build file**.
+3. Save your work in OverExile and quit it.
+4. Start OverExile with `--import-builds FILE`, where `FILE` is the exported JSON file.
+
+The companion reads only the local saved-build library and matching active selection, with user-triggered active-tab permission. It does not copy sign-in information or unrelated browser data. The export contains saved build codes, not account data or unsaved drafts.
+
+OverExile merges builds by ID and saved timestamp. It keeps more recent saved copies and the current selection. The live planner recalculates the imported builds.
+
+### Paste a build or sign in
+
+In Solved Exile, open Import and select **Paste a build**. Use Ctrl+V or Command+V in the focused input field. OverExile does not read the clipboard.
+
+Select **Sign in** in Solved Exile settings to open the provider page in a separate native browser window. The overlay releases input until sign-in returns or you close the window. Some identity providers refuse embedded browsers. If that occurs, use another supported sign-in provider.
+
+The planner and sign-in window use the same isolated site profile. OverExile does not copy credentials, authorization codes, cookies, or session tokens from other browsers. The Firefox importer uses a read-only copy of the origin-specific database. The Qt and Wry engines keep separate local stores.
+
+## Tray controls and updates
+
+The tray icon remains available when the game or tree is closed. On macOS it appears in the menu bar. On Linux, the tray requires a StatusNotifierItem-compatible host, such as KDE Plasma. If no tray is available, the overlay settings still work.
+
+| Tray control | Action |
+| --- | --- |
+| Show / resume | Restore a collapsed or paused overlay. Normal tree visibility checks still apply. |
+| Pause overlay | Hide the panels and highlights until you resume them, even if you reopen the tree or install an update. |
+| Check for updates | Check GitHub for a release for your platform. |
+| Automatic updates | Enable or disable automatic checks and restarts. OverExile saves this setting. |
+| Install update and restart | Install the verified downloaded release. Unavailable during sign-in. |
+| Open release page | Open GitHub Releases. |
+| Quit OverExile | Close the companion. |
+
+### Automatic installation
+
+Version 0.2.0 is the first updater-enabled release. Upgrade older archives without an updater manually. Install complete new archives in separate writable folders.
+
+Managed installations check for newer stable releases at startup and every six hours by default. The updater verifies `SHA256SUMS` and GitHub's asset digest when available. It does not need a GitHub access token.
+
+An automatic restart waits until the overlay is idle. It does not restart during passive-tree editing, sign-in, or when the planner has unsaved changes. The toolbar shows **OverExile update ready · restart** when an update is ready. The tray offers the same update action. Save your work before you request a manual restart. The standalone planner requires an explicit restart request.
+
+The updater replaces the complete release and waits for the new controller to confirm startup. If startup fails, it restores the previous release. If the replacement remains running without confirmation, it keeps both releases and reports the unconfirmed result. Saved builds and browser profiles stay outside the installation folder.
+
+Development builds, incomplete or modified installations, and Wine installations without Windows access-control lists require manual updates. Use **Open release page** to download the archive. An unavailable GitHub repository does not prevent startup.
+
+Checksum checks verify release integrity, not publisher signing or notarization. The updater does not request administrator access or disable OS security checks.
+
+## Troubleshooting and current limits
+
+- **No passive highlights:** the first implementation targets PoE2's live 0.5.5 graph (Solved Exile tree data version 5). Comparison requires matching public metadata for the selected tree patch or preview tree.
+- **Missing or uncertain allocations:** comparison covers playable main-tree nodes and official replacement positions. Obscured or ambiguous nodes remain unknown unless recent verified evidence is available. Independent jewel allocations can use visible node-frame evidence. A matching position across ascendancies does not prove equal bonuses.
+- **Alignment after pan or zoom:** large camera changes can require a new registration. OverExile clears marks when it cannot verify their position. If it starts at an extreme zoom, zoom out once to establish alignment.
+- **Tooltips and side windows:** the detector excludes native tooltips from allocation evidence. The overlay clips paths and highlights at tooltip and HUD boundaries. If tooltip bounds are uncertain, only the native highlights pause. The planner stays visible.
+- **Node power:** OverExile projects the site's calculated effect. It does not calculate separate scores. If the renderer or geometry cannot be verified, the effect is omitted.
+- **Search:** Actual allocation uses the site's visible result IDs or public node names and stats. Result counts can differ from the site's search engine. Planning uses the real site results.
+- **Mode switching:** if camera alignment fails, the planner opens after a short timeout. OverExile does not automate game allocations or camera movement.
+- **Platform support:** Windows and macOS require native validation of mixed-DPI positioning, focus, screen lock, and click-through timing. PoE1 is not yet supported.
+
+## Command-line options
+
+Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the executable inside the macOS app bundle. In a Linux source checkout, use `./scripts/run.sh` instead.
+
+| Option | Purpose |
+| --- | --- |
+| `--inspect` | Show target window, import, graph, and guide-path status without opening a browser or writing a guide. |
+| `--reimport` | Refresh saved Firefox builds. |
+| `--import-builds FILE` | Merge a browser-companion export once. |
+| `--firefox-profile PATH` | Select a Firefox profile. |
+| `--build-planner PATH` | Override the PoE2 BuildPlanner directory. |
+| `--no-native-guide` | Disable the optional native guide file. |
+| `--planner-only` | Open the full planner in a regular window. |
+| `--focus-only` | Hide the overlay when neither the game nor the overlay has focus. |
+| `--backend qt` / `--backend gtk` | Select the Linux KDE or GTK backend. |
+| `--planner-realm live\|ptr` | Override the last opened planner realm. |
+| `--no-auto-update` | Disable automatic checks and restarts for this run. Manual checks remain available. |
+| `--start-paused` | Start hidden until you resume from the tray. |
+| `--version` | Print the application version. |
+
+When you report a problem, include the app version, platform, game patch, and reproduction steps. Remove private build data and account information from any screenshots or logs.

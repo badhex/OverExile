@@ -125,6 +125,7 @@ class PackageTests(unittest.TestCase):
     # Hand-enumerated package contents, independent of the packager's list.
     PORTABLE_FILES = {
         "README.md", "LICENSE", "RUNTIME.md",
+        "docs/user-guide.md", "docs/development.md",
         "assets/README.md", "assets/overexile-icon.svg",
         "assets/overexile-banner.svg", "assets/buy-me-a-coffee.png",
         "assets/overexile-live-node-power.png",
@@ -147,6 +148,11 @@ class PackageTests(unittest.TestCase):
         (source / "Cargo.toml").write_text(f'[package]\nversion = "{TAG[1:]}"\n')
         (source / "README.md").write_text("Public README")
         (source / "LICENSE").write_text("Public license")
+        guides = source / "docs"
+        guides.mkdir()
+        for name in ("user-guide.md", "development.md"):
+            (guides / name).write_text(f"Public guide {name}")
+        (guides / "private-notes.md").write_text("Private working notes")
         branding = source / "assets"
         branding.mkdir()
         for name in ("README.md", "overexile-icon.svg", "overexile-banner.svg",

@@ -1,0 +1,113 @@
+# OverExile development guide
+
+[Back to README](../README.md) · [User guide](user-guide.md)
+
+## Build from source
+
+Run the commands in this guide from the root of a source checkout. Use Rust 1.90 or newer.
+
+### Linux (Ubuntu/KDE)
+
+Install a C/C++ compiler, CMake, pkg-config, and curl. The Rust WebView backend uses GTK3, WebKitGTK 4.1, and gtk-layer-shell. On Ubuntu, the scripts can obtain development dependencies inside the project without sudo or system-wide changes:
+
+```bash
+./scripts/bootstrap-linux.sh
+./scripts/build-kde-overlay.sh --bootstrap-local
+./scripts/run.sh
+```
+
+For other distributions, install the equivalent development packages through the official package manager. The KDE host requires Qt 6.8 or newer with Quick, QML, WebEngineQuick, WebChannel, LayerShellQt, and KDE GlobalAccel (Ubuntu: `libkf6globalaccel-dev`). Install the QtQuick, QtWebEngine, and QtWebChannel QML runtime modules. On Ubuntu, their packages are `qml6-module-qtquick`, `qml6-module-qtwebengine`, and `qml6-module-qtwebchannel`.
+
+The startup script selects the KDE host on KDE Wayland. Use `--backend qt` or `--backend gtk` to select a backend explicitly. See the [command-line options](user-guide.md#command-line-options) for other startup settings.
+
+### Windows and macOS
+
+Windows requires Microsoft C++ build tools and the official WebView2 Evergreen Runtime. macOS requires Xcode command-line tools and normal screen-recording permission for the app.
+
+```sh
+cargo build --release
+cargo run --release
+```
+
+These adapters are experimental. Test live behavior on the native operating system before claiming compatibility. The portable adapter uses native window enumeration and capture via XCap, with pointer-region polling for click-through input.
+
+## Architecture
+
+OverExile is a Rust desktop companion. Its WebView hosts the actual Solved Exile website in an isolated profile. The native layer uses Wry/Tao, with WebView2 on Windows and WKWebView on macOS. KDE Wayland uses a separate LayerShellQt/WebEngine host.
+
+1. **Capture:** observe rendered game pixels through desktop APIs. OverExile does not read game memory, hook the game renderer, or send automated input to the game. Linux can sample the visible window with XRender before MIT-SHM transfers the pixels.
+2. **Registration:** match visible passives to the public 0.5.5 graph. Sparse tracking follows frame-to-frame motion. Background registration verifies the geometry and discards uncertain transforms. A separate worker reads allocation evidence so camera tracking does not wait for comparison scans.
+3. **Comparison:** use node frames, icon brightness, and thin connection-line evidence to confirm allocations. Independent jewel allocations do not require a connecting path. Clip geometry to the visible tree and exclude native tooltips. Retain recent verified evidence through short occlusions, but do not renew it from uncertain observations.
+4. **Planner bridge:** observe the selected build, calculated nodes, and panel bounds. Reject stale calculation state when the selection changes. Limit mouse input to the measured panel regions in Actual allocation; Planning exposes the full interactive planner. The bridge does not access sign-in credentials.
+5. **Rendering:** project registered comparison paths, site pixels, and the real Node power effect over the game. The KDE host separates measured website regions from its native drawing window. Replace each transparent frame and discard superseded camera frames. The renderer retains full-resolution effect pixels and clears regions from the previous frame.
+6. **Native guide:** optionally export one owned `OverExile.build` file in PoE2's documented BuildPlanner directory. Preserve other files. The game's guide-selection behavior varies by version; desktop comparison does not require a second game-side selection.
+
+The public passive graph downloads on first run and must match its pinned SHA-256 digest. OverExile does not bundle extracted game assets or a copy of the Solved Exile website.
+
+## Tests
+
+Run the core, desktop, and browser-companion tests:
+
+```bash
+source scripts/env.sh # Linux local dev dependencies, if used
+cargo test
+cargo test --no-default-features --lib
+node --test tests/bridge.test.cjs tests/browser-import.test.cjs
+python3 scripts/test-release.py
+```
+
+For the Linux native helper:
+
+```bash
+./scripts/build-kde-overlay.sh
+ctest --test-dir target/kde-overlay --output-on-failure
+python3 native/kde-overlay/test_protocol.py
+# Check sampled XRender capture against exact pixel decimation (Linux).
+xvfb-run -a cargo test --release --bin overexile scaled_shm_matches_exact_decimation -- --ignored
+# Check Ctrl+K consumption/release with a dummy window on isolated X11.
+OVEREXILE_TEST_HOTKEY_XVFB=1 xvfb-run -a cargo test --release --bin overexile x11_shortcut_consumes_only_while_registered -- --ignored
+```
+
+For Linux browser interaction and compositor tests:
+
+```bash
+GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py
+native/kde-overlay/test_virtual_wayland.sh
+native/kde-overlay/test_browser_alpha.sh
+native/kde-overlay/test_browser_alpha.sh --pixel-quality 1.25
+native/kde-overlay/test_browser_alpha.sh --real-site
+native/kde-overlay/test_fullscreen_focus.sh
+OVEREXILE_TEST_FOCUS_STALL=1 native/kde-overlay/test_fullscreen_focus.sh
+native/kde-overlay/test_clipboard_focus.sh
+```
+
+The virtual-compositor tests require KWin, Spectacle, Xvfb, and the Qt runtime. They use disposable profiles, not the user's live build. The real-site test requires network access. Pixel-quality tests accept scale factors `1`, `1.25`, and `2`.
+
+The fullscreen focus tests start a separate KWin/XWayland session with synthetic game and desktop panel windows. The clipboard focus test requires `wl-copy` and `wl-paste` from `wl-clipboard`. It uses private Xvfb and KWin with disposable text fixtures.
+
+Use `cargo run --release -- --capture /tmp/poe2.png` for an explicit development capture of the game window. Do not commit private screenshots or local build data.
+
+## Release maintenance
+
+Keep the version in `Cargo.toml` and `Cargo.lock` in sync. Activate the [workflow templates](https://github.com/badhex/OverExile/tree/main/docs/release-workflows) with a credential that has Workflows write permission. Follow the repository's branch protection rules.
+
+Once active, a main-branch commit with a release marker such as `[release v0.2.0]` starts the native release workflow for the matching package version. A maintainer can also dispatch **Native release** from GitHub Actions. Ordinary commits and pull requests run the separate CI checks.
+
+The workflow builds and tests native Linux, Windows, Apple Silicon macOS, and Intel macOS archives. It creates an unpublished progress draft, attaches all four verified archives and `SHA256SUMS`, and publishes only the complete set. Failed builds leave the draft unpublished for retry. Do not replace published releases or move existing tags.
+
+Use `scripts/package-release.py package` to create a local test archive. Supply the built Rust executable, updater, and required native helper or loader. The packager checks the binary format, architecture, and version. It includes only named binaries and public documents. The smoke test runs `--help` without accessing game or browser data. The Windows archive includes the official WebView2 loader redistribution license and notices.
+
+## Source layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/build.rs`, `src/build/browser_bundle.rs` | Browser imports, passive data, native guide, and export-file validation. |
+| `browser-import/` | User-triggered, origin-limited WebExtension exporter. |
+| `src/vision.rs`, `src/vision/power.rs` | Tree recognition, registration, allocation evidence, and Node power geometry. |
+| `src/overlay.rs` | IPC validation, input regions, and visibility rules. |
+| `assets/bridge.js` | Solved Exile overlay adapter. |
+| `src/platform/` | Desktop capture and native input/focus integration. |
+| `src/desktop.rs`, `src/desktop/` | Application controller, planning, camera alignment, motion cache, tray, and updates. |
+| `native/kde-overlay/` | KDE LayerShellQt/WebEngine presentation host. |
+
+References: [GGG build planner format](https://www.pathofexile.com/developer/docs/game#buildplanner) and [official PoE2 passive data](https://github.com/grindinggear/poe2-skilltree-export).
