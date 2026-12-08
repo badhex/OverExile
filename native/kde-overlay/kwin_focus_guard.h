@@ -24,7 +24,7 @@ public:
 
     void setTarget(quint32 xid, const QString &output);
     quint32 target() const { return target_; }
-    void request();
+    void request(bool pointer);
     void cancel();
     bool ready() const { return preparation_.ready(target_ && !unavailable_); }
     bool denied() const { return preparation_.denied(); }
@@ -48,6 +48,7 @@ private:
     FocusPreparation preparation_;
     QTimer timeout_;
     quint32 target_ = 0;
+    qint64 pointerAt_ = 0;
     QString output_, token_, service_, plugin_, compositorOwner_;
     std::optional<QDBusConnection> bus_;
     std::unique_ptr<QTemporaryDir> directory_;

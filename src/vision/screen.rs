@@ -213,6 +213,38 @@ fn fraction(image: &RgbImage, rect: [f64; 4], step: u32, classify: fn(&[u8; 3]) 
     f64::from(matched) / f64::from(total.max(1))
 }
 
+/// (Matching fraction, exposed fraction) of the samples outside a verified
+/// tooltip. The occluded pixels provide neither positive nor negative
+/// evidence about the passive controls behind them.
+fn exposed_fraction(
+    image: &RgbImage,
+    rect: [f64; 4],
+    step: u32,
+    classify: fn(&[u8; 3]) -> bool,
+    tooltip: [f64; 4],
+) -> (f64, f64) {
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    let [left, top, right, bottom] = rect;
+    let (x0, x1) = (left.clamp(0.0, w) as u32, right.clamp(0.0, w) as u32);
+    let (y0, y1) = (top.clamp(0.0, h) as u32, bottom.clamp(0.0, h) as u32);
+    let [l, t, r, b] = tooltip;
+    let (mut total, mut exposed, mut matched) = (0u32, 0u32, 0u32);
+    for y in (y0..y1).step_by(step as usize) {
+        for x in (x0..x1).step_by(step as usize) {
+            total += 1;
+            if f64::from(x) >= l && f64::from(x) <= r && f64::from(y) >= t && f64::from(y) <= b {
+                continue;
+            }
+            exposed += 1;
+            matched += classify(&image.get_pixel(x, y).0) as u32;
+        }
+    }
+    (
+        f64::from(matched) / f64::from(exposed.max(1)),
+        f64::from(exposed) / f64::from(total.max(1)),
+    )
+}
+
 #[derive(Clone, Copy)]
 struct HeaderRun {
     left: u32,
@@ -235,7 +267,9 @@ fn header_runs(image: &RgbImage, x_step: u32, y_step: u32) -> Vec<HeaderRun> {
     let minimum = (f64::from(h) * 0.10).round() as u32;
     let raw = image.as_raw();
     let stride = w as usize * 3;
-    for y in (h * 6 / 100..h * 96 / 100).step_by(y_step as usize) {
+    // A hover near the top of the tree can clamp the native tooltip to
+    // y=0, directly in front of the Passive Skills heading.
+    for y in (0..h * 96 / 100).step_by(y_step as usize) {
         let row = &raw[y as usize * stride..(y as usize + 1) * stride];
         let mut first = None;
         let mut last = 0;
@@ -337,8 +371,17 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
         let first = runs.partition_point(|r| r.y < bottom.y.saturating_sub(max_header));
         let last = runs.partition_point(|r| r.y <= bottom.y.saturating_sub(min_header));
         for top in &runs[first..last] {
-            if top.left.abs_diff(bottom.left) > edge_tolerance
-                || top.right.abs_diff(bottom.right) > edge_tolerance
+            // Half-resolution capture may sample an ornate inset rim
+            // instead of the thin outer lower rim. Near the top edge,
+            // use the wider enclosing rim to seed the vertical edges.
+            let near_top = top.y < h * 6 / 100;
+            let tolerance = if near_top {
+                (0.042 * hf) as u32 + x_step
+            } else {
+                edge_tolerance
+            };
+            if top.left.abs_diff(bottom.left) > tolerance
+                || top.right.abs_diff(bottom.right) > tolerance
             {
                 continue;
             }
@@ -363,13 +406,21 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             {
                 continue;
             }
+            // The lower inset can sit a few pixels above the actual
+            // body; sample beneath the outer border, not on its gold.
+            let body_top = bottom.y
+                + if near_top {
+                    (3.0 * unit).round() as u32
+                } else {
+                    0
+                };
             if fraction(
                 image,
                 [
                     f64::from(left + x_step),
-                    f64::from(bottom.y) + (3.0 * unit).max(2.0),
+                    f64::from(body_top) + (3.0 * unit).max(2.0),
                     f64::from(right.saturating_sub(x_step)),
-                    f64::from(bottom.y) + (12.0 * unit).max(4.0),
+                    f64::from(body_top) + (12.0 * unit).max(4.0),
                 ],
                 y_step,
                 |p| max_channel(p) <= 14,
@@ -377,9 +428,13 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             {
                 continue;
             }
-            let (ls, mut l) = refine_tooltip_edge(image, bottom.left, bottom.y, true, x_step, unit);
-            let (rs, mut r) =
-                refine_tooltip_edge(image, bottom.right - 1, bottom.y, false, x_step, unit);
+            let (seed_l, seed_r) = if near_top {
+                (left, right - 1)
+            } else {
+                (bottom.left, bottom.right - 1)
+            };
+            let (ls, mut l) = refine_tooltip_edge(image, seed_l, body_top, true, x_step, unit);
+            let (rs, mut r) = refine_tooltip_edge(image, seed_r, body_top, false, x_step, unit);
             // Either edge can meet a dark side window/screen boundary,
             // but then the other edge must show a sustained transition.
             if !((ls.min(rs) >= 0.22 && ls.max(rs) >= 0.55) || ls.max(rs) >= 0.82) {
@@ -528,24 +583,21 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
     let middle = wf * 0.5;
     // The native passive heading stays centered even when side windows
     // cover the canvas. Keep the original plaque and flank checks.
-    let gold = frac(
+    let heading_rects = [
         [
             middle - 0.12 * hf,
             0.006 * hf,
             middle + 0.12 * hf,
             0.045 * hf,
         ],
-        warm_gold,
-    );
-    let left = frac(
         [middle - 0.32 * hf, 0.0, middle - 0.18 * hf, 0.05 * hf],
-        warm_gold,
-    );
-    let right = frac(
         [middle + 0.18 * hf, 0.0, middle + 0.32 * hf, 0.05 * hf],
-        warm_gold,
-    );
-    if gold < 0.24 || left > gold * 0.45 || right > gold * 0.45 {
+    ];
+    let [gold, left, right] = heading_rects.map(|rect| frac(rect, warm_gold));
+    let heading = gold >= 0.24 && left <= gold * 0.45 && right <= gold * 0.45;
+    // Even the occluded-title path needs a meaningful surviving gold
+    // plaque. Almost all ordinary gameplay frames reject here as before.
+    if !heading && gold < 0.15 * 0.40 {
         return None;
     }
     let left_panel = side_panel_edge(image, true);
@@ -556,47 +608,88 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
     if r - l < 0.26 * hf {
         return None;
     }
-    let dark = if left_panel.is_none() && right_panel.is_none() {
-        frac([0.05 * wf, 0.07 * hf, 0.85 * wf, 0.72 * hf], navy)
+    let backdrop = if left_panel.is_none() && right_panel.is_none() {
+        [0.05 * wf, 0.07 * hf, 0.85 * wf, 0.72 * hf]
     } else {
         let inset = (r - l) * 0.03;
-        frac([l + inset, 0.07 * hf, r - inset, 0.72 * hf], navy)
+        [l + inset, 0.07 * hf, r - inset, 0.72 * hf]
     };
-    if dark <= 0.50 {
-        return None;
-    }
-    if right_panel.is_some() {
-        // Inventory physically hides the two native point bars. With the
-        // left side exposed, require the tree's cyan shortcut icon instead.
-        // If Character also covers that icon, the two independently
-        // verified side frames and the centered heading establish the
-        // exposed tree strip; registration still requires current graph
-        // evidence before it can draw any nodes.
-        let cyan = frac([0.0, 0.0, 0.064 * hf, 0.067 * hf], |p| {
-            let [r, g, b] = p.map(i32::from);
-            g > 100 && b > 110 && g > r + 25 && b > r + 35
-        });
-        return (left_panel.is_some() || cyan >= 0.02).then(|| mask_tooltip(image, surface));
-    }
-    // With no right-side occlusion, keep requiring both point bars and the
-    // darker weapon-set rows. This rejects unrelated dark game menus.
-    let counters = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3].into_iter().any(|ui_scale| {
-        let unit = hf * ui_scale;
-        let brown = |top: f64, bottom: f64| {
-            frac(
-                [
-                    wf - 0.225 * unit,
-                    top * unit,
-                    wf - 0.01 * unit,
-                    bottom * unit,
-                ],
-                bronze,
-            )
+    let independent_controls = |tooltip: Option<[f64; 4]>| {
+        let evidence = |rect, classify| {
+            if let Some(tooltip) = tooltip {
+                let (matching, exposed) = exposed_fraction(image, rect, step, classify, tooltip);
+                // In the recovered-title path, the backdrop and point
+                // controls must still be substantially in view.
+                if exposed < 0.80 {
+                    return None;
+                }
+                Some(matching)
+            } else {
+                Some(frac(rect, classify))
+            }
         };
-        let first = brown(0.017, 0.041);
-        let second = brown(0.130, 0.165);
-        let valley = (brown(0.057, 0.078) + brown(0.097, 0.118)) * 0.5;
-        first > 0.25 && second > 0.25 && first > valley * 1.65 && second > valley * 1.65
-    });
-    counters.then(|| mask_tooltip(image, surface))
+        if evidence(backdrop, navy).is_none_or(|dark| dark <= 0.50) {
+            return false;
+        }
+        if right_panel.is_some() {
+            // Inventory physically hides the two native point bars. With the
+            // left side exposed, require the tree's cyan shortcut icon instead.
+            // If Character also covers that icon, the two independently
+            // verified side frames and the centered heading establish the
+            // exposed tree strip; registration still requires current graph
+            // evidence before it can draw any nodes.
+            let cyan = evidence([0.0, 0.0, 0.064 * hf, 0.067 * hf], |p: &[u8; 3]| {
+                let [r, g, b] = p.map(i32::from);
+                g > 100 && b > 110 && g > r + 25 && b > r + 35
+            });
+            return left_panel.is_some() || cyan.is_some_and(|cyan| cyan >= 0.02);
+        }
+        // With no right-side occlusion, keep requiring both point bars and the
+        // darker weapon-set rows. This rejects unrelated dark game menus.
+        [0.8, 0.9, 1.0, 1.1, 1.2, 1.3].into_iter().any(|ui_scale| {
+            let unit = hf * ui_scale;
+            let brown = |top: f64, bottom: f64| {
+                evidence(
+                    [
+                        wf - 0.225 * unit,
+                        top * unit,
+                        wf - 0.01 * unit,
+                        bottom * unit,
+                    ],
+                    bronze,
+                )
+            };
+            let (Some(first), Some(second), Some(a), Some(b)) = (
+                brown(0.017, 0.041),
+                brown(0.130, 0.165),
+                brown(0.057, 0.078),
+                brown(0.097, 0.118),
+            ) else {
+                return false;
+            };
+            let valley = (a + b) * 0.5;
+            first > 0.25 && second > 0.25 && first > valley * 1.65 && second > valley * 1.65
+        })
+    };
+    if heading {
+        // The original fast, strict passive-screen gate.
+        return independent_controls(None).then(|| mask_tooltip(image, surface));
+    }
+
+    let surface = mask_tooltip(image, surface);
+    let tooltip = surface.tooltip_bounds(wf, hf)?;
+    let [(gold, gold_exposed), (left, left_exposed), (right, right_exposed)] =
+        heading_rects.map(|rect| exposed_fraction(image, rect, step, warm_gold, tooltip));
+    // Recover only a partially covered heading, not an absent one: the
+    // same native controls and navy canvas still have to be verified on
+    // the current pixels. Never let a dark tooltip supply backdrop or
+    // point-counter evidence. At least one of the gold plaque's flanks
+    // must also remain visible and dark.
+    let recovered = (gold_exposed < 1.0 || left_exposed < 1.0 || right_exposed < 1.0)
+        && gold_exposed >= 0.15
+        && gold >= 0.40
+        && (left_exposed >= 0.20 || right_exposed >= 0.20)
+        && (left_exposed < 0.20 || left <= gold * 0.45)
+        && (right_exposed < 0.20 || right <= gold * 0.45);
+    (recovered && independent_controls(Some(tooltip))).then_some(surface)
 }

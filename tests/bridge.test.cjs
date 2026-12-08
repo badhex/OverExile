@@ -256,12 +256,67 @@ test('unlinked drafts require all live calculation evidence, not merely a cohere
     f=>{f.values.display_v1.shown.view.nodes=[];},
     f=>{f.values.display_v1.token='stale';},
     f=>{f.values.display_v1.item_view='stale';},
-    f=>{f.values.model_v1.savedSource='code:old';},
+    f=>{f.values.model_v1.savedSource='code:old';f.values.active_build=fixture().values.active_build;},
     f=>{f.values.active_build={};}
   ]) {
     const f=unsavedImport();corrupt(f);
     assert.equal(readSelection(f.storage,f.ui),null);
   }
+});
+
+// A plan loaded from an external build source can retain its savedSource
+// without an active saved-library selection, even after an edit.
+function sourceBackedPlan() {
+  const f=unsavedImport();
+  delete f.values.builds_v1;
+  Object.assign(f.values.model_v1,{
+    savedSource:'code:external-fixture',saved:true,savedClean:false
+  });
+  Object.assign(f.ui,{name:'Current external plan',draft:false});
+  return f;
+}
+
+test('a coherent source-backed plan without a library selection exports the verified current nodes', () => {
+  const {readSelection}=load();
+  const f=sourceBackedPlan();
+  const guide=readSelection(f.storage,f.ui);
+  assert.deepEqual(guide,{
+    id:'overexile-current-draft',name:'Current external plan',tree_version:5,
+    nodes:[11,19,42],weapon_sets:[{id:11,set:1},{id:42,set:2}],
+    ascendancy:'Gemling Legionnaire',search_ids:[],selected_ids:[]
+  });
+  // An older persisted saved build must not override a current tab plan.
+  assert.deepEqual(readSelection(fixture().storage,f.ui,f.storage),guide);
+});
+
+test('source-backed plans without library identity still require complete current view evidence', () => {
+  const {readSelection}=load();
+  for (const corrupt of [
+    f=>{f.ui.pointsUsed=2;},f=>{delete f.ui.pointsUsed;},
+    f=>{f.ui.level=70;},f=>{delete f.ui.level;},
+    f=>{f.ui.skillGroup=5;},f=>{delete f.ui.skillGroup;},
+    f=>{f.ui.name='';},f=>{f.ui.loading=true;},
+    f=>{f.values.display_v1.token='stale';},
+    f=>{f.values.display_v1.item_view='stale';},
+    f=>{f.values.display_v1.shown.view.nodes=[];},
+    f=>{f.values.model_v1.savedSource={};}
+  ]) {
+    const f=sourceBackedPlan();corrupt(f);
+    assert.equal(readSelection(f.storage,f.ui),null);
+  }
+});
+
+test('an unlinked source-backed plan must not bypass a mismatched or invalid active selection', () => {
+  const {readSelection}=load();
+  const old=fixture(),f=sourceBackedPlan();
+  f.values.active_build=old.values.active_build;
+  f.values.builds_v1=old.values.builds_v1;
+  assert.equal(readSelection(f.storage,f.ui),null);
+  // Even an unnamed live title is not proof of a different saved source.
+  f.ui.draft=true;
+  assert.equal(readSelection(f.storage,f.ui),null);
+  f.values.active_build={};
+  assert.equal(readSelection(f.storage,f.ui),null);
 });
 
 test('coherent but older saved model must not project against another live point count', () => {

@@ -1,6 +1,7 @@
 #include "kwin_focus_guard.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusReply>
@@ -54,15 +55,19 @@ void KWinFocusGuard::setTarget(quint32 xid, const QString &output)
     if (target_ && !attempted_ && !stopping_) startScript();
 }
 
-void KWinFocusGuard::request()
+void KWinFocusGuard::request(bool pointer)
 {
-    if (stopping_) return;
-    if (preparation_.request() && target_ && !unavailable_) timeout_.start(600);
+    if (stopping_ || !preparation_.request()) return;
+    // Only a fresh native pointer gesture may hand focus over from a
+    // different application. A repeated press cannot extend an old lease.
+    pointerAt_ = pointer ? QDateTime::currentMSecsSinceEpoch() : 0;
+    if (target_ && !unavailable_) timeout_.start(600);
 }
 
 void KWinFocusGuard::cancel()
 {
     timeout_.stop();
+    pointerAt_ = 0;
     preparation_.cancel();
 }
 
@@ -100,7 +105,8 @@ QString KWinFocusGuard::lease(const QString &token)
     if (stopping_ || unavailable_) return jsonString({{"stop", true}});
     granted_ = granted_ || (preparation_.requested() && target_);
     return jsonString({{"target_id", double(target_)}, {"output", output_},
-        {"epoch", QString::number(preparation_.epoch())}, {"interactive", preparation_.requested()}});
+        {"epoch", QString::number(preparation_.epoch())}, {"interactive", preparation_.requested()},
+        {"pointer_at", double(pointerAt_)}});
 }
 
 void KWinFocusGuard::acknowledge(const QString &token, const QString &payload)

@@ -397,6 +397,7 @@ native/kde-overlay/test_browser_alpha.sh --pixel-quality 1.25
 native/kde-overlay/test_browser_alpha.sh --real-site
 native/kde-overlay/test_fullscreen_focus.sh
 OVEREXILE_TEST_FOCUS_STALL=1 native/kde-overlay/test_fullscreen_focus.sh
+native/kde-overlay/test_clipboard_focus.sh
 ```
 
 The virtual-compositor tests require KWin, Spectacle, Xvfb, and the Qt
@@ -405,6 +406,9 @@ The real-site test requires network access. Pixel-quality tests accept
 scale factors `1`, `1.25`, and `2`.
 The fullscreen focus tests use a separate KWin/XWayland session with
 synthetic game and desktop panel windows.
+The clipboard focus test requires `wl-copy` and `wl-paste` from `wl-clipboard`.
+It nests KWin inside private Xvfb to test real keyboard focus, repeated
+site imports, and native copy/paste using only disposable fixture text.
 
 Use `cargo run --release -- --capture /tmp/poe2.png` for an explicit
 development capture of the game window. Screenshots and local build

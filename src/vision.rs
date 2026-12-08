@@ -2870,6 +2870,121 @@ mod tests {
     }
 
     #[test]
+    fn top_edge_tooltip_covering_passive_heading_preserves_tree_and_mask() {
+        let mut im = scene(1280, 720);
+        // A native tooltip clamped to the top edge can obscure almost
+        // the entire title. Only the gold plaque's right end survives.
+        paint_native_tooltip(&mut im, 508, 0, 178, 100);
+        let surface = passive_tree_surface(&im).expect("tooltip does not close the passive tree");
+        let bounds = surface
+            .tooltip_bounds(1280., 720.)
+            .expect("the obscuring tooltip must also mask projected marks");
+        for (actual, expected) in bounds.into_iter().zip([508., 0., 686., 100.]) {
+            assert!(
+                (actual - expected).abs() <= 7.,
+                "unexpected top-edge tooltip bounds: {bounds:?}"
+            );
+        }
+        assert!(!surface.content_position(600., 80., 1280, 720));
+        assert!(surface.content_position(700., 80., 1280, 720));
+    }
+
+    #[test]
+    fn top_edge_tooltip_with_only_an_inset_lower_rim_preserves_tree() {
+        let mut im = scene(1280, 720);
+        paint_native_tooltip(&mut im, 508, 0, 178, 100);
+        // Direct half-resolution sampling can miss the thin outer
+        // bottom rim while preserving a narrower interior border.
+        for x in 508..686 {
+            im.put_pixel(x, 38, Rgb([20, 19, 15]));
+        }
+        for x in 537..657 {
+            im.put_pixel(x, 33, Rgb([86, 81, 59]));
+        }
+        let surface = passive_tree_surface(&im).expect("the partially covered title stays valid");
+        let bounds = surface
+            .tooltip_bounds(1280., 720.)
+            .expect("the inset rim must not prevent masking");
+        for (actual, expected) in bounds.into_iter().zip([508., 0., 686., 100.]) {
+            assert!(
+                (actual - expected).abs() <= 7.,
+                "unexpected inset-rim tooltip bounds: {bounds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tooltip_does_not_replace_unobscured_passive_screen_evidence() {
+        let mut missing_title = scene(1280, 720);
+        // Leave no actual gold plaque outside the tooltip.
+        for y in 0..35 {
+            for x in 550..730 {
+                missing_title.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        paint_native_tooltip(&mut missing_title, 508, 0, 178, 100);
+        assert!(!is_passive_tree(&missing_title));
+
+        let mut missing_counters = scene(1280, 720);
+        for y in 0..180 {
+            for x in 1110..1280 {
+                missing_counters.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        paint_native_tooltip(&mut missing_counters, 508, 0, 178, 100);
+        assert!(!is_passive_tree(&missing_counters));
+    }
+
+    // Replay only the player's private raw screenshot. The four phases
+    // match live direct half-resolution sampling without rounding or
+    // blending the native UI pixels.
+    #[test]
+    #[ignore = "requires OVEREXILE_TOP_TOOLTIP_IMAGE"]
+    fn top_tooltip_capture_keeps_passive_controls_visible() {
+        let raw = image::open(std::env::var("OVEREXILE_TOP_TOOLTIP_IMAGE").unwrap())
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(raw.dimensions(), (2560, 1440));
+        for dy in 0..2 {
+            for dx in 0..2 {
+                let sampled =
+                    RgbImage::from_fn(1280, 720, |x, y| *raw.get_pixel(2 * x + dx, 2 * y + dy));
+                let surface = passive_tree_surface(&sampled)
+                    .unwrap_or_else(|| panic!("tooltip closes tree on sampling phase ({dx},{dy})"));
+                let bounds = surface
+                    .tooltip_bounds(1280., 720.)
+                    .unwrap_or_else(|| panic!("tooltip is unmasked on sampling phase ({dx},{dy})"));
+                for (actual, expected) in bounds.into_iter().zip([508., 0., 686., 100.]) {
+                    assert!(
+                        (actual - expected).abs() <= 8.,
+                        "phase ({dx},{dy}) bounds {bounds:?}"
+                    );
+                }
+                assert!(!surface.content_position(600., 80., 1280, 720));
+                assert!(surface.content_position(700., 80., 1280, 720));
+            }
+        }
+        // Optional matching clear capture checks that scanning the new
+        // top rows does not mistake fixed native plaques for a tooltip.
+        if let Ok(file) = std::env::var("OVEREXILE_TOP_TOOLTIP_CLEAR") {
+            let clear = image::open(file).unwrap().into_rgb8();
+            assert_eq!(clear.dimensions(), (2560, 1440));
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let sampled = RgbImage::from_fn(1280, 720, |x, y| {
+                        *clear.get_pixel(2 * x + dx, 2 * y + dy)
+                    });
+                    let surface = passive_tree_surface(&sampled).expect("visible passive tree");
+                    assert!(
+                        surface.tooltip_bounds(1280., 720.).is_none(),
+                        "fixed native controls are not a tooltip on phase ({dx},{dy})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tooltip_hidden_neighbor_cannot_corroborate_old_inactive_allocation() {
         let mut im = scene(1280, 720);
         // The tooltip conceals one endpoint; another dim edge is completely

@@ -580,6 +580,7 @@ private:
             return;
         }
         plannerOnly_ = object.value("planner_only").toBool();
+        const bool wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
         ready_ = plannerOnly_;
         window_ = std::make_unique<BrowserWindow>(!plannerOnly_);
         window_->resize(plannerOnly_ ? QSize(1280, 800) : QSize(1600, 900));
@@ -675,6 +676,11 @@ private:
 )JS");
         initialization += plannerOnly_ ? QStringLiteral("setHostReady(true);\n")
                                        : QStringLiteral("setHostReady(false);\n");
+        // Native HTML select popups cannot reliably survive a layer-shell
+        // parent on Qt Wayland. Adapt the site's real select options with
+        // an in-document menu only in this host, not ordinary planners.
+        if (!plannerOnly_ && wayland)
+            initialization += QStringLiteral("window.__overexileNativeListboxes=true;\n");
         initialization += QString::fromUtf8(channelJs.readAll());
         initialization += QStringLiteral(R"JS(
     let attempts = 0;
@@ -698,7 +704,6 @@ private:
         injected.setRunsOnSubFrames(false);
         injected.setSourceCode(initialization);
         QWindow *handle = window_->windowHandle();
-        const bool wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
         if (!plannerOnly_ && wayland) {
             shell_ = LayerShellQt::Window::get(handle);
             shell_->setScope(QStringLiteral("overexile"));
@@ -1181,6 +1186,7 @@ private:
         }
 
         const bool keyboardEligible = !input.isEmpty() && mode_ != QStringLiteral("collapsed");
+        keyboardEligible_ = keyboardEligible;
         const bool releaseKeyboard = shell_ && !keyboardEligible
             && QGuiApplication::focusWindow() == window_->windowHandle();
         if (!keyboardEligible)
@@ -1351,7 +1357,7 @@ private:
         activationPending_ = true;
         searchPending_ = searchPending_ || search;
         focusRequest_.start();
-        if (shell_) stacking_.request();
+        if (shell_) stacking_.request(!search);
         finishFocusRequest();
         publishFocus();
         QTimer::singleShot(850, this, [this, serial]() {
@@ -1424,7 +1430,7 @@ private:
                     // Pointer-only controls work without taking keyboard focus.
                     // Request it only in response to the user's own press,
                     // never while mapping or processing a background heartbeat.
-                    if (shell_ && ready_ && !regions_.isEmpty()
+                    if (shell_ && keyboardEligible_
                         && (type == QEvent::MouseButtonPress || type == QEvent::TouchBegin)) {
                         requestBrowserFocus(false);
                     }
@@ -1537,6 +1543,7 @@ private:
 
     QElapsedTimer lastUserInput_, focusRequest_, lastHotkey_;
     bool keyboardRequested_ = false;
+    bool keyboardEligible_ = false;
     bool activationPending_ = false, searchPending_ = false;
     quint64 focusSerial_ = 0;
     overexile::KWinFocusGuard stacking_;

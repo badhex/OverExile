@@ -1676,6 +1676,59 @@ paste_checks=[
     ("a real click on another control cancels pending import autofocus","@import-open-then-other",import_other_focus,600),
 ]
 
+# A tab-local source-backed calculation is not necessarily a saved-library
+# selection. Verify the actual bridge reads all three live UI counters in
+# Game mode, rather than relying only on a matching model/display token.
+SOURCE_PLAN_SETUP = r"""
+ const prefix='solved_exile_poe2_',keys=['active_build','builds_v1','model_v1','display_v1'].map(k=>prefix+k);
+ const title=document.querySelector('header.desk-toolbar .desk-tb-name');
+ window.sourcePlanBefore={title:title.textContent,entries:[localStorage,sessionStorage].map(s=>keys.map(k=>[k,s.getItem(k)]))};
+ for(const s of [localStorage,sessionStorage]){
+   s.removeItem(prefix+'active_build');s.removeItem(prefix+'builds_v1');
+ }
+ sessionStorage.setItem(prefix+'model_v1',JSON.stringify({v:1,game:'poe2',token:'source-model',item_view:'source-items',savedSource:'code:external-fixture',saved:true,savedClean:false}));
+ sessionStorage.setItem(prefix+'display_v1',JSON.stringify({v:1,token:'source-model',item_view:'source-items',shown:{view:{reply:'view',game:2,ascend:0,tree_version:5,points_used:3,level:69,main_group:6,nodes:[11,19,42],node_modes:[]}}}));
+ title.textContent='Current external plan';
+ const field=(id,text,host)=>{
+   const el=document.createElement('span');el.setAttribute('data-testid',id);el.setAttribute('data-source-plan-fixture','');
+   el.textContent=text;document.querySelector(host).append(el);return el;
+ };
+ field('tree-points-allocated','3','[data-testid=tree-hud-topleft]');
+ const level=field('character-readout-name','Lv 69 Fixture','header.desk-toolbar');level.style.position='absolute';level.style.left='15px';level.style.bottom='0';
+ field('sidebar-selected-skill-select','Fixture skill','#desk-side-pane').setAttribute('data-value','5:0:Fixture');
+ window.__overexile.setMode('game');
+"""
+
+def source_plan_selected(state):
+    game(state)
+    assert state["s"]["build"] == {"id":"overexile-current-draft","name":"Current external plan",
+        "tree_version":5,"nodes":[11,19,42],"weapon_sets":[],"search_ids":[],"selected_ids":[]},state
+
+def source_plan_unverified(state):
+    game(state)
+    assert state["s"]["build"] is None,state
+
+source_selection_checks = [
+    ("a visible current source-backed tab calculation exports its nodes without a saved library selection",SOURCE_PLAN_SETUP,source_plan_selected),
+    ("a source-backed calculation cannot survive a changed live point counter",
+     "document.querySelector('[data-testid=tree-points-allocated]').textContent='4'",source_plan_unverified),
+    ("matching counters do not authorize a different active build's source", """
+     document.querySelector('[data-testid=tree-points-allocated]').textContent='3';
+     sessionStorage.setItem('solved_exile_poe2_active_build',JSON.stringify({id:'b_other',name:'Current external plan',scope:'cloud',sourceValue:'code:other',libraryCode:'SEB1:other'}));
+    """,source_plan_unverified),
+    ("removing the unrelated active selection restores the independently verified plan",
+     "sessionStorage.removeItem('solved_exile_poe2_active_build')",source_plan_selected),
+    ("restore the synthetic linked-build fixture", """
+     for(const [i,s] of [localStorage,sessionStorage].entries()){
+       for(const [k,v] of window.sourcePlanBefore.entries[i]){
+         if(v===null)s.removeItem(k);else s.setItem(k,v);
+       }
+     }
+     document.querySelector('header.desk-toolbar .desk-tb-name').textContent=window.sourcePlanBefore.title;
+     document.querySelectorAll('[data-source-plan-fixture]').forEach(e=>e.remove());
+    """,game),
+]
+
 EDGE_CLIP_POINTS = [[400,610],[400,650],[475,690],[460,690],[600,734],
                     [400,300],[720,300],[550,300],[550,731],[550,737]]
 EDGE_CLIP_PROJECTION = {
@@ -1717,6 +1770,8 @@ edge_clip_checks = [
 
 if "--edge-clip-only" in sys.argv:
     checks=edge_clip_checks
+elif "--source-selection-only" in sys.argv:
+    checks=source_selection_checks
 elif "--paste-only" in sys.argv:
     checks=paste_checks
 elif "--node-search-only" in sys.argv:
@@ -1732,7 +1787,7 @@ elif "--camera-sync-only" in sys.argv:
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+node_search_checks+paste_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+node_search_checks+paste_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},

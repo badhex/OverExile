@@ -36,7 +36,7 @@ function fixture() {
     vm.createContext(ctx);
     vm.runInContext(source, ctx);
     const policy = ctx.createFullscreenFocusGuard(ws, 13);
-    const lease = {target_id: 42, output: 'one', epoch: '1', interactive: true};
+    const lease = {target_id: 42, output: 'one', epoch: '1', interactive: true, pointer_at: 0};
     return {ws, game, dock, helper, foreign, policy, lease, ctx,
         raised: () => raised, advance(ms) {now += ms;}, replace(w) {windows = [w, dock, helper, foreign];},
         remove() {windows = [dock, helper, foreign];}};
@@ -122,6 +122,69 @@ for (const reason of ['wrong title', 'wrong output', 'wrong id', 'foreign']) {
     assert.equal(f.policy.update(f.lease), 'denied', reason);
     assert.equal(f.raised(), 0);
     assert.equal(f.game.keepAbove, false);
+}
+
+{
+    const f = fixture();
+    // A real overlay click while another application owns the keyboard is
+    // a new user focus request, not an attempt to activate the game.
+    f.ws.activeWindow = f.foreign;
+    f.policy.update({...f.lease, interactive: false, epoch: '0'});
+    f.advance(50);
+    const click = {...f.lease, pointer_at: 1050};
+    f.advance(70);
+    assert.equal(f.policy.update(click), 'ready', 'Admit a fresh pointer handover from a clipboard source');
+    assert.equal(f.game.keepAbove, false, 'Do not promote the game over the unrelated foreground app');
+    assert.equal(f.raised(), 0);
+    f.advance(30);
+    f.ws.activeWindow = null;
+    assert.equal(f.policy.update(click), 'ready', 'Allow the short compositor handover');
+    f.advance(30);
+    f.ws.activeWindow = f.helper;
+    assert.equal(f.policy.update(click), 'ready');
+    assert.equal(f.game.keepAbove, true, 'Prepare fullscreen stacking only after the helper obtains focus');
+    f.ws.activeWindow = f.foreign;
+    f.advance(30);
+    assert.equal(f.policy.update(click), 'denied', 'Losing actual keyboard focus ends the pointer lease');
+    assert.equal(f.game.keepAbove, false);
+    f.ws.activeWindow = f.helper;
+    assert.equal(f.policy.update(click), 'denied', 'Never acquire focus again on an old click');
+}
+
+for (const reason of ['competing activation', 'old click', 'future click', 'application changed',
+                      'handover expired', 'handover canceled', 'original app reactivated']) {
+    const f = fixture();
+    const idle = {...f.lease, interactive: false, epoch: '0'};
+    if (reason !== 'competing activation') f.ws.activeWindow = f.foreign;
+    f.policy.update(idle);
+    f.advance(50);
+    const click = {...f.lease, pointer_at: 1050};
+    if (reason === 'competing activation') {
+        // The user clicked while the game was active, then switched apps
+        // before the asynchronous compositor acknowledgement arrived.
+        f.advance(20);
+        f.ws.activeWindow = f.foreign;
+        f.policy.update(idle);
+    }
+    if (reason === 'old click') f.advance(700);
+    if (reason === 'future click') click.pointer_at = 2000;
+    if (['application changed', 'handover expired', 'handover canceled', 'original app reactivated'].includes(reason)) {
+        f.advance(20);
+        assert.equal(f.policy.update(click), 'ready');
+        if (reason === 'application changed') f.ws.activeWindow = f.game;
+        if (reason === 'handover expired') f.advance(700);
+        if (reason === 'handover canceled') f.policy.update({...click, interactive: false});
+        if (reason === 'original app reactivated') {
+            f.ws.activeWindow = null;
+            f.advance(20);
+            f.policy.update(click);
+            f.ws.activeWindow = f.foreign;
+            f.advance(20);
+        }
+    }
+    assert.equal(f.policy.update(click), 'denied', reason);
+    assert.equal(f.game.keepAbove, false, reason);
+    assert.equal(f.raised(), 0, reason);
 }
 
 {

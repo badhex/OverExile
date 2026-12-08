@@ -4,6 +4,16 @@
 function createFullscreenFocusGuard(workspace, helperPid) {
     let xid = 0, bound = null, held = null, deniedEpoch = null;
     let lastOwnerAt = -Infinity;
+    let approvedEpoch = null, pointerHandover = null;
+    let lastActive = workspace.activeWindow, activeSince = Date.now();
+    const pointerHandoverMs = 450;
+
+    function observeActivation() {
+        const active = workspace.activeWindow;
+        if (active === lastActive) return;
+        lastActive = active;
+        activeSince = Date.now();
+    }
 
     function restore() {
         lastOwnerAt = -Infinity;
@@ -18,6 +28,7 @@ function createFullscreenFocusGuard(workspace, helperPid) {
 
     function deny(lease) {
         deniedEpoch = lease.epoch;
+        pointerHandover = null;
         restore();
         return 'denied';
     }
@@ -28,13 +39,20 @@ function createFullscreenFocusGuard(workspace, helperPid) {
     }
 
     function update(lease) {
+        observeActivation();
         if (xid !== lease.target_id) {
             restore();
             bound = null;
             xid = lease.target_id;
             deniedEpoch = null;
+            approvedEpoch = null;
+            pointerHandover = null;
         }
         if (!lease.interactive || !xid) {
+            // A cancellation cannot be reopened by a delayed copy of the
+            // same lease. A new explicit opening receives a new epoch.
+            deniedEpoch = lease.epoch;
+            pointerHandover = null;
             restore();
             return 'idle';
         }
@@ -65,7 +83,31 @@ function createFullscreenFocusGuard(workspace, helperPid) {
         const now = Date.now();
         const handover = !active && held && held.window === target && now - lastOwnerAt <= 250;
         if (!desktop || !activity || !output || (lease.output && String(output.name) !== lease.output) ||
-            target.minimized || target.hidden || (!owner && !handover)) return deny(lease);
+            target.minimized || target.hidden) return deny(lease);
+
+        if (pointerHandover && pointerHandover.epoch !== lease.epoch) pointerHandover = null;
+        if (pointerHandover) {
+            if (now > pointerHandover.until) return deny(lease);
+            if (owner && active !== target) pointerHandover = null;
+            else if (!active || (active === pointerHandover.source && activeSince === pointerHandover.since))
+                return 'ready'; // no game promotion before the helper owns focus
+            else return deny(lease);
+        }
+        if (!owner && !handover) {
+            // The overlay remains visible while the user copies a build in
+            // another app. Its own native click may acquire keyboard focus
+            // from that app, but a shortcut, stale click, or a window that
+            // became active after the request must never do so.
+            const click = lease.pointer_at;
+            if (approvedEpoch === lease.epoch || !active || windows.indexOf(active) === -1 ||
+                !Number.isSafeInteger(click) || click <= 0 || click <= activeSince || click > now ||
+                now - click > pointerHandoverMs) return deny(lease);
+            approvedEpoch = lease.epoch;
+            pointerHandover = {epoch: lease.epoch, source: active, since: activeSince, until: click + pointerHandoverMs};
+            restore();
+            return 'ready';
+        }
+        approvedEpoch = lease.epoch;
 
         if (!target.fullScreen) {
             restore();
@@ -92,7 +134,7 @@ function createFullscreenFocusGuard(workspace, helperPid) {
         return 'ready';
     }
 
-    return {update, restore, target: () => bound && bound.window};
+    return {update, restore, observeActivation, target: () => bound && bound.window};
 }
 
 function startFullscreenFocusGuard(workspace, helperPid, service, token, plugin) {
@@ -151,7 +193,8 @@ function startFullscreenFocusGuard(workspace, helperPid, service, token, plugin)
             if (!value || value.stop === true) { stop(); return; }
             if (!Number.isInteger(value.target_id) || value.target_id < 0 || value.target_id > 4294967295 ||
                 typeof value.epoch !== 'string' || typeof value.output !== 'string' ||
-                typeof value.interactive !== 'boolean') { stop(); return; }
+                typeof value.interactive !== 'boolean' || !Number.isSafeInteger(value.pointer_at) ||
+                value.pointer_at < 0) { stop(); return; }
             renewedAt = Date.now();
             missedPulses = 0;
             snapshot = value;
@@ -159,7 +202,7 @@ function startFullscreenFocusGuard(workspace, helperPid, service, token, plugin)
         });
     }
 
-    workspace.windowActivated.connect(refresh);
+    workspace.windowActivated.connect(() => { policy.observeActivation(); refresh(); });
     workspace.currentDesktopChanged.connect(refresh);
     workspace.currentActivityChanged.connect(refresh);
     workspace.windowRemoved.connect(refresh);

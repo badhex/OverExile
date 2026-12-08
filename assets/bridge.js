@@ -209,13 +209,15 @@
         if ((groupKnown && ui.skillGroup!==view.main_group) || (!row && !groupKnown)) return null;
       }
     } else {
-      // The live site's unsaved imported/edited drafts use the same
-      // coherent model and display records, with no savedSource. Use
-      // the current visible points, skill group and character level as
-      // independent proof; never reinterpret a mismatched saved source
-      // as a draft. A retained active ID additionally needs an unnamed
-      // title (the site's explicit draft indicator).
-      if ((model.savedSource!==undefined && model.savedSource!==null && model.savedSource!=='') ||
+      // Imported/edited plans can retain an external savedSource without
+      // having an active saved-library selection. Any unlinked plan needs
+      // independent proof from all three current visible counters. If an
+      // active ID is present, a different savedSource is still a pending
+      // or stale selection, never a draft; a source-less draft instead
+      // requires the site's explicit unnamed title indicator.
+      const source=model.savedSource;
+      const hasSource=source!==undefined&&source!==null&&source!=='';
+      if ((hasSource&&(hasActive||typeof source!=='string')) ||
           !liveName || !currentEvidence || (hasActive && ui.draft!==true)) return null;
     }
     const name = liveName || savedName;
@@ -411,6 +413,10 @@
 
   const win = window;
   const doc = win.document;
+  // The Qt layer-shell host cannot keep Chromium's native HTML select
+  // popup mapped and its inline native picker also drops option clicks.
+  // Other browser hosts retain their unmodified browser controls.
+  const nativeListboxes = win.__overexileNativeListboxes===true;
   const CSS = `
 /* Suppress only the embedded page shell's entrance, not site dialogs,
    tooltips, or other functional animations. */
@@ -542,6 +548,37 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   font: 12px/1.35 var(--oe-font, system-ui, sans-serif) !important; pointer-events: auto !important;
 }
 [data-overexile-control][hidden] { display: none !important; }
+[data-overexile-select-menu] {
+  position: fixed !important; z-index: 2147483000 !important;
+  display: flex !important; flex-direction: column !important;
+  box-sizing: border-box !important; width: max-content !important;
+  max-width: calc(100vw - 8px) !important; overflow: auto !important;
+  padding: 3px !important; margin: 0 !important;
+  background: var(--se-surface-solid, var(--panel-solid, Canvas)) !important;
+  color: var(--color-ink, var(--se-ink-2, CanvasText)) !important;
+  border: 1px solid var(--border-card, var(--border-subtle, ButtonText)) !important;
+  border-radius: var(--radius-sm, 4px) !important;
+  pointer-events: auto !important; visibility: visible !important;
+}
+[data-overexile-select-menu] > button {
+  display: block !important; flex: none !important; width: 100% !important;
+  box-sizing: border-box !important; min-height: 24px !important;
+  margin: 0 !important; padding: 4px 8px !important; border: 0 !important;
+  border-radius: 2px !important; color: inherit !important; font: inherit !important;
+  background: transparent !important; text-align: left !important;
+  overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important;
+  cursor: pointer !important;
+}
+[data-overexile-select-menu] > button[aria-selected="true"] {
+  background: var(--accent-wash, var(--bg-hover, Highlight)) !important;
+  color: var(--se-selected-ink, var(--color-ink, HighlightText)) !important;
+}
+[data-overexile-select-menu] > button:focus, [data-overexile-select-menu] > button:hover:not(:disabled) {
+  outline: 1px solid var(--accent, Highlight) !important; outline-offset: -1px !important;
+  background: var(--bg-hover, var(--se-surface-raised, ButtonFace)) !important;
+}
+[data-overexile-select-menu] > button:disabled { opacity: .45 !important; cursor: not-allowed !important; }
+[data-overexile-select-group] { padding: 4px 8px !important; font-weight: 600 !important; }
 [data-overexile-control] strong { display: block !important; flex-basis: 100% !important; font-size: 13px !important; font-weight: 600 !important; }
 [data-overexile-control] button {
   padding: 4px 7px !important; font-size: 12px !important; line-height: 1.35 !important;
@@ -626,6 +663,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   let mainRect = null;
   let inputPanelRects = [];
   let planPiecesKey = '';
+  let selectMenu = null, pendingSelect = null;
 
   function post(message) {
     try {
@@ -894,6 +932,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     addRect(result, updateButton, viewport);
     addRect(result, controls, viewport);
     addRect(result, cameraProgress, viewport);
+    addRect(result, selectMenu?.menu, viewport);
     for (const element of doc.querySelectorAll(POPUP)) {
       if (element.hasAttribute('aria-controls') && element.getAttribute('aria-expanded') === 'true') {
         const target = doc.getElementById(element.getAttribute('aria-controls'));
@@ -949,6 +988,160 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   function setPosition(element,x,y) {
     setCss(element,'left',Math.round(x)+'px');
     setCss(element,'top',Math.round(y)+'px');
+  }
+
+  function dropdownSelect(target,viewport=[win.innerWidth,win.innerHeight]) {
+    const select=target instanceof win.Element?target.closest('select'):null;
+    return select&&select.size<=1&&!select.multiple&&!select.matches(':disabled')&&
+      select.options.length>0&&liveRoute()&&preferredMode!=='collapsed'&&
+      visible(select,viewport,true)?select:null;
+  }
+
+  function dropdownOptionDisabled(option) {
+    return option.disabled||option.parentElement?.matches('optgroup:disabled')===true;
+  }
+
+  function dropdownOptionHidden(option) {
+    return option.hidden||option.parentElement?.hidden||win.getComputedStyle(option).display==='none';
+  }
+
+  function closeSelectMenu(focus=false) {
+    const state=selectMenu;
+    selectMenu=null;pendingSelect=null;
+    if (!state) return;
+    state.menu.remove();
+    if (focus&&state.select.isConnected&&doc.hasFocus()) {
+      try {state.select.focus({preventScroll:true});} catch (_) {}
+    }
+    schedule();
+  }
+
+  function positionSelectMenu(viewport,mode) {
+    const state=selectMenu;
+    if (!state) return;
+    const {select,menu,options}=state;
+    if (mode!==state.mode||win.location.pathname!==state.pathname||!dropdownSelect(select,viewport)||
+        select.options.length!==options.length||options.some((option,index)=>select.options[index]!==option)||
+        state.rows.some(({option,button})=>dropdownOptionHidden(option)||button.disabled!==dropdownOptionDisabled(option)||
+          button.textContent!==option.label||button.getAttribute('aria-selected')!==String(option.selected))) {
+      closeSelectMenu();return;
+    }
+    const anchor=rawRect(select),margin=4,gap=2;
+    const above=anchor.top-margin-gap,below=viewport[1]-margin-gap-anchor.bottom;
+    setCss(menu,'min-width',Math.max(1,Math.min(anchor.width,viewport[0]-margin*2))+'px');
+    setCss(menu,'max-height',Math.max(1,Math.min(380,Math.max(above,below)))+'px');
+    const bounds=rawRect(menu);
+    if (!bounds) {closeSelectMenu();return;}
+    const y=below>=bounds.height||below>=above?anchor.bottom+gap:anchor.top-gap-bounds.height;
+    setPosition(menu,Math.max(margin,Math.min(anchor.left,viewport[0]-margin-bounds.width)),
+      Math.max(margin,Math.min(y,viewport[1]-margin-bounds.height)));
+  }
+
+  function chooseSelectOption(state,option,event) {
+    if (!event.isTrusted||selectMenu!==state) return;
+    const select=state.select,index=option.index;
+    const stillValid=()=>dropdownSelect(select)&&select.options[index]===option&&
+      !dropdownOptionDisabled(option)&&!dropdownOptionHidden(option);
+    if (!stillValid()) {
+      closeSelectMenu();return;
+    }
+    closeSelectMenu(true);
+    // Restoring focus can synchronously remount a controlled site field.
+    // Never apply an earlier option to a detached or replaced select.
+    if (!stillValid()) {update();return;}
+    if (select.selectedIndex!==index) {
+      // Only the explicitly chosen, still-present option is applied to
+      // the original HTML control. Use normal form events so the site's
+      // own selection/change handler remains authoritative; never edit
+      // its build storage or simulate pointer/keyboard input.
+      select.selectedIndex=index;
+      select.dispatchEvent(new win.Event('input',{bubbles:true}));
+      select.dispatchEvent(new win.Event('change',{bubbles:true}));
+    }
+    update();
+  }
+
+  function openSelectMenu(select) {
+    if (!dropdownSelect(select)) return;
+    closeSelectMenu();
+    const menu=doc.createElement('div'),options=[...select.options],buttons=[];
+    menu.setAttribute('data-overexile-select-menu','');
+    menu.setAttribute('role','listbox');menu.setAttribute('tabindex','-1');
+    menu.setAttribute('aria-label',select.getAttribute('aria-label')||select.labels?.[0]?.textContent?.trim()||'Options');
+    const style=win.getComputedStyle(select);
+    menu.style.fontFamily=style.fontFamily;menu.style.fontSize=style.fontSize;menu.style.lineHeight=style.lineHeight;
+    const state={select,menu,options,rows:[],mode:effectiveMode,pathname:win.location.pathname};
+    let group=null;
+    for (const option of options) {
+      if (dropdownOptionHidden(option)) continue;
+      const parent=option.parentElement;
+      if (parent?.tagName==='OPTGROUP'&&parent!==group) {
+        group=parent;
+        const label=doc.createElement('div');label.setAttribute('data-overexile-select-group','');
+        label.textContent=parent.label;menu.append(label);
+      }
+      const button=doc.createElement('button');button.type='button';button.tabIndex=-1;
+      button.setAttribute('role','option');button.setAttribute('aria-selected',String(option.selected));
+      button.setAttribute('data-overexile-option-index',String(option.index));
+      button.disabled=dropdownOptionDisabled(option);button.textContent=option.label;
+      button.addEventListener('click',event=>chooseSelectOption(state,option,event));
+      buttons.push(button);state.rows.push({option,button});menu.append(button);
+    }
+    const enabled=()=>buttons.filter(button=>!button.disabled);
+    const focusButton=button=>{button?.focus({preventScroll:true});button?.scrollIntoView({block:'nearest'});};
+    menu.addEventListener('keydown',event=>{
+      if (!event.isTrusted||selectMenu!==state) return;
+      const available=enabled(),index=available.indexOf(doc.activeElement);
+      if (['ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
+        event.preventDefault();event.stopPropagation();
+        const next=event.key==='Home'?0:event.key==='End'?available.length-1:
+          Math.max(0,Math.min(available.length-1,index+(event.key==='ArrowUp'?-1:1)));
+        focusButton(available[next]);
+      } else if (event.key==='Escape'||event.key==='Tab') {
+        if (event.key==='Escape') {event.preventDefault();event.stopPropagation();}
+        closeSelectMenu(true);
+      }
+    });
+    // A genuine HTML modal's top layer makes ordinary body children
+    // inert. Mount inside it when applicable, without moving the select.
+    (select.closest('dialog[open]')||doc.body).append(menu);
+    selectMenu=state;
+    positionSelectMenu([win.innerWidth,win.innerHeight],state.mode);
+    if (selectMenu!==state) return;
+    const initial=enabled().find(button=>button.getAttribute('aria-selected')==='true')||enabled()[0];
+    if (initial) focusButton(initial);else menu.focus({preventScroll:true});
+    update();
+  }
+
+  function installNativeListboxes() {
+    if (!nativeListboxes) return;
+    // Suppress only native mouse activation. The real site still sees
+    // its original select and keeps ordinary closed arrow-key behavior.
+    doc.addEventListener('mousedown',event=>{
+      if (!event.isTrusted||event.button!==0) return;
+      if (selectMenu&&!selectMenu.menu.contains(event.target)) closeSelectMenu();
+      const select=dropdownSelect(event.target);
+      pendingSelect=select;
+      if (select) {event.preventDefault();select.focus({preventScroll:true});}
+    },{capture:true,passive:false});
+    doc.addEventListener('pointerdown',event=>{
+      if (event.isTrusted&&selectMenu&&!selectMenu.menu.contains(event.target)&&
+          !selectMenu.select.contains(event.target)) closeSelectMenu();
+    },{capture:true,passive:true});
+    doc.addEventListener('click',event=>{
+      if (!event.isTrusted||event.button!==0||!pendingSelect) return;
+      const select=pendingSelect;pendingSelect=null;
+      if (select===dropdownSelect(event.target)) {event.preventDefault();openSelectMenu(select);}
+    },{capture:true,passive:false});
+    doc.addEventListener('keydown',event=>{
+      if (!event.isTrusted||selectMenu) return;
+      if (![' ','Enter','F4'].includes(event.key)&&!(event.altKey&&event.key==='ArrowDown')) return;
+      const select=dropdownSelect(event.target);
+      if (!select) return;
+      event.preventDefault();event.stopPropagation();openSelectMenu(select);
+    },{capture:true,passive:false});
+    win.addEventListener('blur',()=>closeSelectMenu());
+    doc.addEventListener('visibilitychange',()=>{if(doc.hidden)closeSelectMenu();});
   }
 
   function setControlsOpen(open,focusTrigger=false) {
@@ -2178,6 +2371,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
 
     if (mode!=='collapsed') positionControls(layout, viewport);
     positionTreeTools(layout,viewport,mode);
+    positionSelectMenu(viewport,mode);
     // An in-flow toolbar can wrap; measure the real tree HUD only after
     // its geometry and safe right inset are current, so native crops
     // never use the old row or the unshifted tools.
@@ -2302,6 +2496,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   function start() {
     if (timerStarted || !ensureElements()) return;
     timerStarted = true;
+    installNativeListboxes();
     new MutationObserver(records => {
       // Ignore our own paint/control updates and mode attribute so the
       // adapter cannot create a mutation-observer feedback loop.
