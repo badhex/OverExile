@@ -100,11 +100,10 @@ impl Snapshot {
         self.tree && matches!(self.mode, Mode::Game | Mode::Planning)
     }
     pub fn panel_regions(&self, width: f64, height: f64) -> Vec<Rect> {
-        // A held Planning handoff has an input-only shield over the
-        // game centre. Use its measured visual panels, not that shield.
-        let source = if self.mode == Mode::Planning
-            || (self.camera_sync.is_some() && !self.panel_rects.is_empty())
-        {
+        // Visual crops are independent of input regions. A held Planning
+        // handoff has an input-only shield; a tooltip can be visual-only.
+        // Older bridge messages without visual rectangles use rects.
+        let source = if self.mode == Mode::Planning || !self.panel_rects.is_empty() {
             &self.panel_rects
         } else {
             &self.rects
@@ -332,6 +331,21 @@ mod tests {
             .panel_regions(800., 600.)
             .iter()
             .any(|r| r.contains(400., 300.)));
+    }
+
+    #[test]
+    fn tooltip_visual_crop_does_not_capture_the_game_under_it() {
+        let message = r#"{"type":"snapshot","mode":"game","tree":true,"revision":11,
+            "rects":[{"x":0,"y":0,"width":800,"height":40}],
+            "panel_rects":[{"x":0,"y":0,"width":800,"height":40},{"x":300,"y":40,"width":190,"height":70}]}"#;
+        let Some(Message::Snapshot(s)) = parse_message(SITE, message) else {
+            panic!("tooltip snapshot")
+        };
+        assert!(s
+            .panel_regions(800., 600.)
+            .iter()
+            .any(|r| r.contains(350., 80.)));
+        assert!(!s.regions(800., 600.).iter().any(|r| r.contains(350., 80.)));
     }
 
     #[test]

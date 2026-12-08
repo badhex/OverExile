@@ -148,8 +148,24 @@ with log_path.open("w") as log:
             send_batch([frame(103,small),dict(cmd="configure",x=0,y=0,width=2560,height=1440)])
             time.sleep(.2)
             assert not any(g==103 for g,_,_ in presented()),"Geometry clear allowed stale frame"
-            send_batch([game_regions(),frame(104,small)])
+            # A tooltip contributes visual pixels only. It must not cancel
+            # either a just-queued native frame or its already presented
+            # markers, unlike an interactive-layout/mode change.
+            tooltip=dict(x=220,y=240,width=140,height=70)
+            tooltip_regions=dict(cmd="regions",rects=[panel],visual_rects=[panel,tooltip],mode="game")
+            send_batch([game_regions(),frame(104,small),tooltip_regions])
             wait_generation(104)
+            time.sleep(.15)
+            output=tmp/"transport-tooltip-shown.png"
+            result=subprocess.run(["spectacle","-b","-n","-f","-o",str(output)],capture_output=True,timeout=8)
+            assert result.returncode==0 and output.exists()
+            assert Image.open(output).convert("RGBA").getpixel((800,600))[3]>80,"Tooltip erased queued projection"
+            send_batch([game_regions()])
+            time.sleep(.15)
+            output=tmp/"transport-tooltip-hidden.png"
+            result=subprocess.run(["spectacle","-b","-n","-f","-o",str(output)],capture_output=True,timeout=8)
+            assert result.returncode==0 and output.exists()
+            assert Image.open(output).convert("RGBA").getpixel((800,600))[3]>80,"Tooltip removal erased presented projection"
             # Force several distinct backing buffers to be used. Old
             # marker locations must be transparent while the newest one is
             # still visible, not merely after a full null/resize clear.
@@ -185,7 +201,7 @@ with log_path.open("w") as log:
             assert result.returncode==0 and output.exists()
             image=Image.open(output).convert("RGBA")
             assert all(image.getpixel(point)[3]==0 for point in points),"Visible old projection survived clear"
-            print("TRANSPORT latest-frame, multi-buffer pan, and null/layout/readiness/geometry invalidation passed",flush=True)
+            print("TRANSPORT latest-frame, visual-only tooltip preservation, multi-buffer pan, and null/layout/readiness/geometry invalidation passed",flush=True)
         if real_effect:
             # Normal 60Hz camera motion rather than an unpaced 12-frame
             # burst. Time acknowledgments at the private pipe boundary.

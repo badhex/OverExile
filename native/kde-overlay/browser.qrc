@@ -1,5 +1,6 @@
 <RCC>
   <qresource prefix="/overexile">
     <file>browser.qml</file>
+    <file>kwin_focus_guard.js</file>
   </qresource>
 </RCC>

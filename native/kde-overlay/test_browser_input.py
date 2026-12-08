@@ -127,7 +127,9 @@ with tempfile.TemporaryDirectory() as directory:
         key(display, "x")
         actual=input_event("field")
         assert actual["trusted"] is True and actual["value"] == "x", actual
-        send("regions", rects=[panel], visual_rects=[panel], mode="game")
+        # A tooltip-style visual crop must not turn the game centre into
+        # an interactive browser area, even above a real DOM hit target.
+        send("regions", rects=[panel], visual_rects=[panel,center], mode="game")
         time.sleep(.2)
         click(display,450,300)
         # The former planning hit target must no longer receive the pointer.
@@ -137,7 +139,7 @@ with tempfile.TemporaryDirectory() as directory:
             except queue.Empty: continue
             if e.get("kind")=="website":
                 body=json.loads(e["body"])
-                assert body.get("target")!="center", "Game-mode center still captured"
+                assert body.get("target")!="center", "Visual-only crop captured game-mode center"
         print("Native pointer, transparent Planning center, keyboard and game-mode passthrough passed")
     finally:
         if display: x11.XCloseDisplay(display)

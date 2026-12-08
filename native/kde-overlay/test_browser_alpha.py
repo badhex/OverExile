@@ -153,6 +153,25 @@ try:
     assert opaque((29,70,210), transparent["left"]), "Left panel disappeared"
     assert opaque((240,210,30), transparent["show"]), "Show control disappeared"
 
+    # A tooltip can extend beyond a toolbar's input rectangle. The visual
+    # crop must expose its entire box and remove all of it on hover-out.
+    panels = [{"x":0,"y":0,"width":220,"height":600},
+              {"x":770,"y":20,"width":120,"height":50}]
+    tooltip = {"x":350,"y":260,"width":200,"height":80}
+    assert evaluate("""(() => {
+      const tip=document.createElement('div');tip.id='native-alpha-tooltip';
+      tip.style.cssText='left:350px;top:260px;width:200px;height:80px;background:rgb(30,180,110);pointer-events:none';
+      document.getElementById('native-alpha-fixture').append(tip);return true;
+    })()""") is True
+    send("regions", rects=panels, visual_rects=panels+[tooltip], mode="game")
+    screenshot("tooltip-shown")
+    shown = Image.open(tmp/"tooltip-shown.png").convert("RGBA")
+    assert all(opaque((30,180,110), shown.getpixel(p)) for p in [(351,261),(548,338),(450,300)])
+    assert clear(shown.getpixel((450,340))), "Tooltip crop exposed unrelated pixels"
+    assert evaluate("(()=>{document.getElementById('native-alpha-tooltip').remove();return true})()") is True
+    send("regions", rects=panels, visual_rects=panels, mode="game")
+    assert clear(screenshot("tooltip-hidden")["center"]), "Tooltip pixels survived hover-out"
+
     result = evaluate("(()=>{document.getElementById('native-alpha-pane').remove();return true})()")
     assert result is True
     send("regions", rects=[{"x":770,"y":20,"width":120,"height":50}],

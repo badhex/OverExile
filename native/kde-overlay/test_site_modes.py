@@ -43,6 +43,17 @@ def read_event(deadline):
     raise TimeoutError
 
 
+def wait_loaded(timeout=25):
+    deadline = time.monotonic() + timeout
+    reset = False
+    while True:
+        event = read_event(deadline)
+        if event.get("kind") == "navigation":
+            reset = True
+        elif event.get("kind") == "loaded":
+            return reset
+
+
 sequence = 0
 
 
@@ -146,6 +157,7 @@ try:
          script=script, planner_only=False)
     send("configure", x=0, y=0, width=2560, height=1440)
     send("show", visible=True)
+    wait_loaded()
     wait_snapshot("planner", tree=True)
     send("ready", ready=True)
     # A new isolated profile presents the site's normal welcome modal.
@@ -282,6 +294,45 @@ try:
     click("Actual allocation")
     wait_snapshot("game", tree=True, timeout=8)
     require_center("actual-allocation-again", screenshot("site-game-again"), opaque=False)
+
+    # The real New build dialog must be visible in Actual allocation.
+    assert evaluate("(()=>{const b=document.querySelector('[data-testid=desk-new-build-button]');if(!b)return false;b.click();return true})()")
+    wait_snapshot("planner", tree=True, timeout=8)
+    require_center("new-build-picker", screenshot("site-new-build"), opaque=True)
+    assert evaluate("(()=>{const b=document.querySelector('[data-testid=class-option-Witch]');if(!b)return false;b.click();return true})()")
+    assert evaluate("(()=>{const b=document.querySelector('[data-testid=new-build-create]');if(!b||b.disabled)return false;b.click();return true})()")
+    wait_snapshot("game", tree=True, timeout=8)
+    require_center("new-draft-actual", screenshot("site-new-draft"), opaque=False)
+
+    # Signed-in build creation can replace the document. Reproduce the
+    # navigation/readiness race without an account or a user's build:
+    # a valid previous-document layout arrives after navigation starts,
+    # before the next document installs its own startup-opacity gate.
+    click("Planning")
+    previous = wait_snapshot("planner", tree=True, timeout=8)
+    send("script", script="location.reload()")
+    deadline = time.monotonic() + 10
+    while read_event(deadline).get("kind") != "navigation":
+        pass
+    send("ready", ready=True)
+    send("regions", rects=previous["rects"], visual_rects=previous["panel_rects"], mode="planner")
+    assert wait_loaded(), "Completed document load did not revoke stale readiness"
+    pending = screenshot("site-navigation-pending")
+    assert pending.getchannel("A").getbbox() is None, "Old document's full crop covered the game"
+    wait_snapshot("planner", tree=True, timeout=12)
+    send("ready", ready=True)
+    assert evaluate("getComputedStyle(document.documentElement).opacity === '1' && !document.querySelector('[data-overexile-host-loading]')"), \
+        "The new document retained its startup opacity gate"
+    require_center("reloaded-planner", screenshot("site-reloaded"), opaque=True)
+    click("Actual allocation")
+    wait_snapshot("game", tree=True, timeout=8)
+    require_center("reloaded-actual", screenshot("site-reloaded-actual"), opaque=False)
+    # A fragment link does not replace the document, so there must not be
+    # a new loading gate that waits forever for a non-existent load event.
+    assert evaluate("(()=>{location.hash='overexile-fixture';return true})()")
+    fragment = screenshot("site-fragment-navigation")
+    assert evaluate("getComputedStyle(document.documentElement).opacity === '1'")
+    assert fragment.getchannel("A").getbbox() is not None, "Fragment link hid the live panels"
     print("SITE actual live planner transitions passed", flush=True)
 finally:
     try:

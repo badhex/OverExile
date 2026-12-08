@@ -40,6 +40,7 @@ events=queue.Queue()
 lock=threading.Lock()
 latest=None
 last_layout=None
+document_loaded=threading.Event()
 
 def send(cmd,**args):
     with lock:
@@ -50,6 +51,12 @@ def reader():
     global latest,last_layout
     for line in host.stdout:
         event=json.loads(line)
+        if event.get("kind")=="navigation":
+            latest=None
+            last_layout=None
+            document_loaded.clear()
+        elif event.get("kind")=="loaded":
+            document_loaded.set()
         if event.get("kind")=="website":
             body=json.loads(event["body"])
             if body.get("type")=="snapshot" and body.get("channel")==channel and body.get("viewport")==list(size):
@@ -69,7 +76,7 @@ def wait_snap(mode,tree,timeout=25):
     while time.monotonic()<deadline:
         if host.poll() is not None:raise AssertionError(f"host exit {host.returncode}")
         body=latest
-        if body and body.get("mode")==mode and body.get("tree") is tree and (not seed_path or (body.get("build") or {}).get("nodes")):
+        if document_loaded.is_set() and body and body.get("mode")==mode and body.get("tree") is tree and (not seed_path or (body.get("build") or {}).get("nodes")):
             return body
         time.sleep(.1)
     recent=latest or {}

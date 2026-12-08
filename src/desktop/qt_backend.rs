@@ -558,7 +558,7 @@ pub(super) fn run(
                 helper.clear_projection()?;
                 helper.regions(&[], &[], None)?;
                 helper.send(
-                    json!({"cmd":"configure","x":target.viewport.x,"y":target.viewport.y,
+                    json!({"cmd":"configure","target_id":target.id,"x":target.viewport.x,"y":target.viewport.y,
                     "width":target.viewport.width,"height":target.viewport.height}),
                 )?;
                 configured = Some(key);

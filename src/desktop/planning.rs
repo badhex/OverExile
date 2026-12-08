@@ -155,6 +155,7 @@ pub(super) struct PlanningState {
     next_capture: Instant,
     last_render: Instant,
     rendered_signature: Option<(u64, u64, i64, i64, i64, u64, i64, i64)>,
+    rendered_panels: Vec<Rect>,
     status: Option<(String, Instant)>,
     awaiting: Option<(u32, bool, Instant)>,
     outbox: Vec<HostCommand>,
@@ -183,6 +184,7 @@ impl PlanningState {
             next_capture: now,
             last_render: now - Duration::from_secs(5),
             rendered_signature: None,
+            rendered_panels: Vec::new(),
             status: None,
             awaiting: None,
             outbox: Vec::new(),
@@ -213,6 +215,7 @@ impl PlanningState {
         self.pending = None;
         self.request = None;
         self.rendered_signature = None;
+        self.rendered_panels.clear();
         self.last_targets.clear();
         self.awaiting = None;
         self.outbox.clear();
@@ -1013,11 +1016,13 @@ impl PlanningState {
             (clip_left * 2.).round() as i64,
             (clip_right * 2.).round() as i64,
         );
-        if (frame_dirty
-            || self.rendered_signature != Some(signature)
-            || self.last_render.elapsed() > Duration::from_millis(350))
-            && (self.rendered_signature != Some(signature)
-                || self.last_render.elapsed() > Duration::from_millis(350))
+        // A visual-only crop (such as a website tooltip) can change
+        // without a new site renderer revision or game camera. Reclip
+        // the registered projection immediately, not at the next refresh.
+        let panels = s.panel_regions(dims.0, dims.1);
+        let changed = self.rendered_signature != Some(signature) || self.rendered_panels != panels;
+        if (frame_dirty || changed || self.last_render.elapsed() > Duration::from_millis(350))
+            && (changed || self.last_render.elapsed() > Duration::from_millis(350))
         {
             self.generation = generation;
             let projection = make_projection(frame, sel, graph, s, dims, self.map.as_ref());
@@ -1028,6 +1033,7 @@ impl PlanningState {
             });
             self.last_render = now;
             self.rendered_signature = Some(signature);
+            self.rendered_panels = panels;
             if s.mode == Mode::Planning {
                 self.last_targets = make_targets(frame, graph, s, dims);
                 self.last_target_generation = generation;
@@ -1904,6 +1910,116 @@ mod tests {
             true,
         );
         assert!(with_power.iter().any(|c|matches!(c,HostCommand::Eval(_,script) if script.contains("captureTree(1920,0,true)"))));
+    }
+
+    #[test]
+    fn visual_only_panels_reclip_the_current_projection_without_registration() {
+        let graph = TreeGraph::from_json(
+            r#"{"tree":"Default","nodes":{"1":{"id":"one","name":"One","x":100,"y":100,"out":[2]},"2":{"id":"two","name":"Two","x":200,"y":100}}}"#,
+        )
+        .unwrap();
+        let selection: BuildSelection = serde_json::from_value(json!({
+            "id":"fixture","name":"Fixture","tree_version":5,"nodes":[1,2]
+        }))
+        .unwrap();
+        let registration = Registration {
+            scale: 1.,
+            tx: 0.,
+            ty: 0.,
+            confidence: 1.,
+        };
+        let frame = FrameUpdate {
+            target: None,
+            tree: true,
+            captured_at: Instant::now(),
+            size: (800, 600),
+            surface: TreeSurface::default(),
+            registration: Some(registration),
+            nodes: vec![
+                VisibleNode {
+                    id: 1,
+                    x: 100.,
+                    y: 100.,
+                    allocation: Allocation::Allocated,
+                },
+                VisibleNode {
+                    id: 2,
+                    x: 200.,
+                    y: 100.,
+                    allocation: Allocation::Unallocated,
+                },
+            ],
+            locked: false,
+        };
+        let mut snapshot: Snapshot = serde_json::from_value(json!({
+            "mode":"game","tree":true,"revision":11,"node_power":true,
+            "rects":[{"x":0,"y":0,"width":800,"height":40}],
+            "panel_rects":[{"x":0,"y":0,"width":800,"height":40}],
+            "viewport":[800,600]
+        }))
+        .unwrap();
+        let area = Rect {
+            x: 0.,
+            y: 0.,
+            width: 800.,
+            height: 600.,
+        };
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = snapshot.revision;
+        state.last_capture = Instant::now();
+        state.map = Some(SiteMap {
+            revision: 11,
+            frame_id: 88,
+            rect: area,
+            stage: area,
+            blocked: vec![],
+            image: Arc::new(image::RgbImage::new(800, 600)),
+            registration,
+            power_layer: true,
+        });
+        let mut project = |s: &Snapshot| {
+            let commands = state.tick(
+                Some(s),
+                Some(&selection),
+                Some(&graph),
+                &frame,
+                (800., 600.),
+                true,
+                false,
+            );
+            assert!(
+                !commands.iter().any(|c| matches!(c, HostCommand::Eval(..))),
+                "tooltip layout must not recapture the registered power frame"
+            );
+            assert_eq!(state.map.as_ref().unwrap().frame_id, 88);
+            state.last_render = Instant::now();
+            commands.into_iter().find_map(|c| match c {
+                HostCommand::Projection { projection, .. } => Some(projection),
+                _ => None,
+            })
+        };
+        let ordinary = project(&snapshot).expect("initial comparison");
+        assert_eq!(ordinary["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(ordinary["frame_id"], 88);
+        assert!(
+            project(&snapshot).is_none(),
+            "stationary frames are coalesced"
+        );
+        snapshot.panel_rects.push(Rect {
+            x: 180.,
+            y: 40.,
+            width: 100.,
+            height: 80.,
+        });
+        let hovered = project(&snapshot).expect("immediate tooltip reclip");
+        assert!(hovered["nodes"].as_array().unwrap().is_empty());
+        assert_eq!(hovered["frame_id"], 88);
+        snapshot.panel_rects.pop();
+        assert_eq!(
+            project(&snapshot).unwrap(),
+            ordinary,
+            "hover-out restores the exposed comparison"
+        );
     }
 
     #[test]

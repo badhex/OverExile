@@ -101,6 +101,12 @@ overlay. Tree highlights stay within the exposed passive-tree area.
 - **Node power:** use the site's real Node power button and metric controls.
   OverExile projects the site's dots, percentage labels, and marker rings
   onto PoE2's tree. The game tree remains visible and click-through.
+- When the inspector is collapsed, Actual allocation keeps the search
+  and Node power controls away from the right edge of the game.
+  Toolbar tooltips can extend beyond the toolbar without blocking clicks
+  on the game tree.
+- During full page navigation, OverExile removes the old website crops.
+  The game stays visible until the new page provides its own layout.
 - **Planning:** show the real, fully interactive Solved Exile planner.
   Use all its tree tools, allocation controls, Items, Skills, Config,
   Calcs, and dialogs. The game tree does not receive planner clicks.
@@ -116,6 +122,11 @@ overlay. Tree highlights stay within the exposed passive-tree area.
   PoE2 or OverExile has focus. It does not send the shortcut to the game.
   Hide the overlay or focus another app to release the shortcut. A
   shortcut already owned by another application remains unchanged.
+- On supported KDE sessions, OverExile prepares the fullscreen game's
+  stacking before it takes keyboard focus. The desktop panel stays behind
+  PoE2 during overlay interaction. OverExile restores the original window
+  stacking flags when interaction ends. It does not hide desktop panels
+  globally.
 - **Hide:** collapse the panels and highlights into a small
   **Show OverExile** button. The rest of the game remains click-through.
   Click the button to restore the overlay without reopening the tree.
@@ -284,12 +295,16 @@ native/kde-overlay/test_virtual_wayland.sh
 native/kde-overlay/test_browser_alpha.sh
 native/kde-overlay/test_browser_alpha.sh --pixel-quality 1.25
 native/kde-overlay/test_browser_alpha.sh --real-site
+native/kde-overlay/test_fullscreen_focus.sh
+OVEREXILE_TEST_FOCUS_STALL=1 native/kde-overlay/test_fullscreen_focus.sh
 ```
 
 The virtual-compositor tests require KWin, Spectacle, Xvfb, and the Qt
 runtime. They use disposable profiles, not the user's live build.
 The real-site test requires network access. Pixel-quality tests accept
 scale factors `1`, `1.25`, and `2`.
+The fullscreen focus tests use a separate KWin/XWayland session with
+synthetic game and desktop panel windows.
 
 Use `cargo run --release -- --capture /tmp/poe2.png` for an explicit
 development capture of the game window. Screenshots and local build

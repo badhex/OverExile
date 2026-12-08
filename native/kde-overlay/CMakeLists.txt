@@ -10,7 +10,7 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui DBus Qml Quick WebEngineQuick 
 find_package(LayerShellQt 6.6 REQUIRED)
 find_package(KF6GlobalAccel 6.0 REQUIRED)
 
-add_executable(overexile-kde-host main.cpp browser.qrc)
+add_executable(overexile-kde-host main.cpp kwin_focus_guard.cpp kwin_focus_guard.h browser.qrc)
 target_link_libraries(overexile-kde-host PRIVATE
     Qt6::Core Qt6::Gui Qt6::DBus Qt6::Qml Qt6::Quick Qt6::WebEngineQuick Qt6::WebChannel
     LayerShellQt::Interface KF6::GlobalAccel
@@ -35,3 +35,10 @@ target_link_libraries(overexile-hotkey-test-owner PRIVATE Qt6::Core Qt6::Gui KF6
 add_executable(overexile-auth-navigation-tests test_auth_navigation.cpp)
 target_link_libraries(overexile-auth-navigation-tests PRIVATE Qt6::Core)
 add_test(NAME native_auth_navigation COMMAND overexile-auth-navigation-tests)
+
+add_executable(overexile-focus-preparation-tests test_focus_preparation.cpp)
+add_test(NAME native_focus_preparation COMMAND overexile-focus-preparation-tests)
+find_program(NODE_EXECUTABLE node)
+if(NODE_EXECUTABLE)
+    add_test(NAME native_kwin_focus_guard COMMAND "${NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_focus_guard.js")
+endif()

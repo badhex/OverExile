@@ -1,0 +1,218 @@
+"""Verify the real focus guard against an isolated KWin/XWayland server."""
+import ctypes as C
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import subprocess
+import threading
+import time
+import uuid
+
+root = Path(os.environ['OE_TMP'])
+assert root.name.startswith('overexile-fullscreen-focus.')
+assert Path(os.environ['XDG_RUNTIME_DIR']) == root / 'runtime'
+assert Path(os.environ['HOME']) == root / 'home'
+assert os.environ['WAYLAND_DISPLAY'] == 'overexile-fullscreen-focus'
+assert re.fullmatch(r':\d+(\.\d+)?', os.environ['DISPLAY'])
+assert Path(os.environ['XDG_RUNTIME_DIR'], os.environ['WAYLAND_DISPLAY']).is_socket()
+# The wrapper itself is a child of the private compositor. Verify its D-Bus
+# owner before opening the XWayland display or issuing any fixture requests.
+parent = int(Path(f'/proc/{os.getppid()}/stat').read_text().rsplit(')', 1)[1].split()[1])
+owner = subprocess.check_output(['gdbus','call','--session','--dest','org.freedesktop.DBus',
+    '--object-path','/org/freedesktop/DBus','--method','org.freedesktop.DBus.GetConnectionUnixProcessID',
+    'org.kde.KWin'], text=True)
+assert re.fullmatch(rf'\(uint32 {parent},\)\s*', owner) and \
+    Path(f'/proc/{parent}/comm').read_text().strip() == 'kwin_wayland', owner
+
+# Create only our own X11 game/dock/foreign fixture windows. XWayland's
+# public EWMH metadata gives independent evidence of the compositor stacking.
+x11 = C.CDLL('libX11.so.6')
+def signature(name, result, *args):
+    fn = getattr(x11, name); fn.restype = result; fn.argtypes = args
+    return fn
+ptr, ulong, integer = C.c_void_p, C.c_ulong, C.c_int
+open_display = signature('XOpenDisplay', ptr, C.c_char_p)
+default_root = signature('XDefaultRootWindow', ulong, ptr)
+create_window = signature('XCreateSimpleWindow', ulong, ptr, ulong, integer, integer,
+                          C.c_uint, C.c_uint, C.c_uint, ulong, ulong)
+atom = signature('XInternAtom', ulong, ptr, C.c_char_p, integer)
+store_name = signature('XStoreName', integer, ptr, ulong, C.c_char_p)
+change_property = signature('XChangeProperty', integer, ptr, ulong, ulong, ulong,
+                            integer, integer, ptr, integer)
+map_window = signature('XMapWindow', integer, ptr, ulong)
+flush = signature('XFlush', integer, ptr)
+close_display = signature('XCloseDisplay', integer, ptr)
+send_event = signature('XSendEvent', integer, ptr, ulong, integer, C.c_long, ptr)
+
+class ClientMessage(C.Structure):
+    _fields_ = [('type', integer), ('serial', ulong), ('send_event', integer),
+                ('display', ptr), ('window', ulong), ('message_type', ulong),
+                ('format', integer), ('data', C.c_long * 5)]
+class Event(C.Union):
+    _fields_ = [('message', ClientMessage), ('pad', C.c_long * 24)]
+
+display = open_display(None)
+assert display
+desktop_root = default_root(display)
+def intern(name):return atom(display, name.encode(), 0)
+def atoms(window, property_name, values):
+    data = (ulong * len(values))(*(intern(value) for value in values))
+    change_property(display, window, intern(property_name), 4, 32, 0, C.cast(data, ptr), len(values))
+def fixture(title, x, y, width, height, color, kind=None, state=None):
+    window = create_window(display, desktop_root, x, y, width, height, 0, 0, color)
+    store_name(display, window, title.encode())
+    if kind:atoms(window, '_NET_WM_WINDOW_TYPE', [kind])
+    if state:atoms(window, '_NET_WM_STATE', [state])
+    map_window(display, window);flush(display)
+    return window
+def activate(window):
+    # This request targets only the synthetic window of this private test.
+    event=Event();event.message=ClientMessage(33,0,1,display,window,intern('_NET_ACTIVE_WINDOW'),32,
+                                            (C.c_long*5)(2,0,0,0,0))
+    send_event(display,desktop_root,0,(1<<20)|(1<<19),C.byref(event));flush(display)
+def property_text(window, name):
+    target=['-root'] if window==desktop_root else ['-id',hex(window)]
+    return subprocess.check_output(['xprop',*target,name],text=True,timeout=3)
+def ids(name):return [int(value,16) for value in re.findall(r'0x[0-9a-f]+',property_text(desktop_root,name))]
+def active(window):return ids('_NET_ACTIVE_WINDOW') == [window]
+def above(window):return '_NET_WM_STATE_ABOVE' in property_text(window,'_NET_WM_STATE')
+def wait_until(test, description, timeout=5):
+    end=time.monotonic()+timeout
+    while time.monotonic()<end:
+        if test():return
+        time.sleep(.06)
+    raise AssertionError(description)
+
+host=None
+log=(root/'host.log').open('w')
+try:
+    dock=fixture('Private desktop bar',0,560,900,40,0x201040,'_NET_WM_WINDOW_TYPE_DOCK')
+    game=fixture('Path of Exile 2',0,0,900,600,0x304050,state='_NET_WM_STATE_FULLSCREEN')
+    wait_until(lambda: game in ids('_NET_CLIENT_LIST_STACKING') and dock in ids('_NET_CLIENT_LIST_STACKING'),
+               'Synthetic game and dock were not managed')
+    activate(game)
+    wait_until(lambda: active(game) and '_NET_WM_STATE_FULLSCREEN' in property_text(game,'_NET_WM_STATE'),
+               'Synthetic game did not become active fullscreen')
+    assert not above(game), 'Initial game stacking fixture was not normal'
+
+    path=os.environ.get('OVEREXILE_KDE_HOST','target/kde-overlay/overexile-kde-host')
+    host=subprocess.Popen([path],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,text=True,
+                          env=dict(os.environ,WAYLAND_DEBUG='client'))
+    events=queue.Queue();observed=[]
+    def reader():
+        for line in host.stdout:
+            event=json.loads(line);observed.append(event);events.put(event)
+    threading.Thread(target=reader,daemon=True).start()
+    def send(cmd, **args):
+        host.stdin.write(json.dumps(dict(cmd=cmd,**args))+'\n');host.stdin.flush()
+    def wait(predicate,timeout=12):
+        end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            if host.poll() is not None:raise AssertionError(f'Host exited {host.returncode}')
+            try:e=events.get(timeout=.2)
+            except queue.Empty:continue
+            if predicate(e):return e
+        raise AssertionError('Native event not received')
+    def dbus(method,*args,path='/kglobalaccel',interface='org.kde.KGlobalAccel'):
+        return subprocess.check_output(['gdbus','call','--session','--dest','org.kde.kglobalaccel',
+                '--object-path',path,'--method',interface+'.'+method,*args],text=True,timeout=4)
+    panel=dict(x=20,y=20,width=160,height=100)
+    def enable():
+        send('ready',ready=True)
+        send('show',visible=True)
+        send('regions',rects=[panel],visual_rects=[panel],mode='game')
+        send('hotkey-enabled',enabled=True)
+        wait(lambda e:e.get('kind')=='hotkey-status' and e.get('registered') is True)
+    def invoke_search():
+        time.sleep(.2) # The native shortcut intentionally debounces repeated invocations.
+        component=dbus('getComponent','OverExile')
+        component_path=re.search(r"(/component/[^' ,)]+)",component).group(1)
+        dbus('invokeShortcut','overexile-search',path=component_path,interface='org.kde.kglobalaccel.Component')
+    def expect_native_focus():
+        wait(lambda e:e.get('kind')=='hotkey')
+        wait(lambda e:e.get('kind')=='focus' and e.get('native') is True)
+        send('evaluate',id=7,script="document.activeElement?.id")
+        assert wait(lambda e:e.get('kind')=='evaluation' and e.get('id')==7)['value']=='private-focus-input'
+    def open_focus():
+        invoke_search();expect_native_focus()
+        wait_until(lambda: above(game), 'KWin failed to prepare fullscreen stacking before helper focus')
+        stack=ids('_NET_CLIENT_LIST_STACKING')
+        assert stack.index(game)>stack.index(dock), f'Panel above game while overlay focused: {stack}'
+        assert not active(game),'Game was reactivated instead of preserving overlay keyboard focus'
+    def disable():
+        send('regions',rects=[panel],visual_rects=[panel],mode='collapsed')
+        wait(lambda e:e.get('kind')=='hotkey-status' and e.get('registered') is False)
+
+    send('init',url='https://app.solvedexile.com/poe2',data_dir=str(root/'profile'),planner_only=False,
+         script="window.__overexile={openSearch(){const i=document.createElement('input');i.id='private-focus-input';document.body.append(i);i.focus();}};")
+    send('configure',x=0,y=0,width=900,height=600,target_id=game)
+    wait(lambda e:e.get('kind')=='loaded',20)
+    names=subprocess.check_output(['gdbus','call','--session','--dest','org.freedesktop.DBus',
+        '--object-path','/org/freedesktop/DBus','--method','org.freedesktop.DBus.ListNames'],text=True)
+    match=re.search(rf'org\.overexile\.FocusGuard\.p{host.pid}\.u([0-9a-f]{{32}})',names)
+    assert match,'Private helper did not export a stacking lease endpoint'
+    plugin='overexile-focus-'+str(uuid.UUID(hex=match.group(1)))
+    def script_loaded():
+        result=subprocess.check_output(['gdbus','call','--session','--dest','org.kde.KWin',
+            '--object-path','/Scripting','--method','org.kde.kwin.Scripting.isScriptLoaded',plugin],text=True)
+        return result.strip()=='(true,)'
+    assert script_loaded(),'Private stacking script did not load'
+    if os.getenv('OVEREXILE_TEST_FOCUS_STALL')=='1':
+        # Simulate an unresponsive compositor script *before* ever granting
+        # stacking permission. The helper must not replay this click after
+        # its timeout once the synthetic foreign window owns focus.
+        subprocess.check_call(['gdbus','call','--session','--dest','org.kde.KWin',
+            '--object-path','/Scripting','--method','org.kde.kwin.Scripting.unloadScript',plugin])
+        wait_until(lambda:not script_loaded(),'Idle private script did not unload')
+        enable();invoke_search()
+        wait(lambda e:e.get('kind')=='focus' and e.get('active') is True and e.get('native') is False)
+        foreign=fixture('Private unrelated window',120,100,400,300,0x504040)
+        wait_until(lambda:foreign in ids('_NET_CLIENT_LIST_STACKING'),'Foreign fixture was not mapped')
+        activate(foreign)
+        wait_until(lambda:active(foreign),'Private unrelated fixture did not take focus')
+        wait(lambda e:e.get('kind')=='focus' and e.get('active') is False,3)
+        time.sleep(.25)
+        assert active(foreign) and not any(e.get('kind')=='focus' and e.get('native') is True for e in observed), \
+            'Timed-out keyboard request stole foreign focus'
+        assert not above(game)
+        activate(game);wait_until(lambda:active(game),'Synthetic game could not regain focus')
+        invoke_search();expect_native_focus()
+        assert not above(game),'Unavailable compositor unexpectedly promoted the game'
+        print('FULLSCREEN stalled script revoked old request; new explicit opening retained keyboard access',flush=True)
+        send('quit');host.wait(timeout=6)
+        assert host.returncode==0
+        raise SystemExit(0)
+    enable();open_focus()
+    print('FULLSCREEN focus: native keyboard + selected game above dock',flush=True)
+    disable()
+    wait_until(lambda:not above(game),'Collapsing the overlay did not restore original flags')
+    print('FULLSCREEN collapse restored stacking',flush=True)
+
+    activate(game);wait_until(lambda:active(game),'Game fixture could not regain focus')
+    enable();open_focus()
+    foreign=fixture('Private unrelated window',120,100,400,300,0x504040)
+    wait_until(lambda:foreign in ids('_NET_CLIENT_LIST_STACKING'),'Foreign fixture was not mapped')
+    activate(foreign)
+    wait_until(lambda:active(foreign) and not above(game),'Foreign focus did not restore game stacking')
+    print('FULLSCREEN unrelated focus restored stack without activating game',flush=True)
+
+    # Re-arm the shortcut after the new, explicit game interaction.
+    send('hotkey-enabled',enabled=False)
+    wait(lambda e:e.get('kind')=='hotkey-status' and e.get('registered') is False)
+    activate(game);wait_until(lambda:active(game),'Synthetic game could not regain focus')
+    enable();open_focus()
+    host.kill();host.wait(timeout=5)
+    wait_until(lambda:not above(game),'Compositor watchdog retained promotion after helper death',timeout=4)
+    wait_until(lambda:not script_loaded(),'Dead-helper stacking script did not unload itself',timeout=4)
+    assert '_NET_WM_STATE_BELOW' not in property_text(game,'_NET_WM_STATE')
+    print('FULLSCREEN helper crash watchdog restored original flags and unloaded its script',flush=True)
+finally:
+    if host is not None and host.poll() is None:
+        try:send('quit')
+        except (BrokenPipeError,ValueError):pass
+        try:host.wait(timeout=6)
+        except subprocess.TimeoutExpired:host.kill();host.wait()
+    log.close()
+    close_display(display)

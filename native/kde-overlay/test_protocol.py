@@ -66,6 +66,21 @@ class HostProtocolTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn({"kind": "closed"}, self.events(proc))
 
+    def test_configure_rejects_invalid_target_id(self):
+        # The optional XWayland window ID is not a script fragment, a
+        # fractional ID, or an out-of-range 32-bit window reference.
+        with tempfile.TemporaryDirectory() as tmp:
+            for target in ("42", -1, 2.5, 4294967296):
+                with self.subTest(target=target):
+                    proc = self.run_host([
+                        {"cmd": "init", "url": "https://app.solvedexile.com/poe2",
+                         "data_dir": tmp, "script": "", "planner_only": False},
+                        {"cmd": "configure", "x": 0, "y": 0, "width": 900, "height": 600,
+                         "target_id": target},
+                        {"cmd": "quit"},
+                    ])
+                    self.assertNotEqual(proc.returncode, 0, proc.stderr)
+
     @staticmethod
     def events(proc):
         return [json.loads(line) for line in proc.stdout.splitlines()]

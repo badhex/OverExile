@@ -90,7 +90,7 @@ Item {
                 // A rejected redirect may still produce LoadStarted/Stopped.
                 // Only accepted main-document navigation invalidates crops.
                 if (request.isMainFrame)
-                    nativeControl.navigationStarted()
+                    nativeControl.navigationStarted(destination, web.url)
                 request.accept()
             } else {
                 request.reject()
@@ -110,7 +110,7 @@ Item {
         onLoadingChanged: info => {
             if (info.status === WebEngineView.LoadSucceededStatus)
                 nativeControl.loadFinished(true, info.url)
-            else if (info.status === WebEngineView.LoadFailedStatus)
+            else if (info.status === WebEngineView.LoadFailedStatus || info.status === WebEngineView.LoadStoppedStatus)
                 nativeControl.loadFinished(false, info.url)
         }
         onRenderProcessTerminated: (status, code) => nativeControl.rendererTerminated()

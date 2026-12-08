@@ -1,5 +1,6 @@
 #include "projection_renderer.h"
 #include "projection_mailbox.h"
+#include "kwin_focus_guard.h"
 
 #include <LayerShellQt/Window>
 #include <KGlobalAccel>
@@ -126,7 +127,7 @@ public slots:
     QString authenticationOrigin(const QUrl &url);
     void authenticationVisibility(bool active) { if (authentication) authentication(active); }
     void newWindowRequested(const QUrl &destination, bool userInitiated, const QUrl &current);
-    void navigationStarted();
+    void navigationStarted(const QUrl &destination, const QUrl &current);
     void loadFinished(bool success, const QUrl &url);
     void downloadRequested(QObject *request);
     void rendererTerminated();
@@ -195,8 +196,13 @@ void BrowserControl::newWindowRequested(const QUrl &destination, bool userInitia
         QDesktopServices::openUrl(destination);
 }
 
-void BrowserControl::navigationStarted()
+void BrowserControl::navigationStarted(const QUrl &destination, const QUrl &current)
 {
+    // A fragment-only link keeps the same document and has no new load
+    // completion to acknowledge. A reload of the exact URL is different.
+    if (destination != current && destination.adjusted(QUrl::RemoveFragment)
+            == current.adjusted(QUrl::RemoveFragment))
+        return;
     if (navigation) navigation();
 }
 
@@ -445,6 +451,7 @@ class Host final : public QObject {
 public:
     explicit Host(QObject *parent = nullptr) : QObject(parent)
     {
+        stacking_.changed = [this]() { stackingChanged(); };
         const int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
         if (flags < 0 || fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK) < 0) {
             QTimer::singleShot(0, this, [this]() { fail("cannot read private stdin"); });
@@ -454,7 +461,7 @@ public:
         connect(input_.get(), &QSocketNotifier::activated, this, [this]() { readInput(); });
     }
 
-    ~Host() override { releaseHotkey(false); }
+    ~Host() override { stacking_.stop(); releaseHotkey(false); }
 
 private:
     void stop(int status)
@@ -462,6 +469,8 @@ private:
         if (stopping_)
             return;
         stopping_ = true;
+        cancelKeyboardFocus();
+        const bool compositorCleanup = stacking_.stop();
         releaseHotkey(false);
         if (input_)
             input_->setEnabled(false);
@@ -471,7 +480,12 @@ private:
         if (window_)
             window_->hide();
         report({{"kind", "closed"}});
-        QCoreApplication::exit(status);
+        // Allow the compositor to observe the explicit stop and restore the
+        // game's flags. If the process dies instead, its own watchdog does it.
+        if (compositorCleanup)
+            QTimer::singleShot(200, this, [status]() { QCoreApplication::exit(status); });
+        else
+            QCoreApplication::exit(status);
     }
 
     void fail(const char *message)
@@ -575,6 +589,7 @@ private:
         control_->download = [this](QWebEngineDownloadRequest *request) { download(request); };
         control_->authentication = [this](bool active) {
             authenticationActive_ = active;
+            cancelKeyboardFocus();
             hotkeyRequested_ = false;
             releaseHotkey(true);
             lastUserInput_.invalidate();
@@ -592,25 +607,23 @@ private:
         control_->terminated = [this]() { if (!stopping_) fail("Chromium renderer terminated"); };
         control_->navigation = [this]() {
             if (stopping_) return;
-            report({{"kind", "navigation"}});
-            hotkeyRequested_ = false;
-            releaseHotkey(true);
-            lastUserInput_.invalidate();
-            siteImages_.clear();
-            clearProjection();
-            if (!plannerOnly_) {
-                ready_ = false;
-                regions_ = {};
-                visualRegions_ = {};
-                mode_.clear();
-                applyVisibility();
-            }
+            navigationPending_ = !plannerOnly_;
+            resetDocumentPresentation();
         };
         control_->loadingFinished = [this](bool success, const QUrl &loadedUrl) {
             if (stopping_) return;
+            const bool wasPending = navigationPending_;
+            navigationPending_ = false;
+            // The outgoing document can still post a valid layout after
+            // navigation starts. Do not let that layout authorize a new
+            // document whose startup opacity gate has not been released.
+            // Invalidate again at actual completion, before reporting the
+            // load or accepting the current document's fresh heartbeat.
+            if (!plannerOnly_ && (wasPending || (success && isSite(loadedUrl))))
+                resetDocumentPresentation();
             if (success && isSite(loadedUrl))
                 report({{"kind", "loaded"}});
-            else
+            else if (wasPending || plannerOnly_)
                 std::fprintf(stderr, "OverExile KDE host: live page did not finish loading\n");
         };
 
@@ -755,21 +768,21 @@ private:
             visible_ = object.value("visible").toBool();
             if (!visible_) {
                 hotkeyRequested_ = false;
-                hotkeyFocusPending_ = false;
                 releaseHotkey(true);
                 lastUserInput_.invalidate();
-                keyboardRequested_ = false;
-                focusRequest_.invalidate();
+                cancelKeyboardFocus();
                 regions_ = {};
                 visualRegions_ = {};
                 mode_.clear();
             }
             applyVisibility();
         } else if (cmd == QStringLiteral("ready") && object.value("ready").isBool()) {
-            ready_ = object.value("ready").toBool();
+            // An early snapshot may still belong to the outgoing page.
+            // Keep both native masks empty until a new document completes.
+            ready_ = object.value("ready").toBool() && !navigationPending_;
             if (!ready_) {
                 hotkeyRequested_ = false;
-                hotkeyFocusPending_ = false;
+                cancelKeyboardFocus();
                 releaseHotkey(true);
             }
             applyVisibility();
@@ -785,15 +798,17 @@ private:
                 return;
             }
             const QString mode = object.value("mode").toString();
-            const bool layoutChanged = regions_ != rects || visualRegions_ != visualRects || mode_ != mode;
+            // A visual-only crop (for example a tooltip) changes composition
+            // above the native projection, not the interactive tree layout.
+            // Keep the current raster until the controller supplies its next
+            // clipped frame, rather than blinking all registered highlights.
+            const bool layoutChanged = regions_ != rects || mode_ != mode;
             regions_ = rects;
             visualRegions_ = visualRects;
             mode_ = mode;
             if (mode_ == QStringLiteral("collapsed")) {
                 hotkeyRequested_ = false;
-                hotkeyFocusPending_ = false;
-                keyboardRequested_ = false;
-                focusRequest_.invalidate();
+                cancelKeyboardFocus();
                 releaseHotkey(true);
             }
             if (layoutChanged || visualRects.isEmpty()
@@ -942,6 +957,12 @@ private:
 
     void configure(const QJsonObject &object)
     {
+        const auto targetValue = object.value("target_id");
+        const auto targetId = targetValue.isUndefined() ? std::optional<quint64>(0) : jsonId(targetValue);
+        if (!targetId || *targetId > 0xffffffffULL) {
+            fail("invalid XWayland target id");
+            return;
+        }
         for (const auto *key : {"x", "y", "width", "height"}) {
             if (!object.value(key).isDouble() || !std::isfinite(object.value(key).toDouble())) {
                 fail("invalid target geometry");
@@ -978,6 +999,14 @@ private:
         }
         QWindow *handle = window_->windowHandle();
         const bool changedScreen = shell_ ? shell_->screen() != screen : handle->screen() != screen;
+        if (shell_) {
+            if (stacking_.target() != *targetId || changedScreen) {
+                cancelKeyboardFocus();
+                if (QGuiApplication::focusWindow() == handle)
+                    releaseFocusedBrowser();
+            }
+            stacking_.setTarget(quint32(*targetId), screen->name());
+        }
         clearProjection();
         if (projection_ && changedScreen)
             projection_->hide();
@@ -1039,6 +1068,24 @@ private:
     {
         if (isSite(pageUrl()))
             invokeBrowser("nativeRun", QVariant(script));
+    }
+
+    void resetDocumentPresentation()
+    {
+        report({{"kind", "navigation"}});
+        cancelKeyboardFocus();
+        hotkeyRequested_ = false;
+        releaseHotkey(true);
+        lastUserInput_.invalidate();
+        siteImages_.clear();
+        clearProjection();
+        if (!plannerOnly_) {
+            ready_ = false;
+            regions_ = {};
+            visualRegions_ = {};
+            mode_.clear();
+            applyVisibility();
+        }
     }
 
     void applyVisibility()
@@ -1130,10 +1177,13 @@ private:
             visualInitialized_ = true;
         }
 
-        const bool releaseKeyboard = shell_ && (input.isEmpty() || mode_ == QStringLiteral("collapsed"))
+        const bool keyboardEligible = !input.isEmpty() && mode_ != QStringLiteral("collapsed");
+        const bool releaseKeyboard = shell_ && !keyboardEligible
             && QGuiApplication::focusWindow() == window_->windowHandle();
+        if (!keyboardEligible)
+            cancelKeyboardFocus();
         if (shell_)
-            shell_->setKeyboardInteractivity(input.isEmpty() || !keyboardRequested_
+            shell_->setKeyboardInteractivity(!keyboardEligible || !keyboardRequested_ || !stacking_.ready()
                 ? LayerShellQt::Window::KeyboardInteractivityNone
                 : hotkeyFocusPending_ ? LayerShellQt::Window::KeyboardInteractivityExclusive
                                       : LayerShellQt::Window::KeyboardInteractivityOnDemand);
@@ -1159,9 +1209,7 @@ private:
         if (focusResetPending_ || stopping_ || !window_ || !window_->isVisible())
             return;
         focusResetPending_ = true;
-        keyboardRequested_ = false;
-        hotkeyFocusPending_ = false;
-        focusRequest_.invalidate();
+        cancelKeyboardFocus();
         window_->hide();
         QTimer::singleShot(50, this, [this]() {
             if (stopping_ || !window_) return;
@@ -1263,6 +1311,92 @@ private:
             });
     }
 
+    void cancelKeyboardFocus()
+    {
+        if (keyboardRequested_ || activationPending_ || hotkeyFocusPending_)
+            ++focusSerial_;
+        keyboardRequested_ = false;
+        activationPending_ = false;
+        searchPending_ = false;
+        hotkeyFocusPending_ = false;
+        focusRequest_.invalidate();
+        stacking_.cancel();
+    }
+
+    void stackingChanged()
+    {
+        if (stopping_ || !window_) return;
+        if (stacking_.denied()) {
+            const bool hadFocus = QGuiApplication::focusWindow() == window_->windowHandle();
+            cancelKeyboardFocus();
+            applyRegions();
+            // Release a cached layer-shell seat if a foreign window won the
+            // compositor focus race. Never activate the game in response.
+            if (hadFocus) releaseFocusedBrowser();
+            publishFocus();
+            return;
+        }
+        finishFocusRequest();
+    }
+
+    void requestBrowserFocus(bool search)
+    {
+        if (stopping_ || !window_ || authenticationActive_ || !visible_ || !ready_
+            || focusResetPending_ || mode_ == QStringLiteral("collapsed")) return;
+        const auto serial = ++focusSerial_;
+        keyboardRequested_ = true;
+        activationPending_ = true;
+        searchPending_ = searchPending_ || search;
+        focusRequest_.start();
+        if (shell_) stacking_.request();
+        finishFocusRequest();
+        publishFocus();
+        QTimer::singleShot(850, this, [this, serial]() {
+            if (!stopping_ && serial == focusSerial_) publishFocus();
+        });
+    }
+
+    void finishFocusRequest()
+    {
+        if (stopping_ || !activationPending_ || !keyboardRequested_ || !window_) return;
+        // KWin can grant focus as soon as keyboard interactivity changes,
+        // even without requestActivate(). Both actions wait for the same
+        // current stacking acknowledgement. The input mask stays usable.
+        if (shell_ && !stacking_.ready()) {
+            applyRegions();
+            return;
+        }
+        const bool search = searchPending_;
+        activationPending_ = false;
+        searchPending_ = false;
+        focusRequest_.start();
+        const auto serial = focusSerial_;
+        hotkeyFocusPending_ = search && shell_ && QGuiApplication::focusWindow() != window_->windowHandle();
+        applyRegions();
+        if (!keyboardRequested_ || serial != focusSerial_ || focusResetPending_) return;
+        window_->requestActivate();
+        invokeBrowser("nativeFocus");
+        if (search) {
+            runBrowserScript(QStringLiteral("window.__overexile?.openSearch?.()"));
+            report({{"kind", "hotkey"}, {"action", "search"}});
+            // Exclusive mode is only needed briefly for the explicit global
+            // shortcut. Ordinary layer-shell focus remains on demand.
+            QTimer::singleShot(150, this, [this, serial]() {
+                if (stopping_ || !window_ || serial != focusSerial_) return;
+                hotkeyFocusPending_ = false;
+                applyRegions();
+                if (keyboardRequested_ && (!shell_ || stacking_.ready())
+                    && (hotkeyEligible() || QGuiApplication::focusWindow() == window_->windowHandle()))
+                    invokeBrowser("nativeFocus");
+                publishFocus();
+            });
+        }
+        publishFocus();
+        QTimer::singleShot(850, this, [this, serial]() {
+            if (!stopping_ && serial == focusSerial_) publishFocus();
+        });
+    }
+
     void openSearchHotkey()
     {
         if (!hotkeyRegistered_ || !hotkeyEligible())
@@ -1271,27 +1405,7 @@ private:
             return;
         lastHotkey_.start();
         lastUserInput_.start();
-        keyboardRequested_ = true;
-        focusRequest_.start();
-        // Layer-shell activation is normally click-driven. A genuine
-        // compositor shortcut is an explicit user request to type here;
-        // briefly request focus, then immediately return to OnDemand.
-        hotkeyFocusPending_ = shell_ && QGuiApplication::focusWindow() != window_->windowHandle();
-        applyRegions();
-        window_->requestActivate();
-        invokeBrowser("nativeFocus");
-        runBrowserScript(QStringLiteral("window.__overexile?.openSearch?.()"));
-        publishFocus();
-        report({{"kind", "hotkey"}, {"action", "search"}});
-        QTimer::singleShot(150, this, [this]() {
-            if (stopping_ || !window_) return;
-            hotkeyFocusPending_ = false;
-            applyRegions();
-            if (hotkeyEligible() || QGuiApplication::focusWindow() == window_->windowHandle())
-                invokeBrowser("nativeFocus");
-            publishFocus();
-        });
-        QTimer::singleShot(850, this, [this]() { if (!stopping_) publishFocus(); });
+        requestBrowserFocus(true);
     }
 
     bool eventFilter(QObject *watched, QEvent *event) override
@@ -1309,13 +1423,7 @@ private:
                     // never while mapping or processing a background heartbeat.
                     if (shell_ && ready_ && !regions_.isEmpty()
                         && (type == QEvent::MouseButtonPress || type == QEvent::TouchBegin)) {
-                        keyboardRequested_ = true;
-                        focusRequest_.start();
-                        applyRegions();
-                        window_->requestActivate();
-                        invokeBrowser("nativeFocus");
-                        publishFocus();
-                        QTimer::singleShot(850, this, [this]() { publishFocus(); });
+                        requestBrowserFocus(false);
                     }
                 }
             }
@@ -1359,9 +1467,8 @@ private:
         const bool native = window_ && !authenticationActive_ && visible_ && window_->isVisible()
             && QGuiApplication::focusWindow() == window_->windowHandle();
         const bool requestedRecently = focusRequest_.isValid() && !focusRequest_.hasExpired(800);
-        if (shell_ && keyboardRequested_ && !native && !requestedRecently) {
-            keyboardRequested_ = false;
-            focusRequest_.invalidate();
+        if (shell_ && keyboardRequested_ && !native && (lastNativeFocus_ || !requestedRecently)) {
+            cancelKeyboardFocus();
             applyRegions();
         }
         const bool active = window_ && !authenticationActive_ && visible_ && window_->isVisible()
@@ -1427,6 +1534,9 @@ private:
 
     QElapsedTimer lastUserInput_, focusRequest_, lastHotkey_;
     bool keyboardRequested_ = false;
+    bool activationPending_ = false, searchPending_ = false;
+    quint64 focusSerial_ = 0;
+    overexile::KWinFocusGuard stacking_;
     bool hotkeyRequested_ = false, hotkeyAttempted_ = false, hotkeyRegistered_ = false;
     bool hotkeyFocusPending_ = false, focusResetPending_ = false;
     std::unique_ptr<QAction> hotkeyAction_;
@@ -1448,7 +1558,7 @@ private:
     QRegion lastVisualRegion_;
     bool visualInitialized_ = false;
     bool initialized_ = false, configured_ = false, stopping_ = false, plannerOnly_ = false;
-    bool authenticationActive_ = false;
+    bool authenticationActive_ = false, navigationPending_ = false;
     bool ready_ = false, visible_ = false, lastFocus_ = false, lastNativeFocus_ = false;
     QSize lastSize_;
     qreal lastScale_ = 0;

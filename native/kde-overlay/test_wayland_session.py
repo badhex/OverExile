@@ -102,6 +102,12 @@ with (tmp / "host.log").open("w") as log:
             raise AssertionError("No opacity diagnostic came from the live page")
 
         assert opacity() == "0", "The loading page remains visible before ready"
+        # The prospective layout may arrive before the document finishes.
+        # A stale ready command during an accepted load cannot authorize it.
+        deadline = time.monotonic() + 12
+        while not any(event.get("kind") == "loaded" for event in received) and time.monotonic() < deadline:
+            time.sleep(.05)
+        assert any(event.get("kind") == "loaded" for event in received), "Live document did not finish loading"
         send("ready", ready=True)
         # The page must become visible without changing its viewport.
         assert opacity() == "1", "The ready page remains transparent"

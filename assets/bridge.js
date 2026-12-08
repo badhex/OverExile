@@ -26,6 +26,9 @@
   const COMPARE_BUTTON = 'button#tab-compare[role="tab"][data-desk-view="compare"]';
   const POE1_SWITCH = '[data-testid="header-game-poe1"]';
   const POE1_DISABLED_REASON = 'PoE1 support not available in OverExile yet';
+  const TREE_TOOLS = '[data-tree-hud-band] > [data-tree-hud-tools-col]';
+  const INSPECTOR_TOGGLE = '[data-testid="desk-toggle-inspector"]';
+  const SITE_HINT = '#se-hint[data-testid="se-hint"][role="tooltip"][data-shown]';
   // The live PoE2 travel-node chooser is a site-owned body portal with
   // these test IDs and a dialog role. Recognize the concrete surface even
   // if its ARIA role is briefly absent during a site transition.
@@ -350,6 +353,13 @@ html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) #tabpanel
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) #tabpanel-tree [data-tree-hud-band] {
   visibility: visible !important;
 }
+/* The site gives the collapsed inspector's column to the tree. Keep its
+   real Search/Node power tools out of the newly exposed game HUD area.
+   Relative positioning preserves their normal flex size and hit testing. */
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) .desk-shell:not([data-insp="true"])
+  #tabpanel-tree [data-tree-hud-band] > [data-tree-hud-tools-col][data-overexile-tools-inset] {
+  left: calc(0px - var(--oe-tools-inset)) !important;
+}
 /* Inactive desk tabs stay mounted to retain their editing state. Never
    expose a parked tab's transition/backing texture through native crops. */
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) main.desk-work > [id^="tabpanel-"]:not(#tabpanel-tree),
@@ -498,6 +508,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   let controls, controlsTrigger, modeButtons, statusNode, markerCanvas, markerContext, planHitLayer, showControl, cameraProgress, style;
   let controlsOpen = false;
   let toolbarFit = {header:null, width:0, overlapSince:0};
+  let inspectorLayout = null;
   let allocatedToggle, actualLegend, completedLegendItem;
   let showAllocated = false;
   try { showAllocated = win.localStorage.getItem(SHOW_ALLOCATED_PREF) === 'true'; } catch (_) {}
@@ -525,7 +536,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   let cameraSyncCounter = Date.now() * 1024 + Math.floor(Math.random()*1024);
   let cameraPointerGuard = null;
   let mainRect = null;
-  let panelRects = [];
+  let inputPanelRects = [];
   let planPiecesKey = '';
 
   function post(message) {
@@ -681,7 +692,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     const interactivePane=liveRoute()&&visible(header,viewport)&&visible(main,viewport)&&visible(activePane,viewport)&&
       [...activePane.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]')]
         .some(control=>visible(control,viewport,true));
-    return {tree, dialog, interactive:tree||interactiveDialog||interactivePane, header, main, pane, canvas};
+    return {tree, dialog, interactive:tree||interactiveDialog||interactivePane, header, main, pane, canvas, shell, right};
   }
 
   function addRect(rects, element, viewport) {
@@ -711,6 +722,63 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     return result;
   }
 
+  function positionTreeTools(layout,viewport,mode) {
+    const {shell,right,main,pane,header}=layout;
+    const stage=rawRect(main),inset=rawRect(right),shellRect=rawRect(shell);
+    const expanded=shell?.getAttribute('data-insp')==='true';
+    if (expanded&&stage&&inset&&shellRect&&inset.left>=stage.right-1) {
+      inspectorLayout={shell,width:inset.width,gap:Math.max(0,inset.left-stage.right),
+        edge:Math.max(0,shellRect.right-inset.right)};
+    }
+    const collapsed=!!shell&&!expanded&&header?.querySelector(INSPECTOR_TOGGLE)?.getAttribute('aria-pressed')==='false';
+    const tools=pane?.querySelectorAll(TREE_TOOLS)||[];
+    const clear=element=>{
+      if (element.hasAttribute('data-overexile-tools-inset')) {
+        element.removeAttribute('data-overexile-tools-inset');
+        element.style.removeProperty('--oe-tools-inset');
+      }
+    };
+    if (!transparentMode(mode)||!layout.tree||!collapsed||!stage||!shellRect) {
+      for (const element of tools) clear(element);
+      return;
+    }
+    // The real site retains its inspector offscreen at its responsive
+    // width even while collapsed. Its own width/gap tokens also survive
+    // a collapsed startup; remember measured expanded geometry for
+    // layouts that temporarily unmount that pane.
+    const previous=inspectorLayout?.shell===shell?inspectorLayout:null;
+    const style=win.getComputedStyle(shell);
+    const pixels=name=>{
+      const value=style.getPropertyValue(name).trim();
+      return /^\d+(?:\.\d+)?px$/.test(value)?parseFloat(value):null;
+    };
+    const width=inset?.width||Math.min(pixels('--desk-insp-w')??previous?.width??380,viewport[0]*.38);
+    const gap=previous?.gap??pixels('--desk-gap')??0;
+    const desired=Math.max(0,previous?
+      stage.right-(shellRect.right-previous.edge-width-gap):width+gap);
+    for (const element of tools) {
+      const rect=rawRect(element),band=element.parentElement,bounds=rawRect(band);
+      const computed=win.getComputedStyle(element);
+      const applied=element.hasAttribute('data-overexile-tools-inset');
+      const left=parseFloat(computed.left)||0;
+      if (!rect||!bounds||computed.position!=='relative'||(!applied&&left!==0)) {
+        clear(element);continue;
+      }
+      // Relative positioning doesn't change the site's flex allocation.
+      // Undo our current offset when measuring so repeated updates or a
+      // responsive reflow cannot compound it.
+      const naturalLeft=rect.left-(applied?left:0);
+      const spacing=Math.max(0,parseFloat(win.getComputedStyle(band).columnGap)||0);
+      let boundary=Math.max(bounds.left,stage.left);
+      for (const other of band.children) if (other!==element&&visible(other,viewport))
+        boundary=Math.max(boundary,rawRect(other).right+spacing);
+      const shift=Math.floor(Math.max(0,Math.min(desired,naturalLeft-boundary)));
+      if (!shift) {clear(element);continue;}
+      setCss(element,'--oe-tools-inset',shift+'px');
+      setAttr(element,'data-overexile-tools-inset','');
+    }
+  }
+
   function regions(layout, viewport, hud) {
     const result = [];
     for (const element of doc.querySelectorAll(CORE)) addRect(result, element, viewport);
@@ -734,6 +802,31 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       const computed = win.getComputedStyle(element);
       if (computed.position === 'fixed' || computed.position === 'absolute') addRect(result, element, viewport);
     }
+    return result;
+  }
+
+  function visualRegions(input,viewport) {
+    const result=input.slice();
+    // The real site's data-hint portal is painted beyond its toolbar but
+    // deliberately ignores pointer events. Expose only its bounded shown
+    // pixels, not a larger game input region or an invisible retained tip.
+    const hint=doc.querySelector(SITE_HINT);
+    const raw=rawRect(hint);
+    if (!raw||result.length>=MAX_REGIONS) return result;
+    const style=win.getComputedStyle(hint);
+    if (style.display==='none'||style.visibility!=='visible'||style.position!=='fixed'||style.pointerEvents!=='none') return result;
+    // data-shown is the site's own enter/leave evidence. Reserve the box
+    // from its first opacity-animation frame, including the small CSS
+    // translation to its settled position, rather than clipping the tip
+    // until the next geometry poll. Hidden retained tips lack data-shown.
+    const left=parseFloat(style.left),top=parseFloat(style.top);
+    const x=Math.abs(left-raw.x)<=8?left:raw.x,y=Math.abs(top-raw.y)<=8?top:raw.y;
+    const rect=clipRect({x:Math.min(x,raw.x)-1,y:Math.min(y,raw.y)-1,
+      width:raw.width+Math.abs(x-raw.x)+2,height:raw.height+Math.abs(y-raw.y)+2},viewport);
+    if (!rect||rect.width>800||rect.height>400||
+        (rect.width>=viewport[0]*.8&&rect.height>=viewport[1]*.8)) return result;
+    if (!result.some(r=>rect.x>=r.x&&rect.y>=r.y&&
+        rect.x+rect.width<=r.x+r.width&&rect.y+rect.height<=r.y+r.height)) result.push(rect);
     return result;
   }
 
@@ -1220,7 +1313,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
         !Number.isSafeInteger(frame_generation) || frame_generation < 0 ||
         frame_generation < planGeneration) return false;
     planTargets=normalizePlanTargets(targets,mainRect).filter(target=>
-      !panelRects.some(rect=>containsPoint(rect,target.x,target.y)));
+      !inputPanelRects.some(rect=>containsPoint(rect,target.x,target.y)));
     planGeneration=frame_generation;
     planTargetsAt=Date.now();
     return true;
@@ -1437,7 +1530,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     if (!cameraSync) return;
     if (cameraSync.mode==='planner'&&effectiveMode==='game') {
       const inShield=event.type==='keydown'||cameraProgress?.contains(event.target)||
-        !panelRects.some(r=>containsPoint(r,event.clientX,event.clientY));
+        !inputPanelRects.some(r=>containsPoint(r,event.clientX,event.clientY));
       if (inShield) {
         // Reveal the planner, but do not turn the gesture that canceled
         // the wait into a passive allocation or a camera movement.
@@ -1837,27 +1930,30 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     refreshAllocatedControl();
 
     if (mode!=='collapsed') positionControls(layout, viewport);
+    positionTreeTools(layout,viewport,mode);
     // An in-flow toolbar can wrap; measure the real tree HUD only after
-    // its geometry has settled so native crops never use the old row.
+    // its geometry and safe right inset are current, so native crops
+    // never use the old row or the unshifted tools.
     const hud = mode==='collapsed'?[]:hudRects(layout, viewport);
     const centre=box(layout.main,viewport);
     const showRect=mode==='collapsed'?box(showControl,viewport):null;
-    let visiblePanels=mode==='collapsed'?(showRect?[showRect]:[]):
+    let inputPanels=mode==='collapsed'?(showRect?[showRect]:[]):
       transparentMode(mode)?regions(layout,viewport,hud):full;
-    let rects=visiblePanels.slice();
+    let visiblePanels=transparentMode(mode)?visualRegions(inputPanels,viewport):inputPanels;
+    let rects=inputPanels.slice();
     let planLayoutOk=true;
     if (mode==='planning' && centre) {
       rects.push(centre);
-      planLayoutOk=positionPlanHit(centre,visiblePanels);
+      planLayoutOk=positionPlanHit(centre,inputPanels);
     } else if (holdingCamera) {
       // The native input region covers the centre, but the visual panels
       // retain their actual geometry for unobstructed game registration.
       rects=full;
-      planLayoutOk=positionPlanHit(full[0],visiblePanels);
+      planLayoutOk=positionPlanHit(full[0],inputPanels);
     }
     if (transparentMode(mode) && (!rects.length || rects.length > MAX_REGIONS || !planLayoutOk ||
-        (holdingCamera&&(!visiblePanels.length||visiblePanels.length>MAX_REGIONS)) ||
-        visiblePanels.some(r => r.width >= viewport[0] * 0.8 && r.height >= viewport[1] * 0.8))) {
+        (holdingCamera&&(!inputPanels.length||inputPanels.length>MAX_REGIONS)) ||
+        inputPanels.some(r => r.width >= viewport[0] * 0.8 && r.height >= viewport[1] * 0.8))) {
       // An unrecognized full-screen popup/backdrop must visibly restore the
       // planner, not leave a transparent surface intercepting the game.
       if (cameraSync) {
@@ -1867,6 +1963,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       }
       mode = 'planner';
       rects = full;
+      inputPanels=full;
       visiblePanels=full;
       doc.documentElement.setAttribute('data-overexile-mode', mode);
     }
@@ -1881,7 +1978,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     }
 
     const state = {mode, tree: mode==='collapsed'?false:layout.tree, interactive:mode!=='collapsed'&&layout.interactive, show_allocated:showAllocated,
-      ...readNodePower(viewport),rects,panel_rects:visiblePanels,build,viewport};
+      ...readNodePower(viewport),rects,panel_rects:inputPanels,build,viewport};
     const stateKey = JSON.stringify(state);
     if (stateKey !== lastStateKey) {
       // Never carry old marker positions forward after a selection or a
@@ -1900,17 +1997,19 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       lastStateKey = stateKey;
       effectiveMode = mode;
       mainRect = box(layout.main, viewport);
-      panelRects=visiblePanels;
+      inputPanelRects=inputPanels;
       drawMarkers();
     } else {
       mainRect = box(layout.main, viewport);
-      panelRects=visiblePanels;
+      inputPanelRects=inputPanels;
     }
 
     // A request ID is an administrative handshake, not camera evidence.
     // Only advertise a real transparent tree; adding/removing the ID does
     // not itself invalidate a previously verified capture or projection.
-    const message = {type: 'snapshot', ...state, revision,
+    // A pointerless tooltip changes only the native visual crop. It is
+    // posted immediately but must not discard a verified renderer frame.
+    const message = {type: 'snapshot', ...state, panel_rects:visiblePanels, revision,
       ...(cameraSync&&!cameraSync.awaitingTree&&mode==='game'?{camera_sync:cameraSync.id}:{})};
     const serialized = JSON.stringify(message);
     const now = Date.now();
@@ -1970,6 +2069,9 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     win.addEventListener('popstate', refreshCameraLayout);
     doc.addEventListener('visibilitychange', schedule);
     doc.addEventListener('input', schedule, {capture: true, passive: true});
+    doc.addEventListener('transitionend',event=>{
+      if (event.target instanceof win.Element&&event.target.matches(SITE_HINT)) schedule();
+    },{capture:true,passive:true});
     // The only unsupported game switch is the actual PoE1 toolbar link.
     // Guard delegated site handlers as well as its removed href.
     const blockPoe1=event=>{

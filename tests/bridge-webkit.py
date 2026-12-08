@@ -27,7 +27,7 @@ BRIDGE = Path(__file__).resolve().parents[1] / "assets" / "bridge.js"
 FIXTURE = """<!doctype html><html>
 <head><style>
  html,body{margin:0;width:100%;height:100%;background:#171819}
- :root{--se-surface-solid:#263038;--se-ink-2:#dce4e8;--border-card:#647485}
+ :root{--se-surface-solid:#263038;--se-ink-2:#dce4e8;--border-card:#647485;--desk-insp-w:180px;--desk-gap:0px}
  @keyframes fixture-shell-entry{from{transform:scale(.98)}to{transform:none}}
  .animate-shell-in{animation:fixture-shell-entry 8s both}
  [data-build-root],.desk-shell{height:100%}
@@ -38,6 +38,7 @@ FIXTURE = """<!doctype html><html>
  .desk-tb-r{margin-left:auto;display:flex;gap:8px;padding-right:8px}
  .desk-panes{display:flex;flex:1}
  .desk-side-pane,.desk-insp{width:180px;background:#263038}
+ .desk-shell:not([data-insp="true"]) .desk-insp{position:fixed;left:calc(100vw + 8px);top:44px;bottom:0;pointer-events:none}
  .desk-work{flex:1;position:relative}
  #tabpanel-tree{width:100%;height:100%}
  #tabpanel-items{position:absolute;inset:0}
@@ -48,6 +49,9 @@ FIXTURE = """<!doctype html><html>
  .se-tree-bleed-canvas{position:fixed;inset:0;width:100%;height:100%;background:#556677}
  [data-tree-hud-band]{position:absolute;top:4px;left:8px;right:8px;display:flex;justify-content:space-between;pointer-events:none}
  [data-tree-hud-band]>div{pointer-events:auto}
+ [data-tree-hud-band]>[data-tree-hud-tools-col]{position:relative;pointer-events:none;min-width:0}
+ [data-tree-hud-tools-col]>div{pointer-events:auto}
+ #se-hint{position:fixed;width:230px;height:85px;box-sizing:border-box;padding:8px;background:#263747;color:white;z-index:340;pointer-events:none}
  #embedded-attribute{position:absolute;left:180px;top:200px;width:220px;height:150px;background:#263747;z-index:20}
  #popover{position:fixed;left:300px;top:220px;width:150px;height:90px;background:#283747}
  #dialoghost{position:fixed;inset:0;background:#2229}
@@ -63,11 +67,12 @@ FIXTURE = """<!doctype html><html>
   </div><nav class="desk-seg" role="tablist" aria-label="Build sections">
    <button id="tab-tree" role="tab" data-desk-view="tree">Tree</button>
    <button id="tab-items" role="tab" data-desk-view="items">Items</button>
-   <button id="tab-compare" role="tab" data-desk-view="compare" aria-label="Compare">Compare</button>
+   <button id="tab-compare" role="tab" data-desk-view="compare" aria-label="Compare" data-hint="Compare current builds">Compare</button>
   </nav><div class="desk-tb-r">
    <a data-testid="header-game-poe1" href="/poe1">PoE 1</a>
    <a data-testid="header-game-poe2" href="/poe2">PoE 2</a>
    <button data-testid="ptr-open-current-build">PTR</button>
+   <button data-testid="desk-toggle-inspector" aria-pressed="true">Inspector</button>
   </div>
  </header>
  <div class="desk-panes">
@@ -76,10 +81,10 @@ FIXTURE = """<!doctype html><html>
    <div id="tabpanel-tree">
     <div data-testid="tree-input-surface">
      <canvas data-tree-stage="passive" class="se-tree-bleed-canvas"></canvas>
-     <div data-tree-hud-band><div><button>Passives</button></div><div><button>Search</button>
+     <div data-tree-hud-band><div data-testid="tree-hud-topleft"><button>Passives</button></div><div data-tree-hud-tools-col><div><button id="fixture-tree-search">Search</button>
        <button data-testid="node-power-toggle" aria-pressed="false">Node power</button>
        <span data-testid="node-power-door-computing" hidden>Computing</span>
-     </div></div>
+     </div></div></div>
      <div id="embedded-attribute" data-testid="poe2-attribute-picker" hidden>
        Choose attribute <button id="attr-close" type="button">Close</button>
        <button id="attr-strength" type="button">Strength</button>
@@ -102,6 +107,7 @@ FIXTURE = """<!doctype html><html>
  <div id="popover" role="menu" hidden><button>Menu item</button></div>
  <div id="dialoghost" data-modal-action-host hidden><div role="dialog" aria-modal="true">Dialog</div></div>
  <div id="parked-portal" hidden><div role="menu">Retained invisible popup</div></div>
+ <div id="se-hint" data-testid="se-hint" role="tooltip" hidden>Compare current builds</div>
  <div data-testid="desk-palette" hidden><div role="dialog" aria-modal="true" aria-label="Search">
   <input data-testid="desk-palette-input" aria-label="Search" type="text" />
  </div></div>
@@ -127,6 +133,28 @@ FIXTURE = """<!doctype html><html>
   window.searchOpens=0;
   window.toolbarActions={poe1:0,poe2:0,ptr:0,compare:0};
   window.navConfigClicks=0;
+  window.hudSearchClicks=0;window.hudPowerClicks=0;
+  document.querySelector('#fixture-tree-search').addEventListener('click',()=>window.hudSearchClicks++);
+  document.querySelector('[data-testid=node-power-toggle]').addEventListener('click',()=>window.hudPowerClicks++);
+  const inspectorToggle=document.querySelector('[data-testid=desk-toggle-inspector]');
+  inspectorToggle.addEventListener('click',()=>{
+    const expanded=inspectorToggle.getAttribute('aria-pressed')==='true';
+    inspectorToggle.setAttribute('aria-pressed',String(!expanded));
+    const shell=document.querySelector('.desk-shell');
+    if(expanded)shell.removeAttribute('data-insp');else shell.setAttribute('data-insp','true');
+  });
+  const hint=document.querySelector('#se-hint');
+  // Like the site's global data-hint portal, retain delegation when the
+  // toolbar is remounted in the earlier fixture regression.
+  document.addEventListener('pointerover',e=>{
+    const anchor=e.target.closest('#tab-compare');if(!anchor||anchor.contains(e.relatedTarget))return;
+    const r=anchor.getBoundingClientRect();hint.style.left=(r.x+r.width/2-115)+'px';hint.style.top=(r.bottom+5)+'px';
+    hint.hidden=false;hint.setAttribute('data-shown','');
+  });
+  document.addEventListener('pointerout',e=>{
+    const anchor=e.target.closest('#tab-compare');if(!anchor||anchor.contains(e.relatedTarget))return;
+    hint.hidden=true;hint.removeAttribute('data-shown');
+  });
   document.querySelector('nav.desk-seg').addEventListener('click',e=>{
     if(e.target.closest('[data-overexile-trigger]')) window.navConfigClicks++;
   });
@@ -205,6 +233,12 @@ capture = """(() => {
  const options=document.querySelector('[data-overexile-control]');
  const status=document.querySelector('[data-overexile-status]');
  const cameraProgress=document.querySelector('[data-overexile-camera-progress]');
+ const treeTools=document.querySelector('[data-tree-hud-tools-col]');
+ const treeLeftHud=document.querySelector('[data-testid=tree-hud-topleft]');
+ const treeSearch=document.querySelector('#fixture-tree-search');
+ const treePower=document.querySelector('[data-testid=node-power-toggle]');
+ const inspector=document.querySelector('.desk-insp');
+ const hint=document.querySelector('#se-hint');
  const compare=document.querySelector('#tab-compare');
  const p1=document.querySelector('[data-testid=header-game-poe1]');
  const r=e=>{const b=e?.getBoundingClientRect();return b?[b.x,b.y,b.width,b.height]:null};
@@ -254,10 +288,15 @@ capture = """(() => {
    planMessageCount:window.messages.filter(m=>m.type==='plan-node').length,
    actionResult:window.actionResult??null,
    cacheResult:window.cacheResult??null,
-   storedCapture:window.storedCapture&&{revision:window.storedCapture.revision,frame_id:window.storedCapture.frame_id,width:window.storedCapture.width,height:window.storedCapture.height,rect:window.storedCapture.rect,stage_rect:window.storedCapture.stage_rect,png:window.storedCapture.data_url?.startsWith('data:image/png;base64,')},
+   storedCapture:window.storedCapture&&{revision:window.storedCapture.revision,frame_id:window.storedCapture.frame_id,width:window.storedCapture.width,height:window.storedCapture.height,rect:window.storedCapture.rect,stage_rect:window.storedCapture.stage_rect,blocked_rects:window.storedCapture.blocked_rects,png:window.storedCapture.data_url?.startsWith('data:image/png;base64,')},
    powerCapture:window.powerCapture&&{revision:window.powerCapture.revision,frame_id:window.powerCapture.frame_id,png:window.powerCapture.power_data_url?.startsWith('data:image/png;base64,'),effectSize:pngSize(window.powerCapture.power_data_url)},
    oldRevision:window.oldRevision ?? null,
    cameraTest:window.cameraTest??null,
+   layoutTest:window.layoutTest??null,
+   toolsRect:r(treeTools),leftHudRect:r(treeLeftHud),treeSearchHit:realHit(treeSearch),treePowerHit:realHit(treePower),
+   hudSearchClicks:window.hudSearchClicks,hudPowerClicks:window.hudPowerClicks,
+   stageRect:r(treeSurface),inspectorRect:r(inspector),inspectorExpanded:document.querySelector('.desk-shell').getAttribute('data-insp')==='true',
+   hintRect:r(hint),hintShown:hint.hasAttribute('data-shown')&&realVisible(hint),
    badCameraSnapshot:window.messages.some(m=>m.type==='snapshot'&&'camera_sync' in m&&
      (m.mode!=='game'||m.tree!==true||!m.build)),
    cameraProgressVisible:realVisible(cameraProgress),cameraProgressRect:r(cameraProgress),cameraProgressText:cameraProgress?.textContent??'',
@@ -314,7 +353,7 @@ def covers(rects, x, y):
                r["y"] <= y < r["y"] + r["height"] for r in rects)
 
 
-def game(state, held=False):
+def game(state, held=False, inspector=True):
     assert state["s"]["type"] == "snapshot", state
     assert state["s"]["mode"] == "game", state
     assert state["s"]["tree"] is True, state
@@ -328,7 +367,12 @@ def game(state, held=False):
     w, h = state["s"]["viewport"]
     assert covers(state["s"]["rects"], 50, 25), state
     assert covers(state["s"]["rects"], 50, h / 2), state
-    assert covers(state["s"]["rects"], w - 50, h / 2), state
+    if inspector:
+        assert covers(state["s"]["rects"], w - 50, h / 2), state
+    else:
+        assert not covers(state["s"]["panel_rects"], w - 50, h / 2),state
+        if not held:
+            assert not covers(state["s"]["rects"],w-50,h/2),state
     if held:
         assert state["s"]["rects"]==[{"x":0,"y":0,"width":w,"height":h}],state
         assert not covers(state["s"]["panel_rects"],w/2,h/2),state
@@ -1143,12 +1187,169 @@ camera_checks=[
     ("expired request cannot act on the freely editable planner",
      CAMERA+CAPTURE_CAMERA+"window.actionResult=api.alignCamera(200,[550,300],[20,0],f.revision,f.frame_id,t.id);",camera_expired),
 ]
-if "--camera-sync-only" in sys.argv:
+
+LAYOUT = """
+ const api=window.__overexile,snapshot=()=>window.messages.filter(m=>m.type==='snapshot').at(-1);
+ const t=window.layoutTest,tools=document.querySelector('[data-tree-hud-tools-col]');
+ const inspector=document.querySelector('.desk-insp'),toggle=document.querySelector('[data-testid=desk-toggle-inspector]');
+ const leftHud=document.querySelector('[data-testid=tree-hud-topleft]'),hint=document.querySelector('#se-hint');
+ const rect=e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};
+"""
+LAYOUT_SETUP = "window.layoutTest={};"+LAYOUT+"""
+ delete window.__overexileCameraSyncEnabled;
+ if(toggle.getAttribute('aria-pressed')!=='true')toggle.click();
+ document.querySelector('.desk-side-pane').style.width='180px';inspector.style.width='180px';
+ api.setMode('game');api.captureTree(640);t.expanded=rect(tools);
+ window.hudSearchClicks=0;window.hudPowerClicks=0;
+"""
+def rect_right(rect):
+    return rect[0]+rect[2]
+
+def rect_center(rect):
+    return rect[0]+rect[2]/2,rect[1]+rect[3]/2
+
+def hud_expanded(state):
+    game(state)
+    assert state["inspectorExpanded"] and state["treeSearchHit"] and state["treePowerHit"],state
+    assert abs(rect_right(state["toolsRect"])-rect_right(state["layoutTest"]["expanded"]))<=1,state
+
+def hud_shifted(state,held=False):
+    game(state,held=held,inspector=False)
+    assert not state["inspectorExpanded"] and state["inspectorRect"][0]>=state["s"]["viewport"][0],state
+    assert abs(rect_right(state["toolsRect"])-rect_right(state["layoutTest"]["expanded"]))<=1,state
+    assert state["treeSearchHit"] and state["treePowerHit"],state
+    x,y=rect_center(state["toolsRect"])
+    assert covers(state["s"]["panel_rects"],x,y),state
+    edge=rect_right(state["stageRect"])-18
+    assert not covers(state["s"]["panel_rects"],edge,y),state
+    if not held:
+        assert covers(state["s"]["rects"],x,y) and not covers(state["s"]["rects"],edge,y),state
+
+def hud_capture(state):
+    hud_shifted(state)
+    x,y=rect_center(state["toolsRect"])
+    edge=rect_right(state["stageRect"])-18
+    blockers=state["storedCapture"]["blocked_rects"]
+    assert covers(blockers,x,y) and not covers(blockers,edge,y),state
+
+def hud_idle(state):
+    hud_shifted(state)
+    assert state["s"]["revision"]==state["layoutTest"]["shiftRevision"],state
+
+def hud_clicked(state):
+    hud_shifted(state)
+    assert state["hudSearchClicks"]==1 and state["hudPowerClicks"]==1,state
+
+def hud_planner(state):
+    toolbar_planning(state)
+    assert not state["inspectorExpanded"],state
+    assert abs(rect_right(state["toolsRect"])-(rect_right(state["stageRect"])-8))<=1,state
+    assert state["treeSearchHit"] and state["treePowerHit"],state
+
+def hud_responsive(state,keep_width=True):
+    game(state,inspector=False)
+    assert not state["inspectorExpanded"] and state["treeSearchHit"] and state["treePowerHit"],state
+    assert state["toolsRect"][0]>=rect_right(state["leftHudRect"])-1,state
+    # Preserve the full width of the real tools. At small widths the
+    # available gap, not the inspector's nominal width, limits the shift.
+    if keep_width:
+        assert state["toolsRect"][2]>=state["layoutTest"]["narrowToolsWidth"]-1,state
+    assert rect_right(state["toolsRect"])<=rect_right(state["stageRect"])-7,state
+    x,y=rect_center(state["toolsRect"])
+    assert covers(state["s"]["rects"],x,y) and covers(state["s"]["panel_rects"],x,y),state
+
+def hud_held(state):
+    hud_shifted(state,held=True)
+    assert type(state["s"].get("camera_sync")) is int,state
+
+def tooltip_base(state):
+    painted(state)
+    t=state["layoutTest"]
+    assert state["s"]["revision"]==t["tipRevision"] and state["s"]["rects"]==t["tipInput"],state
+
+def tooltip_visible(state):
+    tooltip_base(state)
+    t=state["layoutTest"];x,y,w,h=state["hintRect"]
+    assert state["hintShown"] and w>0 and h>0,state
+    assert len(state["s"]["panel_rects"])==len(t["tipPanels"])+1,state
+    assert all(covers(state["s"]["panel_rects"],px,py) for px,py in [(x+.5,y+.5),(x+w-.5,y+h-.5)]),state
+    assert not covers(state["s"]["rects"],x+w/2,y+h-5),state
+
+def tooltip_moved(state):
+    tooltip_visible(state)
+    x,y,w,h=state["layoutTest"]["oldHint"]
+    assert not covers(state["s"]["panel_rects"],x+w/2,y+h-5),state
+
+def tooltip_entering(state):
+    tooltip_visible(state)
+    x,y,w,h=state["hintRect"]
+    assert covers(state["s"]["panel_rects"],x+w/2,y+h+1),state
+
+def tooltip_oversized(state):
+    tooltip_base(state)
+    assert state["hintShown"] and state["s"]["panel_rects"]==state["layoutTest"]["tipPanels"],state
+
+def tooltip_hidden(state):
+    tooltip_base(state)
+    assert not state["hintShown"] and state["s"]["panel_rects"]==state["layoutTest"]["tipPanels"],state
+    assert state["layoutTest"]["tipFrameUnchanged"],state
+
+layout_checks=[
+    ("expanded inspector keeps the real HUD at its ordinary site position",LAYOUT_SETUP,hud_expanded),
+    ("collapsing the inspector holds Search and Node power at their expanded inset and frees right-side game UI",
+     LAYOUT+"toggle.click();window.storedCapture=api.captureTree(640);",hud_capture),
+    ("stationary collapsed inspector does not accumulate shifts or invalidate the native frame",
+     LAYOUT+"t.shiftRevision=snapshot().revision;",hud_idle,700),
+    ("offset Search remains a real hit-tested control", "@hud-search-click",hud_shifted),
+    ("offset Node power remains a real hit-tested control", "@hud-power-click",hud_clicked),
+    ("full visible Planning restores the site's own collapsed-inspector HUD position",LAYOUT+"api.setMode('planner');",hud_planner),
+    ("Actual allocation reapplies the safe inset without double offset",LAYOUT+"api.setMode('game');",hud_shifted),
+    ("Hide collapses the shifted website to its one restore control",LAYOUT+"api.setMode('collapsed');",lambda s:assert_layout_collapsed(s)),
+    ("Show restores the safe HUD inset with the right inspector still collapsed",LAYOUT+"api.setMode('game');",hud_shifted),
+    ("expanding the right inspector removes the extra inset",LAYOUT+"toggle.click();",hud_expanded),
+    ("a resized expanded inspector establishes its own HUD alignment",LAYOUT+"inspector.style.width='250px';api.captureTree(640);t.expanded=rect(tools);",hud_expanded),
+    ("collapsing a custom-width inspector retains that actual alignment",LAYOUT+"toggle.click();",hud_shifted),
+    ("limited HUD space clamps the inset rather than overlapping the left controls",LAYOUT+"leftHud.style.cssText='width:344px;flex:none';tools.style.width='480px';tools.style.flex='0 1 auto';t.narrowToolsWidth=480;",hud_responsive),
+    ("viewport resizing recalculates the safe inset while keeping the controls reachable", "@layout-narrow",lambda s:assert_hud_narrow(s)),
+    ("restoring viewport and normal HUD sizes restores the full measured inset",LAYOUT+"leftHud.removeAttribute('style');tools.style.removeProperty('width');tools.style.removeProperty('flex');",lambda s:game(s,inspector=False)),
+    ("restored viewport keeps the full custom inspector inset", "@restore-viewport",hud_shifted),
+    ("a held camera handoff uses the same shifted visual HUD, with full input shield",LAYOUT+"window.__overexileCameraSyncEnabled=true;api.setMode('planner');t.sync=snapshot().camera_sync;",hud_held),
+    ("camera completion reveals the original full planner layout",LAYOUT+"api.finishCameraSync(t.sync);delete window.__overexileCameraSyncEnabled;",hud_planner),
+]
+tooltip_checks=[
+    ("record native input, visual panels and verified projection before toolbar hover",LAYOUT_SETUP+"""
+      const f=api.captureTree(640);t.tipFrame=f.frame_id;t.tipRevision=f.revision;t.tipInput=snapshot().rects;t.tipPanels=snapshot().panel_rects;
+      api.setMarkers([{x:550,y:300,r:10,color:'#ffd36c'}],f.revision);
+    """,tooltip_base),
+    ("real toolbar hover reports the entire pointerless site tooltip as visual-only pixels", "@hover-toolbar-tooltip",tooltip_visible),
+    ("a shown tooltip's entry animation reserves both current and settled bounds without renderer invalidation",LAYOUT+"hint.style.opacity='0';hint.style.transform='translateY(-2px)';",tooltip_entering),
+    ("moving the site's shown tooltip replaces its visual crop without changing input/revision",LAYOUT+"t.oldHint=rect(hint);hint.style.cssText='left:500px;top:130px;width:190px;height:70px';",tooltip_moved),
+    ("an unexpectedly fullscreen tooltip cannot claim an unrestricted visual crop",LAYOUT+"hint.style.cssText='left:0;top:0;width:100vw;height:100vh';",tooltip_oversized),
+    ("toolbar hover out removes the tooltip crop immediately", "@leave-toolbar-tooltip",lambda s:assert_tip_removed(s)),
+    ("tooltip-only changes preserve the already verified renderer frame",LAYOUT+"t.tipFrameUnchanged=api.captureTree(640,t.tipFrame)?.unchanged===true;",tooltip_hidden),
+]
+
+def assert_layout_collapsed(state):
+    assert state["s"]["mode"]=="collapsed" and len(state["s"]["rects"])==1 and state["restoreVisible"],state
+
+def assert_hud_narrow(state):
+    hud_responsive(state,keep_width=False)  # the site's flexible column can shrink on resize
+    assert state["s"]["viewport"][0]==900,state
+
+def assert_tip_removed(state):
+    tooltip_base(state)
+    assert not state["hintShown"] and state["s"]["panel_rects"]==state["layoutTest"]["tipPanels"],state
+
+if "--tooltip-only" in sys.argv:
+    checks=tooltip_checks
+elif "--layout-only" in sys.argv:
+    checks=layout_checks+tooltip_checks
+elif "--camera-sync-only" in sys.argv:
     checks=camera_checks
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
@@ -1187,6 +1388,42 @@ def fail(exc):
     return False
 
 
+def trusted_input(action,point=None):
+    # Real input is exclusively into this synthetic WebKit fixture on the
+    # disposable Xvfb display. Never send anything to the user's desktop.
+    assert Path(os.environ.get("XAUTHORITY","")).parent.name.startswith("xvfb-run.")
+    assert Gdk.Display.get_default().get_name()==os.environ["DISPLAY"]
+    x11=ctypes.CDLL("libX11.so.6")
+    xtst=ctypes.CDLL("libXtst.so.6")
+    x11.XOpenDisplay.argtypes=[ctypes.c_char_p]
+    x11.XOpenDisplay.restype=ctypes.c_void_p
+    dpy=x11.XOpenDisplay(os.environ["DISPLAY"].encode())
+    assert dpy
+    origin=view.get_window().get_origin()
+    x,y=origin[-2],origin[-1]
+    xtst.XTestFakeMotionEvent.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_ulong]
+    xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
+    x11.XFlush.argtypes=[ctypes.c_void_p]
+    x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
+    if action=="@trusted-key":
+        view.grab_focus()
+        x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
+        x11.XKeysymToKeycode.restype=ctypes.c_uint
+        xtst.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
+        key=x11.XKeysymToKeycode(dpy,0xFFC5) # F8, unused by the fixture
+        assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
+        assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
+    else:
+        px,py=point or {"@tree-tab-click":(320,22),"@trusted-header-click":(50,22),"@trusted-wheel":(50,300)}.get(action,(550,300))
+        assert xtst.XTestFakeMotionEvent(dpy,-1,x+round(px),y+round(py),0)
+        if action not in ("@hover-toolbar-tooltip","@leave-toolbar-tooltip"):
+            button=4 if action in ("@trusted-wheel","@trusted-center-wheel") else 1
+            assert xtst.XTestFakeButtonEvent(dpy,button,1,0)
+            assert xtst.XTestFakeButtonEvent(dpy,button,0,0)
+    x11.XFlush(dpy)
+    x11.XCloseDisplay(dpy)
+
+
 def check(index):
     if index == len(checks):
         Gtk.main_quit()
@@ -1213,44 +1450,21 @@ def check(index):
 
         GLib.timeout_add(delay[0] if delay else 400, after_wait)
 
-    if action in ("@resize-viewport", "@restore-viewport"):
-        app.resize(1120 if action=="@resize-viewport" else 1100,740)
+    if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow"):
+        app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key"):
-        # This click is exclusively into the synthetic WebKit fixture in
-        # the virtual display. Never run it against the real desktop.
-        assert Path(os.environ.get("XAUTHORITY","")).parent.name.startswith("xvfb-run.")
-        # GTK's test API emits an untrusted event that WebKit may ignore.
-        # Use XTest on this explicitly isolated Xvfb server, never :0.
-        assert Gdk.Display.get_default().get_name()==os.environ["DISPLAY"]
-        x11=ctypes.CDLL("libX11.so.6")
-        xtst=ctypes.CDLL("libXtst.so.6")
-        x11.XOpenDisplay.argtypes=[ctypes.c_char_p]
-        x11.XOpenDisplay.restype=ctypes.c_void_p
-        dpy=x11.XOpenDisplay(os.environ["DISPLAY"].encode())
-        assert dpy
-        origin=view.get_window().get_origin()
-        x,y=origin[-2],origin[-1]
-        xtst.XTestFakeMotionEvent.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_ulong]
-        xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
-        x11.XFlush.argtypes=[ctypes.c_void_p]
-        x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
-        if action=="@trusted-key":
-            view.grab_focus()
-            x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
-            x11.XKeysymToKeycode.restype=ctypes.c_uint
-            xtst.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
-            key=x11.XKeysymToKeycode(dpy,0xFFC5) # F8, unused by the fixture
-            assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
-            assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
-        else:
-            px,py={"@tree-tab-click":(320,22),"@trusted-header-click":(50,22),"@trusted-wheel":(50,300)}.get(action,(550,300))
-            button=4 if action in ("@trusted-wheel","@trusted-center-wheel") else 1
-            assert xtst.XTestFakeMotionEvent(dpy,-1,x+px,y+py,0)
-            assert xtst.XTestFakeButtonEvent(dpy,button,1,0)
-            assert xtst.XTestFakeButtonEvent(dpy,button,0,0)
-        x11.XFlush(dpy)
-        x11.XCloseDisplay(dpy)
+    elif action in ("@hud-search-click","@hud-power-click","@hover-toolbar-tooltip"):
+        selector={"@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare"}[action]
+        def located(v,result):
+            try:
+                point=json.loads(v.evaluate_javascript_finish(result).to_string())
+                trusted_input(action,point)
+            except Exception as exc:
+                return fail(exc)
+            view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
+        view.evaluate_javascript("(()=>{const r=document.querySelector("+json.dumps(selector)+").getBoundingClientRect();return JSON.stringify([r.x+r.width/2,r.y+r.height/2]);})()",-1,None,None,None,located)
+    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip"):
+        trusted_input(action)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
     else:
         view.evaluate_javascript("(()=>{"+action+";return 'ok';})()", -1, None, None, None, after_action)

@@ -8,7 +8,7 @@ if [[ "$(uname -s)" == Linux && -n "${WAYLAND_DISPLAY:-}" && "${XDG_CURRENT_DESK
   rebuild_helper=false
   if [[ ! -x "$helper" ]]; then
     rebuild_helper=true
-  elif [[ -n "$(find native/kde-overlay -maxdepth 1 -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.qml' -o -name '*.qrc' -o -name CMakeLists.txt \) -newer "$helper" -print -quit)" ]]; then
+  elif [[ -n "$(find native/kde-overlay -maxdepth 1 -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.qml' -o -name '*.qrc' -o -name '*.js' -o -name CMakeLists.txt \) -newer "$helper" -print -quit)" ]]; then
     rebuild_helper=true
   fi
   if [[ " $* " != *" --planner-only "* && " $* " != *" --backend gtk "* && "$rebuild_helper" == true ]]; then
