@@ -175,6 +175,10 @@ overlay. Tree highlights stay within the exposed passive-tree area.
   The detector can verify an allocated node from its gold frame, even
   if a jewel allocates the node without a connecting path.
   Red and completed paths require their own visible connection evidence.
+  Class and ascendancy replacements use the official shared positions
+  for main-tree comparison. A matching position does not prove equal bonuses.
+  The OverExile menu contains a separate reference for the planned ascendancy.
+  It shows the selected locations, not the actual allocations on a different wheel.
   Native game tooltips are excluded from allocation evidence and drawing
   so their borders cannot count as allocated passive paths.
   Verified allocations remain available briefly when a node moves behind
@@ -344,10 +348,11 @@ pinned SHA-256 digest. No game artwork is bundled.
 - The first implementation targets PoE2's live **0.5.5** tree geometry
   (Solved Exile tree data version 5). A different tree patch or preview
   tree disables comparison until matching public metadata is available.
-- Only visible ordinary/main-tree playable nodes can be compared at
-  present. Obscured, ambiguous, off-screen, or unsupported nodes remain
-  unknown. A dim node is not assumed unallocated without corroborating
-  edge evidence. Ascendancy comparison is not yet implemented.
+- The comparison covers main-tree playable nodes and explicit public
+  replacement positions. Obscured, ambiguous, off-screen, or unsupported
+  nodes without recent verified evidence remain unknown.
+  A dim node is not assumed unallocated without corroborating edge evidence.
+  The planned ascendancy diagram is a reference, not a live-wheel comparison.
 - Large pans/zoom changes can require re-registration. Capture continues
   during that search. Marks clear if the current geometry cannot be
   verified rather than remain at stale positions.

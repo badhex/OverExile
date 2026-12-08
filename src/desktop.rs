@@ -1322,7 +1322,7 @@ pub fn run() -> Result<()> {
             }
             Event::UserEvent(UserEvent::Website(Message::PlanNode{id,x,y,revision,frame_generation}))=>{
                 let dims=platform::logical_size(&window);
-                planning.queue_click(id,x,y,revision,frame_generation,snapshot.as_ref(),&frame,dims,selection.as_ref());
+                planning.queue_click(id,x,y,revision,frame_generation,snapshot.as_ref(),&frame,dims,selection.as_ref(),graph.as_deref());
                 frame_dirty=true;
             }
             Event::UserEvent(UserEvent::Website(Message::InstallUpdate { token })) => {

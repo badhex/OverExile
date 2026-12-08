@@ -236,6 +236,7 @@ capture = """(() => {
  const importOther=document.querySelector('#fixture-import-other');
  const options=document.querySelector('[data-overexile-control]');
  const status=document.querySelector('[data-overexile-status]');
+ const ascGuide=document.querySelector('[data-overexile-ascendancy-guide]');
  const cameraProgress=document.querySelector('[data-overexile-camera-progress]');
  const treeTools=document.querySelector('[data-tree-hud-tools-col]');
  const treeLeftHud=document.querySelector('[data-testid=tree-hud-topleft]');
@@ -346,6 +347,12 @@ capture = """(() => {
    navConfigClicks:window.navConfigClicks,
    triggerExpanded:trigger?.getAttribute('aria-expanded'),menuBg:getComputedStyle(options).backgroundColor,
    statusText:status?.textContent,statusTitle:status?.title,statusVisible:realVisible(status),triggerTitle:trigger?.title,
+   ascGuide:{visible:realVisible(ascGuide),rect:r(ascGuide),
+     title:ascGuide?.querySelector('summary')?.textContent,
+     warning:ascGuide?.querySelector('[data-overexile-ascendancy-warning]')?.textContent,
+     selected:ascGuide?.querySelectorAll('[data-overexile-ascendancy-node][data-selected="true"]').length??0,
+     paths:ascGuide?.querySelectorAll('polyline').length??0,
+     nodeNames:ascGuide?.querySelector('[data-overexile-ascendancy-names]')?.textContent},
    menuOptions:[...options.querySelectorAll('button')].map(e=>e.textContent),
    chosenMode:[...options.querySelectorAll('button[aria-pressed="true"]')].find(b=>!b.hasAttribute('data-overexile-show-allocated'))?.textContent??null,
    menuHit:realHit(options),toolbarActions:window.toolbarActions,
@@ -1729,6 +1736,73 @@ source_selection_checks = [
     """,game),
 ]
 
+ASCENDANCY_GUIDE = {
+    "name":"Fixture guide ascendancy",
+    "nodes":[
+        {"x":0.15,"y":0.5,"name":"Start","selected":False,"start":True,"notable":False},
+        {"x":0.50,"y":0.3,"name":"Planned small","selected":True,"start":False,"notable":False},
+        {"x":0.85,"y":0.5,"name":"Planned notable","selected":True,"start":False,"notable":True},
+    ],
+    "paths":[
+        {"points":[[0.15,0.5],[0.5,0.3]],"selected":True},
+        {"points":[[0.5,0.3],[0.85,0.5]],"selected":True},
+    ],
+}
+
+def ascendancy_guide_visible(state):
+    assert state["s"]["mode"]=="game",state
+    guide=state["ascGuide"]
+    assert state["actionResult"] is True and state["menuOpen"] and guide["visible"],state
+    assert "Fixture guide ascendancy" in guide["title"],state
+    assert "not matched" in guide["warning"].lower() and "reference" in guide["warning"].lower(),state
+    assert guide["selected"]==2 and guide["paths"]==2,state
+    assert "Planned small" in guide["nodeNames"] and "Planned notable" in guide["nodeNames"],state
+    x,y,w,h=guide["rect"]
+    assert covers(state["s"]["panel_rects"],x+w/2,y+h/2),state
+
+def ascendancy_guide_stale(state):
+    assert state["s"]["mode"]=="game" and state["actionResult"] is False,state
+    assert not state["ascGuide"]["visible"],state
+
+ascendancy_guide_checks=[
+    ("the guide-only ascendancy map is visible inside OverExile settings without claiming an actual match",
+     "window.fixtureAscendancyGuide="+json.dumps(ASCENDANCY_GUIDE)+
+     ";window.actionResult=window.__overexile.setAscendancyGuide?.(window.fixtureAscendancyGuide,"+
+     SEARCH_SNAPSHOT+".revision);"+OPEN_OPTIONS,ascendancy_guide_visible),
+    ("a changed weapon assignment invalidates the previous reference even at the same node locations", """
+     window.oldGuideWeapons=localStorage.getItem('solved_exile_poe2_display_v1');
+     const display=JSON.parse(window.oldGuideWeapons);
+     const view=display.shown.view,id=view.nodes[0],modes=view.node_modes||[];
+     const previous=modes.find(row=>row[0]===id);
+     view.node_modes=[...modes.filter(row=>row[0]!==id),[id,previous?.[1]===1?2:1,0]];
+     const oldRevision=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+     localStorage.setItem('solved_exile_poe2_display_v1',JSON.stringify(display));
+     window.actionResult=window.__overexile.setAscendancyGuide?.(window.fixtureAscendancyGuide,oldRevision);
+    """,ascendancy_guide_stale),
+    ("the current revision can restore a verified reference after the plan changes", """
+     localStorage.setItem('solved_exile_poe2_display_v1',window.oldGuideWeapons);
+     window.__overexile.setAscendancyGuide?.(null,0);
+     window.actionResult=window.__overexile.setAscendancyGuide?.(
+       window.fixtureAscendancyGuide,window.messages.filter(m=>m.type==='snapshot').at(-1).revision);
+    """,ascendancy_guide_visible),
+    ("closing settings removes the ascendancy reference from the visual and input surface",
+     ESCAPE_OPTIONS,lambda state:(toolbar_closed(state),assert_ascendancy_guide_hidden(state))),
+    ("an obsolete guide cannot survive a changed selected build", """
+     window.oldAscGuideRevision=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+     window.oldAscDisplay=localStorage.getItem('solved_exile_poe2_display_v1');
+     const display=JSON.parse(window.oldAscDisplay);
+     display.shown.view.nodes=[11,42];
+     localStorage.setItem('solved_exile_poe2_display_v1',JSON.stringify(display));
+     window.actionResult=window.__overexile.setAscendancyGuide?.(window.fixtureAscendancyGuide,window.oldAscGuideRevision);
+     """+OPEN_OPTIONS,ascendancy_guide_stale),
+    ("restore linked fixture and close the reference",
+     "localStorage.setItem('solved_exile_poe2_display_v1',window.oldAscDisplay);"+ESCAPE_OPTIONS,
+     toolbar_closed),
+]
+
+def assert_ascendancy_guide_hidden(state):
+    assert not state["ascGuide"]["visible"],state
+
 EDGE_CLIP_POINTS = [[400,610],[400,650],[475,690],[460,690],[600,734],
                     [400,300],[720,300],[550,300],[550,731],[550,737]]
 EDGE_CLIP_PROJECTION = {
@@ -1772,6 +1846,8 @@ if "--edge-clip-only" in sys.argv:
     checks=edge_clip_checks
 elif "--source-selection-only" in sys.argv:
     checks=source_selection_checks
+elif "--ascendancy-guide-only" in sys.argv:
+    checks=ascendancy_guide_checks
 elif "--paste-only" in sys.argv:
     checks=paste_checks
 elif "--node-search-only" in sys.argv:
@@ -1787,7 +1863,7 @@ elif "--camera-sync-only" in sys.argv:
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+node_search_checks+paste_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},

@@ -25,6 +25,7 @@ struct SearchKey {
     graph: usize,
     query: String,
     explicit_ids: Vec<u32>,
+    context: Option<build::PlannedContext>,
 }
 
 impl SearchMatches {
@@ -62,26 +63,42 @@ impl SearchMatches {
         }
         let query = query.unwrap_or_default().trim();
         let identity = graph as *const TreeGraph as usize;
+        // Explicit site results already identify their intended slots.
+        // Text fallback instead needs the effective planned class/branch;
+        // never retain another class's matches after a build switch.
+        let context = if ids.is_empty() {
+            selection.and_then(|s| graph.planned_context(s).ok())
+        } else {
+            None
+        };
         if self.key.as_ref().is_some_and(|key| {
-            key.graph == identity && key.query == query && key.explicit_ids == ids
+            key.graph == identity
+                && key.query == query
+                && key.explicit_ids == ids
+                && key.context == context
         }) {
             return false;
         }
-        self.ids = if ids.is_empty() {
+        let matches = if ids.is_empty() {
             // The real site may not expose result IDs. Scan its public
             // stat/name data only when the search itself changes, not for
             // every frame while the user moves the game camera.
-            graph.search_nodes(query).into_iter().collect()
+            graph.search_nodes_for_plan(query, context.as_ref())
         } else {
-            ids.iter()
-                .copied()
-                .filter(|id| graph.nodes.get(id).is_some_and(|n| n.is_playable()))
-                .collect()
+            ids.to_vec()
         };
+        // Site search results may identify a different skill at the same
+        // public main-tree slot. Draw its position, not an equivalence of
+        // the actual character's stats. Ascendancy wheels are separate.
+        self.ids = matches
+            .into_iter()
+            .filter_map(|id| graph.main_tree_slot(id))
+            .collect();
         self.key = Some(SearchKey {
             graph: identity,
             query: query.to_owned(),
             explicit_ids: ids.to_vec(),
+            context,
         });
         true
     }
@@ -190,6 +207,11 @@ struct CameraSync {
     moves: u8,
     finished: bool,
 }
+struct AscendancyGuideKey {
+    revision: u64,
+    graph: Option<usize>,
+    selection: Option<BuildSelection>,
+}
 struct RegistrationJob {
     receiver: mpsc::Receiver<(u64, u64, Option<SiteMap>)>,
     camera_only: bool,
@@ -235,6 +257,8 @@ pub(super) struct PlanningState {
     rendered_signature: Option<(u64, u64, i64, i64, i64, u64, i64, i64)>,
     rendered_panels: Vec<Rect>,
     search: SearchMatches,
+    ascendancy_guide_key: Option<AscendancyGuideKey>,
+    ascendancy_guide_payload: Value,
     status: Option<(String, Instant)>,
     awaiting: Option<(u32, bool, Instant)>,
     outbox: Vec<HostCommand>,
@@ -266,6 +290,8 @@ impl PlanningState {
             rendered_signature: None,
             rendered_panels: Vec::new(),
             search: SearchMatches::default(),
+            ascendancy_guide_key: None,
+            ascendancy_guide_payload: Value::Null,
             status: None,
             awaiting: None,
             outbox: Vec::new(),
@@ -273,6 +299,9 @@ impl PlanningState {
     }
     pub(super) fn reset(&mut self) {
         self.reset_state(false);
+        // The bridge may have been recreated. Republish a current guide
+        // (or clear the previous one) at the next verified site revision.
+        self.ascendancy_guide_key = None;
     }
     fn reset_state(&mut self, keep_seed: bool) {
         self.revision = None;
@@ -370,6 +399,47 @@ impl PlanningState {
     }
     pub(super) fn mapped(&self) -> bool {
         self.map.is_some()
+    }
+    fn update_ascendancy_guide(
+        &mut self,
+        snapshot: Option<&Snapshot>,
+        selection: Option<&BuildSelection>,
+        graph: Option<&TreeGraph>,
+        ready: bool,
+        commands: &mut Vec<HostCommand>,
+    ) {
+        let Some(revision) = snapshot.filter(|_| ready).and_then(|s| s.revision) else {
+            self.ascendancy_guide_key = None;
+            return;
+        };
+        let graph_identity = graph.map(|g| g as *const TreeGraph as usize);
+        if self.ascendancy_guide_key.as_ref().is_some_and(|key| {
+            key.revision == revision
+                && key.graph == graph_identity
+                && key.selection.as_ref() == selection
+        }) {
+            return;
+        }
+        let payload = selection
+            .zip(graph)
+            .and_then(|(s, g)| build::ascendancy_guide(s, g).ok().flatten())
+            .and_then(|guide| serde_json::to_value(guide).ok())
+            .unwrap_or(Value::Null);
+        let revision_changed =
+            self.ascendancy_guide_key.as_ref().map(|key| key.revision) != Some(revision);
+        if (revision_changed || self.ascendancy_guide_payload != payload)
+            && (!payload.is_null() || !self.ascendancy_guide_payload.is_null())
+        {
+            commands.push(HostCommand::Script(format!(
+                "window.__overexile?.setAscendancyGuide?.({payload},{revision})"
+            )));
+        }
+        self.ascendancy_guide_payload = payload;
+        self.ascendancy_guide_key = Some(AscendancyGuideKey {
+            revision,
+            graph: graph_identity,
+            selection: selection.cloned(),
+        });
     }
     fn evaluation(&mut self, kind: Request, script: String) -> HostCommand {
         self.sequence = self.sequence.wrapping_add(1).max(1);
@@ -513,6 +583,7 @@ impl PlanningState {
         frame: &FrameUpdate,
         dims: (f64, f64),
         selection: Option<&BuildSelection>,
+        graph: Option<&TreeGraph>,
     ) {
         let Some(s) = snapshot else {
             return;
@@ -551,7 +622,7 @@ impl PlanningState {
         {
             return;
         }
-        let Some(build) = selection else {
+        let (Some(build), Some(graph)) = (selection, graph) else {
             return;
         };
         self.pending = Some(PendingEdit {
@@ -559,7 +630,10 @@ impl PlanningState {
             revision,
             requested: Instant::now(),
             pans: 0,
-            was_allocated: build.nodes.contains(&id),
+            was_allocated: build
+                .nodes
+                .iter()
+                .any(|&skill| graph.main_tree_slot(skill) == Some(id)),
         });
         self.inform("Planning selected node…");
     }
@@ -834,6 +908,9 @@ impl PlanningState {
     ) -> Vec<HostCommand> {
         let mut commands = std::mem::take(&mut self.outbox);
         let now = Instant::now();
+        // This separate planned-branch reference needs neither a live
+        // game camera nor a registered ascendancy wheel.
+        self.update_ascendancy_guide(snapshot, selection, graph, ready, &mut commands);
         if !ready || !frame.tree || frame.locked {
             if let Some(script) = self.cancel_camera_request(snapshot.and_then(|s| s.camera_sync)) {
                 commands.push(HostCommand::Script(script));
@@ -882,7 +959,12 @@ impl PlanningState {
         }
         self.drop_stale_camera_work();
         if let Some((id, was, until)) = self.awaiting {
-            if selection.is_some_and(|b| b.nodes.contains(&id) != was) {
+            if selection.zip(graph).is_some_and(|(b, g)| {
+                b.nodes
+                    .iter()
+                    .any(|&skill| g.main_tree_slot(skill) == Some(id))
+                    != was
+            }) {
                 self.awaiting = None;
                 self.inform("Solved Exile build updated");
             } else if now >= until {
@@ -1199,7 +1281,7 @@ fn make_targets(
     let radius = (reg.scale * sx * 36.).clamp(6., 16.);
     let mut unique: HashMap<(i64, i64), Option<Target>> = HashMap::new();
     for node in &frame.nodes {
-        if !graph.nodes.get(&node.id).is_some_and(|n| n.is_playable()) {
+        if graph.main_tree_slot(node.id) != Some(node.id) {
             continue;
         }
         let (x, y) = (node.x * sx, node.y * sy);
@@ -1448,7 +1530,11 @@ fn make_difference_projection(
     if frame.size.0 == 0 || frame.size.1 == 0 {
         return Value::Null;
     }
-    let planned: HashSet<_> = selection.nodes.iter().copied().collect();
+    let planned: HashSet<_> = selection
+        .nodes
+        .iter()
+        .filter_map(|&id| graph.main_tree_slot(id))
+        .collect();
     let sx = dims.0 / f64::from(frame.size.0);
     let sy = dims.1 / f64::from(frame.size.1);
     let radius = (reg.scale * sx * 53.).clamp(7., 28.);
@@ -1460,7 +1546,11 @@ fn make_difference_projection(
             .iter()
             .filter(|n| n.allocation != Allocation::Unknown && !visible_ids.contains(&n.id)),
     ) {
-        let Some(node) = graph.nodes.get(&visible.id).filter(|n| n.is_playable()) else {
+        let Some(node) = graph
+            .nodes
+            .get(&visible.id)
+            .filter(|n| n.is_playable() && n.ascendancy.is_none())
+        else {
             continue;
         };
         let (x, y) = (visible.x * sx, visible.y * sy);
@@ -1578,7 +1668,7 @@ fn make_search_nodes(
         // Frame nodes have current pixel evidence. Ambiguity is resolved
         // before checking matches: an unmatched coincident node is just
         // as ambiguous as a second matching node.
-        if !graph.nodes.get(&node.id).is_some_and(|n| n.is_playable())
+        if graph.main_tree_slot(node.id) != Some(node.id)
             || !frame
                 .surface
                 .content_position(node.x, node.y, frame.size.0, frame.size.1)
@@ -1772,12 +1862,20 @@ fn make_projection(
     let Some(selection) = selection else {
         return Value::Null;
     };
-    let plan: HashSet<_> = selection.nodes.iter().copied().collect();
-    let selected: HashSet<_> = selection.selected_ids.iter().copied().collect();
+    let plan: HashSet<_> = selection
+        .nodes
+        .iter()
+        .filter_map(|&id| graph.main_tree_slot(id))
+        .collect();
+    let selected: HashSet<_> = selection
+        .selected_ids
+        .iter()
+        .filter_map(|&id| graph.main_tree_slot(id))
+        .collect();
     let sets: HashMap<_, _> = selection
         .weapon_sets
         .iter()
-        .map(|s| (s.id, s.set))
+        .filter_map(|s| graph.main_tree_slot(s.id).map(|slot| (slot, s.set)))
         .collect();
     let sx = dims.0 / f64::from(frame.size.0);
     let sy = dims.1 / f64::from(frame.size.1);
@@ -1786,7 +1884,11 @@ fn make_projection(
     let mut nodes = Vec::new();
     let mut seen = HashSet::new();
     for n in &frame.nodes {
-        let Some(node) = graph.nodes.get(&n.id).filter(|n| n.is_playable()) else {
+        let Some(node) = graph
+            .nodes
+            .get(&n.id)
+            .filter(|n| n.is_playable() && n.ascendancy.is_none())
+        else {
             continue;
         };
         let desired = plan.contains(&n.id);
@@ -2121,6 +2223,282 @@ mod tests {
         }))
         .unwrap();
         (graph, frame, selection, snapshot)
+    }
+
+    fn override_projection_fixture() -> (TreeGraph, FrameUpdate, BuildSelection, Snapshot) {
+        let graph = TreeGraph::from_json(
+            r#"{
+            "tree":"Default",
+            "classes":[{"name":"Fixture class","overridePairs":{"2":102},"ascendancies":[
+              {"id":"Alpha","name":"Alpha","overridePairs":[]},
+              {"id":"Alpha2","name":"Alternate Alpha","overridePairs":{"71":171}}
+            ]},{"name":"Other class","overridePairs":[],"ascendancies":[{"id":"Beta","name":"Beta"}]}],
+            "skillOverrides":{
+              "102":{"skill":102,"id":"second_variant","name":"Distinct Arcane Damage"},
+              "171":{"skill":171,"id":"branch_variant","name":"Different Alpha Notable","ascendancyId":"Alpha2","isNotable":true}
+            },
+            "nodes":{
+              "1":{"id":"one","name":"One","x":250,"y":300,"out":[2]},
+              "2":{"id":"two","name":"Different stat","x":400,"y":300,"out":[3]},
+              "3":{"id":"three","name":"Three","x":550,"y":300,"out":[4]},
+              "4":{"id":"four","name":"Four","x":700,"y":300},
+              "70":{"id":"branchstart","name":"Legacy Alpha","x":9000,"y":0,"ascendancyId":"Alpha","isAscendancyStart":true,"out":[71]},
+              "71":{"id":"branchfirst","name":"Base Alpha Notable","x":10000,"y":0,"ascendancyId":"Alpha","isNotable":true,"out":[72]},
+              "72":{"id":"branchsecond","name":"Other Branch Passive","x":9000,"y":1000,"ascendancyId":"Alpha"}
+            },
+            "edges":[{"from":71,"to":72,"orbitX":9000,"orbitY":0}]
+            }"#,
+        ).unwrap();
+        let selection = serde_json::from_value(json!({
+            "id":"fixture","name":"Fixture","tree_version":5,"nodes":[1,102,3,70,171],
+            "ascendancy":"Alternate Alpha"
+        }))
+        .unwrap();
+        let nodes = [
+            (1, 250., Allocation::Allocated),
+            (2, 400., Allocation::Unallocated),
+            (3, 550., Allocation::Unallocated),
+            (4, 700., Allocation::Allocated),
+        ]
+        .into_iter()
+        .map(|(id, x, allocation)| VisibleNode {
+            id,
+            x,
+            y: 300.,
+            allocation,
+        })
+        .collect();
+        let frame = FrameUpdate {
+            target: None,
+            tree: true,
+            captured_at: Instant::now(),
+            size: (1200, 800),
+            surface: TreeSurface::default(),
+            registration: Some(Registration {
+                scale: 1.,
+                tx: 0.,
+                ty: 0.,
+                confidence: 1.,
+            }),
+            nodes,
+            known_endpoints: Vec::new(),
+            active_links: BTreeSet::new(),
+            locked: false,
+        };
+        let snapshot = serde_json::from_value(json!({
+            "mode":"game","tree":true,"revision":1,"viewport":[1200,800]
+        }))
+        .unwrap();
+        (graph, frame, selection, snapshot)
+    }
+
+    #[test]
+    fn mixed_override_plan_keeps_verified_shared_main_tree_differences() {
+        let (graph, frame, selection, snapshot) = override_projection_fixture();
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let projection = state
+            .tick(
+                Some(&snapshot),
+                Some(&selection),
+                Some(&graph),
+                &frame,
+                (1200., 800.),
+                true,
+                true,
+            )
+            .into_iter()
+            .find_map(|command| match command {
+                HostCommand::Projection { projection, .. } => Some(projection),
+                _ => None,
+            })
+            .expect("valid class and ascendancy overrides must not suppress ordinary comparisons");
+        let markers: Vec<_> = projection["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| (node["x"].as_f64().unwrap(), node["kind"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            markers,
+            vec![(400., "missing"), (550., "missing"), (700., "incorrect")]
+        );
+        let paths = projection["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().all(|path| path["kind"] == "missing"));
+        // The branch's intended geometry is not an actual-wheel comparison.
+        assert!(markers.iter().all(|(x, _)| *x < 1200.));
+    }
+
+    #[test]
+    fn replacement_search_projects_one_verified_main_tree_position() {
+        let (graph, frame, selection, mut snapshot) = override_projection_fixture();
+        snapshot.search_query = Some("Different planner result".into());
+        snapshot.search_ids = vec![102, 102, 171];
+        let explicit =
+            fixture_projection(&frame, &selection, &graph, &snapshot, (1200., 800.), None);
+        assert_eq!(projected_search_positions(&explicit), vec![(400, 300)]);
+        snapshot.search_ids.push(2);
+        let duplicate =
+            fixture_projection(&frame, &selection, &graph, &snapshot, (1200., 800.), None);
+        assert_eq!(projected_search_positions(&duplicate), vec![(400, 300)]);
+        snapshot.search_ids.clear();
+        snapshot.search_query = Some("Distinct Arcane Damage".into());
+        let fallback =
+            fixture_projection(&frame, &selection, &graph, &snapshot, (1200., 800.), None);
+        assert_eq!(projected_search_positions(&fallback), vec![(400, 300)]);
+    }
+
+    #[test]
+    fn fallback_search_uses_effective_class_text_and_recomputes_on_class_change() {
+        let (graph, frame, alpha, mut snapshot) = override_projection_fixture();
+        let mut beta = alpha.clone();
+        beta.nodes = vec![1, 2, 3];
+        beta.ascendancy = Some("Beta".into());
+        let mut state = SearchMatches::default();
+        let mut render = |selection: Option<&BuildSelection>, snapshot: &Snapshot| {
+            state.update(snapshot, selection, &graph);
+            projected_search_positions(&make_projection(
+                &frame,
+                selection,
+                &graph,
+                snapshot,
+                (1200., 800.),
+                None,
+                &state.ids,
+            ))
+        };
+        snapshot.search_query = Some("Distinct Arcane Damage".into());
+        assert_eq!(render(Some(&alpha), &snapshot), vec![(400, 300)]);
+        assert!(
+            render(Some(&beta), &snapshot).is_empty(),
+            "same query must not preserve another class's variant ring"
+        );
+        assert!(
+            render(None, &snapshot).is_empty(),
+            "unknown class defaults to base text, not every replacement"
+        );
+        snapshot.search_query = Some("Different stat".into());
+        assert_eq!(render(Some(&beta), &snapshot), vec![(400, 300)]);
+        assert!(
+            render(Some(&alpha), &snapshot).is_empty(),
+            "effective replacement text supersedes the original stat"
+        );
+        // Explicit site result IDs still represent their exact positions.
+        snapshot.search_ids = vec![102];
+        assert_eq!(render(Some(&beta), &snapshot), vec![(400, 300)]);
+    }
+
+    #[test]
+    fn planning_click_acknowledges_the_allocated_replacement_slot() {
+        let (graph, frame, selection, mut snapshot) = override_projection_fixture();
+        snapshot.mode = Mode::Planning;
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = snapshot.revision;
+        state.last_target_generation = 1;
+        state.last_targets = make_targets(&frame, &graph, &snapshot, (1200., 800.));
+        state.queue_click(
+            2,
+            400.,
+            300.,
+            1,
+            1,
+            Some(&snapshot),
+            &frame,
+            (1200., 800.),
+            Some(&selection),
+            Some(&graph),
+        );
+        assert!(
+            state.pending.unwrap().was_allocated,
+            "a planner click targets the slot, not the base skill ID"
+        );
+    }
+
+    #[test]
+    fn planned_ascendancy_reference_is_independent_of_game_camera_and_revision_safe() {
+        let (graph, _, mut selection, mut snapshot) = override_projection_fixture();
+        let frame = FrameUpdate::absent(false);
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let mut render = |selection: Option<&BuildSelection>, snapshot: &Snapshot| {
+            state
+                .tick(
+                    Some(snapshot),
+                    selection,
+                    Some(&graph),
+                    &frame,
+                    (1200., 800.),
+                    true,
+                    false,
+                )
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    HostCommand::Script(script) => {
+                        let payload = script
+                            .strip_prefix("window.__overexile?.setAscendancyGuide?.(")?
+                            .strip_suffix(')')?;
+                        let (value, revision) = payload.rsplit_once(',')?;
+                        assert_eq!(revision.parse::<u64>().unwrap(), snapshot.revision.unwrap());
+                        Some(serde_json::from_str::<Value>(value).unwrap())
+                    }
+                    _ => None,
+                })
+        };
+        let guide = render(Some(&selection), &snapshot)
+            .expect("guide-only branch reference needs no game registration");
+        assert_eq!(guide["name"], "Alternate Alpha");
+        let nodes = guide["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(
+            nodes.iter().find(|n| n["start"] == true).unwrap()["name"],
+            "Alternate Alpha"
+        );
+        let selected: Vec<_> = nodes.iter().filter(|n| n["selected"] == true).collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0]["name"], "Different Alpha Notable");
+        assert_eq!(selected[0]["notable"], true);
+        assert!(nodes.iter().all(|n| ["x", "y"]
+            .iter()
+            .all(|k| (0.0..=1.0).contains(&n[*k].as_f64().unwrap()))));
+        let paths = guide["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths.iter().filter(|p| p["selected"] == true).count(), 1);
+        let arc = paths
+            .iter()
+            .find(|p| p["points"].as_array().unwrap().len() > 2)
+            .expect("public curved edge retained");
+        let mid = &arc["points"].as_array().unwrap()[arc["points"].as_array().unwrap().len() / 2];
+        assert!(
+            mid[0].as_f64().unwrap() > 0.6 && mid[1].as_f64().unwrap() > 0.6,
+            "arc is not replaced with its straight chord"
+        );
+        assert!(
+            render(Some(&selection), &snapshot).is_none(),
+            "stationary reference is coalesced"
+        );
+        snapshot.revision = Some(2);
+        assert_eq!(
+            render(Some(&selection), &snapshot).unwrap(),
+            guide,
+            "new site revision republishes reference"
+        );
+        selection.nodes.retain(|id| *id != 171);
+        selection.nodes.push(72);
+        let changed =
+            render(Some(&selection), &snapshot).expect("changed planned branch choices republish");
+        assert_eq!(
+            changed["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["selected"] == true)
+                .unwrap()["name"],
+            "Other Branch Passive"
+        );
+        assert!(
+            render(None, &snapshot).unwrap().is_null(),
+            "no current plan clears the guide"
+        );
+        assert!(render(None, &snapshot).is_none(), "clear is coalesced");
     }
 
     #[test]

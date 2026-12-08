@@ -532,6 +532,7 @@ pub(super) fn run(
                                 &frame,
                                 dimensions,
                                 selection.as_ref(),
+                                graph.as_deref(),
                             );
                             dirty = true;
                         }

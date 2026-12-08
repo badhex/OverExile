@@ -9,6 +9,29 @@ const bridgePath = path.join(__dirname, '../assets/bridge.js');
 const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
+test('ascendancy reference accepts only bounded normalized guide geometry', () => {
+  const {normalizeAscendancyGuide}=load();
+  const guide={
+    name:'Fixture ascendancy',
+    nodes:[
+      {x:.2,y:.3,name:'Start',selected:false,start:true,notable:false},
+      {x:.8,y:.7,name:'Planned notable',selected:true,start:false,notable:true}
+    ],
+    paths:[{points:[[.2,.3],[.8,.7]],selected:true}]
+  };
+  assert.deepEqual(normalizeAscendancyGuide(guide),guide);
+  assert.equal(normalizeAscendancyGuide(null),null);
+  for(const invalid of [
+    {...guide,name:''},
+    {...guide,nodes:[{...guide.nodes[0],x:Infinity}]},
+    {...guide,nodes:[{...guide.nodes[0],y:-.01}]},
+    {...guide,nodes:Array(65).fill(guide.nodes[0])},
+    {...guide,paths:[{points:[[.2,.3],[2,.7]],selected:true}]},
+    {...guide,paths:[{points:[[.2,.3]],selected:true}]},
+    {...guide,nodes:[{...guide.nodes[0],selected:'yes'}]}
+  ]) assert.equal(normalizeAscendancyGuide(invalid),null);
+});
+
 // This synthetic fixture follows the observed Solved Exile local-build,
 // model, and display records. The opaque strings stand in for calculation
 // state; they are deliberately not passed through the native interface.

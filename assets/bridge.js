@@ -402,8 +402,33 @@
     return output;
   }
 
+  // A separate, guide-only ascendancy diagram. It is not a projection
+  // onto the current game wheel, and never establishes actual allocation.
+  function normalizeAscendancyGuide(data) {
+    if (!data||typeof data!=='object'||Array.isArray(data)) return null;
+    const name=boundedText(data.name,160);
+    if (!name||!Array.isArray(data.nodes)||data.nodes.length<1||data.nodes.length>64||
+        !Array.isArray(data.paths)||data.paths.length>128) return null;
+    const coordinate=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=1;
+    const nodes=[];
+    for (const node of data.nodes) {
+      if (!node||!coordinate(node.x)||!coordinate(node.y)||
+          typeof node.selected!=='boolean'||typeof node.start!=='boolean'||typeof node.notable!=='boolean'||
+          typeof node.name!=='string') return null;
+      nodes.push({x:node.x,y:node.y,name:boundedText(node.name,160),selected:node.selected,start:node.start,notable:node.notable});
+    }
+    const paths=[];
+    for (const path of data.paths) {
+      if (!path||typeof path.selected!=='boolean'||!Array.isArray(path.points)||
+          path.points.length<2||path.points.length>64||
+          path.points.some(p=>!Array.isArray(p)||p.length!==2||!p.every(coordinate))) return null;
+      paths.push({points:path.points.map(p=>[p[0],p[1]]),selected:path.selected});
+    }
+    return {name,nodes,paths};
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = {readSelection,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels};
+    module.exports = {readSelection,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide};
   }
 
   // This script is installed at document-start, including before app
@@ -548,6 +573,32 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   font: 12px/1.35 var(--oe-font, system-ui, sans-serif) !important; pointer-events: auto !important;
 }
 [data-overexile-control][hidden] { display: none !important; }
+[data-overexile-ascendancy-guide] {
+  box-sizing: border-box !important; flex: 0 0 100% !important; min-width: 0 !important;
+  padding-top: 7px !important; margin: 0 !important;
+  border-top: 1px solid var(--border-subtle, var(--border-card, CanvasText)) !important;
+  color: var(--color-ink, var(--se-ink-2, CanvasText)) !important;
+}
+[data-overexile-ascendancy-guide][hidden] { display: none !important; }
+[data-overexile-ascendancy-guide] > summary {
+  cursor: pointer !important; font-weight: 600 !important; overflow-wrap: anywhere !important;
+}
+[data-overexile-ascendancy-warning] {
+  display: block !important; font-size: 11px !important; margin: 5px 0 !important;
+  padding-left: 7px !important; border-left: 2px solid #d69b45 !important;
+  color: var(--se-ink-2, var(--color-ink, CanvasText)) !important;
+}
+[data-overexile-ascendancy-guide] svg {
+  display: block !important; width: 100% !important; height: 154px !important;
+  box-sizing: border-box !important; margin: 5px 0 !important;
+  background: var(--se-surface-raised, var(--bg-hover, transparent)) !important;
+  border-radius: var(--radius-sm, 4px) !important;
+}
+[data-overexile-ascendancy-names] {
+  display: block !important; font-size: 11px !important; margin: 4px 0 0 !important;
+  max-height: 80px !important; overflow: auto !important; overflow-wrap: anywhere !important;
+  color: var(--se-ink-2, var(--color-ink, CanvasText)) !important;
+}
 [data-overexile-select-menu] {
   position: fixed !important; z-index: 2147483000 !important;
   display: flex !important; flex-direction: column !important;
@@ -633,6 +684,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   let toolbarFit = {header:null, width:0, overlapSince:0};
   let inspectorLayout = null;
   let allocatedToggle, actualLegend, completedLegendItem;
+  let ascendancyGuideSection, ascendancyGuide=null, ascendancyGuidePlanKey='', currentAscendancyPlanKey='';
   let showAllocated = false;
   try { showAllocated = win.localStorage.getItem(SHOW_ALLOCATED_PREF) === 'true'; } catch (_) {}
   let nativeStatus = 'Waiting for linked build…';
@@ -1300,6 +1352,87 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       planHitLayer.replaceChildren(...children);
       planPiecesKey=key;
     }
+    return true;
+  }
+
+  function ascendancyPlanKey(build) {
+    return build ? JSON.stringify([realmPrefix(win.location.pathname),build.id,build.name,
+      build.tree_version,build.ascendancy||'',build.nodes,build.weapon_sets]) : '';
+  }
+
+  function renderAscendancyGuide() {
+    if (!ascendancyGuideSection) return;
+    const guide=ascendancyGuide;
+    ascendancyGuideSection.hidden=!guide;
+    if (!guide) {
+      ascendancyGuideSection.replaceChildren();
+      return;
+    }
+    const summary=doc.createElement('summary');
+    summary.textContent='Planned ascendancy: '+guide.name;
+    const warning=doc.createElement('div');
+    warning.setAttribute('data-overexile-ascendancy-warning','');
+    warning.textContent='Reference only — the in-game ascendancy is not matched. Other ascendancies can have different passives and bonuses.';
+    const svg=(tag,attributes={})=>{
+      const element=doc.createElementNS('http://www.w3.org/2000/svg',tag);
+      for (const [key,value] of Object.entries(attributes)) element.setAttribute(key,String(value));
+      return element;
+    };
+    const map=svg('svg',{viewBox:'0 0 100 100',role:'img','aria-label':'Planned ascendancy locations, not actual allocations'});
+    for (const path of guide.paths) {
+      map.append(svg('polyline',{
+        points:path.points.map(p=>p.map(v=>(v*100).toFixed(3)).join(',')).join(' '),
+        fill:'none',stroke:path.selected?'#d69b45':'currentColor',
+        'stroke-width':path.selected?1.4:.65,opacity:path.selected?1:.35,
+        'stroke-linecap':'round','stroke-linejoin':'round'
+      }));
+    }
+    for (const node of guide.nodes) {
+      const radius=node.start?2.7:node.notable?2.8:1.65;
+      const marker=svg('circle',{
+        cx:node.x*100,cy:node.y*100,r:radius,
+        fill:node.selected?'#e7af50':'var(--se-surface-solid, Canvas)',
+        stroke:node.selected?'#9a601b':'currentColor',
+        'stroke-width':node.selected?1.1:.55,opacity:node.selected||node.start?1:.62,
+        'data-overexile-ascendancy-node':'','data-selected':node.selected,
+      });
+      const label=svg('title');
+      label.textContent=(node.name||'Passive')+(node.selected?' — planned':'');
+      marker.append(label);map.append(marker);
+    }
+    const names=doc.createElement('div');
+    names.setAttribute('data-overexile-ascendancy-names','');
+    const selectedNames=guide.nodes.filter(n=>n.selected&&!n.start).map(n=>n.name||'Passive');
+    names.textContent=selectedNames.length?'Planned: '+selectedNames.join(' · '):'No ascendancy passives are selected in this plan.';
+    ascendancyGuideSection.replaceChildren(summary,warning,map,names);
+  }
+
+  function clearAscendancyGuide() {
+    if (!ascendancyGuide) return;
+    ascendancyGuide=null;
+    ascendancyGuidePlanKey='';
+    renderAscendancyGuide();
+  }
+
+  function setAscendancyGuide(data,sourceRevision) {
+    // The diagram belongs to the current verified planner selection,
+    // never a delayed result from another build, realm or document.
+    update();
+    if (sourceRevision!==revision||(!currentAscendancyPlanKey&&data!=null)) return false;
+    const normalized=normalizeAscendancyGuide(data);
+    if (!normalized) {
+      clearAscendancyGuide();
+      schedule();
+      return data==null;
+    }
+    if (ascendancyGuidePlanKey===currentAscendancyPlanKey&&
+        JSON.stringify(ascendancyGuide)===JSON.stringify(normalized)) return true;
+    const wasVisible=!!ascendancyGuide;
+    ascendancyGuide=normalized;
+    ascendancyGuidePlanKey=currentAscendancyPlanKey;
+    if (!wasVisible&&ascendancyGuideSection) ascendancyGuideSection.open=true;
+    renderAscendancyGuide();
+    schedule();
     return true;
   }
 
@@ -2261,7 +2394,13 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
         ['#b994ff','Set II','Planned weapon set II fallback tint'],
         ['#ff6767','Search','Passive-tree search match']
       ]);
-      controls.append(brand,...modeButtons.values(),allocatedToggle,hide,quit,statusNode,actualLegend,planningLegend);
+      ascendancyGuideSection=doc.createElement('details');
+      ascendancyGuideSection.setAttribute('data-overexile-ascendancy-guide','');
+      ascendancyGuideSection.hidden=true;
+      ascendancyGuideSection.open=true;
+      ascendancyGuideSection.addEventListener('toggle',schedule);
+      controls.append(brand,...modeButtons.values(),allocatedToggle,hide,quit,statusNode,actualLegend,planningLegend,ascendancyGuideSection);
+      renderAscendancyGuide();
       doc.body.appendChild(controls);
       refreshStatus();
     }
@@ -2352,6 +2491,8 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     const layout = websiteLayout(viewport);
     const ui=liveRoute()?readUi(viewport):null;
     const build=ui?readCurrentSelection(ui):null;
+    currentAscendancyPlanKey=ascendancyPlanKey(build);
+    if (ascendancyGuide&&ascendancyGuidePlanKey!==currentAscendancyPlanKey) clearAscendancyGuide();
     const full = [{x: 0, y: 0, width: viewport[0], height: viewport[1]}];
     const cameraTree=cameraSync?siteTreeGeometry(layout,viewport):null;
     if (cameraSync && (win.__overexileCameraSyncEnabled!==true||cameraSync.mode!==preferredMode||
@@ -2473,7 +2614,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   }
 
   Object.defineProperty(win, '__overexile', {
-    value: Object.freeze({setMode,setMarkers,setStatus,setUpdateReady,setProjection,setPlanTargets,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch}),
+    value: Object.freeze({setMode,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch}),
     configurable: false, enumerable: false
   });
 

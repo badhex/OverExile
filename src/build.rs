@@ -92,6 +92,7 @@ pub struct TreeNode {
     pub ascendancy: Option<String>,
     pub neighbors: Vec<u32>,
     pub is_class_start: bool,
+    class_start_indices: Vec<u32>,
     pub is_ascendancy_start: bool,
     pub is_mastery: bool,
     pub is_blighted: bool,
@@ -133,9 +134,34 @@ pub struct TreeEdge {
 #[derive(Debug, Clone)]
 pub struct TreeGraph {
     ascendancy_names: BTreeMap<String, String>,
+    ascendancy_classes: BTreeMap<String, usize>,
+    // Alternate ascendancies may reuse one public base branch. These are
+    // explicit export relationships, not matches based on names or bonuses.
+    ascendancy_bases: BTreeMap<String, String>,
+    overrides: BTreeMap<u32, TreeOverride>,
     pub edges: Vec<TreeEdge>,
     pub nodes: BTreeMap<u32, TreeNode>,
     pub tree_version: u32,
+}
+
+#[derive(Debug, Clone)]
+struct TreeOverride {
+    slot: u32,
+    passive_id: String,
+    name: String,
+    search_text: String,
+    class: usize,
+    ascendancy: Option<String>,
+    is_notable: Option<bool>,
+}
+
+/// Only an explicitly selected replacement or a declared/inferred
+/// ascendancy establishes the planned class. A shared start alone is not
+/// enough to identify which class's alternate skills the planner uses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlannedContext {
+    class: Option<usize>,
+    ascendancy: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -146,6 +172,8 @@ struct ExportGraph {
     nodes: BTreeMap<String, ExportNode>,
     #[serde(default)]
     edges: Vec<ExportEdge>,
+    #[serde(default, rename = "skillOverrides")]
+    skill_overrides: BTreeMap<u32, ExportSkillOverride>,
     #[serde(default)]
     tree_version: Option<u32>,
 }
@@ -154,12 +182,53 @@ struct ExportGraph {
 struct ExportClass {
     #[serde(default)]
     ascendancies: Vec<ExportAscendancy>,
+    #[serde(default, rename = "overridePairs", deserialize_with = "override_pairs")]
+    override_pairs: BTreeMap<u32, u32>,
 }
 #[derive(Deserialize)]
 struct ExportAscendancy {
     id: Option<String>,
     name: Option<String>,
+    #[serde(default, rename = "overridePairs", deserialize_with = "override_pairs")]
+    override_pairs: BTreeMap<u32, u32>,
 }
+
+// The official export represents an absent override set as either an
+// empty object or an empty array. Nonempty sets are numeric slot→skill maps.
+fn override_pairs<'de, D>(deserializer: D) -> std::result::Result<BTreeMap<u32, u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Pairs {
+        Map(BTreeMap<String, u32>),
+        Empty([(); 0]),
+    }
+    match Pairs::deserialize(deserializer)? {
+        Pairs::Map(pairs) => pairs
+            .into_iter()
+            .map(|(slot, id)| {
+                slot.parse()
+                    .map(|slot| (slot, id))
+                    .map_err(serde::de::Error::custom)
+            })
+            .collect(),
+        Pairs::Empty(_) => Ok(BTreeMap::new()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportSkillOverride {
+    id: Option<String>,
+    skill: Option<u32>,
+    name: Option<String>,
+    stats: Option<Vec<String>>,
+    ascendancy_id: Option<String>,
+    is_notable: Option<bool>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExportNode {
@@ -288,6 +357,7 @@ impl TreeGraph {
                     ascendancy: node.ascendancy_id.filter(|id| !id.is_empty()),
                     neighbors: Vec::new(),
                     is_class_start: node.class_start_index.is_some(),
+                    class_start_indices: node.class_start_index.unwrap_or_default(),
                     is_ascendancy_start: node.is_ascendancy_start,
                     is_mastery: node.is_mastery,
                     is_blighted: node.is_blighted,
@@ -343,15 +413,133 @@ impl TreeGraph {
         for node in nodes.values_mut() {
             node.neighbors.sort_unstable();
         }
-        let ascendancy_names = raw
-            .classes
-            .into_iter()
-            .flat_map(|c| c.ascendancies)
-            .filter_map(|a| a.id.zip(a.name))
-            .filter(|(id, name)| !id.is_empty() && !name.is_empty())
-            .collect();
+        let mut ascendancy_names = BTreeMap::new();
+        let mut ascendancy_classes = BTreeMap::new();
+        for (class_index, class) in raw.classes.iter().enumerate() {
+            for branch in &class.ascendancies {
+                let Some((id, name)) = branch.id.as_ref().zip(branch.name.as_ref()) else {
+                    continue;
+                };
+                if id.is_empty() || name.is_empty() {
+                    continue;
+                }
+                ascendancy_names.insert(id.clone(), name.clone());
+                ensure!(
+                    ascendancy_classes.insert(id.clone(), class_index).is_none(),
+                    "Duplicate public ascendancy ID"
+                );
+            }
+        }
+
+        // Only explicit public replacement pairs establish corresponding
+        // positions. skillOverrides itself has no geometry; for example,
+        // a generic attribute choice can apply to many unrelated slots.
+        // Keep replacement identities outside the registration node map.
+        let mut overrides = BTreeMap::new();
+        let mut ascendancy_bases = BTreeMap::new();
+        for (class_index, class) in raw.classes.iter().enumerate() {
+            let contexts = std::iter::once((None, &class.override_pairs)).chain(
+                class.ascendancies.iter().filter_map(|branch| {
+                    branch
+                        .id
+                        .as_deref()
+                        .map(|id| (Some(id), &branch.override_pairs))
+                }),
+            );
+            for (branch, pairs) in contexts {
+                for (&slot, &id) in pairs {
+                    let Some(base) = nodes.get(&slot) else {
+                        // The pinned export includes two obsolete Druid
+                        // pairs without an original spatial node. There is
+                        // no position to recover, so never invent one.
+                        continue;
+                    };
+                    let replacement = raw
+                        .skill_overrides
+                        .get(&id)
+                        .context("Missing public replacement skill metadata")?;
+                    ensure!(
+                        base.is_playable() && !nodes.contains_key(&id),
+                        "Invalid public replacement slot"
+                    );
+                    ensure!(
+                        replacement.skill.is_none_or(|skill| skill == id),
+                        "Conflicting replacement skill number"
+                    );
+                    let passive_id = replacement
+                        .id
+                        .as_ref()
+                        .filter(|id| !id.is_empty())
+                        .context("Missing documented replacement ID")?;
+                    let name = replacement
+                        .name
+                        .as_ref()
+                        .filter(|name| !name.is_empty())
+                        .context("Missing replacement name")?;
+                    ensure!(
+                        passive_ids.insert(passive_id.clone()),
+                        "Duplicate documented replacement ID"
+                    );
+                    ensure!(
+                        replacement
+                            .ascendancy_id
+                            .as_deref()
+                            .is_none_or(|id| Some(id) == branch),
+                        "Conflicting replacement ascendancy"
+                    );
+                    if let Some(branch) = branch {
+                        ensure!(
+                            ascendancy_classes.get(branch) == Some(&class_index),
+                            "Unknown replacement ascendancy"
+                        );
+                        if let Some(base_branch) = &base.ascendancy {
+                            ensure!(
+                                ascendancy_classes
+                                    .get(base_branch)
+                                    .is_none_or(|class| *class == class_index),
+                                "Replacement points into another class's ascendancy"
+                            );
+                            if base_branch != branch {
+                                let previous =
+                                    ascendancy_bases.insert(branch.to_owned(), base_branch.clone());
+                                ensure!(
+                                    previous.as_ref().is_none_or(|prior| prior == base_branch),
+                                    "Replacement uses inconsistent base ascendancy branches"
+                                );
+                            }
+                        }
+                    } else {
+                        ensure!(
+                            base.ascendancy.is_none(),
+                            "Class replacement points into an ascendancy"
+                        );
+                    }
+                    let old = overrides.insert(
+                        id,
+                        TreeOverride {
+                            slot,
+                            passive_id: passive_id.clone(),
+                            name: name.clone(),
+                            search_text: format!(
+                                "{} {}",
+                                name,
+                                replacement.stats.as_deref().unwrap_or_default().join(" ")
+                            )
+                            .to_lowercase(),
+                            class: class_index,
+                            ascendancy: branch.map(str::to_owned),
+                            is_notable: replacement.is_notable,
+                        },
+                    );
+                    ensure!(old.is_none(), "Ambiguous replacement skill position");
+                }
+            }
+        }
         Ok(Self {
             ascendancy_names,
+            ascendancy_classes,
+            ascendancy_bases,
+            overrides,
             edges: graph_edges,
             nodes,
             tree_version: TREE_VERSION,
@@ -379,16 +567,157 @@ impl TreeGraph {
     /// result IDs aren't exposed. This is public stat/name matching, not
     /// the site's private search or node-power calculation.
     pub fn search_nodes(&self, query: &str) -> Vec<u32> {
+        self.search_nodes_for_plan(query, None)
+    }
+
+    /// Match the effective public skill at each slot for the authoritative
+    /// planned class/branch, or only base skills if the class is unknown.
+    /// A class replacement supersedes the base node's name and stats.
+    pub fn search_nodes_for_plan(&self, query: &str, context: Option<&PlannedContext>) -> Vec<u32> {
         if query.len() > 256 || query.trim().chars().count() < 2 {
             return Vec::new();
         }
         let q = query.to_lowercase();
         let terms: Vec<_> = q.split_whitespace().take(12).collect();
-        self.nodes
+        let replacements = context
+            .map(|c| self.effective_replacements(c))
+            .unwrap_or_default();
+        let mut matches: Vec<_> = self
+            .nodes
             .values()
-            .filter(|n| n.is_playable() && terms.iter().all(|term| n.search_text.contains(term)))
-            .map(|n| n.id)
-            .collect()
+            .filter(|n| n.is_playable())
+            .filter_map(|n| {
+                let (id, text) = replacements
+                    .get(&n.id)
+                    .map_or((n.id, n.search_text.as_str()), |(id, r)| {
+                        (*id, r.search_text.as_str())
+                    });
+                terms.iter().all(|term| text.contains(term)).then_some(id)
+            })
+            .collect();
+        matches.sort_unstable();
+        matches
+    }
+
+    /// Resolve authoritative planned metadata before using any replacement
+    /// pair. This is independent of the game character's unknown class.
+    pub fn planned_context(&self, selection: &BuildSelection) -> Result<PlannedContext> {
+        ensure!(
+            selection.tree_version == self.tree_version && self.tree_version == TREE_VERSION,
+            "Selected build tree revision does not match the pinned public export"
+        );
+        let mut context = PlannedContext {
+            class: None,
+            ascendancy: selection
+                .ascendancy
+                .as_deref()
+                .map(|requested| self.ascendancy_id(requested))
+                .transpose()?,
+        };
+        // Explicit replacement skills identify their class and sometimes
+        // an alternate branch. Infer those first, regardless of list order.
+        for id in &selection.nodes {
+            if let Some(replacement) = self.overrides.get(id) {
+                ensure!(
+                    context.class.is_none_or(|class| class == replacement.class),
+                    "Selection contains inconsistent class replacements"
+                );
+                context.class = Some(replacement.class);
+                if let Some(branch) = &replacement.ascendancy {
+                    ensure!(
+                        context
+                            .ascendancy
+                            .as_ref()
+                            .is_none_or(|current| current == branch),
+                        "Selection contains inconsistent ascendancies"
+                    );
+                    context.ascendancy.get_or_insert_with(|| branch.clone());
+                }
+            }
+        }
+        // Base nodes may identify a branch or be reused by its explicitly
+        // documented alternate. Never infer an alternate merely from its
+        // shared base nodes.
+        for &id in &selection.nodes {
+            let node = self
+                .spatial_slot(id)
+                .context("Selected passive is not present in this tree revision")?;
+            if let Some(branch) = &node.ascendancy {
+                ensure!(
+                    context
+                        .ascendancy
+                        .as_ref()
+                        .is_none_or(|current| current == branch
+                            || self.ascendancy_bases.get(current) == Some(branch)),
+                    "Selection contains inconsistent ascendancies"
+                );
+                context.ascendancy.get_or_insert_with(|| branch.clone());
+            }
+        }
+        if let Some(class) = context
+            .ascendancy
+            .as_ref()
+            .and_then(|branch| self.ascendancy_classes.get(branch))
+            .copied()
+        {
+            ensure!(
+                context.class.is_none_or(|current| current == class),
+                "Selection contains class replacements from another ascendancy"
+            );
+            context.class = Some(class);
+        }
+        if let Some(class) = context.class {
+            for &id in &selection.nodes {
+                let node = self.spatial_slot(id).unwrap(); // all slots checked above
+                if node.is_class_start {
+                    ensure!(
+                        node.class_start_indices
+                            .iter()
+                            .any(|&candidate| candidate as usize == class),
+                        "Selection class conflicts with a selected start anchor"
+                    );
+                }
+            }
+        }
+        Ok(context)
+    }
+
+    fn effective_replacements(
+        &self,
+        context: &PlannedContext,
+    ) -> BTreeMap<u32, (u32, &TreeOverride)> {
+        let mut replacements = BTreeMap::new();
+        if let Some(class) = context.class {
+            replacements.extend(self.overrides.iter().filter_map(|(&id, r)| {
+                (r.class == class && r.ascendancy.is_none()).then_some((r.slot, (id, r)))
+            }));
+        }
+        if let Some(branch) = context.ascendancy.as_deref() {
+            // If both contexts explicitly replace a slot, the specific
+            // ascendancy metadata takes priority over its class metadata.
+            replacements.extend(self.overrides.iter().filter_map(|(&id, r)| {
+                (r.ascendancy.as_deref() == Some(branch)).then_some((r.slot, (id, r)))
+            }));
+        }
+        replacements
+    }
+
+    fn spatial_slot(&self, id: u32) -> Option<&TreeNode> {
+        self.nodes.get(
+            &self
+                .overrides
+                .get(&id)
+                .map_or(id, |replacement| replacement.slot),
+        )
+    }
+
+    /// Resolve an original or explicitly replaced skill to a unique main
+    /// tree position. This is only a geometric relationship: the actual
+    /// passive's name and bonuses can differ for another class/ascendancy.
+    pub fn main_tree_slot(&self, id: u32) -> Option<u32> {
+        self.spatial_slot(id)
+            .filter(|node| node.is_playable() && node.ascendancy.is_none())
+            .map(|node| node.id)
     }
 
     fn ascendancy_id(&self, requested: &str) -> Result<String> {
@@ -1046,31 +1375,25 @@ pub fn native_guide(selection: &BuildSelection, graph: &TreeGraph) -> Result<Val
         }
     }
 
-    let mut ascendancy = selection
-        .ascendancy
-        .as_deref()
-        .map(|requested| graph.ascendancy_id(requested))
-        .transpose()?;
+    let context = graph.planned_context(selection)?;
+    let replacements = graph.effective_replacements(&context);
     let mut emitted = BTreeSet::new();
+    let mut slots = BTreeSet::new();
     let mut passives = Vec::new();
     for id in &selection.nodes {
         if !emitted.insert(*id) {
             continue;
         }
         let node = graph
-            .nodes
-            .get(id)
+            .spatial_slot(*id)
             .context("Selected passive is not present in this tree revision")?;
+        ensure!(
+            slots.insert(node.id),
+            "Selection contains two skills for one passive tree position"
+        );
         let set = weapons.get(id).copied().unwrap_or(0);
         // These anchors have no allocatable passive but commonly occur in
         // the website's calculated numeric node list.
-        if let Some(id) = &node.ascendancy {
-            ensure!(
-                ascendancy.as_ref().is_none_or(|current| current == id),
-                "Selection contains inconsistent ascendancies"
-            );
-            ascendancy.get_or_insert_with(|| id.clone());
-        }
         if node.is_class_start || node.is_ascendancy_start {
             ensure!(
                 node.passive_id.is_some() && set == 0,
@@ -1086,7 +1409,16 @@ pub fn native_guide(selection: &BuildSelection, graph: &TreeGraph) -> Result<Val
             node.ascendancy.is_none() || set == 0,
             "Ascendancy passive cannot belong to a weapon set"
         );
-        passives.push(json!({"id":node.passive_id.as_ref().unwrap(), "weapon_set":set}));
+        // Preserve explicitly selected variant identities. When the site
+        // instead reports a base slot, authoritative planned context
+        // identifies its effective replacement, not the game's unknown one.
+        let passive_id = graph
+            .overrides
+            .get(id)
+            .or_else(|| replacements.get(&node.id).map(|(_, r)| *r))
+            .map(|r| r.passive_id.as_str())
+            .unwrap_or_else(|| node.passive_id.as_ref().unwrap());
+        passives.push(json!({"id":passive_id, "weapon_set":set}));
     }
     let mut guide = json!({
         "name": selection.name,
@@ -1094,10 +1426,202 @@ pub fn native_guide(selection: &BuildSelection, graph: &TreeGraph) -> Result<Val
         "description": GUIDE_DESCRIPTION,
         "passives": passives
     });
-    if let Some(ascendancy) = ascendancy {
+    if let Some(ascendancy) = context.ascendancy {
         guide["ascendancy"] = Value::String(ascendancy);
     }
     Ok(guide)
+}
+
+/// A standalone reference of the planner's intended ascendancy. Its
+/// coordinates are relative to its own diagram, never the live game camera.
+#[derive(Debug, Serialize)]
+pub struct AscendancyGuide {
+    name: String,
+    nodes: Vec<AscendancyGuideNode>,
+    paths: Vec<AscendancyGuidePath>,
+}
+
+#[derive(Debug, Serialize)]
+struct AscendancyGuideNode {
+    x: f64,
+    y: f64,
+    name: String,
+    selected: bool,
+    start: bool,
+    notable: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct AscendancyGuidePath {
+    points: Vec<[f64; 2]>,
+    selected: bool,
+}
+
+fn guide_edge_points(edge: &TreeEdge, a: &TreeNode, b: &TreeNode) -> Option<Vec<[f64; 2]>> {
+    let start = [a.x, a.y];
+    let end = [b.x, b.y];
+    let Some((cx, cy)) = edge.center else {
+        return Some(vec![start, end]);
+    };
+    let r1 = (a.x - cx).hypot(a.y - cy);
+    let r2 = (b.x - cx).hypot(b.y - cy);
+    let radius = (r1 + r2) / 2.;
+    if radius <= 0. || (r1 - r2).abs() > (0.02 * radius).max(0.8) {
+        return None;
+    }
+    let angle = (a.y - cy).atan2(a.x - cx);
+    let whole_turn = std::f64::consts::TAU;
+    let half_turn = std::f64::consts::PI;
+    let turn = ((b.y - cy).atan2(b.x - cx) - angle + half_turn).rem_euclid(whole_turn) - half_turn;
+    if turn.abs() < 0.0001 || (half_turn - turn.abs()).abs() < 0.003 {
+        return None;
+    }
+    let mut points: Vec<_> = (0..=16)
+        .map(|i| {
+            let theta = angle + turn * f64::from(i) / 16.;
+            [cx + radius * theta.cos(), cy + radius * theta.sin()]
+        })
+        .collect();
+    // Export coordinates may be rounded. Keep exact public endpoints so
+    // that the reference paths meet their corresponding nodes.
+    points[0] = start;
+    points[16] = end;
+    Some(points)
+}
+
+/// Build a guide-only diagram from a validated plan. Alternate branches
+/// use the official inherited geometry and their own replacement labels.
+/// This makes no claim about which ascendancy or bonuses the game shows.
+pub fn ascendancy_guide(
+    selection: &BuildSelection,
+    graph: &TreeGraph,
+) -> Result<Option<AscendancyGuide>> {
+    let guide = native_guide(selection, graph)?;
+    let Some(branch) = guide["ascendancy"].as_str() else {
+        return Ok(None);
+    };
+    let base_branch = graph
+        .ascendancy_bases
+        .get(branch)
+        .map_or(branch, String::as_str);
+    let slots: BTreeMap<_, _> = graph
+        .nodes
+        .values()
+        .filter(|n| {
+            n.ascendancy.as_deref() == Some(base_branch)
+                && (n.is_playable() || (n.is_ascendancy_start && n.passive_id.is_some()))
+        })
+        .map(|n| (n.id, n))
+        .collect();
+    if slots.is_empty() {
+        return Ok(None);
+    }
+    ensure!(
+        slots.len() <= 64,
+        "Ascendancy reference exceeds node bounds"
+    );
+    let name = graph
+        .ascendancy_names
+        .get(branch)
+        .map(String::as_str)
+        .or_else(|| {
+            slots
+                .values()
+                .find(|n| n.is_ascendancy_start)
+                .map(|n| n.name.as_str())
+        })
+        .unwrap_or(branch);
+    let selected: BTreeSet<_> = selection
+        .nodes
+        .iter()
+        .filter_map(|&id| graph.spatial_slot(id))
+        .filter(|n| slots.contains_key(&n.id) && n.is_playable())
+        .map(|n| n.id)
+        .collect();
+    let replacements: BTreeMap<_, _> = graph
+        .overrides
+        .values()
+        .filter(|r| r.ascendancy.as_deref() == Some(branch))
+        .map(|r| (r.slot, r))
+        .collect();
+    let bounded_name = |name: &str| name.chars().take(160).collect::<String>();
+    let mut nodes: Vec<_> = slots
+        .values()
+        .map(|node| {
+            let replacement = replacements.get(&node.id).copied();
+            AscendancyGuideNode {
+                x: node.x,
+                y: node.y,
+                name: bounded_name(if node.is_ascendancy_start {
+                    name
+                } else {
+                    replacement.map_or(node.name.as_str(), |r| r.name.as_str())
+                }),
+                selected: selected.contains(&node.id),
+                start: node.is_ascendancy_start,
+                notable: replacement
+                    .and_then(|r| r.is_notable)
+                    .unwrap_or(node.is_notable || node.is_keystone),
+            }
+        })
+        .collect();
+    let chosen = |n: &TreeNode| n.is_ascendancy_start || selected.contains(&n.id);
+    let mut paths: Vec<_> = graph
+        .edges
+        .iter()
+        .filter_map(|edge| {
+            let a = slots.get(&edge.from)?;
+            let b = slots.get(&edge.to)?;
+            Some(AscendancyGuidePath {
+                points: guide_edge_points(edge, a, b)?,
+                selected: chosen(a) && chosen(b),
+            })
+        })
+        .collect();
+    ensure!(
+        paths.len() <= 128,
+        "Ascendancy reference exceeds path bounds"
+    );
+
+    // Preserve both orientation and aspect ratio. Include sampled curve
+    // extents as well as node centers, leaving room for outlines/labels.
+    let (mut left, mut right, mut top, mut bottom) = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for [x, y] in nodes
+        .iter()
+        .map(|n| [n.x, n.y])
+        .chain(paths.iter().flat_map(|p| p.points.iter().copied()))
+    {
+        left = left.min(x);
+        right = right.max(x);
+        top = top.min(y);
+        bottom = bottom.max(y);
+    }
+    let scale = 0.88 / (right - left).max(bottom - top).max(1.);
+    let center = [(left + right) / 2., (top + bottom) / 2.];
+    let normalize = |[x, y]: [f64; 2]| {
+        [
+            (0.5 + (x - center[0]) * scale).clamp(0., 1.),
+            (0.5 + (y - center[1]) * scale).clamp(0., 1.),
+        ]
+    };
+    for node in &mut nodes {
+        [node.x, node.y] = normalize([node.x, node.y]);
+    }
+    for path in &mut paths {
+        for point in &mut path.points {
+            *point = normalize(*point);
+        }
+    }
+    Ok(Some(AscendancyGuide {
+        name: bounded_name(name),
+        nodes,
+        paths,
+    }))
 }
 
 fn existing_guide(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -1668,6 +2192,288 @@ mod tests {
                 {"id":"AscendancyWarrior1Notable4", "weapon_set":0},
                 {"id":"melee17", "weapon_set":2}
             ])
+        );
+    }
+
+    // The public export lists skill replacements separately from the node
+    // geometry. Empty overridePairs arrays and obsolete pairs whose original
+    // slot is absent both occur in the pinned data.
+    fn override_graph_json() -> String {
+        let mut raw: Value = serde_json::from_str(&graph_json()).unwrap();
+        raw["nodes"]["31"] = json!({"id":"titan31","skill":31,"name":"Small Titan passive","ascendancyId":"Warrior1","x":42,"y":52,"in":[30],"out":[32]});
+        raw["nodes"]["32"] = json!({"id":"titan32","skill":32,"name":"Unchanged Titan passive","ascendancyId":"Warrior1","x":44,"y":54,"in":[31]});
+        raw["nodes"]["43"] = json!({"id":"other_ascendancy43","skill":43,"name":"Other branch passive","ascendancyId":"Warrior2","x":-44,"y":-54});
+        raw["classes"] = json!([
+            {"name":"Warrior","overridePairs":{"10":110,"999":199},"ascendancies":[
+                {"id":"Warrior1","name":"Titan","overridePairs":[]},
+                {"id":"Warrior1b","name":"Alternate Titan","overridePairs":{"30":130,"31":131}},
+                {"id":"Warrior2","name":"Warbringer","overridePairs":[]}
+            ]},
+            {"name":"Other","overridePairs":[],"ascendancies":[]}
+        ]);
+        raw["skillOverrides"] = json!({
+            "110":{"id":"class_replacement110","skill":110,"name":"Unusual class damage","stats":["Special variant effect"]},
+            "130":{"id":"alternate_titan130","skill":130,"name":"Alternate notable","ascendancyId":"Warrior1b","isNotable":true},
+            "131":{"id":"alternate_titan131","skill":131,"name":"Alternate small passive"},
+            "190":{"id":"generic_attribute190","skill":190,"name":"Generic attribute choice"},
+            "199":{"id":"obsolete199","skill":199,"name":"Obsolete replacement"}
+        });
+        raw.to_string()
+    }
+
+    #[test]
+    fn guide_preserves_class_replacement_ids_and_does_not_duplicate_spatial_slots() {
+        let graph = TreeGraph::from_json(&override_graph_json()).unwrap();
+        let mut plan = selection();
+        plan.nodes = vec![20, 110, 40, 30, 11];
+        plan.weapon_sets[0].id = 110;
+        let guide = native_guide(&plan, &graph).expect("known class override is a valid passive");
+        assert_eq!(
+            guide["passives"][0],
+            json!({"id":"class_replacement110","weapon_set":1})
+        );
+        assert_eq!(guide["passives"][2], json!({"id":"melee17","weapon_set":2}));
+        assert_eq!((graph.nodes[&10].x, graph.nodes[&10].y), (10.25, -9.0));
+        assert!(
+            !graph.nodes.contains_key(&110),
+            "replacement is not a second spatial node"
+        );
+        plan.nodes.push(10);
+        assert!(
+            native_guide(&plan, &graph).is_err(),
+            "two identities cannot allocate one slot twice"
+        );
+        plan.nodes.pop();
+        plan.nodes.push(190);
+        assert!(
+            native_guide(&plan, &graph).is_err(),
+            "generic unpaired overrides have no verified slot"
+        );
+        plan.nodes.pop();
+        plan.nodes.push(199);
+        assert!(
+            native_guide(&plan, &graph).is_err(),
+            "obsolete pair has no verified slot"
+        );
+    }
+
+    #[test]
+    fn search_uses_effective_replacement_names_and_stats_when_context_known() {
+        let graph = TreeGraph::from_json(&override_graph_json()).unwrap();
+        // A public name search with no authoritative class should use the
+        // base graph, not every class's alternate names at the same slots.
+        assert!(graph.search_nodes("special variant effect").is_empty());
+        assert!(graph.search_nodes("unusual class damage").is_empty());
+        assert!(graph.search_nodes("generic attribute choice").is_empty());
+        assert!(graph.search_nodes("obsolete replacement").is_empty());
+        let context = graph.planned_context(&selection()).unwrap();
+        assert_eq!(
+            graph.search_nodes_for_plan("special variant effect", Some(&context)),
+            vec![110]
+        );
+        assert_eq!(
+            graph.search_nodes_for_plan("unusual class damage", Some(&context)),
+            vec![110]
+        );
+        assert!(graph
+            .search_nodes_for_plan("Strength", Some(&context))
+            .is_empty());
+    }
+
+    #[test]
+    fn alternate_ascendancy_guide_reuses_its_public_base_branch_only() {
+        let graph = TreeGraph::from_json(&override_graph_json()).unwrap();
+        let mut plan = selection();
+        plan.nodes = vec![20, 10, 40, 130, 131, 32, 11];
+        plan.ascendancy = Some("Alternate Titan".into());
+        let guide = native_guide(&plan, &graph)
+            .expect("alternate branch reuses base start and unchanged passives");
+        assert_eq!(guide["ascendancy"], "Warrior1b");
+        assert_eq!(
+            guide["passives"],
+            json!([
+                {"id":"class_replacement110","weapon_set":1},
+                {"id":"alternate_titan130","weapon_set":0},
+                {"id":"alternate_titan131","weapon_set":0},
+                {"id":"titan32","weapon_set":0},
+                {"id":"melee17","weapon_set":2}
+            ])
+        );
+        plan.ascendancy = None;
+        assert_eq!(
+            native_guide(&plan, &graph).unwrap()["ascendancy"],
+            "Warrior1b"
+        );
+        plan.ascendancy = Some("Titan".into());
+        assert!(
+            native_guide(&plan, &graph).is_err(),
+            "other branches cannot use alternate skills"
+        );
+        plan.ascendancy = Some("Alternate Titan".into());
+        plan.nodes.push(43);
+        assert!(
+            native_guide(&plan, &graph).is_err(),
+            "an unrelated branch remains invalid"
+        );
+        plan.nodes.pop();
+        plan.weapon_sets.push(WeaponSet { id: 131, set: 1 });
+        assert!(
+            native_guide(&plan, &graph).is_err(),
+            "alternate ascendancy passives are not weapon-set passives"
+        );
+    }
+
+    #[test]
+    fn native_guide_resolves_base_slots_for_the_authoritative_planned_branch() {
+        let graph = TreeGraph::from_json(&override_graph_json()).unwrap();
+        let mut plan = selection();
+        plan.nodes = vec![20, 10, 40, 30, 31, 32, 11];
+        plan.ascendancy = Some("Alternate Titan".into());
+        let alternate = native_guide(&plan, &graph).unwrap();
+        assert_eq!(
+            alternate["passives"],
+            json!([
+                {"id":"class_replacement110","weapon_set":1},
+                {"id":"alternate_titan130","weapon_set":0},
+                {"id":"alternate_titan131","weapon_set":0},
+                {"id":"titan32","weapon_set":0},
+                {"id":"melee17","weapon_set":2}
+            ])
+        );
+        let reference = ascendancy_guide(&plan, &graph).unwrap().unwrap();
+        assert!(reference
+            .nodes
+            .iter()
+            .any(|n| n.selected && n.name == "Alternate notable"));
+        plan.ascendancy = None;
+        // Without a declaration or alternate skill, the base branch's
+        // own selected nodes identify Titan, not its alternate form.
+        let base = native_guide(&plan, &graph).unwrap();
+        assert_eq!(base["ascendancy"], "Warrior1");
+        assert_eq!(base["passives"][0]["id"], "class_replacement110");
+        assert_eq!(base["passives"][1]["id"], "AscendancyWarrior1Notable4");
+    }
+
+    #[test]
+    fn native_guide_uses_explicit_class_evidence_but_never_guesses_shared_start_class() {
+        let mut raw: Value = serde_json::from_str(&override_graph_json()).unwrap();
+        raw["classes"][0]["overridePairs"]["11"] = json!(111);
+        raw["skillOverrides"]["111"] =
+            json!({"id":"other_class_replacement111","skill":111,"name":"Other class variant"});
+        let graph = TreeGraph::from_json(&raw.to_string()).unwrap();
+        let mut plan = selection();
+        plan.ascendancy = None;
+        plan.nodes = vec![20, 10, 11];
+        let ambiguous = native_guide(&plan, &graph).unwrap();
+        assert_eq!(ambiguous["passives"][0]["id"], "strength89");
+        assert_eq!(ambiguous["passives"][1]["id"], "melee17");
+        plan.nodes = vec![20, 110, 11];
+        plan.weapon_sets[0].id = 110;
+        let known = native_guide(&plan, &graph).unwrap();
+        assert_eq!(known["passives"][0]["id"], "class_replacement110");
+        assert_eq!(known["passives"][1]["id"], "other_class_replacement111");
+    }
+
+    #[test]
+    fn guide_rejects_class_evidence_conflicting_with_a_selected_start_anchor() {
+        let mut raw: Value = serde_json::from_str(&override_graph_json()).unwrap();
+        raw["nodes"]["21"] = json!({"id":"other_start","skill":21,"name":"Other class start","classStartIndex":[1,2],"x":0,"y":0});
+        let graph = TreeGraph::from_json(&raw.to_string()).unwrap();
+        let mut plan = selection();
+        plan.nodes = vec![21, 110];
+        plan.weapon_sets.clear();
+        plan.ascendancy = None;
+        assert!(
+            native_guide(&plan, &graph).is_err(),
+            "replacement's class falls outside selected start candidates"
+        );
+        plan.nodes = vec![21, 10];
+        plan.ascendancy = Some("Titan".into());
+        assert!(
+            native_guide(&plan, &graph).is_err(),
+            "ascendancy's class falls outside selected start candidates"
+        );
+        plan.ascendancy = None;
+        assert!(
+            native_guide(&plan, &graph).is_ok(),
+            "unknown class does not create an unsupported mismatch"
+        );
+        plan.nodes = vec![20, 110];
+        assert!(
+            native_guide(&plan, &graph).is_ok(),
+            "a shared anchor may include the replacement's class"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires OVEREXILE_VISION_GRAPH pointing at the pinned public 0.5.5 export"]
+    fn pinned_graph_explicit_replacements_preserve_real_skill_ids() {
+        let graph = TreeGraph::from_pinned_json(
+            &fs::read_to_string(std::env::var("OVEREXILE_VISION_GRAPH").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let plan: BuildSelection = serde_json::from_value(json!({
+            "id":"public-fixture","name":"Public fixture","tree_version":5,
+            "nodes":[54447,17306,44871,23710,390,28740,58932],"ascendancy":"Abyssal Lich"
+        }))
+        .unwrap();
+        let guide = native_guide(&plan, &graph).expect("real Witch and Abyssal Lich overrides");
+        assert_eq!(guide["ascendancy"], "Witch3b");
+        assert_eq!(
+            guide["passives"],
+            json!([
+                {"id":"spell_and_minion_damage1","weapon_set":0},
+                {"id":"energy_shield15","weapon_set":0},
+                {"id":"AscendancyAltWitch1Notable1","weapon_set":0},
+                {"id":"AscendancyAltWitch3Small1","weapon_set":0},
+                {"id":"AscendancyWitch3Notable8","weapon_set":0}
+            ])
+        );
+        assert!(!graph.nodes.contains_key(&17306));
+        assert!(!graph.nodes.contains_key(&390));
+        // These are actual public class replacements at ordinary slots;
+        // alternate ascendancy and generic attribute choices must never
+        // masquerade as main-tree geometry.
+        assert_eq!(graph.main_tree_slot(17306), Some(4739));
+        assert_eq!(graph.main_tree_slot(39263), Some(56651));
+        assert_eq!(graph.main_tree_slot(53526), Some(17584));
+        assert_eq!(graph.main_tree_slot(390), None);
+        assert_eq!(graph.main_tree_slot(26297), None);
+        assert_eq!(graph.main_tree_slot(57601), None);
+        assert_eq!(graph.main_tree_slot(40837), None);
+        let reference = ascendancy_guide(&plan, &graph).unwrap().unwrap();
+        assert_eq!(reference.name, "Abyssal Lich");
+        assert_eq!(reference.nodes.len(), 19);
+        assert_eq!(reference.paths.len(), 18);
+        let mut names: Vec<_> = reference
+            .nodes
+            .iter()
+            .filter(|n| n.selected)
+            .map(|n| n.name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec!["Curse Area", "Eldritch Empowerment", "Rupture the Flesh"]
+        );
+        // Real planner views may keep canonical slot numbers rather than
+        // the effective skill identities. Export must match the planned
+        // class/branch on those slots, including the original variant names.
+        let mut base_slots = plan.clone();
+        base_slots.nodes = vec![54447, 4739, 44871, 23710, 23352, 8611, 58932];
+        assert_eq!(native_guide(&base_slots, &graph).unwrap(), guide);
+        let mut incompatible = plan.clone();
+        incompatible.nodes = vec![47175, 17306];
+        incompatible.ascendancy = None;
+        assert!(
+            native_guide(&incompatible, &graph).is_err(),
+            "the Warrior/Marauder start is not a Witch start"
+        );
+        incompatible.nodes = vec![54447, 4739];
+        let ambiguous = native_guide(&incompatible, &graph).unwrap();
+        assert_eq!(
+            ambiguous["passives"][0]["id"], "spells18",
+            "shared start alone does not identify Witch versus Sorceress"
         );
     }
 
