@@ -19,7 +19,7 @@ how a repository maintainer can enable the pipeline:
 
 | Archive | Target | Start the app |
 | --- | --- | --- |
-| `overexile-v0.1.0-linux-x86_64.tar.gz` | Ubuntu 26.04-compatible x86-64 Linux | Extract and run `./overexile`. Keep `overexile-kde-host` beside it. |
+| `overexile-v0.1.0-linux-x86_64.tar.gz` | Ubuntu x86-64 Linux (see `RUNTIME.md` for the supported baseline) | Extract and run `./overexile`. Keep `overexile-kde-host` beside it. |
 | `overexile-v0.1.0-windows-x86_64.zip` | x86-64 Windows | Extract and run `overexile.exe`. Keep `WebView2Loader.dll` beside it. |
 | `overexile-v0.1.0-macos-arm64.zip` | Apple Silicon, macOS 15+ | Extract and open `OverExile.app`. |
 | `overexile-v0.1.0-macos-x86_64.zip` | Intel, macOS 15+ | Extract and open `OverExile.app`. |
@@ -28,14 +28,15 @@ Check the assets actually listed on the release, verify them against
 `SHA256SUMS`, and read the included `RUNTIME.md` for installation details.
 The archives include this README and the MIT license. They do not include
 user profiles, private build libraries, game artwork, or game executables.
-No Rust compiler is needed to run a prebuilt archive. The initial draft
-can contain local Ubuntu 26.10 and Windows cross-builds while native
-runner access is pending; see the draft notes for their exact status.
+No Rust compiler is needed to run a prebuilt archive. Local Linux builds
+can target Ubuntu 26.10, rather than the native pipeline's Ubuntu 26.04
+baseline. Windows archives can contain a cross-build. See `RUNTIME.md`
+and the release notes for the available platforms and verified build status.
 
 Linux requires the system GTK/WebKitGTK and Qt/KDE runtime packages listed
 in `RUNTIME.md`. Windows requires the official Microsoft WebView2 Evergreen
 Runtime. macOS uses the system WKWebView and requires Screen & System Audio
-Recording permission. The macOS bundles are ad hoc signed, not notarized;
+Recording permission. The native workflow's macOS bundles are ad hoc signed, not notarized;
 use the normal OS security approval process only for a trusted download.
 Windows and macOS native builds and automated tests do not establish live
 game compatibility; both runtime adapters remain experimental.

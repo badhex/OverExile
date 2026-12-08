@@ -30,7 +30,9 @@ marker requests the version in Cargo.toml. Alternatively, after activation,
 run **Native release** from the Actions tab with the matching version.
 
 The workflow verifies the commit, version, native architecture, tests,
-archive contents, and checksums. It can refresh the initial workflow-owned
-v0.1.0 draft, replace the fallback archives with verified native builds,
-and add both macOS archives. It does not move existing tags or replace
-published releases.
+archive contents, and checksums. It can refresh a matching workflow-owned
+unpublished draft and replace local fallback archives with native builds.
+It does not move existing tags or replace published releases. If the first
+release was published with local builds, a maintainer can generate missing
+platform archives from that exact tag, or use a new version for a complete
+native release.
