@@ -284,11 +284,12 @@ struct ComparisonResult {
     registration: Registration,
     nodes: Vec<VisibleNode>,
     partial_dim: HashSet<u32>,
+    links: HashMap<(u32, u32), vision::LinkEvidence>,
     elapsed: Duration,
 }
 
 #[derive(Clone, Copy)]
-struct NodeEvidence {
+struct AllocationEvidence {
     allocation: Allocation,
     seen_at: Instant,
     confirmed_at: Option<Instant>,
@@ -301,7 +302,32 @@ struct NodeEvidence {
     masked: bool,
 }
 
-impl NodeEvidence {
+impl AllocationEvidence {
+    fn observed(previous: Option<Self>, allocation: Allocation, at: Instant) -> Self {
+        let strong = allocation != Allocation::Unknown;
+        let same = previous.filter(|e| {
+            strong
+                && e.allocation_at(at) == allocation
+                && e.confirmed_at.is_some_and(|last| last < at)
+        });
+        Self {
+            allocation,
+            seen_at: at,
+            confirmed_at: strong.then_some(at),
+            partial_at: None,
+            stable_since: strong.then(|| same.and_then(|e| e.stable_since).unwrap_or(at)),
+            confirmations: if strong {
+                same.map_or(1, |e| e.confirmations.saturating_add(1))
+            } else {
+                0
+            },
+            crop_until: None,
+            cropped: false,
+            returned_at: None,
+            masked: false,
+        }
+    }
+
     fn crop_hold(&self, now: Instant) -> bool {
         self.allocation != Allocation::Unknown
             && self.crop_until.is_some_and(|until| now <= until)
@@ -362,6 +388,21 @@ impl NodeEvidence {
             self.returned_at = Some(now);
         }
     }
+
+    fn update_mask(&mut self, affected: bool, now: Instant) -> bool {
+        if !affected {
+            self.masked = false;
+            return true;
+        }
+        // A recent classification could have sampled the tooltip rim
+        // before the complete tooltip was recognizable.
+        if !self.masked && !self.established_before_tooltip(now) {
+            return false;
+        }
+        self.masked = true;
+        self.begin_crop(now);
+        true
+    }
 }
 
 fn icon_sampling_pad(reg: &Registration, height: u32) -> f64 {
@@ -382,9 +423,9 @@ fn tooltip_affected_nodes(
     if surface.tooltip_bounds(1., 1.).is_none() {
         return HashSet::new();
     }
-    let unit = (f64::from(size.1) / 720.).clamp(0.75, 3.);
     let (w, h) = (f64::from(size.0), f64::from(size.1));
     let pad = vision::allocation_icon_sample_extent(reg.scale, size.1);
+    let link_pad = vision::allocation_link_sample_extent(reg.scale, size.1);
     let pixel = |id: &u32| positions.get(id).map(|&(x, y)| reg.position(x, y));
     let mut affected: HashSet<u32> = positions
         .iter()
@@ -403,7 +444,7 @@ fn tooltip_affected_nodes(
             continue;
         };
         let center = edge.center.map(|(x, y)| reg.position(x, y));
-        if vision::edge_touches_tooltip(surface, a, b, center, size, 5. * unit) {
+        if vision::edge_touches_tooltip(surface, a, b, center, size, link_pad) {
             affected.insert(edge.from);
             affected.insert(edge.to);
         }
@@ -414,7 +455,10 @@ fn tooltip_affected_nodes(
 #[derive(Default)]
 struct AllocationCache {
     epoch: u64,
-    nodes: BTreeMap<u32, NodeEvidence>,
+    nodes: BTreeMap<u32, AllocationEvidence>,
+    // Actual lit connections have their own proof. Allocated nodes
+    // supplied by jewels may have no lit connections at all.
+    active_links: BTreeMap<(u32, u32), AllocationEvidence>,
     tooltip: Option<[f64; 4]>,
     tooltip_registration: Option<Registration>,
     tooltip_affected: HashSet<u32>,
@@ -424,6 +468,7 @@ impl AllocationCache {
     fn reset(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.nodes.clear();
+        self.active_links.clear();
         self.tooltip = None;
         self.tooltip_registration = None;
         self.tooltip_affected.clear();
@@ -469,20 +514,10 @@ impl AllocationCache {
         self.tooltip_registration = current.map(|_| *reg);
         self.tooltip_affected = tooltip_affected_nodes(surface, positions, edges, reg, size);
         let affected = &self.tooltip_affected;
-        self.nodes.retain(|id, evidence| {
-            if !affected.contains(id) {
-                evidence.masked = false;
-                return true;
-            }
-            // A lone or recently changed classification could have read
-            // a tooltip rim before the complete tooltip was recognizable.
-            // Preserve only repeat-confirmed, established earlier states.
-            if !evidence.masked && !evidence.established_before_tooltip(now) {
-                return false;
-            }
-            evidence.masked = true;
-            evidence.begin_crop(now);
-            true
+        self.nodes
+            .retain(|id, evidence| evidence.update_mask(affected.contains(id), now));
+        self.active_links.retain(|(a, b), evidence| {
+            evidence.update_mask(affected.contains(a) || affected.contains(b), now)
         });
         changed
     }
@@ -520,6 +555,24 @@ impl AllocationCache {
             }
             evidence.recent(now)
         });
+        let nodes = &self.nodes;
+        self.active_links.retain(|(a, b), evidence| {
+            let (Some(a), Some(b)) = (nodes.get(a), nodes.get(b)) else {
+                return false;
+            };
+            if a.allocation_at(now) != Allocation::Allocated
+                || b.allocation_at(now) != Allocation::Allocated
+                || !evidence.update_mask(a.masked || b.masked, now)
+            {
+                return false;
+            }
+            if a.cropped || b.cropped || evidence.masked {
+                evidence.begin_crop(now);
+            } else {
+                evidence.end_crop(now);
+            }
+            evidence.recent(now)
+        });
     }
 
     fn camera_lost(&mut self, now: Instant) {
@@ -531,6 +584,14 @@ impl AllocationCache {
         self.tooltip_registration = None;
         self.tooltip_affected.clear();
         self.nodes.retain(|_, e| {
+            if e.allocation_at(now) == Allocation::Unknown {
+                return false;
+            }
+            e.masked = false;
+            e.begin_crop(now);
+            e.recent(now)
+        });
+        self.active_links.retain(|_, e| {
             if e.allocation_at(now) == Allocation::Unknown {
                 return false;
             }
@@ -626,36 +687,62 @@ impl AllocationCache {
                     .then_some(result.captured_at);
                 e
             } else {
-                let strong = node.allocation != Allocation::Unknown;
-                let same = old.filter(|e| {
-                    strong
-                        && e.allocation_at(result.captured_at) == node.allocation
-                        && e.confirmed_at.is_some_and(|at| at < result.captured_at)
-                });
-                NodeEvidence {
-                    allocation: node.allocation,
-                    seen_at: result.captured_at,
-                    confirmed_at: (node.allocation != Allocation::Unknown)
-                        .then_some(result.captured_at),
-                    partial_at: None,
-                    stable_since: strong.then(|| {
-                        same.and_then(|e| e.stable_since)
-                            .unwrap_or(result.captured_at)
-                    }),
-                    confirmations: if strong {
-                        same.map_or(1, |e| e.confirmations.saturating_add(1))
-                    } else {
-                        0
-                    },
-                    crop_until: None,
-                    cropped: false,
-                    returned_at: None,
-                    masked: false,
-                }
+                AllocationEvidence::observed(old, node.allocation, result.captured_at)
             };
             self.nodes.insert(node.id, evidence);
         }
+        for (key, state) in result.links {
+            if masked_in_result.contains(&key.0) || masked_in_result.contains(&key.1) {
+                continue;
+            }
+            match state {
+                vision::LinkEvidence::Bright => {
+                    let previous = self.active_links.get(&key).copied();
+                    self.active_links.insert(
+                        key,
+                        AllocationEvidence::observed(
+                            previous,
+                            Allocation::Allocated,
+                            result.captured_at,
+                        ),
+                    );
+                }
+                vision::LinkEvidence::Dim => {
+                    // Both endpoint frames can remain allocated after a
+                    // path stops glowing (for example a jewel allocation).
+                    self.active_links.remove(&key);
+                }
+                vision::LinkEvidence::Unknown => {}
+            }
+        }
+        // Unknown or absent links do not refresh old positive evidence.
+        // Keep clipped paths only while both their endpoint allocations
+        // and their own connection evidence remain valid.
+        let nodes = &self.nodes;
+        self.active_links.retain(|(a, b), evidence| {
+            evidence.recent(now)
+                && [a, b].into_iter().all(|id| {
+                    nodes
+                        .get(id)
+                        .is_some_and(|n| n.allocation_at(now) == Allocation::Allocated)
+                })
+        });
         true
+    }
+
+    fn allocated_links(&self, now: Instant) -> std::collections::BTreeSet<(u32, u32)> {
+        self.active_links
+            .iter()
+            .filter_map(|(&key, evidence)| {
+                (evidence.allocation_at(now) == Allocation::Allocated
+                    && [key.0, key.1].into_iter().all(|id| {
+                        self.nodes
+                            .get(&id)
+                            .is_some_and(|n| n.allocation_at(now) == Allocation::Allocated)
+                    }))
+                .then_some(key)
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -751,19 +838,20 @@ impl ComparisonWorker {
         thread::spawn(move || {
             while let Ok(job) = jobs.recv() {
                 let start = Instant::now();
-                let observations = vision::observe_nodes_with_edges_in(
+                let scan = vision::scan_nodes_with_edges_in(
                     &job.image,
                     &world,
                     &scan_edges,
                     &job.registration,
                     job.surface,
                 );
-                let partial_dim = observations
+                let partial_dim = scan
+                    .observations
                     .iter()
                     .filter(|n| n.partial_dim)
                     .map(|n| n.node.id)
                     .collect();
-                let nodes = observations.into_iter().map(|n| n.node).collect();
+                let nodes = scan.observations.into_iter().map(|n| n.node).collect();
                 if results
                     .send(ComparisonResult {
                         epoch: job.epoch,
@@ -773,6 +861,7 @@ impl ComparisonWorker {
                         registration: job.registration,
                         nodes,
                         partial_dim,
+                        links: scan.links,
                         elapsed: start.elapsed(),
                     })
                     .is_err()
@@ -873,6 +962,10 @@ impl ComparisonWorker {
     ) -> Vec<VisibleNode> {
         self.cache
             .known_endpoints(positions, reg, size, surface, now)
+    }
+
+    pub(super) fn allocated_links(&self, now: Instant) -> std::collections::BTreeSet<(u32, u32)> {
+        self.cache.allocated_links(now)
     }
 }
 
@@ -1127,6 +1220,7 @@ mod tests {
                             registration: prior,
                             nodes: visible,
                             partial_dim,
+                            links: HashMap::new(),
                             elapsed: Duration::from_millis(25),
                         },
                         &positions,
@@ -1179,6 +1273,7 @@ mod tests {
                 },
             ],
             partial_dim: HashSet::new(),
+            links: HashMap::new(),
             elapsed: Duration::from_millis(30),
         };
         assert!(cache.accept(response, &positions, now));
@@ -1222,6 +1317,7 @@ mod tests {
                     })
                     .collect(),
                 partial_dim: HashSet::new(),
+                links: HashMap::new(),
                 elapsed: Duration::ZERO,
             },
             &positions,
@@ -1256,6 +1352,7 @@ mod tests {
                     })
                     .collect(),
                 partial_dim: HashSet::new(),
+                links: HashMap::new(),
                 elapsed: Duration::ZERO,
             },
             &positions,
@@ -1313,6 +1410,7 @@ mod tests {
                 })
                 .collect(),
             partial_dim: HashSet::new(),
+            links: HashMap::new(),
             elapsed: Duration::ZERO,
         };
         assert!(cache.accept(response(cache.epoch), &positions, now));
@@ -1387,6 +1485,7 @@ mod tests {
                     },
                 ],
                 partial_dim: HashSet::new(),
+                links: HashMap::new(),
                 elapsed: Duration::ZERO,
             },
             &positions,
@@ -1419,6 +1518,7 @@ mod tests {
                 allocation: Allocation::Allocated,
             }],
             partial_dim: HashSet::new(),
+            links: HashMap::new(),
             elapsed: Duration::from_millis(30),
         };
         cache.reset();
@@ -1439,6 +1539,7 @@ mod tests {
                 allocation: Allocation::Allocated,
             }],
             partial_dim: HashSet::new(),
+            links: HashMap::new(),
             elapsed: Duration::from_millis(30),
         };
         assert!(!cache.accept(old, &positions, now));
@@ -1462,6 +1563,7 @@ mod tests {
                 allocation,
             }],
             partial_dim: HashSet::new(),
+            links: HashMap::new(),
             elapsed: Duration::from_millis(25),
         };
         cache.accept(
@@ -1537,6 +1639,7 @@ mod tests {
             } else {
                 HashSet::new()
             },
+            links: HashMap::new(),
             elapsed: Duration::from_millis(30),
         };
         // Partial evidence alone must never invent a new missing node.
@@ -1621,6 +1724,7 @@ mod tests {
             registration: registration(tx, 100.),
             nodes,
             partial_dim: HashSet::new(),
+            links: HashMap::new(),
             elapsed: Duration::from_millis(15),
         };
         let first = VisibleNode {
@@ -1700,6 +1804,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             partial_dim: HashSet::new(),
+            links: HashMap::new(),
             elapsed: Duration::from_millis(30),
         };
         cache.accept(
@@ -1766,6 +1871,7 @@ mod tests {
                     allocation: Allocation::Unallocated,
                 }],
                 partial_dim: HashSet::new(),
+                links: HashMap::new(),
                 elapsed: Duration::ZERO,
             },
             &positions,
@@ -1783,6 +1889,7 @@ mod tests {
                 registration: edge,
                 nodes: vec![],
                 partial_dim: HashSet::new(),
+                links: HashMap::new(),
                 elapsed: Duration::ZERO,
             },
             &positions,
@@ -1831,6 +1938,7 @@ mod tests {
                         })
                         .collect(),
                     partial_dim: HashSet::new(),
+                    links: HashMap::new(),
                     elapsed: Duration::ZERO,
                 },
                 &positions,
@@ -1871,6 +1979,7 @@ mod tests {
                     allocation: Allocation::Unallocated
                 }],
                 partial_dim: HashSet::new(),
+                links: HashMap::new(),
                 elapsed: Duration::ZERO,
             },
             &positions,
@@ -1926,6 +2035,7 @@ mod tests {
                         allocation: Allocation::Allocated,
                     }],
                     partial_dim: HashSet::new(),
+                    links: HashMap::new(),
                     elapsed: Duration::ZERO,
                 },
                 &positions,
@@ -1973,6 +2083,7 @@ mod tests {
                 },
             ],
             partial_dim: HashSet::new(),
+            links: HashMap::new(),
             elapsed: Duration::ZERO,
         };
         cache.accept(response(cache.epoch, start), &positions, start);
@@ -2059,6 +2170,7 @@ mod tests {
                 })
                 .collect(),
             partial_dim: HashSet::new(),
+            links: HashMap::new(),
             elapsed: Duration::ZERO,
         };
         for at in [start, start + Duration::from_millis(180)] {
@@ -2109,5 +2221,129 @@ mod tests {
             .project_in(&positions, &clear, size, mask, fresh)
             .iter()
             .all(|n| n.allocation == Allocation::Unallocated));
+    }
+
+    #[test]
+    fn dim_connection_removes_only_its_path_not_the_allocated_endpoints() {
+        let start = Instant::now();
+        let size = (1280, 720);
+        let reg = registration(0., 0.);
+        let positions = HashMap::from([(1, (350., 300.)), (2, (650., 300.))]);
+        let mut cache = AllocationCache::default();
+        let scan = |epoch, at, state| ComparisonResult {
+            epoch,
+            captured_at: at,
+            size,
+            surface: TreeSurface::default(),
+            registration: reg,
+            nodes: positions
+                .iter()
+                .map(|(&id, &(x, y))| VisibleNode {
+                    id,
+                    x,
+                    y,
+                    allocation: Allocation::Allocated,
+                })
+                .collect(),
+            partial_dim: HashSet::new(),
+            links: HashMap::from([((1, 2), state)]),
+            elapsed: Duration::ZERO,
+        };
+        cache.accept(
+            scan(cache.epoch, start, vision::LinkEvidence::Bright),
+            &positions,
+            start,
+        );
+        assert_eq!(cache.allocated_links(start), [(1, 2)].into_iter().collect());
+        let dim = start + Duration::from_millis(90);
+        cache.accept(
+            scan(cache.epoch, dim, vision::LinkEvidence::Dim),
+            &positions,
+            dim,
+        );
+        assert!(cache.allocated_links(dim).is_empty());
+        assert!(cache
+            .project(&positions, &reg, size, dim)
+            .iter()
+            .all(|node| node.allocation == Allocation::Allocated));
+    }
+
+    #[test]
+    fn clipped_connections_keep_established_proof_but_not_recent_tooltip_edges() {
+        let start = Instant::now();
+        let size = (1280, 720);
+        let reg = registration(0., 0.);
+        let surface = TreeSurface::default();
+        let positions = HashMap::from([
+            (1, (250., 300.)),
+            (2, (750., 300.)),
+            (3, (250., 380.)),
+            (4, (750., 380.)),
+        ]);
+        let edges = [
+            WorldEdge {
+                from: 1,
+                to: 2,
+                center: None,
+            },
+            WorldEdge {
+                from: 3,
+                to: 4,
+                center: None,
+            },
+        ];
+        let mut cache = AllocationCache::default();
+        let scan = |epoch, at, second| ComparisonResult {
+            epoch,
+            captured_at: at,
+            size,
+            surface,
+            registration: reg,
+            nodes: positions
+                .iter()
+                .map(|(&id, &(x, y))| VisibleNode {
+                    id,
+                    x,
+                    y,
+                    allocation: Allocation::Allocated,
+                })
+                .collect(),
+            partial_dim: HashSet::new(),
+            links: HashMap::from([
+                ((1, 2), vision::LinkEvidence::Bright),
+                (
+                    (3, 4),
+                    if second {
+                        vision::LinkEvidence::Bright
+                    } else {
+                        vision::LinkEvidence::Dim
+                    },
+                ),
+            ]),
+            elapsed: Duration::ZERO,
+        };
+        for (at, second) in [(start, false), (start + Duration::from_millis(200), true)] {
+            cache.accept_with_edges(scan(cache.epoch, at, second), &positions, &edges, at);
+        }
+        let opened = start + Duration::from_millis(210);
+        let masked = surface
+            .with_tooltip_fractions([0.35, 0.30, 0.48, 0.60])
+            .unwrap();
+        cache.update_tooltip(masked, &positions, &edges, &reg, size, opened);
+        cache.project_in(&positions, &reg, size, masked, opened);
+        assert_eq!(
+            cache.allocated_links(opened),
+            [(1, 2)].into_iter().collect()
+        );
+        // An established clipped path follows a pan, without generating
+        // fresh evidence from the hidden endpoint.
+        let panned = registration(-400., 0.);
+        let moved = opened + Duration::from_millis(100);
+        cache.update_tooltip(surface, &positions, &edges, &panned, size, moved);
+        cache.project_in(&positions, &panned, size, surface, moved);
+        assert_eq!(cache.allocated_links(moved), [(1, 2)].into_iter().collect());
+        let expired = moved + CROPPED_EVIDENCE_TTL + Duration::from_millis(1);
+        cache.project_in(&positions, &panned, size, surface, expired);
+        assert!(cache.allocated_links(expired).is_empty());
     }
 }

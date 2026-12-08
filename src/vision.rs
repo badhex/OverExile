@@ -1218,7 +1218,7 @@ fn register_geometry(
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LinkEvidence {
+pub enum LinkEvidence {
     Bright,
     Dim,
     Unknown,
@@ -1347,6 +1347,37 @@ pub fn allocation_icon_sample_extent(scale: f64, height: u32) -> f64 {
     outer * NEUTRAL_RIM_MULTIPLIER
 }
 
+const RING_DIRECTIONS: [(f64, f64); 16] = [
+    (1.0, 0.0),
+    (0.9238795325, 0.3826834324),
+    (
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    ),
+    (0.3826834324, 0.9238795325),
+    (0.0, 1.0),
+    (-0.3826834324, 0.9238795325),
+    (
+        -std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    ),
+    (-0.9238795325, 0.3826834324),
+    (-1.0, 0.0),
+    (-0.9238795325, -0.3826834324),
+    (
+        -std::f64::consts::FRAC_1_SQRT_2,
+        -std::f64::consts::FRAC_1_SQRT_2,
+    ),
+    (-0.3826834324, -0.9238795325),
+    (0.0, -1.0),
+    (0.3826834324, -0.9238795325),
+    (
+        std::f64::consts::FRAC_1_SQRT_2,
+        -std::f64::consts::FRAC_1_SQRT_2,
+    ),
+    (0.9238795325, -0.3826834324),
+];
+
 /// Locate the icon's outer rim rather than only its strongest inner glyph.
 /// Require broad circular support at scale-aware radii. A crossing link
 /// or nearby icon must not enlarge the node's exclusion zone.
@@ -1360,36 +1391,6 @@ fn icon_outer_radius(
     known_core: bool,
     surface: TreeSurface,
 ) -> f64 {
-    const RING: [(f64, f64); 16] = [
-        (1.0, 0.0),
-        (0.9238795325, 0.3826834324),
-        (
-            std::f64::consts::FRAC_1_SQRT_2,
-            std::f64::consts::FRAC_1_SQRT_2,
-        ),
-        (0.3826834324, 0.9238795325),
-        (0.0, 1.0),
-        (-0.3826834324, 0.9238795325),
-        (
-            -std::f64::consts::FRAC_1_SQRT_2,
-            std::f64::consts::FRAC_1_SQRT_2,
-        ),
-        (-0.9238795325, 0.3826834324),
-        (-1.0, 0.0),
-        (-0.9238795325, -0.3826834324),
-        (
-            -std::f64::consts::FRAC_1_SQRT_2,
-            -std::f64::consts::FRAC_1_SQRT_2,
-        ),
-        (-0.3826834324, -0.9238795325),
-        (0.0, -1.0),
-        (0.3826834324, -0.9238795325),
-        (
-            std::f64::consts::FRAC_1_SQRT_2,
-            -std::f64::consts::FRAC_1_SQRT_2,
-        ),
-        (0.9238795325, -0.3826834324),
-    ];
     let limit = max_scale_aware_icon_radius(scale, unit)
         .min(if known_core {
             core * 3.5 + unit
@@ -1418,7 +1419,7 @@ fn icon_outer_radius(
                     let a = sample_rgb(image, cx + r * ux, cy + r * uy);
                     i32::from(a[0].max(a[1]).max(a[2]))
                 };
-                for (ux, uy) in RING {
+                for (ux, uy) in RING_DIRECTIONS {
                     let delta = lum(radius, ux, uy) - lum(outside, ux, uy);
                     if delta > 6 {
                         good += 1;
@@ -1467,9 +1468,165 @@ fn icon_radii(
     }
 }
 
+fn allocated_gold(rgb: [u8; 3]) -> bool {
+    let [r, g, b] = rgb.map(i32::from);
+    // The allocated metal frame is brighter and warmer than the inactive
+    // bronze frame. Do not accept white, blue, or red glyph brightness.
+    r >= 92 && g >= 66 && r - g >= 9 && g - b >= 9 && r - b >= 30
+}
+
+/// A bright annular glyph can sit inside an inactive bronze border.
+/// Require actual enclosing-rim evidence for this veto: an unrelated
+/// blue jewel radius or the dark exterior of an ornate active frame
+/// must not be treated as a muted border.
+fn inactive_enclosing_frame(
+    image: &RgbImage,
+    center: Point,
+    outer: f64,
+    unit: f64,
+    surface: TreeSurface,
+) -> bool {
+    let beyond = outer + (outer * 0.25).max(1.5 * unit);
+    if !surface.contains(
+        center.x,
+        center.y,
+        f64::from(image.width()),
+        f64::from(image.height()),
+        beyond + unit,
+    ) {
+        // An inner glyph alone cannot resolve an obscured outer frame.
+        return true;
+    }
+    let width = (outer * 0.13).max(0.75 * unit);
+    let mut muted = 0;
+    let mut gold = 0;
+    for (ux, uy) in RING_DIRECTIONS {
+        let sample = |r: f64| sample_rgb(image, center.x + ux * r, center.y + uy * r);
+        let outside = luminance(sample(beyond));
+        let rim = [outer - width, outer - width * 0.5, outer];
+        gold += usize::from(rim.into_iter().any(|r| allocated_gold(sample(r))));
+        muted += usize::from(rim.into_iter().any(|r| {
+            let rgb = sample(r);
+            let [red, green, blue] = rgb.map(i32::from);
+            (40..=95).contains(&red)
+                && green >= 30
+                && red >= green - 2
+                && green >= blue
+                && red - blue >= 10
+                && !allocated_gold(rgb)
+                && luminance(rgb) - outside >= 6
+        }));
+    }
+    muted >= 12 && gold <= 3
+}
+
+/// Positive allocation evidence from the rendered metallic node frame,
+/// independent of its incident paths. A short path may have no measurable
+/// corridor between two large icons, and a jewel can allocate a node
+/// without lighting any of its connections.
+fn allocated_icon_frame(
+    image: &RgbImage,
+    p: Point,
+    radii: IconRadii,
+    unit: f64,
+    scale: f64,
+    separation: f64,
+    surface: TreeSurface,
+) -> bool {
+    // Use the public geometry scale and local node spacing, not the
+    // strongest inner glyph radius. All sampled pixels stay in this
+    // node's neighborhood, away from an adjacent active rim.
+    let minimum = (scale * 27.).max(2. * unit);
+    let maximum = (scale * 115.).min(45. * unit).min(separation * 0.45);
+    let step = (0.45 * unit).max(scale * 3.);
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    let support = |center: Point| {
+        let mut best = 0;
+        let mut radius = minimum;
+        while radius <= maximum {
+            let tolerance = (0.95 * unit).max(radius * 0.12);
+            let low = (radius - tolerance).max(minimum - 0.2 * unit);
+            let high = (radius + tolerance).min(maximum);
+            if !surface.contains(center.x, center.y, w, h, high + unit) {
+                break;
+            }
+            let mut count = 0;
+            let mut inner = 0;
+            let mut quadrants = [0; 4];
+            for (i, (ux, uy)) in RING_DIRECTIONS.into_iter().enumerate() {
+                let sample = |r: f64| {
+                    allocated_gold(sample_rgb(image, center.x + ux * r, center.y + uy * r))
+                };
+                // The frame has relief/shading and direct sampled pixels
+                // may land on either half of a thin rim. Require support
+                // across a narrow common annulus, not the whole icon disk.
+                if [
+                    radius,
+                    low,
+                    high,
+                    (radius + low) * 0.5,
+                    (radius + high) * 0.5,
+                ]
+                .into_iter()
+                .any(sample)
+                {
+                    count += 1;
+                    quadrants[i / 4] += 1;
+                }
+                inner += usize::from(sample(radius * 0.56));
+                // Most inactive icons have no gold support at this radius.
+                // Stop once even a recovery candidate is impossible.
+                if inner > 7 || count + 15 - i < 8 {
+                    break;
+                }
+            }
+            if inner <= 7 {
+                if count >= 12 && quadrants.iter().all(|&n| n >= 2) {
+                    // A gold pattern well inside an independently
+                    // supported muted metal border is an emblem, not
+                    // an allocated frame. Keep looking for an actual
+                    // allocated outer border instead.
+                    if radii.outer - high < (1.2 * unit).max(radii.outer * 0.16)
+                        || !inactive_enclosing_frame(image, center, radii.outer, unit, surface)
+                    {
+                        return 16;
+                    }
+                }
+                best = best.max(count.min(11));
+            }
+            radius += step;
+        }
+        best
+    };
+    let best = support(p);
+    if best == 16 {
+        return true;
+    }
+    if best < 8 {
+        return false;
+    }
+    // Registration and direct downsampling can move a one-pixel metal
+    // rim across a sampling boundary. Only retry a promising frame, and
+    // keep the recentering much smaller than the node radius.
+    for dy in [-0.45, 0., 0.45] {
+        for dx in [-0.45, 0., 0.45] {
+            if (dx != 0. || dy != 0.)
+                && support(Point {
+                    x: p.x + dx * unit,
+                    y: p.y + dy * unit,
+                }) == 16
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 // A bright isolated icon (for example a jewel-enabled allocation or a
-// planner/search highlight) is not proven unallocated merely because its
-// links look dim. Require a muted rendered icon as additional evidence.
+// planner/search highlight) without a confirmed allocated frame is not
+// proven unallocated merely because its links look dim. Require a muted
+// rendered icon as additional evidence.
 fn icon_is_muted(image: &RgbImage, p: Point, radius: f64, surface: TreeSurface) -> bool {
     let occluded = |reach| {
         surface.tooltip_occludes(
@@ -1952,6 +2109,207 @@ fn link_evidence(
     }
 }
 
+fn frame_link_bands(scale: f64, unit: f64) -> (f64, f64) {
+    // Rendered connection strokes can be offset slightly from the
+    // center-to-center geometry, and become wider at close zoom.
+    (
+        (scale * 23.).clamp(2.2 * unit, 5.5 * unit),
+        (scale * 35.).clamp(2.2 * unit, 9. * unit),
+    )
+}
+
+/// Largest perpendicular sampling footprint of a connection. Share this
+/// bound with tooltip-transition invalidation in the allocation cache.
+pub fn allocation_link_sample_extent(scale: f64, height: u32) -> f64 {
+    let unit = (f64::from(height) / 720.0).clamp(0.75, 3.);
+    let (band, flank) = frame_link_bands(scale, unit);
+    (band + flank + unit).max(5. * unit)
+}
+
+fn hot_link_pixel(rgb: [u8; 3]) -> bool {
+    let [r, g, b] = rgb.map(i32::from);
+    r >= 160 && g >= 125 && b >= 65 && r >= g - 8 && r - b >= 18 && luminance(rgb) >= 145
+}
+
+/// In a short gap even a diagonal crossing can supply several bright
+/// longitudinal samples. Examine the actual distinct hot pixels around
+/// that gap, outside both icon disks, to reject a transverse stroke.
+fn short_link_axis_support(
+    image: &RgbImage,
+    path: LinkPath,
+    radii: (IconRadii, IconRadii),
+    interval: (f64, f64),
+    bias: f64,
+    flank: f64,
+    unit: f64,
+    surface: TreeSurface,
+) -> bool {
+    let (start, end) = interval;
+    let (middle, normal) = path.sample((start + end) * 0.5);
+    let tangent = Point {
+        x: normal.y,
+        y: -normal.x,
+    };
+    let a = path.sample(0.).0;
+    let b = path.sample(path.length()).0;
+    let half = (end - start) * 0.5 + 0.5 * unit;
+    let side = flank + 0.75 * unit;
+    let extent = half.hypot(bias.abs() + side);
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    let mut min_along = f64::INFINITY;
+    let mut max_along = f64::NEG_INFINITY;
+    let mut min_across = f64::INFINITY;
+    let mut max_across = f64::NEG_INFINITY;
+    let inside = |point: Point, center: Point, radii: IconRadii| {
+        point.distance2(center) < (radii.outer - 0.25 * unit).max(radii.core).powi(2)
+    };
+    for y in (middle.y - extent).floor() as i32..=(middle.y + extent).ceil() as i32 {
+        for x in (middle.x - extent).floor() as i32..=(middle.x + extent).ceil() as i32 {
+            let point = Point {
+                x: f64::from(x),
+                y: f64::from(y),
+            };
+            let dx = point.x - middle.x;
+            let dy = point.y - middle.y;
+            let along = dx * tangent.x + dy * tangent.y;
+            let across = dx * normal.x + dy * normal.y;
+            if along.abs() > half
+                || (across - bias).abs() > side
+                || inside(point, a, radii.0)
+                || inside(point, b, radii.1)
+            {
+                continue;
+            }
+            if !surface.contains(point.x, point.y, w, h, 0.) {
+                return false;
+            }
+            if hot_link_pixel(sample_rgb(image, point.x, point.y)) {
+                min_along = min_along.min(along);
+                max_along = max_along.max(along);
+                min_across = min_across.min(across);
+                max_across = max_across.max(across);
+            }
+        }
+    }
+    let longitudinal = max_along - min_along;
+    let transverse = max_across - min_across;
+    // The gap must demonstrate a longitudinal stroke, not a nearly
+    // square cluster of only two or three aliased crossing pixels.
+    longitudinal >= 0.9 * unit && transverse <= longitudinal * 0.72 + 0.15 * unit
+}
+
+/// Recover a genuinely lit connection between two already verified
+/// allocated frames. This does not establish either endpoint's allocation:
+/// a narrow corridor between large rims may otherwise be inconclusive.
+fn bright_link_between_allocated_frames(
+    image: &RgbImage,
+    path: LinkPath,
+    radii: (IconRadii, IconRadii),
+    scale: f64,
+    unit: f64,
+    surface: TreeSurface,
+) -> bool {
+    let length = path.length();
+    let (a, b) = radii;
+    // Exclude the actual outer metal frames instead of their inner glyphs.
+    // Allow a fraction of a sampled pixel of rim-location uncertainty,
+    // but never start inside the independently detected icon core.
+    let trim = |r: IconRadii| (r.outer - 0.25 * unit).max(r.core + 0.2 * unit);
+    let start = trim(a);
+    let end = length - trim(b);
+    let corridor = end - start;
+    let (band, flank) = frame_link_bands(scale, unit);
+    let band = band.min(length * 0.24);
+    let reach = band + flank + unit;
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    if corridor < 1.8 * unit || length > h * 0.8 || path.touches_tooltip(surface, w, h, reach) {
+        return false;
+    }
+    let count = ((corridor / (0.5 * unit)).ceil() as usize + 1).clamp(4, 100);
+    let step = corridor / (count - 1) as f64;
+    let samples: Vec<_> = (0..count)
+        .map(|i| path.sample(start + i as f64 * step))
+        .collect();
+    if samples
+        .iter()
+        .any(|(p, _)| !surface.contains(p.x, p.y, w, h, reach))
+    {
+        return false;
+    }
+    // Search a single narrow, consistent offset along the exact public
+    // line/arc. Choosing a different bright crossing at every station
+    // would let unrelated gold decorations imitate a connection.
+    let offsets = (band / (0.45 * unit)).ceil() as i32;
+    for offset in -offsets..=offsets {
+        let bias = band * f64::from(offset) / f64::from(offsets.max(1));
+        let mut hits = 0usize;
+        let mut first_station = None;
+        let mut last_station = None;
+        let mut largest_gap = 0usize;
+        let mut first_pixel = None;
+        let mut distinct_pixels = false;
+        for (station, &(p, normal)) in samples.iter().enumerate() {
+            let sample = |d: f64| sample_rgb(image, p.x + d * normal.x, p.y + d * normal.y);
+            let supported = [-0.4, 0., 0.4].into_iter().find_map(|jitter| {
+                let d = bias + jitter * unit;
+                let rgb = sample(d);
+                let light = luminance(rgb);
+                let side = luminance(sample(d - flank)).max(luminance(sample(d + flank)));
+                // The lit, warm-white core must be substantially
+                // brighter than the inactive metal and its flanks.
+                (hot_link_pixel(rgb) && light - side >= 48).then(|| {
+                    (
+                        (p.x + d * normal.x).round() as i32,
+                        (p.y + d * normal.y).round() as i32,
+                    )
+                })
+            });
+            if let Some(pixel) = supported {
+                hits += 1;
+                first_station.get_or_insert(station);
+                if let Some(last) = last_station {
+                    largest_gap = largest_gap.max(station - last - 1);
+                }
+                last_station = Some(station);
+                if let Some(first) = first_pixel {
+                    distinct_pixels |= first != pixel;
+                } else {
+                    first_pixel = Some(pixel);
+                }
+            }
+        }
+        // An isolated downsampled dark pixel can interrupt a real
+        // connection. Require broad overall coverage and bounded interior
+        // gaps rather than an unrealistically uninterrupted hot core.
+        // A very short exposed corridor still needs distinct, separated
+        // hot pixels, not repeated samples of the same frame pixel.
+        let short = corridor <= 5. * unit;
+        let required = if short { 50 } else { 80 };
+        let gap_limit = if short { 1 } else { (count / 10).max(2) };
+        if distinct_pixels
+            && hits * 100 >= count * required
+            && largest_gap <= gap_limit
+            && first_station
+                .zip(last_station)
+                .is_some_and(|(first, last)| (last - first) as f64 * step >= 1.0 * unit)
+            && (!short
+                || short_link_axis_support(
+                    image,
+                    path,
+                    radii,
+                    (start, end),
+                    bias,
+                    flank,
+                    unit,
+                    surface,
+                ))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Public passive-tree edge geometry. A center specifies a circular arc.
 #[derive(Clone, Copy, Debug)]
 pub struct WorldEdge {
@@ -1968,6 +2326,14 @@ pub struct WorldEdge {
 pub struct AllocationObservation {
     pub node: VisibleNode,
     pub partial_dim: bool,
+}
+
+/// Separately verified node and connection states. Two independently
+/// allocated nodes need not have an active edge between them.
+#[derive(Default)]
+pub struct AllocationScan {
+    pub observations: Vec<AllocationObservation>,
+    pub links: std::collections::HashMap<(u32, u32), LinkEvidence>,
 }
 
 /// Compare the verified projection against rendered icons and its exact
@@ -1992,13 +2358,25 @@ pub fn observe_nodes_with_edges_in(
     registration: &Registration,
     surface: TreeSurface,
 ) -> Vec<AllocationObservation> {
+    scan_nodes_with_edges_in(image, nodes, edges, registration, surface).observations
+}
+
+/// Reuse a verified current-frame surface and retain exact edge evidence
+/// for Actual mode's path comparison.
+pub fn scan_nodes_with_edges_in(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    edges: &[WorldEdge],
+    registration: &Registration,
+    surface: TreeSurface,
+) -> AllocationScan {
     use std::collections::{HashMap, HashSet};
     if !registration.scale.is_finite()
         || registration.scale <= 0.0
         || !registration.tx.is_finite()
         || !registration.ty.is_finite()
     {
-        return Vec::new();
+        return AllocationScan::default();
     }
     let unit = (image.height() as f64 / 720.0).clamp(0.75, 3.0);
     let (width, height) = (image.width() as f64, image.height() as f64);
@@ -2054,7 +2432,7 @@ pub fn observe_nodes_with_edges_in(
             if let Some(radius) =
                 icon_radii(image, p, unit, registration.scale, separation, surface)
             {
-                icons.insert(node.id, (p, radius));
+                icons.insert(node.id, (p, radius, separation));
             }
         }
     }
@@ -2078,7 +2456,7 @@ pub fn observe_nodes_with_edges_in(
     let mut links = HashMap::new();
     let mut result = Vec::new();
     for node in nodes {
-        let Some(&(p, r)) = icons.get(&node.id) else {
+        let Some(&(p, r, separation)) = icons.get(&node.id) else {
             continue;
         };
         let mut any_bright = false;
@@ -2092,7 +2470,7 @@ pub fn observe_nodes_with_edges_in(
                 continue;
             }
             let k = key(node.id, id);
-            let evidence = if let Some(&(q, s)) = icons.get(&id) {
+            let evidence = if let Some(&(q, s, _)) = icons.get(&id) {
                 if ambiguous_edges.contains(&k) {
                     LinkEvidence::Unknown
                 } else {
@@ -2143,7 +2521,9 @@ pub fn observe_nodes_with_edges_in(
         let muted = !any_bright
             && (all_dim || partial_candidate)
             && icon_is_muted(image, p, r.outer, surface);
-        let allocation = if any_bright {
+        let allocated_frame = !any_bright
+            && allocated_icon_frame(image, p, r, unit, registration.scale, separation, surface);
+        let allocation = if any_bright || allocated_frame {
             Allocation::Allocated
         } else if observed_edge && all_dim && muted {
             Allocation::Unallocated
@@ -2160,7 +2540,42 @@ pub fn observe_nodes_with_edges_in(
             partial_dim: allocation == Allocation::Unknown && partial_candidate && muted,
         });
     }
-    result
+    let allocated: HashSet<_> = result
+        .iter()
+        .filter(|n| n.node.allocation == Allocation::Allocated)
+        .map(|n| n.node.id)
+        .collect();
+    for (key, evidence) in &mut links {
+        if *evidence != LinkEvidence::Unknown
+            || !allocated.contains(&key.0)
+            || !allocated.contains(&key.1)
+        {
+            continue;
+        }
+        let Some(&(p, a, _)) = icons.get(&key.0) else {
+            continue;
+        };
+        let Some(&(q, b, _)) = icons.get(&key.1) else {
+            continue;
+        };
+        let Some(path) = LinkPath::new(p, q, geometry.get(key).copied().flatten()) else {
+            continue;
+        };
+        if bright_link_between_allocated_frames(
+            image,
+            path,
+            (a, b),
+            registration.scale,
+            unit,
+            surface,
+        ) {
+            *evidence = LinkEvidence::Bright;
+        }
+    }
+    AllocationScan {
+        observations: result,
+        links,
+    }
 }
 
 /// Strict allocation classifications, without continuity-only evidence.
@@ -3779,6 +4194,361 @@ mod tests {
         );
     }
 
+    // Abstract colored emblems and metallic frames, not game artwork.
+    // Draw at full resolution so every direct downsampling phase exercises
+    // different antialias/rim pixels.
+    fn paint_passive_frame(
+        image: &mut RgbImage,
+        p: (f64, f64),
+        radius: f64,
+        rim: [u8; 3],
+        glyph: [u8; 3],
+    ) {
+        let (x, y) = p;
+        for yy in (y - radius - 1.).floor() as i32..=(y + radius + 1.).ceil() as i32 {
+            for xx in (x - radius - 1.).floor() as i32..=(x + radius + 1.).ceil() as i32 {
+                let d = (f64::from(xx) - x).hypot(f64::from(yy) - y) / radius;
+                let color = if d <= 0.55 {
+                    glyph
+                } else if d <= 0.66 {
+                    [30, 28, 25]
+                } else if d <= 1. {
+                    // Thick inner and outer rim shading, with small
+                    // circular variations. No perfect single-radius ring.
+                    let shade = if d < 0.79 || (xx + yy) % 7 < 2 {
+                        0.84
+                    } else {
+                        1.
+                    };
+                    rim.map(|v| (f64::from(v) * shade) as u8)
+                } else {
+                    continue;
+                };
+                image.put_pixel(xx as u32, yy as u32, Rgb(color));
+            }
+        }
+    }
+
+    #[test]
+    fn recognizes_allocated_frames_without_bright_connecting_links() {
+        let nodes = vec![
+            // Small and notable with a very short exposed connection.
+            WorldNode {
+                id: 1,
+                x: 0.,
+                y: 0.,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 165.,
+                y: 0.,
+                neighbors: vec![1],
+            },
+            // Keystone with a dim connection, and its unallocated neighbor.
+            WorldNode {
+                id: 3,
+                x: 440.,
+                y: 0.,
+                neighbors: vec![4],
+            },
+            WorldNode {
+                id: 4,
+                x: 440.,
+                y: 320.,
+                neighbors: vec![3],
+            },
+            // Two isolated jewel-enabled allocations: their graph edge
+            // is present, but the game has not lit that connecting path.
+            WorldNode {
+                id: 5,
+                x: 0.,
+                y: 460.,
+                neighbors: vec![6],
+            },
+            WorldNode {
+                id: 6,
+                x: 300.,
+                y: 460.,
+                neighbors: vec![5],
+            },
+            WorldNode {
+                id: 7,
+                x: 650.,
+                y: 460.,
+                neighbors: vec![],
+            },
+        ];
+        for scale in [0.072, 0.117, 0.162, 0.207, 0.252] {
+            let reg = Registration {
+                scale: scale * 2.,
+                tx: 1000.4,
+                ty: 360.8,
+                confidence: 0.99,
+            };
+            let mut full = scene(2560, 1440);
+            let p = |i: usize| reg.position(nodes[i].x, nodes[i].y);
+            paint_link(&mut full, p(0), p(1), [225, 184, 123]);
+            paint_link(&mut full, p(2), p(3), [55, 47, 35]);
+            paint_link(&mut full, p(4), p(5), [55, 47, 35]);
+            for (i, radius) in [43., 73., 109., 43., 73., 73., 73.].into_iter().enumerate() {
+                let rim = if i == 3 { [75, 65, 51] } else { [135, 108, 60] };
+                paint_passive_frame(&mut full, p(i), radius * reg.scale, rim, [112, 138, 216]);
+            }
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let sampled =
+                    RgbImage::from_fn(1280, 720, |x, y| *full.get_pixel(x * 2 + dx, y * 2 + dy));
+                let sampled_reg = Registration {
+                    scale,
+                    tx: (reg.tx - f64::from(dx)) / 2.,
+                    ty: (reg.ty - f64::from(dy)) / 2.,
+                    ..reg
+                };
+                for (image, r) in [(&full, reg), (&sampled, sampled_reg)] {
+                    let scan = scan_nodes_with_edges_in(
+                        image,
+                        &nodes,
+                        &[],
+                        &r,
+                        passive_tree_surface(image).unwrap(),
+                    );
+                    let state = |id| {
+                        scan.observations
+                            .iter()
+                            .find(|n| n.node.id == id)
+                            .map(|n| n.node.allocation)
+                    };
+                    for id in [1, 2, 3, 5, 6, 7] {
+                        assert_eq!(
+                            state(id),
+                            Some(Allocation::Allocated),
+                            "node {id}, zoom {scale}, phase ({dx},{dy}), image width {}",
+                            image.width()
+                        );
+                    }
+                    assert_ne!(
+                        state(4),
+                        Some(Allocation::Allocated),
+                        "a bright glyph and a dim connection are not allocation"
+                    );
+                    assert_ne!(
+                        scan.links.get(&(5, 6)),
+                        Some(&LinkEvidence::Bright),
+                        "independently allocated frames do not prove their link was lit"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_offset_connection_requires_a_real_bright_corridor() {
+        let p = Point { x: 400.4, y: 300.2 };
+        let q = Point { x: 412.4, y: 300.2 };
+        let path = LinkPath::new(p, q, None).unwrap();
+        let radii = (
+            IconRadii {
+                core: 2.,
+                outer: 5.,
+            },
+            IconRadii {
+                core: 2.,
+                outer: 3.5,
+            },
+        );
+        let mut image = scene(1280, 720);
+        paint_link(&mut image, (p.x, p.y), (q.x, q.y), [55, 47, 35]);
+        paint_passive_frame(&mut image, (p.x, p.y), 5., [135, 108, 60], [112, 138, 216]);
+        paint_passive_frame(&mut image, (q.x, q.y), 3.5, [135, 108, 60], [112, 138, 216]);
+        let check = |image: &RgbImage| {
+            bright_link_between_allocated_frames(
+                image,
+                path,
+                radii,
+                0.072,
+                1.,
+                TreeSurface::default(),
+            )
+        };
+        assert!(!check(&image), "inactive corridor remains inactive");
+        let mut crossing = image.clone();
+        paint_link(&mut crossing, (407., 288.), (407., 312.), [235, 205, 165]);
+        assert!(
+            !check(&crossing),
+            "a perpendicular crossing is not an allocated path"
+        );
+        let mut lit = image;
+        paint_link(&mut lit, (405., 301.7), (409., 301.7), [235, 205, 165]);
+        assert!(
+            check(&lit),
+            "a short, slightly offset warm-white connection is valid evidence"
+        );
+    }
+
+    #[test]
+    fn diagonal_crossings_do_not_light_a_short_independent_connection() {
+        let reg = Registration {
+            scale: 0.072,
+            tx: 400.4,
+            ty: 300.2,
+            confidence: 0.99,
+        };
+        let nodes = [
+            WorldNode {
+                id: 1,
+                x: 0.,
+                y: 0.,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 10.3 / reg.scale,
+                y: 0.,
+                neighbors: vec![1],
+            },
+        ];
+        let a = reg.position(nodes[0].x, nodes[0].y);
+        let b = reg.position(nodes[1].x, nodes[1].y);
+        for (angle, center_x) in [
+            (45f64, 405.8),
+            (50., 405.8),
+            (60., 405.8),
+            (70., 405.8),
+            (90., 405.8),
+            (45., 405.3),
+        ] {
+            let mut image = scene(1280, 720);
+            paint_link(&mut image, a, b, [55, 47, 35]);
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let center = (center_x, 300.2);
+            paint_link(
+                &mut image,
+                (center.0 - 15. * cos, center.1 - 15. * sin),
+                (center.0 + 15. * cos, center.1 + 15. * sin),
+                [235, 205, 165],
+            );
+            paint_passive_frame(&mut image, a, 5., [135, 108, 60], [112, 138, 216]);
+            paint_passive_frame(&mut image, b, 3.5, [135, 108, 60], [112, 138, 216]);
+            let scan = scan_nodes_with_edges_in(&image, &nodes, &[], &reg, TreeSurface::default());
+            assert!(
+                scan.observations
+                    .iter()
+                    .all(|n| n.node.allocation == Allocation::Allocated)
+                    && scan.observations.len() == 2,
+                "the two independent gold frames remain allocated"
+            );
+            assert_ne!(
+                scan.links.get(&(1, 2)),
+                Some(&LinkEvidence::Bright),
+                "an unrelated crossing at {angle} degrees is not the native connection"
+            );
+        }
+    }
+
+    #[test]
+    fn bright_glyphs_and_incomplete_gold_shapes_are_not_allocated_frames() {
+        let nodes: Vec<_> = (0..6)
+            .map(|i| WorldNode {
+                id: i + 1,
+                x: f64::from(i % 3) * 320.,
+                y: f64::from(i / 3) * 320.,
+                neighbors: vec![],
+            })
+            .collect();
+        let reg = Registration {
+            scale: 0.162,
+            tx: 450.,
+            ty: 240.,
+            confidence: 0.99,
+        };
+        let mut image = scene(1280, 720);
+        let p = |i: usize| reg.position(nodes[i].x, nodes[i].y);
+        let radius = 73. * reg.scale;
+        paint_passive_frame(&mut image, p(0), radius, [72, 63, 52], [237, 185, 68]);
+        paint_passive_frame(&mut image, p(1), radius, [180, 183, 190], [150, 160, 235]);
+        paint_passive_frame(&mut image, p(2), radius, [80, 150, 220], [220, 190, 70]);
+        // A filled gold emblem is not a separately supported gold frame.
+        paint_circle(&mut image, p(3).0, p(3).1, radius, [210, 165, 75]);
+        paint_passive_frame(&mut image, p(4), radius, [72, 63, 52], [110, 145, 230]);
+        // One decorative gold arc cannot establish circular support.
+        for i in 0..200 {
+            let angle = f64::from(i) * std::f64::consts::PI / 200.;
+            image.put_pixel(
+                (p(4).0 + radius * angle.cos()).round() as u32,
+                (p(4).1 + radius * angle.sin()).round() as u32,
+                Rgb([220, 180, 100]),
+            );
+        }
+        paint_passive_frame(&mut image, p(5), radius, [135, 108, 60], [112, 138, 216]);
+        let surface = TreeSurface::default()
+            .with_tooltip_fractions([
+                (p(5).0 + 2.) / 1280.,
+                (p(5).1 - 30.) / 720.,
+                (p(5).0 + 140.) / 1280.,
+                (p(5).1 + 30.) / 720.,
+            ])
+            .unwrap();
+        let observed = observe_nodes_with_edges_in(&image, &nodes, &[], &reg, surface);
+        assert!(
+            observed
+                .iter()
+                .all(|n| n.node.allocation != Allocation::Allocated),
+            "only complete, unobscured gold frames can prove isolated allocations: {observed:?}"
+        );
+    }
+
+    #[test]
+    fn gold_annular_glyph_inside_an_inactive_metal_frame_is_not_allocated() {
+        let nodes = [
+            WorldNode {
+                id: 1,
+                x: 0.,
+                y: 0.,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 320.,
+                y: 0.,
+                neighbors: vec![1],
+            },
+        ];
+        let reg = Registration {
+            scale: 0.207,
+            tx: 450.,
+            ty: 300.,
+            confidence: 0.99,
+        };
+        let mut image = scene(1280, 720);
+        let a = reg.position(0., 0.);
+        let b = reg.position(320., 0.);
+        paint_link(&mut image, a, b, [55, 47, 35]);
+        let radius = 73. * reg.scale;
+        for (i, (x, y)) in [a, b].into_iter().enumerate() {
+            for yy in (y - radius).floor() as u32..=(y + radius).ceil() as u32 {
+                for xx in (x - radius).floor() as u32..=(x + radius).ceil() as u32 {
+                    let d = (f64::from(xx) - x).hypot(f64::from(yy) - y) / radius;
+                    if d <= 1. {
+                        let color = if i == 0 && (0.39..=0.53).contains(&d) {
+                            [202, 160, 75]
+                        } else if d >= 0.66 {
+                            [72, 63, 52]
+                        } else {
+                            [30, 28, 25]
+                        };
+                        image.put_pixel(xx, yy, Rgb(color));
+                    }
+                }
+            }
+        }
+        let visible = visible_nodes(&image, &nodes, &reg);
+        assert_ne!(
+            visible.iter().find(|n| n.id == 1).map(|n| n.allocation),
+            Some(Allocation::Allocated),
+            "an annular gold glyph is not its enclosing metal frame"
+        );
+    }
+
     #[test]
     fn classifies_known_curved_link_using_public_arc_center() {
         let nodes = vec![
@@ -4024,7 +4794,10 @@ mod tests {
                 .unwrap();
                 let mut values = Vec::new();
                 for neighbor in &node.neighbors {
-                    let q = point(r, nodes.iter().find(|n| n.id == *neighbor).unwrap());
+                    let Some(other) = nodes.iter().find(|n| n.id == *neighbor) else {
+                        continue;
+                    };
+                    let q = point(r, other);
                     let Some(rr) = icon_radii(
                         &image,
                         q,
@@ -4081,11 +4854,12 @@ mod tests {
             "actual node {id}: ({:.3},{:.3}), {:?}",
             n.x, n.y, n.allocation
         );
-        assert_eq!(
-            n.allocation,
-            Allocation::Unallocated,
-            "expected visibly muted unallocated node"
-        );
+        let expected = if std::env::var_os("OVEREXILE_VISION_EXPECT_ALLOCATED").is_some() {
+            Allocation::Allocated
+        } else {
+            Allocation::Unallocated
+        };
+        assert_eq!(n.allocation, expected, "expected visible allocation state");
         if std::env::var_os("OVEREXILE_VISION_SUBPIXEL_SWEEP").is_some() {
             // The motion tracker has fractional-pixel accuracy. A thin
             // inactive connection must stay inactive across its rounding
@@ -4100,7 +4874,7 @@ mod tests {
                     let current = visible_nodes_with_edges(&image, &nodes, &edges, &shifted);
                     assert_eq!(
                         current.iter().find(|n| n.id == id).map(|n| n.allocation),
-                        Some(Allocation::Unallocated),
+                        Some(expected),
                         "missing node flickered at subpixel shift ({dx}, {dy})"
                     );
                 }
@@ -4132,6 +4906,175 @@ mod tests {
                 "originally matched planned nodes falsely marked missing: {false_missing:?}"
             );
         }
+    }
+
+    // Private full-resolution replay for visibly allocated nodes, including
+    // jewel-enabled passives without an active connecting path. Keep the
+    // screenshot and the player's allocation list outside the repository.
+    #[test]
+    #[ignore = "requires OVEREXILE_ALLOCATED_FRAME, OVEREXILE_VISION_GRAPH and OVEREXILE_EXPECT_ALLOCATED_NODES"]
+    fn replay_allocated_frames_in_real_game_frame() {
+        let full = image::open(std::env::var("OVEREXILE_ALLOCATED_FRAME").unwrap())
+            .unwrap()
+            .into_rgb8();
+        let graph = crate::build::TreeGraph::from_json(
+            &std::fs::read_to_string(std::env::var("OVEREXILE_VISION_GRAPH").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let nodes: Vec<_> = graph
+            .nodes
+            .values()
+            .filter(|n| n.ascendancy.is_none() && n.is_playable())
+            .map(|n| WorldNode {
+                id: n.id,
+                x: n.x,
+                y: n.y,
+                neighbors: n.neighbors.clone(),
+            })
+            .collect();
+        let edges: Vec<_> = graph
+            .edges
+            .iter()
+            .map(|edge| WorldEdge {
+                from: edge.from,
+                to: edge.to,
+                center: edge.center,
+            })
+            .collect();
+        let read_ids = |key| {
+            std::env::var(key).map(|value| {
+                value
+                    .split(',')
+                    .map(|id| id.trim().parse::<u32>().unwrap())
+                    .collect::<std::collections::HashSet<_>>()
+            })
+        };
+        let expected = read_ids("OVEREXILE_EXPECT_ALLOCATED_NODES").unwrap();
+        let allowed = read_ids("OVEREXILE_ALLOWED_ALLOCATED_NODES").ok();
+        let read_links = |name| {
+            std::env::var(name).map_or_else(
+                |_| Vec::new(),
+                |value| {
+                    value
+                        .split(',')
+                        .map(|pair| {
+                            let (a, b) = pair.split_once('-').unwrap();
+                            let a: u32 = a.parse().unwrap();
+                            let b: u32 = b.parse().unwrap();
+                            (a.min(b), a.max(b))
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+        };
+        let expected_links = read_links("OVEREXILE_EXPECT_LIT_LINKS");
+        let inactive_links = read_links("OVEREXILE_EXPECT_UNLIT_LINKS");
+        let sample = if full.width() >= 1920 && full.height() >= 1000 {
+            2
+        } else {
+            1
+        };
+        let sampled = |dx, dy| {
+            RgbImage::from_fn(full.width() / sample, full.height() / sample, |x, y| {
+                *full.get_pixel(x * sample + dx, y * sample + dy)
+            })
+        };
+        let reg = register(&sampled(0, 0), &nodes, None).expect("real allocation frame");
+        let mut missing = Vec::new();
+        let mut false_allocated = Vec::new();
+        let mut wrong_links = Vec::new();
+        for dy in 0..sample {
+            for dx in 0..sample {
+                let image = sampled(dx, dy);
+                let surface = passive_tree_surface(&image).expect("passive tree");
+                for (ox, oy) in [(0., 0.), (0.35, 0.), (-0.35, 0.), (0., 0.35), (0., -0.35)] {
+                    let corrected = Registration {
+                        tx: reg.tx - f64::from(dx) / f64::from(sample) + ox,
+                        ty: reg.ty - f64::from(dy) / f64::from(sample) + oy,
+                        ..reg
+                    };
+                    let start = std::time::Instant::now();
+                    let scan =
+                        scan_nodes_with_edges_in(&image, &nodes, &edges, &corrected, surface);
+                    let allocated: std::collections::HashSet<_> = scan
+                        .observations
+                        .iter()
+                        .filter(|n| n.node.allocation == Allocation::Allocated)
+                        .map(|n| n.node.id)
+                        .collect();
+                    let missed: Vec<_> = expected.difference(&allocated).copied().collect();
+                    let unexpected = allowed
+                        .as_ref()
+                        .map_or_else(Vec::new, |ids| allocated.difference(ids).copied().collect());
+                    eprintln!(
+                        "phase ({dx},{dy}), shift ({ox},{oy}): {} allocated, missing {missed:?}, unexpected {unexpected:?}, {:?}",
+                        allocated.len(),
+                        start.elapsed()
+                    );
+                    if !missed.is_empty() {
+                        missing.push(((dx, dy, ox, oy), missed));
+                    }
+                    if !unexpected.is_empty() {
+                        false_allocated.push(((dx, dy, ox, oy), unexpected));
+                    }
+                    for &key in &expected_links {
+                        if scan.links.get(&key) != Some(&LinkEvidence::Bright) {
+                            if std::env::var_os("OVEREXILE_DEBUG_ALLOCATION_EVIDENCE").is_some() {
+                                let unit = (f64::from(image.height()) / 720.).clamp(0.75, 3.);
+                                let p = |id| {
+                                    let n = nodes.iter().find(|n| n.id == id).unwrap();
+                                    let (x, y) = corrected.position(n.x, n.y);
+                                    Point { x, y }
+                                };
+                                let radii = |id| {
+                                    let point = p(id);
+                                    let separation = nodes
+                                        .iter()
+                                        .filter(|n| n.id != id)
+                                        .map(|n| point.distance2(p(n.id)))
+                                        .min_by(f64::total_cmp)
+                                        .unwrap_or(f64::INFINITY)
+                                        .sqrt();
+                                    icon_radii(
+                                        &image,
+                                        point,
+                                        unit,
+                                        corrected.scale,
+                                        separation,
+                                        surface,
+                                    )
+                                    .map(|r| (r.core, r.outer))
+                                };
+                                eprintln!("link {key:?} phase ({dx},{dy}), shift ({ox},{oy}), radii {:?} {:?}",
+                                    radii(key.0), radii(key.1));
+                            }
+                            wrong_links.push((
+                                (dx, dy, ox, oy),
+                                key,
+                                scan.links.get(&key).copied(),
+                            ));
+                        }
+                    }
+                    for &key in &inactive_links {
+                        if scan.links.get(&key) == Some(&LinkEvidence::Bright) {
+                            wrong_links.push(((dx, dy, ox, oy), key, Some(LinkEvidence::Bright)));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            false_allocated.is_empty(),
+            "unexpected allocations: {false_allocated:?}"
+        );
+        assert!(
+            missing.is_empty(),
+            "visible allocated frames missed: {missing:?}"
+        );
+        assert!(
+            wrong_links.is_empty(),
+            "visible connection proof disagreed: {wrong_links:?}"
+        );
     }
 
     // Opt-in validation on the player's own rendered screenshot and the

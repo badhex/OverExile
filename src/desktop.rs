@@ -8,7 +8,7 @@ use overexile::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{mpsc, Arc, Condvar, Mutex},
@@ -142,6 +142,8 @@ struct FrameUpdate {
     // Confirmed allocation endpoints retained beyond the visible icon
     // area. They are comparison geometry only, never input targets.
     known_endpoints: Vec<VisibleNode>,
+    // Native paths observed lit, independent of node allocation evidence.
+    active_links: BTreeSet<(u32, u32)>,
     locked: bool,
 }
 impl FrameUpdate {
@@ -155,6 +157,7 @@ impl FrameUpdate {
             registration: None,
             nodes: Vec::new(),
             known_endpoints: Vec::new(),
+            active_links: BTreeSet::new(),
             locked,
         }
     }
@@ -729,6 +732,7 @@ fn start_capture(
                     registration: None,
                     nodes: Vec::new(),
                     known_endpoints: Vec::new(),
+                    active_links: BTreeSet::new(),
                     locked: false,
                 };
                 if !tree || world.is_empty() {
@@ -773,14 +777,16 @@ fn start_capture(
                         acquisition.record(&frame.image);
                     }
                 }
-                let (nodes, known_endpoints) = if let Some(reg) = registration.as_ref() {
+                let (nodes, known_endpoints, active_links) = if let Some(reg) =
+                    registration.as_ref()
+                {
                     let nodes =
                         comparison.project(&frame.image, reg, surface, now, &positions, acquired);
                     let known =
                         comparison.known_endpoints(&positions, reg, size, surface, Instant::now());
-                    (nodes, known)
+                    (nodes, known, comparison.allocated_links(Instant::now()))
                 } else {
-                    (Vec::new(), Vec::new())
+                    (Vec::new(), Vec::new(), BTreeSet::new())
                 };
                 if registration.is_some() {
                     previous = registration;
@@ -797,6 +803,7 @@ fn start_capture(
                     registration,
                     nodes,
                     known_endpoints,
+                    active_links,
                     locked: false,
                 })
             })();

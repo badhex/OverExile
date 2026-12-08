@@ -172,6 +172,9 @@ overlay. Tree highlights stay within the exposed passive-tree area.
   Pan, zoom, or allocate with PoE2's usual controls. Cyan marks missing
   planned nodes and paths. Red marks incorrect allocations and paths.
   Matching or unverified nodes have no highlight by default.
+  The detector can verify an allocated node from its gold frame, even
+  if a jewel allocates the node without a connecting path.
+  Red and completed paths require their own visible connection evidence.
   Native game tooltips are excluded from allocation evidence and drawing
   so their borders cannot count as allocated passive paths.
   Verified allocations remain available briefly when a node moves behind

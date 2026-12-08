@@ -1085,6 +1085,11 @@ impl PlanningState {
         let frame_id = self.map.as_ref().map(|m| m.frame_id).unwrap_or(0);
         // Ignore sub-pixel stationary camera jitter. Movement and changed
         // evidence generate a fresh single-frame projection, never append.
+        let mix_evidence = |mut key: u64| {
+            key = (key ^ (key >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            key = (key ^ (key >> 27)).wrapping_mul(0x94d049bb133111eb);
+            key ^ (key >> 31)
+        };
         let evidence = frame
             .nodes
             .iter()
@@ -1093,17 +1098,22 @@ impl PlanningState {
             .fold(0u64, |a, (n, hidden)| {
                 // Order-independent mixed identity avoids simple sum
                 // collisions and includes visible↔clipped transitions.
-                let mut key = (u64::from(n.id) << 3)
+                let key = (u64::from(n.id) << 3)
                     | (u64::from(hidden) << 2)
                     | match n.allocation {
                         Allocation::Allocated => 1,
                         Allocation::Unallocated => 2,
                         Allocation::Unknown => 3,
                     };
-                key = (key ^ (key >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-                key = (key ^ (key >> 27)).wrapping_mul(0x94d049bb133111eb);
-                a.wrapping_add(key ^ (key >> 31))
+                a.wrapping_add(mix_evidence(key))
             });
+        let evidence = frame.active_links.iter().fold(evidence, |hash, &(a, b)| {
+            // Edge state can change while both allocated node frames
+            // and the camera remain identical.
+            hash.wrapping_add(mix_evidence(
+                ((u64::from(a) << 32) | u64::from(b)) ^ 0x9e3779b97f4a7c15,
+            ))
+        });
         let (clip_left, clip_right) = frame.surface.bounds(dims.0);
         let signature = (
             revision,
@@ -1508,18 +1518,23 @@ fn make_difference_projection(
         .iter()
         .filter_map(|edge| {
             let (a, b) = (points.get(&edge.from)?, points.get(&edge.to)?);
+            let active = frame
+                .active_links
+                .contains(&(edge.from.min(edge.to), edge.from.max(edge.to)));
             let (kind, color) = if a.planned
                 && b.planned
                 && (a.allocation == Allocation::Unallocated
                     || b.allocation == Allocation::Unallocated)
             {
                 MISSING_STYLE
-            } else if a.allocation == Allocation::Allocated
+            } else if active
+                && a.allocation == Allocation::Allocated
                 && b.allocation == Allocation::Allocated
                 && (!a.planned || !b.planned)
             {
                 INCORRECT_STYLE
-            } else if snapshot.show_allocated
+            } else if active
+                && snapshot.show_allocated
                 && a.planned
                 && b.planned
                 && a.allocation == Allocation::Allocated
@@ -1946,6 +1961,7 @@ mod tests {
                 visible(5, Allocation::Unknown),
                 visible(6, Allocation::Allocated),
             ],
+            active_links: [(1, 2)].into_iter().collect(),
             locked: false,
         };
         let mut state = PlanningState::new(Arc::new(vec![]));
@@ -2096,6 +2112,7 @@ mod tests {
             }),
             nodes,
             known_endpoints: Vec::new(),
+            active_links: BTreeSet::new(),
             locked: false,
         };
         let snapshot = serde_json::from_value(json!({
@@ -2104,6 +2121,54 @@ mod tests {
         }))
         .unwrap();
         (graph, frame, selection, snapshot)
+    }
+
+    #[test]
+    fn independent_allocations_do_not_create_a_false_red_connection() {
+        let (graph, mut frame, mut selection, snapshot) = search_fixture();
+        selection.nodes = vec![1];
+        frame.nodes.iter_mut().filter(|n| n.id == 2).for_each(|n| {
+            n.allocation = Allocation::Allocated;
+        });
+        let projection =
+            fixture_projection(&frame, &selection, &graph, &snapshot, (1200., 800.), None);
+        assert!(projection["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| { node["x"] == 400. && node["y"] == 300. && node["kind"] == "incorrect" }));
+        assert!(
+            projection["paths"].as_array().unwrap().is_empty(),
+            "an allocated jewel-enabled node does not prove its graph edge was lit"
+        );
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let mut render = |frame: &FrameUpdate| {
+            state
+                .tick(
+                    Some(&snapshot),
+                    Some(&selection),
+                    Some(&graph),
+                    frame,
+                    (1200., 800.),
+                    true,
+                    false,
+                )
+                .into_iter()
+                .find_map(|command| match command {
+                    HostCommand::Projection { projection, .. } => Some(projection),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(render(&frame)["paths"].as_array().unwrap().is_empty());
+        // A later scan proves the edge without changing either endpoint.
+        // Its independent change must invalidate the render key.
+        frame.active_links.insert((1, 2));
+        let lit = render(&frame);
+        assert_eq!(lit["paths"].as_array().unwrap().len(), 1);
+        assert_eq!(lit["paths"][0]["kind"], "incorrect");
+        frame.active_links.clear();
+        assert!(render(&frame)["paths"].as_array().unwrap().is_empty());
     }
 
     fn projected_search_positions(projection: &Value) -> Vec<(u64, u64)> {
@@ -2379,6 +2444,7 @@ mod tests {
                 })
                 .collect(),
             known_endpoints: Vec::new(),
+            active_links: BTreeSet::new(),
             locked: false,
         };
         let area = Rect {
@@ -2565,6 +2631,7 @@ mod tests {
             registration: Some(reg),
             nodes,
             known_endpoints: Vec::new(),
+            active_links: BTreeSet::new(),
             locked: false,
         };
         let snapshot = Snapshot {
@@ -2662,6 +2729,7 @@ mod tests {
                 })
                 .collect(),
             known_endpoints: Vec::new(),
+            active_links: [(1, 4), (4, 5), (1, 9)].into_iter().collect(),
             locked: false,
         };
         let snapshot = Snapshot {
@@ -2963,6 +3031,7 @@ mod tests {
                 },
             ],
             known_endpoints: Vec::new(),
+            active_links: BTreeSet::new(),
             locked: false,
         };
         let mut snapshot: Snapshot = serde_json::from_value(json!({
@@ -3120,6 +3189,7 @@ mod tests {
                 allocation: Allocation::Unallocated,
             }],
             known_endpoints: Vec::new(),
+            active_links: BTreeSet::new(),
             locked: false,
         };
         let snapshot: Snapshot =
