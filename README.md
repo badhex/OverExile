@@ -174,6 +174,8 @@ overlay. Tree highlights stay within the exposed passive-tree area.
   Matching or unverified nodes have no highlight by default.
   The detector can verify an allocated node from its gold frame, even
   if a jewel allocates the node without a connecting path.
+  A dim metal frame with a visible inset emblem can also confirm a
+  missing node when a connecting path is too short to measure.
   Red and completed paths require their own visible connection evidence.
   Class and ascendancy replacements use the official shared positions
   for main-tree comparison. A matching position does not prove equal bonuses.
@@ -351,7 +353,7 @@ pinned SHA-256 digest. No game artwork is bundled.
 - The comparison covers main-tree playable nodes and explicit public
   replacement positions. Obscured, ambiguous, off-screen, or unsupported
   nodes without recent verified evidence remain unknown.
-  A dim node is not assumed unallocated without corroborating edge evidence.
+  The detector confirms unallocated nodes from an inactive frame or a muted icon with dim connections.
   The planned ascendancy diagram is a reference, not a live-wheel comparison.
 - Large pans/zoom changes can require re-registration. Capture continues
   during that search. Marks clear if the current geometry cannot be

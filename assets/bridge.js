@@ -113,8 +113,12 @@
   function readActive(storage, libraryStorage = storage, prefix = PREFIX) {
     const active = readJson(storage, 'active_build',prefix);
     if (!active || !['local','cloud'].includes(active.scope) || !validId(active.id) ||
-        typeof active.sourceValue !== 'string' || !active.sourceValue ||
-        typeof active.libraryCode !== 'string' || !active.libraryCode.startsWith('SEB1:')) return null;
+        typeof active.sourceValue !== 'string' || !active.sourceValue) return null;
+    // Cloud saves may omit the local library code while retaining their
+    // source identity. Validate any supplied code and always require it
+    // for local builds; readSelection still verifies the current source.
+    if ((active.scope === 'local' || active.libraryCode !== undefined) &&
+        (typeof active.libraryCode !== 'string' || !active.libraryCode.startsWith('SEB1:'))) return null;
     // Account sign-in can migrate the local library while retaining a
     // valid active calculation. A missing row is not a code mismatch.
     // Check local records when present; cloud records are a separate

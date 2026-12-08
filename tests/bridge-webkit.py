@@ -1711,6 +1711,11 @@ def source_plan_selected(state):
     assert state["s"]["build"] == {"id":"overexile-current-draft","name":"Current external plan",
         "tree_version":5,"nodes":[11,19,42],"weapon_sets":[],"search_ids":[],"selected_ids":[]},state
 
+def cloud_plan_selected(state):
+    game(state)
+    assert state["s"]["build"] == {"id":"b_cloud","name":"Current external plan",
+        "tree_version":5,"nodes":[11,19,42],"weapon_sets":[],"search_ids":[],"selected_ids":[]},state
+
 def source_plan_unverified(state):
     game(state)
     assert state["s"]["build"] is None,state
@@ -1719,9 +1724,14 @@ source_selection_checks = [
     ("a visible current source-backed tab calculation exports its nodes without a saved library selection",SOURCE_PLAN_SETUP,source_plan_selected),
     ("a source-backed calculation cannot survive a changed live point counter",
      "document.querySelector('[data-testid=tree-points-allocated]').textContent='4'",source_plan_unverified),
-    ("matching counters do not authorize a different active build's source", """
+    ("saving a current cloud plan without a local library code retains its guide", """
      document.querySelector('[data-testid=tree-points-allocated]').textContent='3';
-     sessionStorage.setItem('solved_exile_poe2_active_build',JSON.stringify({id:'b_other',name:'Current external plan',scope:'cloud',sourceValue:'code:other',libraryCode:'SEB1:other'}));
+     const key='solved_exile_poe2_model_v1',model=JSON.parse(sessionStorage.getItem(key));
+     model.saved=true;model.savedClean=true;sessionStorage.setItem(key,JSON.stringify(model));
+     sessionStorage.setItem('solved_exile_poe2_active_build',JSON.stringify({id:'b_cloud',name:'Current external plan',scope:'cloud',sourceValue:'code:external-fixture',cloudUpdatedAt:5,autoNamed:true}));
+    """,cloud_plan_selected),
+    ("matching counters do not authorize a different active build's source", """
+     sessionStorage.setItem('solved_exile_poe2_active_build',JSON.stringify({id:'b_other',name:'Current external plan',scope:'cloud',sourceValue:'code:other',cloudUpdatedAt:6,autoNamed:true}));
     """,source_plan_unverified),
     ("removing the unrelated active selection restores the independently verified plan",
      "sessionStorage.removeItem('solved_exile_poe2_active_build')",source_plan_selected),

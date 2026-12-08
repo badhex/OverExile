@@ -2990,15 +2990,11 @@ mod tests {
             .collect::<Vec<_>>();
         let reg = vision::register(&image, &world, None).expect("real game registration");
         let nodes = vision::visible_nodes_with_edges(&image, &world, &edges, &reg);
-        let missing: u32 = std::env::var("OVEREXILE_COMPARE_MISSING_ID")
+        let missing: Vec<u32> = std::env::var("OVEREXILE_COMPARE_MISSING_ID")
             .unwrap()
-            .parse()
-            .unwrap();
-        let node = *nodes
-            .iter()
-            .find(|n| n.id == missing)
-            .expect("expected guide node visible in real game");
-        assert_eq!(node.allocation, Allocation::Unallocated);
+            .split(',')
+            .map(|id| id.parse().unwrap())
+            .collect();
         let dims = (f64::from(raw.width()), f64::from(raw.height()));
         let frame = FrameUpdate {
             target: None,
@@ -3032,31 +3028,43 @@ mod tests {
             revision: Some(1),
         };
         let projection = fixture_projection(&frame, &selection, &graph, &snapshot, dims, None);
-        let point = [node.x * f64::from(sample), node.y * f64::from(sample)];
-        let is_target = |v: &Value| {
-            v["x"].as_f64().is_some_and(|x| (x - point[0]).abs() < 0.1)
-                && v["y"].as_f64().is_some_and(|y| (y - point[1]).abs() < 0.1)
-        };
-        assert!(projection["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| is_target(v) && v["color"] == "#00e5ff"));
-        assert!(projection["paths"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["color"] == "#00e5ff"
-                && v["points"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|p| p[0].as_f64().is_some_and(|x| (x - point[0]).abs() < 1.)
-                        && p[1].as_f64().is_some_and(|y| (y - point[1]).abs() < 1.))));
-        eprintln!(
-            "Verified missing guide node {missing} and cyan path at ({:.1},{:.1}) game pixels",
-            point[0], point[1]
-        );
+        for missing in missing {
+            let node = *frame
+                .nodes
+                .iter()
+                .find(|n| n.id == missing)
+                .expect("expected guide node visible in real game");
+            assert_eq!(
+                node.allocation,
+                Allocation::Unallocated,
+                "missing guide node {missing}"
+            );
+            let point = [node.x * f64::from(sample), node.y * f64::from(sample)];
+            let is_target = |v: &Value| {
+                v["x"].as_f64().is_some_and(|x| (x - point[0]).abs() < 0.1)
+                    && v["y"].as_f64().is_some_and(|y| (y - point[1]).abs() < 0.1)
+            };
+            assert!(projection["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| is_target(v) && v["color"] == "#00e5ff"));
+            assert!(projection["paths"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["color"] == "#00e5ff"
+                    && v["points"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|p| p[0].as_f64().is_some_and(|x| (x - point[0]).abs() < 1.)
+                            && p[1].as_f64().is_some_and(|y| (y - point[1]).abs() < 1.))));
+            eprintln!(
+                "Verified missing guide node {missing} and cyan path at ({:.1},{:.1}) game pixels",
+                point[0], point[1]
+            );
+        }
     }
     #[test]
     fn actual_allocation_projects_only_confirmed_cyan_and_red_differences() {

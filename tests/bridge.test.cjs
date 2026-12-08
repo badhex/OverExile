@@ -165,6 +165,82 @@ test('a cloud selection uses its own linked calculation, not the local library',
   assert.deepEqual(readSelection(f.storage, f.ui), before);
 });
 
+// A cloud save keeps its source linkage but does not store libraryCode.
+function cloudFixture() {
+  const f = fixture();
+  f.values.active_build = {
+    id:'b_test', name:'Fixture build', scope:'cloud',
+    sourceValue:'code:cloud-fixture', cloudUpdatedAt:5, autoNamed:true
+  };
+  f.values.model_v1.savedSource = 'code:cloud-fixture';
+  Object.assign(f.values.display_v1.shown.view, {points_used:3, main_group:6});
+  Object.assign(f.ui, {pointsUsed:3, level:74, skillGroup:6});
+  return f;
+}
+
+test('a saved cloud selection without a local library code exports its linked guide', () => {
+  const {readSelection} = load();
+  const f = cloudFixture();
+  assert.deepEqual(readSelection(f.storage, f.ui), {
+    id:'b_test', name:'Fixture build', tree_version:5,
+    nodes:[11,19,42], weapon_sets:[{id:11,set:1},{id:42,set:2}],
+    ascendancy:'Gemling Legionnaire', search_ids:[], selected_ids:[]
+  });
+});
+
+test('a dirty cloud selection without a library code still requires its current source and visible skill', () => {
+  const {readSelection} = load();
+  const f = cloudFixture();
+  f.values.model_v1.saved = {token:'model-state-A', item_view:'item-state-A'};
+  f.values.model_v1.savedClean = false;
+  f.values.model_v1.token = 'edited-state';
+  f.values.display_v1.token = 'edited-state';
+  f.values.display_v1.shown.view.nodes.push(88);
+  f.values.display_v1.shown.view.points_used = 4;
+  f.ui.name = 'Renamed from current skill';
+  f.ui.pointsUsed = 4;
+  const selected = readSelection(f.storage, f.ui);
+  assert.equal(selected?.id, 'b_test');
+  assert.equal(selected.name, 'Renamed from current skill');
+  assert.deepEqual(selected.nodes, [11,19,42,88]);
+  f.ui.skillGroup = 2;
+  assert.equal(readSelection(f.storage, f.ui), null);
+  delete f.ui.skillGroup;
+  assert.equal(readSelection(f.storage, f.ui), null);
+  f.ui.skillGroup = 6;
+  f.values.model_v1.savedSource = 'code:another-build';
+  assert.equal(readSelection(f.storage, f.ui), null);
+});
+
+test('optional cloud library codes do not authorize malformed or stale selections', () => {
+  const {readSelection} = load();
+  for (const [name, corrupt] of [
+    ['local scope', f => f.values.active_build.scope = 'local'],
+    ['unknown scope', f => f.values.active_build.scope = 'unknown'],
+    ['invalid ID', f => f.values.active_build.id = 'bad id'],
+    ['missing source', f => delete f.values.active_build.sourceValue],
+    ['non-string source', f => f.values.active_build.sourceValue = {}],
+    ['present null library code', f => f.values.active_build.libraryCode = null],
+    ['present non-string library code', f => f.values.active_build.libraryCode = {}],
+    ['present wrong library code', f => f.values.active_build.libraryCode = 'malformed'],
+    ['different source', f => f.values.model_v1.savedSource = 'code:another'],
+    ['non-string model source', f => f.values.model_v1.savedSource = {}],
+    ['stale calculation', f => f.values.display_v1.token = 'stale'],
+    ['stale item view', f => f.values.display_v1.item_view = 'stale'],
+    ['clean title switch', f => f.ui.name = 'Pending clean build switch'],
+    ['missing visible title', f => delete f.ui.name],
+    ['missing saved title', f => delete f.values.active_build.name],
+    ['different points', f => f.ui.pointsUsed = 4],
+    ['different level', f => f.ui.level = 73],
+    ['different skill', f => f.ui.skillGroup = 2],
+    ['loading', f => f.ui.loading = true]
+  ]) {
+    const f = cloudFixture();
+    corrupt(f);
+    assert.equal(readSelection(f.storage, f.ui), null, name);
+  }
+});
+
 test('a linked dirty guide still follows edits after sign-in migrates the library', () => {
   const {readSelection} = load();
   const f = fixture();
