@@ -10,6 +10,7 @@ pub struct TreeSurface {
     left: f64,
     right: f64,
     tooltip: Option<[f64; 4]>,
+    projection_safe: bool,
 }
 
 impl Default for TreeSurface {
@@ -18,6 +19,7 @@ impl Default for TreeSurface {
             left: 0.0,
             right: 1.0,
             tooltip: None,
+            projection_safe: true,
         }
     }
 }
@@ -30,6 +32,7 @@ impl TreeSurface {
                 left,
                 right,
                 tooltip: None,
+                projection_safe: true,
             })
     }
 
@@ -99,9 +102,25 @@ impl TreeSurface {
         self.right - self.left
     }
 
+    /// The side controls can identify an open passive screen even when
+    /// an unusual overlay obscures its canvas with unknown bounds.
+    /// In that state keep the planner UI visible, but neither sample
+    /// nor draw native tree evidence.
+    pub fn can_project(self) -> bool {
+        self.projection_safe
+    }
+
+    fn with_unverified_occlusion(self) -> Self {
+        Self {
+            projection_safe: false,
+            ..self
+        }
+    }
+
     pub fn contains(self, x: f64, y: f64, width: f64, height: f64, pad: f64) -> bool {
         let (left, right) = self.bounds(width);
-        x >= left + pad
+        self.can_project()
+            && x >= left + pad
             && x < right - pad
             && tree_area(x, y, width, height, pad)
             && !self.tooltip_occludes(x, y, width, height, pad)
@@ -121,7 +140,12 @@ impl TreeSurface {
         height: f64,
         exclusions: &[[f64; 4]],
     ) -> Vec<[f64; 4]> {
-        if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+        if !self.can_project()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.
+            || height <= 0.
+        {
             return Vec::new();
         }
         let (left, right) = self.bounds(width);
@@ -621,16 +645,43 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
             Some(frac(rect, classify))
         }
     };
+    let cyan_pixel = |p: &[u8; 3]| {
+        let [r, g, b] = p.map(i32::from);
+        g > 100 && b > 110 && g > r + 25 && b > r + 35
+    };
     let planner_shortcut = |tooltip| {
-        evidence(
-            [0.0, 0.0, 0.064 * hf, 0.067 * hf],
-            |p: &[u8; 3]| {
-                let [r, g, b] = p.map(i32::from);
-                g > 100 && b > 110 && g > r + 25 && b > r + 35
-            },
-            tooltip,
-        )
-        .is_some_and(|cyan| cyan >= 0.02)
+        evidence([0.0, 0.0, 0.064 * hf, 0.067 * hf], cyan_pixel, tooltip)
+            .is_some_and(|cyan| cyan >= 0.02)
+    };
+    let planner_badge = |scale: f64, tooltip| {
+        if left_panel.is_some() {
+            return false;
+        }
+        // Distinguish the actual Build Planner badge from a generic
+        // cyan pixel or text fragment elsewhere in the corner. Its
+        // bright emblem lies inside a muted teal disk and metal frame.
+        let u = hf * scale;
+        let interior = [0.007 * u, 0.010 * u, 0.044 * u, 0.048 * u];
+        let frame = [0.0, 0.0, 0.056 * u, 0.062 * u];
+        evidence(interior, cyan_pixel, tooltip).is_some_and(|f| f >= 0.08)
+            && evidence(
+                interior,
+                |p: &[u8; 3]| {
+                    let [r, g, b] = p.map(i32::from);
+                    g >= 25 && g >= r + 7 && b >= g && b <= 120
+                },
+                tooltip,
+            )
+            .is_some_and(|f| f >= 0.22)
+            && evidence(
+                frame,
+                |p: &[u8; 3]| {
+                    let [r, g, b] = p.map(i32::from);
+                    r >= 30 && r >= g - 2 && g >= b + 3 && r >= b + 5
+                },
+                tooltip,
+            )
+            .is_some_and(|f| f >= 0.05)
     };
     let heading_close = |tooltip| {
         // The red close button with its gold rim sits at the right end
@@ -673,6 +724,116 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
             planner_shortcut(tooltip) || heading_close(tooltip)
         }
     };
+    let point_bars = |ui_scale: f64, tooltip| {
+        // The skill and ascendancy bars separated by the two dark
+        // weapon-set rows identify the actual passive-point controls.
+        let unit = hf * ui_scale;
+        let brown = |top: f64, bottom: f64| {
+            evidence(
+                [
+                    wf - 0.225 * unit,
+                    top * unit,
+                    wf - 0.01 * unit,
+                    bottom * unit,
+                ],
+                bronze,
+                tooltip,
+            )
+        };
+        let (Some(first), Some(second), Some(a), Some(b)) = (
+            brown(0.017, 0.041),
+            brown(0.130, 0.165),
+            brown(0.057, 0.078),
+            brown(0.097, 0.118),
+        ) else {
+            return false;
+        };
+        let valley = (a + b) * 0.5;
+        first > 0.25 && second > 0.25 && first > valley * 1.65 && second > valley * 1.65
+    };
+    let weapon_set_badges = |scale: f64, tooltip| {
+        // If Character hides the left Build Planner badge, strengthen
+        // the right-side proof with its two separate weapon-set labels.
+        let u = hf * scale;
+        let rect = |top: f64, bottom: f64| [wf - 0.196 * u, top * u, wf - 0.176 * u, bottom * u];
+        evidence(
+            rect(0.057, 0.080),
+            |p: &[u8; 3]| {
+                let [r, g, b] = p.map(i32::from);
+                r >= 85 && r > g + 30 && r > b + 22
+            },
+            tooltip,
+        )
+        .is_some_and(|f| f >= 0.025)
+            && evidence(
+                rect(0.093, 0.117),
+                |p: &[u8; 3]| {
+                    let [r, g, b] = p.map(i32::from);
+                    g >= 65 && g > r + 10 && g > b + 18
+                },
+                tooltip,
+            )
+            .is_some_and(|f| f >= 0.012)
+    };
+    let native_search = |scale: f64, tooltip| {
+        // Alternate right-side landmark if a weapon-set label is dim:
+        // a dark search field between its two small warm metal controls.
+        let u = hf * scale;
+        let rect = |l: f64, t: f64, r: f64, b: f64| [wf - l * u, t * u, wf - r * u, b * u];
+        let pale = |p: &[u8; 3]| {
+            let [r, g, b] = p.map(i32::from);
+            r >= 70 && g >= 60 && r >= g - 4 && g >= b + 8
+        };
+        evidence(
+            rect(0.189, 0.186, 0.038, 0.216),
+            |p| max_channel(p) <= 55,
+            tooltip,
+        )
+        .is_some_and(|f| f >= 0.60)
+            && evidence(rect(0.215, 0.175, 0.012, 0.224), bronze, tooltip)
+                .is_some_and(|f| f >= 0.035)
+            && evidence(rect(0.208, 0.185, 0.185, 0.214), pale, tooltip).is_some_and(|f| f >= 0.045)
+            && evidence(rect(0.043, 0.185, 0.020, 0.214), pale, tooltip).is_some_and(|f| f >= 0.07)
+    };
+    let side_controls = |tooltip: Option<[f64; 4]>| {
+        // Side evidence is a separate positive identification of the
+        // current passive screen. It does not depend on the title or
+        // on finding any particular tooltip shape.
+        let mut panel_support = false;
+        for scale in [0.8, 0.9, 1.0, 1.1, 1.2, 1.3] {
+            let badge = planner_badge(scale, tooltip);
+            if right_panel.is_some() {
+                // Verified Inventory frame plus the remaining distinct
+                // native badge, not two generic side panels.
+                panel_support |= badge;
+            } else {
+                if !badge && left_panel.is_none() {
+                    continue;
+                }
+                let points = point_bars(scale, tooltip)
+                    && (weapon_set_badges(scale, tooltip) || native_search(scale, tooltip));
+                if badge && points {
+                    // Both unique control groups are visible. Even a
+                    // large or bright obstruction of the center cannot
+                    // outweigh their current positive identification.
+                    return true;
+                }
+                panel_support |= left_panel.is_some() && points;
+            }
+        }
+        if !panel_support {
+            return false;
+        }
+        // A generic side window is weaker than a real passive control.
+        // With one control group hidden, corroborate the remaining
+        // group's identity with the exposed dark tree backdrop.
+        if let Some(rect) = tooltip {
+            let (dark, exposed) = exposed_fraction(image, backdrop, step, navy, rect);
+            dark > 0.50 && exposed >= 0.35
+        } else {
+            frac(backdrop, navy) > 0.50
+        }
+    };
     let independent_controls = |tooltip: Option<[f64; 4]>| {
         if evidence(backdrop, navy, tooltip).is_none_or(|dark| dark <= 0.50) {
             return false;
@@ -688,46 +849,30 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
         }
         // With no right-side occlusion, keep requiring both point bars and the
         // darker weapon-set rows. This rejects unrelated dark game menus.
-        [0.8, 0.9, 1.0, 1.1, 1.2, 1.3].into_iter().any(|ui_scale| {
-            let unit = hf * ui_scale;
-            let brown = |top: f64, bottom: f64| {
-                evidence(
-                    [
-                        wf - 0.225 * unit,
-                        top * unit,
-                        wf - 0.01 * unit,
-                        bottom * unit,
-                    ],
-                    bronze,
-                    tooltip,
-                )
-            };
-            let (Some(first), Some(second), Some(a), Some(b)) = (
-                brown(0.017, 0.041),
-                brown(0.130, 0.165),
-                brown(0.057, 0.078),
-                brown(0.097, 0.118),
-            ) else {
-                return false;
-            };
-            let valley = (a + b) * 0.5;
-            first > 0.25 && second > 0.25 && first > valley * 1.65 && second > valley * 1.65
-        })
+        [0.8, 0.9, 1.0, 1.1, 1.2, 1.3]
+            .into_iter()
+            .any(|scale| point_bars(scale, tooltip))
     };
-    if heading {
+    if heading && independent_controls(None) {
         // The original fast, strict passive-screen gate.
-        return independent_controls(None).then(|| mask_tooltip(image, surface));
+        return Some(mask_tooltip(image, surface));
     }
 
     // Retain a fast negative path when neither the gold plaque nor an
     // independent native landmark is present. A very wide tooltip can
     // obscure all gold pixels, so absence of gold is not by itself a
     // reason to close the UI.
-    if gold < 0.15 * 0.40 && !additional_landmark(None) {
+    let visible_side_controls = side_controls(None);
+    if !visible_side_controls && gold < 0.15 * 0.40 && !additional_landmark(None) {
         return None;
     }
     let surface = mask_tooltip(image, surface);
-    let tooltip = surface.tooltip_bounds(wf, hf)?;
+    let Some(tooltip) = surface.tooltip_bounds(wf, hf) else {
+        // The screen is known to be open even though the canvas
+        // occlusion could not be bounded. Do not hide the web UI or
+        // treat arbitrary popup pixels as passive nodes.
+        return visible_side_controls.then_some(surface.with_unverified_occlusion());
+    };
     let [(gold, gold_exposed), (left, left_exposed), (right, right_exposed)] =
         heading_rects.map(|rect| exposed_fraction(image, rect, step, warm_gold, tooltip));
     // The original partial-heading proof still requires surviving gold
@@ -746,5 +891,19 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
         && tooltip[0] <= middle
         && tooltip[2] >= middle
         && additional_landmark(Some(tooltip));
-    ((recovered || covered) && independent_controls(Some(tooltip))).then_some(surface)
+    if (heading || recovered || covered) && independent_controls(Some(tooltip)) {
+        return Some(surface);
+    }
+    if !side_controls(Some(tooltip)) {
+        return None;
+    }
+    // Side controls still prove the screen if the title cannot be
+    // authenticated. Do not weaken the projection gate: a narrower
+    // recognized tooltip cannot explain other missing title pixels.
+    let fully_covered = gold_exposed <= 0.20 && tooltip[0] <= middle && tooltip[2] >= middle;
+    Some(if heading || recovered || fully_covered {
+        surface
+    } else {
+        surface.with_unverified_occlusion()
+    })
 }

@@ -1150,6 +1150,12 @@ fn register_geometry(
             }
             return None;
         };
+        if !surface.can_project() {
+            if previous.is_some() {
+                on_lost();
+            }
+            return None;
+        }
         surface
     } else {
         TreeSurface::default()
@@ -2499,7 +2505,8 @@ pub fn scan_nodes_with_edges_in(
     surface: TreeSurface,
 ) -> AllocationScan {
     use std::collections::{HashMap, HashSet};
-    if !registration.scale.is_finite()
+    if !surface.can_project()
+        || !registration.scale.is_finite()
         || registration.scale <= 0.0
         || !registration.tx.is_finite()
         || !registration.ty.is_finite()
@@ -3217,6 +3224,232 @@ mod tests {
         // Neither side panel nor red-orange pixels alone establish the
         // header once the passive title is completely covered.
         assert!(!is_passive_tree(&im));
+    }
+
+    // Abstract color regions for the two native passive control groups.
+    // No game textures or artwork are used in these fixtures.
+    fn paint_side_control_badge(im: &mut RgbImage) {
+        paint_circle(im, 18., 20., 18., [70, 61, 49]);
+        paint_circle(im, 18., 20., 13., [30, 65, 76]);
+        for (x, y) in [(12, 15), (24, 15), (18, 25)] {
+            for yy in y - 3..=y + 3 {
+                for xx in x - 3..=x + 3 {
+                    im.put_pixel(xx, yy, Rgb([53, 170, 196]));
+                }
+            }
+        }
+    }
+
+    fn paint_side_control_stack(im: &mut RgbImage) {
+        // The existing synthetic point bars flank a red and a green
+        // weapon-set label in the two separate dark rows.
+        for (top, color) in [(44, [150, 55, 22]), (70, [50, 116, 31])] {
+            for y in top..top + 10 {
+                for x in 1143..1148 {
+                    im.put_pixel(x, y, Rgb(color));
+                }
+            }
+        }
+    }
+
+    fn hide_passive_title(im: &mut RgbImage) {
+        // An arbitrary top-level occlusion with no recognizable pair
+        // of tooltip rims. It cannot authenticate a tooltip boundary.
+        for y in 0..116 {
+            for x in 480..850 {
+                im.put_pixel(x, y, Rgb([1, 1, 2]));
+            }
+        }
+    }
+
+    #[test]
+    fn side_controls_identify_the_tree_even_without_a_recognizable_title_or_tooltip() {
+        let mut im = scene(1280, 720);
+        paint_side_control_badge(&mut im);
+        paint_side_control_stack(&mut im);
+        hide_passive_title(&mut im);
+        let surface = passive_tree_surface(&im)
+            .expect("left and right native passive controls are independently visible");
+        assert!(
+            !surface.can_project(),
+            "unknown canvas occlusion cannot authenticate native highlights"
+        );
+        assert!(surface.projection_regions(1280., 720., &[]).is_empty());
+    }
+
+    #[test]
+    fn distinctive_side_controls_remain_authoritative_when_the_center_is_obscured() {
+        let mut im = scene(1280, 720);
+        paint_side_control_badge(&mut im);
+        paint_side_control_stack(&mut im);
+        // Even the color of the center cannot override positive proof
+        // from the native passive control groups on both sides.
+        for y in 0..600 {
+            for x in 215..1040 {
+                im.put_pixel(x, y, Rgb([140, 125, 115]));
+            }
+        }
+        assert!(is_passive_tree(&im));
+    }
+
+    #[test]
+    fn a_partial_tooltip_mask_does_not_authorize_other_unexplained_title_occlusion() {
+        let mut im = scene(1280, 720);
+        paint_side_control_badge(&mut im);
+        paint_side_control_stack(&mut im);
+        // An additional, unknown obstruction has removed the entire
+        // heading. A narrower recognizable tooltip only masks part of it.
+        hide_passive_title(&mut im);
+        // Restore the normal dark canvas adjacent to the real tooltip
+        // so that its vertical body edges remain independently visible.
+        for y in 38..116 {
+            for x in 480..850 {
+                im.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        paint_native_tooltip(&mut im, 575, 0, 120, 126);
+        let surface =
+            passive_tree_surface(&im).expect("side controls still prove the tree is open");
+        assert!(
+            surface.tooltip_bounds(1280., 720.).is_some(),
+            "the narrower tooltip has a verified mask"
+        );
+        assert!(
+            !surface.can_project(),
+            "a partial mask cannot explain the entire missing heading"
+        );
+    }
+
+    #[test]
+    fn title_independent_visibility_requires_distinctive_side_controls() {
+        let mut im = scene(1280, 720);
+        paint_side_control_stack(&mut im);
+        hide_passive_title(&mut im);
+        assert!(!is_passive_tree(&im), "generic bronze rows are not enough");
+        // A generic cyan patch is not the left native badge.
+        for y in 10..30 {
+            for x in 8..28 {
+                im.put_pixel(x, y, Rgb([53, 170, 196]));
+            }
+        }
+        assert!(
+            !is_passive_tree(&im),
+            "unrelated cyan artwork is not a passive control"
+        );
+        paint_side_control_badge(&mut im);
+        for y in 0..180 {
+            for x in 1110..1280 {
+                im.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        assert!(
+            !is_passive_tree(&im),
+            "one badge alone cannot establish the tree"
+        );
+    }
+
+    #[test]
+    fn side_control_visibility_with_one_native_side_window() {
+        for (left, right) in [(true, false), (false, true), (true, true)] {
+            let mut im = scene(1280, 720);
+            paint_side_control_badge(&mut im);
+            paint_side_control_stack(&mut im);
+            if left {
+                paint_side_window(&mut im, true);
+            }
+            if right {
+                paint_side_window(&mut im, false);
+            }
+            hide_passive_title(&mut im);
+            let surface = passive_tree_surface(&im);
+            if left && right {
+                assert!(
+                    surface.is_none(),
+                    "two generic side windows alone cannot establish passive screen identity"
+                );
+            } else {
+                let surface =
+                    surface.expect("remaining distinctive passive controls identify the tree");
+                assert!(!surface.can_project());
+                let (l, r) = surface.bounds(1280.);
+                assert_eq!(l > 400., left);
+                assert_eq!(r < 880., right);
+            }
+        }
+    }
+
+    #[test]
+    fn side_only_visibility_keeps_the_tracker_seed_without_publishing_occluded_pixels() {
+        let nodes = graph();
+        let mut clear = scene(1280, 720);
+        paint_side_control_badge(&mut clear);
+        paint_side_control_stack(&mut clear);
+        let initial = Registration {
+            scale: 0.23,
+            tx: 180.,
+            ty: 140.,
+            confidence: 1.,
+        };
+        for n in &nodes {
+            let (x, y) = initial.position(n.x, n.y);
+            paint_circle(&mut clear, x, y, 4.0, [125, 108, 80]);
+        }
+        let mut tracker = QuickTracker::new(&clear, &nodes, initial).expect("verified clear frame");
+        let mut obscured = clear.clone();
+        hide_passive_title(&mut obscured);
+        let surface = passive_tree_surface(&obscured).expect("side controls identify the screen");
+        assert!(!surface.can_project());
+        assert!(register(&obscured, &nodes, Some(&initial)).is_none());
+        assert!(
+            scan_nodes_with_edges_in(&obscured, &nodes, &[], &initial, surface)
+                .observations
+                .is_empty()
+        );
+        for _ in 0..5 {
+            assert_eq!(tracker.track_with_detection(&obscured).0, true);
+            assert!(tracker.current().is_none());
+            assert!(
+                tracker.can_retry(),
+                "the title-covering obstruction is not a closed tree"
+            );
+        }
+        let restored = tracker
+            .track(&clear)
+            .expect("current clear pixels verify the retained camera seed");
+        assert!((restored.tx - initial.tx).abs() < 2. && (restored.ty - initial.ty).abs() < 2.);
+    }
+
+    #[test]
+    #[ignore = "requires OVEREXILE_SIDE_CONTROL_IMAGE"]
+    fn real_side_controls_do_not_depend_on_the_center_heading() {
+        let raw = image::open(std::env::var("OVEREXILE_SIDE_CONTROL_IMAGE").unwrap())
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(raw.dimensions(), (2560, 1440));
+        for dy in 0..2 {
+            for dx in 0..2 {
+                let clear =
+                    RgbImage::from_fn(1280, 720, |x, y| *raw.get_pixel(2 * x + dx, 2 * y + dy));
+                assert!(passive_tree_surface(&clear).unwrap().can_project());
+                let mut obscured = clear.clone();
+                hide_passive_title(&mut obscured);
+                let surface = passive_tree_surface(&obscured)
+                    .unwrap_or_else(|| panic!("side controls missed at phase {dx},{dy}"));
+                assert!(
+                    !surface.can_project(),
+                    "no recognizable tooltip mask; keep only the web UI"
+                );
+                for y in 0..60 {
+                    for x in 0..55 {
+                        obscured.put_pixel(x, y, Rgb([1, 1, 2]));
+                    }
+                }
+                assert!(
+                    !is_passive_tree(&obscured),
+                    "remaining point bars alone do not establish the screen"
+                );
+            }
+        }
     }
 
     #[test]

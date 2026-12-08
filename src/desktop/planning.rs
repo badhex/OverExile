@@ -1824,6 +1824,9 @@ fn make_projection(
     site: Option<&SiteMap>,
     search: &HashSet<u32>,
 ) -> Value {
+    if !frame.surface.can_project() {
+        return Value::Null;
+    }
     let Some(reg) = frame.registration.as_ref() else {
         return Value::Null;
     };

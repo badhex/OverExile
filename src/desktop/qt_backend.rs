@@ -814,6 +814,8 @@ pub(super) fn run(
                 .is_some_and(|s| s.tree_version != g.tree_version)
         }) {
             "Tree version not supported"
+        } else if !frame.surface.can_project() {
+            "Passive tree open · highlights paused by occlusion"
         } else if frame.registration.is_none() {
             "Aligning visible tree…"
         } else if snapshot

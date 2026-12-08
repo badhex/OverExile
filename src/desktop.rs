@@ -656,6 +656,7 @@ fn start_capture(
         let positions: HashMap<_, _> = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
         let mut acquisition = motion::RegistrationWorker::new(world.clone());
         let mut comparison = motion::ComparisonWorker::new(world.clone(), edges);
+        let mut projection_paused = false;
         let mut locked = false;
         let mut last_error = Instant::now() - Duration::from_secs(10);
         let mut timing_start = Instant::now();
@@ -695,6 +696,7 @@ fn start_capture(
                     previous = None;
                     acquisition.reset();
                     comparison.reset();
+                    projection_paused = false;
                     previous_target = Some(key);
                 }
                 // Sample desktop pixels directly at half resolution on large
@@ -742,8 +744,24 @@ fn start_capture(
                     // allocation evidence are exposed on a closed tree.
                     acquisition.reset();
                     comparison.reset();
+                    projection_paused = false;
                     return Ok(empty());
                 }
+
+                if !surface.can_project() {
+                    // The side controls prove the passive screen is
+                    // open. Preserve its web UI, but never publish
+                    // allocation or camera evidence from an unbounded
+                    // occlusion. Keep the old tracker only as a seed.
+                    if !projection_paused {
+                        acquisition.reset();
+                        comparison.reset();
+                        projection_paused = true;
+                    }
+                    let _ = acquisition.take_ready();
+                    return Ok(empty());
+                }
+                projection_paused = false;
 
                 let mut acquired = false;
                 let mut registration = fast;
@@ -815,6 +833,7 @@ fn start_capture(
                     tracker = None;
                     acquisition.reset();
                     comparison.reset();
+                    projection_paused = false;
                     capture = None;
                     if last_error.elapsed() > Duration::from_secs(5) {
                         eprintln!("Game capture waiting: {error:#}");
@@ -831,6 +850,7 @@ fn start_capture(
                 tracker = None;
                 acquisition.reset();
                 comparison.reset();
+                projection_paused = false;
                 // Release obsolete worker results as soon as they finish,
                 // including when the game/window is no longer visible.
                 let _ = acquisition.take_ready();
@@ -1620,6 +1640,7 @@ pub fn run() -> Result<()> {
                     else if selection.is_none(){"Waiting for the current planner build"}
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Planner){"Full website planner"}
                     else if graph.as_ref().is_none_or(|g|selection.as_ref().is_some_and(|s|s.tree_version!=g.tree_version)){"Tree version not supported"}
+                    else if !frame.surface.can_project(){"Passive tree open · highlights paused by occlusion"}
                     else if frame.registration.is_none(){"Aligning visible tree…"}
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Game&&s.node_power_loading){"Node power · calculating…"}
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Game&&s.node_power)&&!planning.mapped(){"Aligning live Node power…"}

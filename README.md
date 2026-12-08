@@ -183,6 +183,8 @@ overlay. Tree highlights stay within the exposed passive-tree area.
   It shows the selected locations, not the actual allocations on a different wheel.
   Native game tooltips are excluded from allocation evidence and drawing
   so their borders cannot count as allocated passive paths.
+  The native side controls identify the open tree even if a tooltip hides the title.
+  If OverExile cannot verify the tooltip bounds, the planner stays visible and only the native highlights pause.
   Verified allocations remain available briefly when a node moves behind
   the native HUD or offscreen. The overlay clips visible path and node
   fragments at those boundaries instead of removing the whole connection.

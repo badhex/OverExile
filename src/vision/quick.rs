@@ -1026,7 +1026,8 @@ pub fn recover_tree_registration(
     prior: &Registration,
 ) -> Option<Registration> {
     let surface = passive_tree_surface(image)?;
-    if nodes.len() < 30
+    if !surface.can_project()
+        || nodes.len() < 30
         || nodes.len() > 20_000
         || !prior.scale.is_finite()
         || prior.scale <= 0.0
@@ -1058,7 +1059,8 @@ pub struct QuickTracker {
     world: Vec<Point>,
     registration: Option<Registration>,
     // Private recovery seed only. current() never exposes this after a
-    // failed sample, and it expires after two missed transition frames.
+    // failed sample. It expires after missed geometry transitions, but
+    // not while the still-open screen has an unbounded occlusion.
     last_verified: Option<Registration>,
     missed_frames: u8,
     motion: Registration,
@@ -1070,7 +1072,8 @@ pub struct QuickTracker {
 impl QuickTracker {
     pub fn new(image: &RgbImage, nodes: &[WorldNode], registration: Registration) -> Option<Self> {
         let surface = passive_tree_surface(image)?;
-        if !registration.scale.is_finite()
+        if !surface.can_project()
+            || !registration.scale.is_finite()
             || registration.scale <= 0.0
             || !registration.tx.is_finite()
             || !registration.ty.is_finite()
@@ -1138,6 +1141,14 @@ impl QuickTracker {
 
     /// Follow a frame using its already detected, current visible surface.
     pub fn track_in(&mut self, image: &RgbImage, surface: TreeSurface) -> Option<Registration> {
+        if !surface.can_project() {
+            // The passive screen is still open, but an unbounded
+            // occlusion makes its pixels unsafe to track. Retain the
+            // last verified camera only as a private recovery seed.
+            self.registration = None;
+            self.pending = None;
+            return None;
+        }
         let result = self.track_passive(image, surface);
         if let Some(r) = result {
             self.last_verified = Some(r);
