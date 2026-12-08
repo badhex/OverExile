@@ -1,0 +1,409 @@
+//! Pure overlay visibility and IPC policy shared by all desktop hosts.
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
+
+pub const SITE: &str = "https://app.solvedexile.com";
+pub const MAX_MESSAGE: usize = 256 * 1024;
+const MAX_REGIONS: usize = 96;
+pub const FRAME_TTL: Duration = Duration::from_millis(1800);
+const VISIBILITY_TTL: Duration = Duration::from_millis(3200);
+
+pub fn is_site_url(url: &str) -> bool {
+    url.strip_prefix(SITE).is_some_and(|tail| {
+        tail.is_empty() || tail.starts_with('/') || tail.starts_with('?') || tail.starts_with('#')
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+
+    pub fn clipped(self, width: f64, height: f64) -> Option<Self> {
+        if ![self.x, self.y, self.width, self.height, width, height]
+            .iter()
+            .all(|n| n.is_finite())
+            || self.width <= 0.0
+            || self.height <= 0.0
+            || width <= 0.0
+            || height <= 0.0
+        {
+            return None;
+        }
+        let x = self.x.clamp(0.0, width);
+        let y = self.y.clamp(0.0, height);
+        let right = (self.x + self.width).clamp(0.0, width);
+        let bottom = (self.y + self.height).clamp(0.0, height);
+        if right <= x || bottom <= y {
+            return None;
+        }
+        Some(Self {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Game,
+    Planning,
+    Planner,
+    Collapsed,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Snapshot {
+    pub mode: Mode,
+    pub tree: bool,
+    #[serde(default)]
+    pub show_allocated: bool,
+    #[serde(default)]
+    pub node_power: bool,
+    #[serde(default)]
+    pub node_power_loading: bool,
+    #[serde(default)]
+    pub node_power_key: Option<String>,
+    #[serde(default)]
+    pub rects: Vec<Rect>,
+    #[serde(default)]
+    pub panel_rects: Vec<Rect>,
+    #[serde(default)]
+    pub build: Option<serde_json::Value>,
+    #[serde(default)]
+    pub viewport: Option<[f64; 2]>,
+    #[serde(default)]
+    pub revision: Option<u64>,
+}
+
+impl Snapshot {
+    pub fn transparent(&self) -> bool {
+        self.tree && matches!(self.mode, Mode::Game | Mode::Planning)
+    }
+    pub fn panel_regions(&self, width: f64, height: f64) -> Vec<Rect> {
+        let source = if self.mode == Mode::Planning {
+            &self.panel_rects
+        } else {
+            &self.rects
+        };
+        source
+            .iter()
+            .take(MAX_REGIONS)
+            .filter_map(|r| r.clipped(width, height))
+            .collect()
+    }
+    pub fn regions(&self, width: f64, height: f64) -> Vec<Rect> {
+        self.rects
+            .iter()
+            .take(MAX_REGIONS)
+            .filter_map(|r| r.clipped(width, height))
+            .collect()
+    }
+}
+
+/// Allow the real site to establish its tree layout before revealing the
+/// web surface. Initial skeleton/loading snapshots are not usable panels.
+/// Once the tree exists, intentional non-tree tabs and dialogs remain usable.
+#[derive(Default)]
+pub struct SiteLayoutGate {
+    established: bool,
+}
+
+impl SiteLayoutGate {
+    pub fn observe(&mut self, snapshot: &Snapshot) -> bool {
+        self.established |= snapshot.tree || snapshot.mode == Mode::Collapsed;
+        self.established
+    }
+
+    pub fn established(&self) -> bool {
+        self.established
+    }
+
+    pub fn reset(&mut self) {
+        self.established = false;
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Message {
+    Snapshot(Snapshot),
+    Hide,
+    Close,
+    #[serde(rename = "plan-node")]
+    PlanNode {
+        id: u32,
+        x: f64,
+        y: f64,
+        revision: u64,
+        frame_generation: u64,
+    },
+}
+
+pub fn parse_message(url: &str, body: &str) -> Option<Message> {
+    if !is_site_url(url) || body.len() > MAX_MESSAGE {
+        return None;
+    }
+    let message: Message = serde_json::from_str(body).ok()?;
+    if let Message::Snapshot(s) = &message {
+        if s.node_power_key.as_ref().is_some_and(|key| key.len() > 512) {
+            return None;
+        }
+        if s.rects.len() > MAX_REGIONS || s.panel_rects.len() > MAX_REGIONS {
+            return None;
+        }
+        if s.rects
+            .iter()
+            .chain(s.panel_rects.iter())
+            .any(|r| ![r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite()))
+        {
+            return None;
+        }
+    }
+    if let Message::PlanNode {
+        id,
+        x,
+        y,
+        revision,
+        frame_generation,
+    } = message
+    {
+        if id == 0
+            || !x.is_finite()
+            || !y.is_finite()
+            || x < 0.
+            || y < 0.
+            || revision > 9_007_199_254_740_991
+            || frame_generation > 9_007_199_254_740_991
+        {
+            return None;
+        }
+        return Some(Message::PlanNode {
+            id,
+            x,
+            y,
+            revision,
+            frame_generation,
+        });
+    }
+    Some(message)
+}
+
+pub fn parse_authenticated_message(url: &str, body: &str, channel: &str) -> Option<Message> {
+    if channel.len() != 64 || !is_site_url(url) || body.len() > MAX_MESSAGE {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    if value.get("channel")?.as_str()? != channel {
+        return None;
+    }
+    parse_message(url, body)
+}
+
+pub fn viewport_matches(snapshot: &Snapshot, actual: (f64, f64)) -> bool {
+    let Some([w, h]) = snapshot.viewport else {
+        return false;
+    };
+    [w, h, actual.0, actual.1]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.0)
+        && (w - actual.0).abs() <= 2.0
+        && (h - actual.1).abs() <= 2.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Viewport {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Default, Debug)]
+pub struct Visibility {
+    hidden_for_tree: bool,
+}
+
+impl Visibility {
+    pub fn hide_until_next_tree(&mut self) {
+        self.hidden_for_tree = true;
+    }
+    pub fn update(
+        &mut self,
+        captured_at: Instant,
+        target_present: bool,
+        tree_visible: bool,
+        target_focused: bool,
+        overlay_focused: bool,
+        locked: bool,
+    ) -> bool {
+        if !tree_visible || !target_present {
+            self.hidden_for_tree = false;
+        }
+        captured_at.elapsed() < VISIBILITY_TTL
+            && target_present
+            && tree_visible
+            && (target_focused || overlay_focused)
+            && !self.hidden_for_tree
+            && !locked
+    }
+    pub fn hidden_for_tree(&self) -> bool {
+        self.hidden_for_tree
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Marker {
+    pub x: f64,
+    pub y: f64,
+    pub r: f64,
+    pub color: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn ipc_requires_the_current_private_channel_even_with_a_valid_top_level_url() {
+        let token = "a".repeat(64);
+        let ok = format!(r#"{{"type":"hide","channel":"{token}"}}"#);
+        assert!(parse_authenticated_message(SITE, &ok, &token).is_some());
+        assert!(parse_authenticated_message(SITE, r#"{"type":"hide"}"#, &token).is_none());
+        assert!(parse_authenticated_message(SITE, &ok, &"b".repeat(64)).is_none());
+        assert!(parse_authenticated_message("https://other.example/", &ok, &token).is_none());
+    }
+    #[test]
+    fn old_layout_is_rejected_after_a_native_viewport_resize() {
+        let message =
+            r#"{"type":"snapshot","mode":"game","tree":true,"viewport":[1200,800],"rects":[]}"#;
+        let Message::Snapshot(s) = parse_message(SITE, message).unwrap() else {
+            panic!()
+        };
+        assert!(viewport_matches(&s, (1200., 800.)));
+        assert!(!viewport_matches(&s, (1440., 900.)));
+    }
+    #[test]
+    fn only_the_exact_secure_site_can_send_messages() {
+        assert!(is_site_url("https://app.solvedexile.com/poe2"));
+        assert!(!is_site_url("https://app.solvedexile.com.evil.test/"));
+        assert!(!is_site_url("https://app.solvedexile.com@evil.test/"));
+        assert!(!is_site_url("http://app.solvedexile.com/poe2"));
+    }
+
+    #[test]
+    fn input_regions_leave_game_center_and_clip_outside_viewport() {
+        let message = r#"{"type":"snapshot","mode":"game","tree":true,"rects":[{"x":-8.0,"y":10.0,"width":108.0,"height":700.0},{"x":900.0,"y":0.0,"width":200.0,"height":720.0}],"build":null}"#;
+        let Message::Snapshot(snapshot) =
+            parse_message("https://app.solvedexile.com/poe2", message).unwrap()
+        else {
+            panic!("expected snapshot");
+        };
+        let regions = snapshot.regions(1000.0, 680.0);
+        assert!(regions.iter().any(|r| r.contains(50.0, 50.0)));
+        assert!(regions.iter().any(|r| r.contains(990.0, 50.0)));
+        assert!(!regions.iter().any(|r| r.contains(500.0, 300.0)));
+        assert!(regions.iter().all(|r| r.x >= 0.0
+            && r.y >= 0.0
+            && r.x + r.width <= 1000.0
+            && r.y + r.height <= 680.0));
+    }
+
+    #[test]
+    fn collapsed_overlay_keeps_only_the_restore_button_interactive() {
+        let message = r#"{"type":"snapshot","mode":"collapsed","tree":true,"revision":3,"viewport":[2560,1440],"rects":[{"x":12,"y":12,"width":158,"height":36}],"panel_rects":[{"x":12,"y":12,"width":158,"height":36}]}"#;
+        let Message::Snapshot(snapshot) = parse_message(SITE, message).unwrap() else {
+            panic!("expected collapsed snapshot");
+        };
+        assert!(
+            !snapshot.transparent(),
+            "collapsed mode must not project or intercept tree nodes"
+        );
+        assert_eq!(snapshot.regions(2560., 1440.).len(), 1);
+        assert!(snapshot.regions(2560., 1440.)[0].contains(40., 24.));
+        assert!(!snapshot.regions(2560., 1440.)[0].contains(1280., 720.));
+        assert_eq!(
+            snapshot.panel_regions(2560., 1440.),
+            snapshot.regions(2560., 1440.)
+        );
+    }
+
+    #[test]
+    fn initial_loading_frame_cannot_become_an_opaque_overlay() {
+        let snapshot = |mode, tree| Snapshot {
+            mode,
+            tree,
+            show_allocated: false,
+            node_power: false,
+            node_power_loading: false,
+            node_power_key: None,
+            rects: vec![],
+            panel_rects: vec![],
+            build: None,
+            viewport: Some([2560., 1440.]),
+            revision: Some(1),
+        };
+        let mut gate = SiteLayoutGate::default();
+        assert!(!gate.observe(&snapshot(Mode::Planner, false)));
+        assert!(gate.observe(&snapshot(Mode::Game, true)));
+        assert!(gate.observe(&snapshot(Mode::Collapsed, false)));
+        assert!(
+            gate.observe(&snapshot(Mode::Planner, false)),
+            "user-selected non-tree tabs remain usable"
+        );
+        gate.reset();
+        assert!(!gate.observe(&snapshot(Mode::Planner, false)));
+    }
+
+    #[test]
+    fn invalid_or_wrong_origin_ipc_is_rejected() {
+        assert!(parse_message("https://other.test/", r#"{"type":"hide"}"#).is_none());
+        assert!(parse_message(
+            "https://app.solvedexile.com/poe2",
+            r#"{"type":"snapshot","mode":"bad","tree":true,"rects":[]}"#
+        )
+        .is_none());
+        assert!(parse_message(
+            "https://app.solvedexile.com/poe2",
+            &"x".repeat(MAX_MESSAGE + 1)
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn overlay_requires_fresh_tree_frame_and_relevant_focus() {
+        let now = Instant::now();
+        let mut gate = Visibility::default();
+        assert!(!gate.update(now, false, true, true, false, false));
+        assert!(!gate.update(now, true, false, true, false, false));
+        assert!(!gate.update(now, true, true, false, false, false));
+        assert!(gate.update(now, true, true, true, false, false));
+        assert!(gate.update(now, true, true, false, true, false));
+        assert!(!gate.update(now - Duration::from_secs(5), true, true, true, false, false));
+        assert!(!gate.update(now, true, true, true, true, true));
+    }
+
+    #[test]
+    fn hide_control_resets_only_after_leaving_tree() {
+        let now = Instant::now();
+        let mut gate = Visibility::default();
+        assert!(gate.update(now, true, true, true, false, false));
+        gate.hide_until_next_tree();
+        assert!(!gate.update(now, true, true, true, false, false));
+        assert!(!gate.update(now, true, false, true, false, false));
+        assert!(gate.update(now, true, true, true, false, false));
+    }
+}

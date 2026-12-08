@@ -1,0 +1,735 @@
+//! KDE's native LayerShellQt presentation host. The child owns only the
+//! browser window and native input region; game recognition, guide data,
+//! allocation comparison and all decisions remain in Rust.
+use super::*;
+use serde_json::json;
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdin, Command, Stdio},
+};
+
+pub(super) fn find_helper() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let adjacent = executable.parent()?.join("overexile-kde-host");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    [
+        adjacent,
+        root.join("target/kde-overlay/overexile-kde-host"),
+        root.join("native/kde-overlay/build/overexile-kde-host"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+struct Helper {
+    child: Child,
+    input: ChildStdin,
+    // One KDE accelerator identity per desktop session, even if the user
+    // opens another isolated --data-dir. Only its owner can clean it up.
+    shortcut_lock: Option<fs::File>,
+}
+
+fn shortcut_lock_in(directory: &Path) -> Option<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(directory.join("overexile-search-shortcut.lock"))
+        .ok()?;
+    fs2::FileExt::try_lock_exclusive(&file).ok()?;
+    Some(file)
+}
+
+fn release_own_accelerator() {
+    // KGlobalAccel can retain an active action if its client is abruptly
+    // killed. Remove exactly this application's one action, never a
+    // key-based binding or any other component. The session lock prevents
+    // removing another running OverExile instance's registration.
+    let _ = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.kde.kglobalaccel",
+            "--object-path",
+            "/kglobalaccel",
+            "--method",
+            "org.kde.KGlobalAccel.unregister",
+            "--timeout",
+            "1",
+            "OverExile",
+            "overexile-search",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+    #[test]
+    fn only_one_controller_owns_the_session_accelerator_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = shortcut_lock_in(dir.path()).expect("first shortcut owner");
+        assert!(shortcut_lock_in(dir.path()).is_none());
+        drop(owner);
+        assert!(shortcut_lock_in(dir.path()).is_some());
+    }
+}
+
+impl Helper {
+    fn start(path: &Path, events: mpsc::Sender<Value>) -> Result<Self> {
+        let shortcut_lock = dirs::runtime_dir().and_then(|dir| shortcut_lock_in(&dir));
+        if shortcut_lock.is_some() {
+            release_own_accelerator();
+        } else {
+            eprintln!("Ctrl+K accelerator is unavailable or owned by another OverExile instance.");
+        }
+        let mut child = Command::new(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .context("start KDE overlay host")?;
+        let input = child.stdin.take().context("KDE host stdin")?;
+        let output = child.stdout.take().context("KDE host stdout")?;
+        thread::spawn(move || {
+            let reader = BufReader::new(output);
+            for line in reader.lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                if line.len() > 8 * 1024 * 1024 {
+                    continue;
+                }
+                if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                    if events.send(value).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = events.send(json!({"kind":"eof"}));
+        });
+        Ok(Self {
+            child,
+            input,
+            shortcut_lock,
+        })
+    }
+    fn send(&mut self, command: Value) -> Result<()> {
+        // Serialize into one contiguous buffer. A projection can contain
+        // hundreds of regions; streaming individual JSON tokens into the
+        // child pipe caused thousands of tiny system calls per frame.
+        let mut bytes = serde_json::to_vec(&command)?;
+        bytes.push(b'\n');
+        self.input.write_all(&bytes)?;
+        self.input.flush()?;
+        Ok(())
+    }
+    fn script(&mut self, script: String) -> Result<()> {
+        self.send(json!({"cmd":"script","script":script}))
+    }
+    fn regions(&mut self, rects: &[Rect], visual_rects: &[Rect], mode: Option<Mode>) -> Result<()> {
+        self.send(json!({"cmd":"regions","rects":rects,"visual_rects":visual_rects,"mode":mode}))
+    }
+    fn planning_command(&mut self, command: HostCommand) -> Result<()> {
+        match command {
+            HostCommand::Script(script) => self.script(script),
+            HostCommand::Eval(id, script) => {
+                self.send(json!({"cmd":"evaluate","id":id,"script":script}))
+            }
+            HostCommand::SiteImage(frame_id, data_url) => {
+                if std::env::var_os("OVEREXILE_DISABLE_PROJECTION").is_some() {
+                    return Ok(());
+                }
+                self.send(json!({"cmd":"site-image","frame_id":frame_id,"data_url":data_url}))
+            }
+            HostCommand::Projection {
+                projection,
+                revision: _,
+                generation,
+            } => {
+                if std::env::var_os("OVEREXILE_DISABLE_PROJECTION").is_some() {
+                    return Ok(());
+                }
+                self.send(
+                    json!({"cmd":"projection","projection":projection,"generation":generation}),
+                )
+            }
+        }
+    }
+    fn clear_projection(&mut self) -> Result<()> {
+        self.script(
+            "window.__overexile?.setProjection(null);window.__overexile?.setPlanTargets([])".into(),
+        )?;
+        if std::env::var_os("OVEREXILE_DISABLE_PROJECTION").is_none() {
+            self.send(json!({"cmd":"projection","projection":Value::Null,"generation":0}))?;
+        }
+        Ok(())
+    }
+    fn status(&mut self, status: &str) -> Result<()> {
+        self.script(format!(
+            "window.__overexile?.setStatus({})",
+            serde_json::to_string(status)?
+        ))
+    }
+}
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.send(json!({"cmd":"quit"}));
+        // EOF exits the private helper. Kill only our own child if it is
+        // still alive; never operate on the game or unrelated processes.
+        let mut exited = false;
+        for _ in 0..10 {
+            if self.child.try_wait().ok().flatten().is_some() {
+                exited = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(8));
+        }
+        if !exited {
+            let _ = self.child.kill();
+            exited = self.child.wait().is_ok();
+        }
+        if exited && self.shortcut_lock.is_some() {
+            release_own_accelerator();
+        }
+    }
+}
+
+pub(super) fn run(
+    options: &Options,
+    dir: &Path,
+    helper_path: PathBuf,
+    imported: &BTreeMap<String, String>,
+    graph: Option<Arc<TreeGraph>>,
+    guide_dir: Option<PathBuf>,
+) -> Result<()> {
+    let (events_send, events) = mpsc::channel();
+    let mut helper = Helper::start(&helper_path, events_send)?;
+    let profile = dir.join("webview-qt");
+    fs::create_dir_all(&profile)?;
+    let channel = private_channel()?;
+    let script = format!(
+        "{}\nwindow.__overexileStartMode='game';\n{}\n{}",
+        import_script(imported, options.reimport)?,
+        channel_script(&channel),
+        include_str!("../../assets/bridge.js")
+    );
+    helper.send(json!({"cmd":"init","data_dir":profile,"script":script,
+        "url":PLANNER_URL,"planner_only":false}))?;
+    let world: Arc<Vec<WorldNode>> = Arc::new(
+        graph
+            .as_ref()
+            .map(|g| {
+                g.nodes
+                    .values()
+                    .filter(|n| n.ascendancy.is_none() && n.is_playable())
+                    .map(|n| WorldNode {
+                        id: n.id,
+                        x: n.x,
+                        y: n.y,
+                        neighbors: n.neighbors.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    );
+    let edges = Arc::new(
+        graph
+            .as_ref()
+            .map(|g| {
+                g.edges
+                    .iter()
+                    .map(|e| WorldEdge {
+                        from: e.from,
+                        to: e.to,
+                        center: e.center,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    );
+    let frames = new_frames();
+    let target_monitor = start_target_monitor();
+    let mut planning = PlanningState::new(world.clone());
+    start_capture(world, edges, frames.clone(), target_monitor.clone(), None);
+    let mut frame = FrameUpdate::absent(false);
+    let mut snapshot = None::<Snapshot>;
+    let mut selection = None::<BuildSelection>;
+    let mut gate = Visibility::default();
+    let mut configured = None::<(u64, Viewport)>;
+    let mut configured_at = Instant::now();
+    let mut geometry_ack = false;
+    let mut focus = false;
+    let mut native_focus = false;
+    let mut visible = false;
+    let mut ready = false;
+    let mut search_hotkey_enabled = false;
+    let mut site_layout = overlay::SiteLayoutGate::default();
+    let mut last_layout = None::<(Vec<Rect>, Vec<Rect>, Option<Mode>)>;
+    let mut last_snapshot = Instant::now();
+    let mut status = String::new();
+    let mut log = String::new();
+    let mut guide_sync = GuideSync::new();
+
+    let mut dimensions = (1600., 900.);
+    let mut dom_diagnosed = false;
+    let debug_motion = std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some();
+    let mut submitted = BTreeMap::<u64, Instant>::new();
+    let mut presented_total = Duration::ZERO;
+    let mut render_total = 0f64;
+    let mut presented_count = 0u32;
+    let mut presented_max = Duration::ZERO;
+    let mut last_present_log = Instant::now();
+
+    eprintln!("KDE native overlay running. Open the PoE2 passive tree.");
+    loop {
+        let mut dirty = false;
+        while let Ok(event) = events.try_recv() {
+            match event.get("kind").and_then(Value::as_str).unwrap_or("") {
+                "closed" | "eof" => {
+                    eprintln!(
+                        "KDE host reported {}",
+                        event.get("kind").and_then(Value::as_str).unwrap_or("exit")
+                    );
+                    for _ in 0..20 {
+                        if let Some(exit) = helper.child.try_wait()? {
+                            if !exit.success() {
+                                bail!("KDE overlay host exited: {exit}");
+                            }
+                            return Ok(());
+                        }
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    return Ok(());
+                }
+                "focus" => {
+                    focus = event
+                        .get("active")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    native_focus = event
+                        .get("native")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                }
+                "hotkey-status" => {
+                    if event.get("registered").and_then(Value::as_bool) == Some(true) {
+                        if debug_motion {
+                            eprintln!("Ctrl+K search shortcut registered.");
+                        }
+                    } else if let Some(reason) = event.get("reason").and_then(Value::as_str) {
+                        eprintln!("Ctrl+K search shortcut unavailable: {reason}");
+                    }
+                }
+                "hotkey" if debug_motion => {
+                    if event.get("action").and_then(Value::as_str) == Some("search") {
+                        eprintln!("Ctrl+K opened Solved Exile search.");
+                    }
+                }
+                "projection-presented" if debug_motion => {
+                    if let Some(generation) = event.get("generation").and_then(Value::as_u64) {
+                        if let Some(at) = submitted.remove(&generation) {
+                            let age = at.elapsed();
+                            presented_total += age;
+                            presented_max = presented_max.max(age);
+                            render_total +=
+                                event.get("render_ms").and_then(Value::as_f64).unwrap_or(0.);
+                            presented_count = presented_count.saturating_add(1);
+                        }
+                        // Coalesced generations never receive a presentation
+                        // acknowledgement. Retain only possible future frames.
+                        submitted.retain(|id, _| *id > generation);
+                    }
+                }
+                "navigation" => {
+                    site_layout.reset();
+                    snapshot = None;
+                    selection = None;
+                    last_snapshot = Instant::now();
+                    status.clear();
+                    last_layout = None;
+                    dirty = true;
+                    planning.reset();
+                    helper.clear_projection()?;
+                    helper.regions(&[], &[], None)?;
+                    helper.send(json!({"cmd":"ready","ready":false}))?;
+                    ready = false;
+                }
+                "loaded" => {
+                    eprintln!("Live planner page loaded (KDE host).");
+                    status.clear();
+                    if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
+                        helper.script("window.ipc?.postMessage(JSON.stringify({type:'diagnostic',channel:window.__overexileChannel,bridge:!!window.__overexile,viewport:[innerWidth,innerHeight],state:document.readyState}))".to_owned())?;
+                    }
+                }
+                "evaluation" => {
+                    if let Some(id) = event.get("id").and_then(Value::as_u64) {
+                        planning
+                            .on_evaluation(id, event.get("value").cloned().unwrap_or(Value::Null));
+                        dirty = true;
+                    }
+                }
+                "geometry" => {
+                    if let (Some(w), Some(h)) = (
+                        event.get("width").and_then(Value::as_f64),
+                        event.get("height").and_then(Value::as_f64),
+                    ) {
+                        if w > 0. && h > 0. {
+                            dimensions = (w, h);
+                            dirty = true;
+                            last_layout = None;
+                            if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
+                                eprintln!("KDE native geometry: {w}x{h}");
+                            }
+                            let scale = event.get("scale").and_then(Value::as_f64).unwrap_or(1.);
+                            geometry_ack = configured.is_some_and(|(_, v)| {
+                                (w * scale - f64::from(v.width)).abs() <= 3.
+                                    && (h * scale - f64::from(v.height)).abs() <= 3.
+                            });
+                        }
+                    }
+                }
+                "website" => {
+                    if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
+                        if let Some(body) = event
+                            .get("body")
+                            .and_then(Value::as_str)
+                            .and_then(|v| serde_json::from_str::<Value>(v).ok())
+                        {
+                            if body.get("type").and_then(Value::as_str) == Some("diagnostic") {
+                                eprintln!(
+                                    "Bridge diagnostic: auth={} bridge={} viewport={}",
+                                    body["channel"].as_str() == Some(channel.as_str()),
+                                    body["bridge"],
+                                    body["viewport"]
+                                );
+                                if let Some(elements) = body.get("elements") {
+                                    eprintln!("Center DOM: {elements}");
+                                }
+                                if let Some(pixels) = body.get("markerPixels") {
+                                    eprintln!(
+                                        "Marker canvas: painted pixels={pixels} display={} z={}",
+                                        body["canvasDisplay"], body["canvasZ"]
+                                    );
+                                }
+                            } else if snapshot.is_none() {
+                                eprintln!(
+                                    "Bridge initial IPC: auth={} type={} viewport={}",
+                                    body["channel"].as_str() == Some(channel.as_str()),
+                                    body["type"],
+                                    body["viewport"]
+                                );
+                            }
+                        }
+                    }
+                    let Some(message) = event
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .zip(event.get("body").and_then(Value::as_str))
+                        .and_then(|(uri, body)| {
+                            overlay::parse_authenticated_message(uri, body, &channel)
+                        })
+                    else {
+                        continue;
+                    };
+                    match message {
+                        Message::Close => return Ok(()),
+                        Message::Hide => {
+                            gate.hide_until_next_tree();
+                            dirty = true;
+                        }
+                        Message::PlanNode {
+                            id,
+                            x,
+                            y,
+                            revision,
+                            frame_generation,
+                        } => {
+                            planning.queue_click(
+                                id,
+                                x,
+                                y,
+                                revision,
+                                frame_generation,
+                                snapshot.as_ref(),
+                                &frame,
+                                dimensions,
+                                selection.as_ref(),
+                            );
+                            dirty = true;
+                        }
+                        Message::Snapshot(s) => {
+                            site_layout.observe(&s);
+                            if snapshot.is_none() {
+                                eprintln!("Live planner bridge connected.");
+                                status.clear();
+                            }
+                            dirty |= snapshot.as_ref().map(|old| old.revision) != Some(s.revision)
+                                || snapshot.as_ref().map(|old| &old.build) != Some(&s.build);
+                            last_snapshot = Instant::now();
+                            selection = s
+                                .build
+                                .as_ref()
+                                .and_then(|v| {
+                                    serde_json::from_value::<BuildSelection>(v.clone()).ok()
+                                })
+                                .filter(|s| {
+                                    s.nodes.len() <= 6000
+                                        && s.name.len() <= 512
+                                        && s.id.len() <= 256
+                                });
+                            guide_sync.update(
+                                guide_dir.as_deref(),
+                                selection.as_ref(),
+                                graph.as_deref(),
+                            );
+                            if selection.is_some()
+                                && !dom_diagnosed
+                                && std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some()
+                            {
+                                dom_diagnosed = true;
+                                if let (Some(sel), Some(g)) = (selection.as_ref(), graph.as_ref()) {
+                                    if let Err(e) = build::native_guide(sel, g) {
+                                        eprintln!("Guide validation: {e:#}");
+                                    }
+                                }
+                                eprintln!(
+                                    "Site layout: mode={:?} tree={} rects={} revision={:?}",
+                                    s.mode,
+                                    s.tree,
+                                    s.rects.len(),
+                                    s.revision
+                                );
+                                eprintln!("Site input rectangles: {:?}", s.rects);
+                                helper.script(r#"setTimeout(()=>{ const elements=[...document.querySelectorAll('body *')].map(e=>({e,r:e.getBoundingClientRect(),s:getComputedStyle(e)})).filter(({r,s})=>r.width>500&&r.height>350&&s.display!=='none'&&s.visibility!=='hidden'&&s.opacity!=='0').slice(0,45).map(({e,r,s})=>({tag:e.tagName,cls:String(e.className).slice(0,110),id:e.id,test:e.getAttribute('data-testid'),rect:[Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)],bg:s.backgroundColor,z:s.zIndex,pos:s.position,pointer:s.pointerEvents,opacity:s.opacity})); window.ipc?.postMessage(JSON.stringify({type:'diagnostic',channel:window.__overexileChannel,bridge:!!window.__overexile,viewport:[innerWidth,innerHeight],elements,mode:document.documentElement.getAttribute('data-overexile-mode')})); },1500)"#.to_owned())?;
+                            }
+                            snapshot = Some(s);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(update) = take_frame(&frames) {
+            frame = update;
+            dirty = true;
+        }
+        if let Some(target) = frame.target.as_ref() {
+            let key = (target.id, target.viewport);
+            if configured != Some(key) {
+                planning.reset();
+                helper.clear_projection()?;
+                helper.regions(&[], &[], None)?;
+                helper.send(
+                    json!({"cmd":"configure","x":target.viewport.x,"y":target.viewport.y,
+                    "width":target.viewport.width,"height":target.viewport.height}),
+                )?;
+                configured = Some(key);
+                configured_at = Instant::now();
+                geometry_ack = false;
+                last_layout = None;
+                dirty = true;
+            }
+        } else {
+            configured = None;
+            geometry_ack = false;
+        }
+        let (present, target_focus, locked) = current_target(&target_monitor, &frame);
+        let game_focused = target_focus;
+        let target_focus = target_focus || options.preview || !options.focus_only;
+        let desired = gate.update(
+            frame.captured_at,
+            present,
+            frame.tree,
+            target_focus,
+            focus && visible,
+            locked,
+        );
+        let page_ready = site_layout.established()
+            && geometry_ack
+            && last_snapshot >= configured_at
+            && last_snapshot.elapsed() < Duration::from_secs(5)
+            && snapshot
+                .as_ref()
+                .is_some_and(|s| overlay::viewport_matches(s, dimensions));
+        if page_ready != ready {
+            helper.send(json!({"cmd":"ready","ready":page_ready}))?;
+            ready = page_ready;
+            dirty = true;
+        }
+        if visible != desired {
+            if !desired {
+                planning.reset();
+                helper.clear_projection()?;
+                helper.regions(&[], &[], None)?;
+                focus = false;
+                native_focus = false;
+            } else {
+                helper.send(json!({"cmd":"ready","ready":ready}))?;
+            }
+            helper.send(json!({"cmd":"show","visible":desired}))?;
+            visible = desired;
+            last_layout = None;
+            dirty = true;
+        }
+        let dims = snapshot
+            .as_ref()
+            .and_then(|s| s.viewport)
+            .map(|v| (v[0], v[1]))
+            .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.)
+            .unwrap_or(dimensions);
+        let layout = snapshot
+            .as_ref()
+            .filter(|_| visible && ready)
+            .map(|s| {
+                (
+                    s.regions(dims.0, dims.1),
+                    s.panel_regions(dims.0, dims.1),
+                    Some(s.mode),
+                )
+            })
+            .unwrap_or_default();
+        if last_layout.as_ref() != Some(&layout) {
+            helper.regions(&layout.0, &layout.1, layout.2)?;
+            last_layout = Some(layout);
+            dirty = true;
+        }
+        let wanted_hotkey = helper.shortcut_lock.is_some()
+            && !locked
+            && search_shortcut_active(
+                visible,
+                ready,
+                snapshot.as_ref().map(|s| s.mode),
+                game_focused,
+                native_focus && visible,
+            );
+        if wanted_hotkey != search_hotkey_enabled {
+            helper.send(json!({"cmd":"hotkey-enabled","enabled":wanted_hotkey}))?;
+            search_hotkey_enabled = wanted_hotkey;
+        }
+        if visible && last_snapshot.elapsed() > Duration::from_secs(7) {
+            guide_sync.update(guide_dir.as_deref(), None, graph.as_deref());
+        }
+        let commands = planning.tick(
+            snapshot.as_ref(),
+            selection.as_ref(),
+            graph.as_deref(),
+            &frame,
+            dims,
+            visible && ready,
+            dirty,
+        );
+        for command in commands {
+            if debug_motion {
+                if let HostCommand::Projection {
+                    projection,
+                    generation,
+                    ..
+                } = &command
+                {
+                    if !projection.is_null() {
+                        submitted.insert(*generation, frame.captured_at);
+                    } else {
+                        submitted.clear();
+                    }
+                    while submitted.len() > 256 {
+                        let _ = submitted.pop_first();
+                    }
+                }
+            }
+            helper.planning_command(command)?;
+        }
+        if debug_motion && last_present_log.elapsed() >= Duration::from_secs(5) {
+            if presented_count > 0 {
+                let n = f64::from(presented_count);
+                eprintln!("Presented newest projection: {:.1} Hz · age {:.1} ms avg / {:.1} ms max · render {:.1} ms",
+                    n/last_present_log.elapsed().as_secs_f64(),presented_total.as_secs_f64()*1000./n,
+                    presented_max.as_secs_f64()*1000.,render_total/n);
+            }
+            last_present_log = Instant::now();
+            presented_count = 0;
+            presented_total = Duration::ZERO;
+            presented_max = Duration::ZERO;
+            render_total = 0.;
+        }
+        let next_status = if let Some(text) = planning.status() {
+            text
+        } else if !frame.tree {
+            "Waiting for passive tree"
+        } else if snapshot.as_ref().is_some_and(|s| s.mode == Mode::Collapsed) {
+            "Overlay hidden · Show OverExile to restore"
+        } else if selection.is_none() {
+            "Select a saved build"
+        } else if snapshot.as_ref().is_some_and(|s| s.mode == Mode::Planner) {
+            "Full website planner"
+        } else if graph.as_ref().is_none_or(|g| {
+            selection
+                .as_ref()
+                .is_some_and(|s| s.tree_version != g.tree_version)
+        }) {
+            "Tree version not supported"
+        } else if frame.registration.is_none() {
+            "Aligning visible tree…"
+        } else if snapshot
+            .as_ref()
+            .is_some_and(|s| s.mode == Mode::Game && s.node_power_loading)
+        {
+            "Node power · calculating…"
+        } else if snapshot
+            .as_ref()
+            .is_some_and(|s| s.mode == Mode::Game && s.node_power)
+            && !planning.mapped()
+        {
+            "Aligning live Node power…"
+        } else if snapshot.as_ref().is_some_and(|s| s.mode == Mode::Planning) && !planning.mapped()
+        {
+            "Matching live planner rendering…"
+        } else if snapshot.as_ref().is_some_and(|s| s.mode == Mode::Planning) {
+            "Planning · click game nodes"
+        } else if snapshot.as_ref().is_some_and(|s| s.node_power) {
+            "Actual allocation · Node power"
+        } else {
+            "Actual allocation · differences only"
+        };
+        if next_status != status {
+            helper.status(next_status)?;
+            status = next_status.to_owned();
+        }
+        let state = format!(
+            "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} power={} scoring={} build={}",
+            frame.target.is_some(),
+            frame.tree,
+            game_focused,
+            visible,
+            ready,
+            frame.registration.is_some(),
+            snapshot.as_ref().map(|s| s.mode),
+            snapshot.as_ref().and_then(|s|s.node_power_key.as_deref()).filter(|s|!s.is_empty()).unwrap_or("off"),
+            snapshot.as_ref().is_some_and(|s|s.node_power_loading),
+            selection
+                .as_ref()
+                .map(|s| s.nodes.len())
+                .unwrap_or_default()
+        );
+        if log != state {
+            eprintln!("{state}");
+            log = state;
+        }
+        if let Some(exit) = helper.child.try_wait()? {
+            if !exit.success() {
+                bail!("KDE overlay host exited: {exit}");
+            }
+            return Ok(());
+        }
+        // A newly captured camera frame wakes the controller immediately.
+        // Keep the short timeout for independent website IPC and visibility
+        // events, but don't add a polling delay to every motion update.
+        wait_for_frame(&frames, Duration::from_millis(if visible { 3 } else { 20 }));
+    }
+}

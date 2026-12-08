@@ -1,0 +1,3649 @@
+mod power;
+pub use power::register_power_image;
+mod quick;
+pub use quick::{recover_tree_registration, QuickTracker};
+
+use image::RgbImage;
+
+#[derive(Clone, Debug)]
+pub struct WorldNode {
+    pub id: u32,
+    pub x: f64,
+    pub y: f64,
+    pub neighbors: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Registration {
+    pub scale: f64,
+    pub tx: f64,
+    pub ty: f64,
+    pub confidence: f64,
+}
+
+impl Registration {
+    pub fn position(&self, x: f64, y: f64) -> (f64, f64) {
+        (x * self.scale + self.tx, y * self.scale + self.ty)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Allocation {
+    Allocated,
+    Unallocated,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VisibleNode {
+    pub id: u32,
+    pub x: f64,
+    pub y: f64,
+    pub allocation: Allocation,
+}
+
+// Registration works exclusively in image coordinates. All thresholds below
+// describe rendered pixels; no game memory or input events are involved.
+fn warm_gold(p: &[u8; 3]) -> bool {
+    let [r, g, b] = p.map(i32::from);
+    r > 110 && r > g && g > b + 13 && r > b + 25
+}
+
+pub fn is_passive_tree(image: &RgbImage) -> bool {
+    let (w, h) = image.dimensions();
+    if w < 320 || h < 220 || w < h / 2 {
+        return false;
+    }
+
+    // The passive tree has a distinctive warm, centered plaque at the top
+    // of a predominantly dark, neutral-blue canvas. Compare it with both
+    // sides of the plaque, so a gold gameplay object does not trigger this.
+    let step = (h / 400).max(1);
+    let frac = |left: f64, top: f64, right: f64, bottom: f64, classify: fn(&[u8; 3]) -> bool| {
+        let x0 = left.clamp(0.0, w as f64) as u32;
+        let x1 = right.clamp(0.0, w as f64) as u32;
+        let y0 = top.clamp(0.0, h as f64) as u32;
+        let y1 = bottom.clamp(0.0, h as f64) as u32;
+        let (mut total, mut matched) = (0u32, 0u32);
+        for y in (y0..y1).step_by(step as usize) {
+            for x in (x0..x1).step_by(step as usize) {
+                total += 1;
+                matched += classify(&image.get_pixel(x, y).0) as u32;
+            }
+        }
+        f64::from(matched) / f64::from(total.max(1))
+    };
+    let (wf, hf) = (w as f64, h as f64);
+    let middle = wf * 0.5;
+    let gold = frac(
+        middle - 0.12 * hf,
+        0.006 * hf,
+        middle + 0.12 * hf,
+        0.045 * hf,
+        warm_gold,
+    );
+    let left = frac(
+        middle - 0.32 * hf,
+        0.0,
+        middle - 0.18 * hf,
+        0.05 * hf,
+        warm_gold,
+    );
+    let right = frac(
+        middle + 0.18 * hf,
+        0.0,
+        middle + 0.32 * hf,
+        0.05 * hf,
+        warm_gold,
+    );
+    if gold < 0.24 || left > gold * 0.45 || right > gold * 0.45 {
+        return false;
+    }
+    let navy = frac(0.05 * wf, 0.07 * hf, 0.85 * wf, 0.72 * hf, |p| {
+        let [r, g, b] = p.map(i32::from);
+        r < 39 && g < 39 && b < 45 && b >= r - 2 && b >= g - 1
+    });
+    if navy <= 0.50 {
+        return false;
+    }
+
+    // The two bronze passive/ascendancy point bars have darker weapon-set
+    // rows between them. Match that layout as well as the gold title; other
+    // dark game menus can have a similar title plaque. Try nearby UI scales
+    // rather than requiring one game resolution or exact font/language.
+    [0.8, 0.9, 1.0, 1.1, 1.2, 1.3].into_iter().any(|ui_scale| {
+        let unit = hf * ui_scale;
+        let brown = |top: f64, bottom: f64| {
+            frac(
+                wf - 0.225 * unit,
+                top * unit,
+                wf - 0.01 * unit,
+                bottom * unit,
+                |p| {
+                    let [r, g, b] = p.map(i32::from);
+                    r >= 30 && r > g + 3 && g > b + 3
+                },
+            )
+        };
+        let first = brown(0.017, 0.041);
+        let second = brown(0.130, 0.165);
+        let valley = (brown(0.057, 0.078) + brown(0.097, 0.118)) * 0.5;
+        first > 0.25 && second > 0.25 && first > valley * 1.65 && second > valley * 1.65
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+impl Point {
+    fn distance2(self, other: Self) -> f64 {
+        (self.x - other.x).powi(2) + (self.y - other.y).powi(2)
+    }
+}
+
+fn tree_area(x: f64, y: f64, width: f64, height: f64, pad: f64) -> bool {
+    // Ignore fixed controls on the passive screen. Coordinates and dimensions
+    // are measured in the same pixel space, irrespective of DPI.
+    x >= pad
+        && x < width - pad
+        && y >= pad
+        && y < height * 0.965 - pad
+        && !(y < 0.058 * height + pad && (x - width * 0.5).abs() < 0.34 * height)
+        && !(y < 0.27 * height + pad && x > width - 0.28 * height - pad)
+        && !(y > 0.72 * height - pad
+            && (x < 0.26 * height + pad || x > width - 0.30 * height - pad))
+        && !(y > 0.845 * height - pad
+            && (x < 0.50 * height + pad || x > width - 0.49 * height - pad))
+}
+
+/// Bounds check for a cached, independently verified node projection.
+/// This excludes native fixed controls but does not itself prove icon or
+/// allocation evidence in the current frame.
+pub fn game_tree_content_position(x: f64, y: f64, width: u32, height: u32) -> bool {
+    let unit = (f64::from(height) / 720.0).clamp(0.75, 3.0);
+    tree_area(x, y, f64::from(width), f64::from(height), 3.0 * unit)
+}
+
+fn registration_area(x: f64, y: f64, width: f64, height: f64, pad: f64, game_ui: bool) -> bool {
+    if game_ui {
+        tree_area(x, y, width, height, pad)
+    } else {
+        x >= pad && x < width - pad && y >= pad && y < height - pad
+    }
+}
+
+const RADII: [i32; 10] = [2, 3, 4, 5, 7, 10, 14, 20, 28, 40];
+const DIRECTIONS: [(f64, f64); 8] = [
+    (1.0, 0.0),
+    (
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    ),
+    (0.0, 1.0),
+    (
+        -std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    ),
+    (-1.0, 0.0),
+    (
+        -std::f64::consts::FRAC_1_SQRT_2,
+        -std::f64::consts::FRAC_1_SQRT_2,
+    ),
+    (0.0, -1.0),
+    (
+        std::f64::consts::FRAC_1_SQRT_2,
+        -std::f64::consts::FRAC_1_SQRT_2,
+    ),
+];
+
+fn offsets(radius: f64) -> [(i32, i32); 8] {
+    DIRECTIONS.map(|(x, y)| ((x * radius).round() as i32, (y * radius).round() as i32))
+}
+
+fn radial_score(
+    mut sample: impl FnMut(i32, i32) -> i32,
+    inner: &[(i32, i32); 8],
+    outer: &[(i32, i32); 8],
+    radius: f64,
+) -> f64 {
+    let mut good = 0;
+    let mut sum = 0;
+    for (&(ix, iy), &(ox, oy)) in inner.iter().zip(outer) {
+        let contrast = sample(ix, iy) - sample(ox, oy);
+        if contrast > 6 {
+            good += 1;
+            sum += contrast.min(90);
+        }
+    }
+    // A narrow link alone does not have radial support in five directions.
+    if good < if radius >= 10.0 { 6 } else { 5 } {
+        return 0.0;
+    }
+    f64::from(sum * good * good) / 512.0
+}
+
+struct FeatureImage {
+    width: usize,
+    height: usize,
+    step: u32,
+    luma: Vec<u8>,
+}
+
+impl FeatureImage {
+    fn new(image: &RgbImage) -> Self {
+        Self::new_in(image, true)
+    }
+
+    fn new_in(image: &RgbImage, game_ui: bool) -> Self {
+        let (w, h) = image.dimensions();
+        let step = if game_ui {
+            w.div_ceil(1900).max(h.div_ceil(1100)).max(1)
+        } else {
+            w.div_ceil(2200).max(h.div_ceil(1440)).max(1)
+        };
+        let (width, height) = ((w / step) as usize, (h / step) as usize);
+        let mut luma = vec![0; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                let mut n = 0u32;
+                for dy in 0..step {
+                    for dx in 0..step {
+                        let p = image
+                            .get_pixel(x as u32 * step + dx, y as u32 * step + dy)
+                            .0;
+                        n += u32::from(p[0].max(p[1]).max(p[2]));
+                    }
+                }
+                luma[y * width + x] = (n / (step * step)) as u8;
+            }
+        }
+        Self {
+            width,
+            height,
+            step,
+            luma,
+        }
+    }
+
+    fn points(&self) -> Vec<Point> {
+        self.points_in(true)
+    }
+
+    fn points_in(&self, game_ui: bool) -> Vec<Point> {
+        self.points_mode(game_ui, false)
+    }
+
+    fn points_mode(&self, game_ui: bool, dense: bool) -> Vec<Point> {
+        let w = self.width;
+        let h = self.height;
+        let mut scores = vec![0.0f32; w * h];
+        let mut radii = vec![0u8; w * h];
+        let radii_to_check: &[i32] = if dense {
+            &[1, 2, 3, 4, 5, 7, 10, 14]
+        } else {
+            &RADII
+        };
+        for &rad in radii_to_check {
+            let outer_radius = rad as f64 + (rad as f64 * 0.30).max(1.5);
+            let pad = outer_radius.ceil() as usize;
+            if pad * 2 >= w || pad * 2 >= h {
+                continue;
+            }
+            let inner = offsets(rad as f64);
+            let outer = offsets(outer_radius);
+            for y in pad..h - pad {
+                for x in pad..w - pad {
+                    let index = y * w + x;
+                    // A radial ring may have a dark center, but the area
+                    // near it should have some rendered foreground.
+                    if self.luma[index] <= 16
+                        && self.luma[index - 1] <= 16
+                        && self.luma[index + 1] <= 16
+                        && rad <= 4
+                    {
+                        continue;
+                    }
+                    let response = if dense && rad == 1 {
+                        // A tiny anti-aliased icon may have no complete ring at
+                        // the sampled resolution. Compare its 3x3 disk to the
+                        // surrounding 5x5 perimeter instead.
+                        let mut inner = 0u32;
+                        let mut outer = 0u32;
+                        for dy in -2isize..=2 {
+                            for dx in -2isize..=2 {
+                                let value = u32::from(
+                                    self.luma[(index as isize + dy * w as isize + dx) as usize],
+                                );
+                                if dx.abs() <= 1 && dy.abs() <= 1 {
+                                    inner += value;
+                                } else {
+                                    outer += value;
+                                }
+                            }
+                        }
+                        ((inner as f32 / 9.0 - outer as f32 / 16.0) * 1.3).max(0.0)
+                    } else {
+                        radial_score(
+                            |dx, dy| {
+                                i32::from(
+                                    self.luma[(index as isize
+                                        + dy as isize * w as isize
+                                        + dx as isize)
+                                        as usize],
+                                )
+                            },
+                            &inner,
+                            &outer,
+                            rad as f64,
+                        ) as f32
+                    };
+                    if response > scores[index] {
+                        scores[index] = response;
+                        radii[index] = rad as u8;
+                    }
+                }
+            }
+        }
+
+        let mut maxima = Vec::new();
+        for y in 1..h.saturating_sub(1) {
+            for x in 1..w.saturating_sub(1) {
+                let i = y * w + x;
+                if scores[i] >= 8.0
+                    && registration_area(x as f64, y as f64, w as f64, h as f64, 3.0, game_ui)
+                    && [i - 1, i + 1, i - w, i + w]
+                        .iter()
+                        .all(|&j| scores[j] <= scores[i])
+                {
+                    maxima.push(i);
+                }
+            }
+        }
+        maxima.sort_unstable_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
+        let mut suppressed = vec![false; w * h];
+        let mut points = Vec::new();
+        for i in maxima {
+            if suppressed[i] {
+                continue;
+            }
+            let (x, y) = (i % w, i / w);
+            let r = (f64::from(radii[i]) * 0.90)
+                .round()
+                .max(if dense { 2.0 } else { 4.0 }) as usize;
+            // Refine the location at the local maximum, without pulling it
+            // towards a neighboring node.
+            let mut sx = 0.0;
+            let mut sy = 0.0;
+            let mut weight = 0.0;
+            for yy in y - 1..=y + 1 {
+                for xx in x - 1..=x + 1 {
+                    let v = f64::from(scores[yy * w + xx]);
+                    if v >= 0.65 * f64::from(scores[i]) {
+                        sx += xx as f64 * v;
+                        sy += yy as f64 * v;
+                        weight += v;
+                    }
+                }
+            }
+            points.push(Point {
+                x: sx / weight,
+                y: sy / weight,
+            });
+            for yy in y.saturating_sub(r)..=(y + r).min(h - 1) {
+                let a = yy * w + x.saturating_sub(r);
+                let b = yy * w + (x + r).min(w - 1);
+                suppressed[a..=b].fill(true);
+            }
+            if points.len() >= if dense { 5500 } else { 3000 } {
+                break;
+            }
+        }
+        points
+    }
+
+    fn to_image_registration(&self, mut r: Registration) -> Registration {
+        let step = f64::from(self.step);
+        r.scale *= step;
+        r.tx = r.tx * step + (step - 1.0) / 2.0;
+        r.ty = r.ty * step + (step - 1.0) / 2.0;
+        r
+    }
+
+    fn to_feature_registration(&self, mut r: Registration) -> Registration {
+        let step = f64::from(self.step);
+        r.scale /= step;
+        r.tx = (r.tx - (step - 1.0) / 2.0) / step;
+        r.ty = (r.ty - (step - 1.0) / 2.0) / step;
+        r
+    }
+}
+
+// A bounded triangle hash proposes uniform scale/translation hypotheses.
+// Orientation is invariant under pan/zoom: match two angle bins and the
+// ratio of their lengths. A complete projection/nearest-neighbor check,
+// not the triangle votes, ultimately decides whether registration is safe.
+const ANGLE_BINS: u8 = 36;
+const RATIO_BINS: u8 = 10;
+const K_NEIGHBORS: usize = 12;
+const SCALE_LOG_STEP: f64 = 0.02955880224154443; // ln(1.03)
+
+#[derive(Clone, Copy)]
+struct Vector {
+    dx: f64,
+    dy: f64,
+    len: f64,
+    angle: f64,
+}
+
+fn nearest_vectors(points: &[Point], min_distance: f64) -> Vec<Vec<Vector>> {
+    // Keep only the closest K neighbors; no large pair-distance matrix.
+    points
+        .iter()
+        .map(|&p| {
+            let mut nearest = [(f64::INFINITY, 0usize); K_NEIGHBORS];
+            let min_d2 = min_distance * min_distance;
+            for (j, &q) in points.iter().enumerate() {
+                let d2 = p.distance2(q);
+                if d2 < min_d2 || d2 >= nearest[K_NEIGHBORS - 1].0 {
+                    continue;
+                }
+                let k = nearest.partition_point(|entry| entry.0 < d2);
+                nearest.copy_within(k..K_NEIGHBORS - 1, k + 1);
+                nearest[k] = (d2, j);
+            }
+            nearest
+                .iter()
+                .take_while(|(d, _)| d.is_finite())
+                .map(|&(d2, j)| {
+                    let dx = points[j].x - p.x;
+                    let dy = points[j].y - p.y;
+                    Vector {
+                        dx,
+                        dy,
+                        len: d2.sqrt(),
+                        angle: dy.atan2(dx).rem_euclid(std::f64::consts::TAU),
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn triangle_pairs(vectors: &[Vector]) -> impl Iterator<Item = (Vector, Vector)> + '_ {
+    vectors.iter().enumerate().flat_map(move |(i, &a)| {
+        vectors[i + 1..].iter().copied().filter_map(move |b| {
+            let ratio = a.len / b.len;
+            let separation = (a.dx * b.dy - a.dy * b.dx).abs() / (a.len * b.len);
+            // Near-collinear or very uneven triangles amplify position noise.
+            (ratio > 0.42 && separation > 0.35).then_some((a, b))
+        })
+    })
+}
+
+fn triangle_key(a: Vector, b: Vector) -> usize {
+    let angle_bin = |angle: f64| {
+        ((angle * f64::from(ANGLE_BINS) / std::f64::consts::TAU).round() as usize)
+            % usize::from(ANGLE_BINS)
+    };
+    let ratio_bin = ((a.len / b.len) * f64::from(RATIO_BINS)).round() as usize;
+    (angle_bin(a.angle) * usize::from(ANGLE_BINS) + angle_bin(b.angle))
+        * (usize::from(RATIO_BINS) + 1)
+        + ratio_bin.min(usize::from(RATIO_BINS))
+}
+
+#[derive(Clone, Copy)]
+struct Triangle {
+    anchor: usize,
+    a: Vector,
+    b: Vector,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct VoteKey {
+    scale: i16,
+    tx: i32,
+    ty: i32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Fit {
+    count: u32,
+    wx: f64,
+    wy: f64,
+    px: f64,
+    py: f64,
+    ww: f64,
+    wp: f64,
+}
+
+impl Fit {
+    fn add(&mut self, world: Point, pixel: Point) {
+        self.count += 1;
+        self.wx += world.x;
+        self.wy += world.y;
+        self.px += pixel.x;
+        self.py += pixel.y;
+        self.ww += world.x * world.x + world.y * world.y;
+        self.wp += world.x * pixel.x + world.y * pixel.y;
+    }
+
+    fn solve(self) -> Option<Registration> {
+        if self.count < 2 {
+            return None;
+        }
+        let count = f64::from(self.count);
+        let (wx, wy, px, py) = (
+            self.wx / count,
+            self.wy / count,
+            self.px / count,
+            self.py / count,
+        );
+        let denominator = self.ww - count * (wx * wx + wy * wy);
+        if denominator <= 0.0 {
+            return None;
+        }
+        let scale = (self.wp - count * (wx * px + wy * py)) / denominator;
+        (scale.is_finite() && scale > 0.0).then_some(Registration {
+            scale,
+            tx: px - scale * wx,
+            ty: py - scale * wy,
+            confidence: 0.0,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Vote {
+    fit: Fit,
+    last: usize,
+}
+
+fn median_nearest(vectors: &[Vec<Vector>]) -> Option<f64> {
+    let mut distances: Vec<_> = vectors
+        .iter()
+        .filter_map(|v| v.first().map(|v| v.len))
+        .collect();
+    if distances.is_empty() {
+        return None;
+    }
+    distances.sort_unstable_by(f64::total_cmp);
+    Some(distances[distances.len() / 2])
+}
+
+fn propose(
+    world: &[Point],
+    observed: &[Point],
+    width: f64,
+    height: f64,
+    dense: bool,
+) -> Option<Vec<Registration>> {
+    use std::collections::HashMap;
+    let raw_vectors = nearest_vectors(world, 0.001);
+    let spacing = median_nearest(&raw_vectors)?;
+    let world_vectors = nearest_vectors(world, (spacing * 0.26).max(0.001));
+    let observed_vectors = nearest_vectors(observed, if dense { 2.5 } else { 5.0 });
+    let mut triangles =
+        vec![Vec::new(); usize::from(ANGLE_BINS).pow(2) * (usize::from(RATIO_BINS) + 1)];
+    for (anchor, adjacent) in world_vectors.iter().enumerate() {
+        for (a, b) in triangle_pairs(adjacent) {
+            triangles[triangle_key(a, b)].push(Triangle { anchor, a, b });
+        }
+    }
+
+    let t_bucket = if dense { 8.0 } else { 13.0 } * (height / 720.0).clamp(0.65, 1.5);
+    let min_scale = if dense { 2.0 } else { 3.5 } / spacing;
+    let max_scale = if dense {
+        18.0 / spacing
+    } else {
+        width.max(height) / (spacing * 2.4)
+    };
+    let mut votes: HashMap<VoteKey, Vote> = HashMap::new();
+    let stride = if dense {
+        observed.len().div_ceil(2300).max(1)
+    } else {
+        1
+    };
+    for (i, adjacent) in observed_vectors.iter().enumerate().step_by(stride) {
+        let pixel = observed[i];
+        for (a, b) in triangle_pairs(adjacent) {
+            let matches = &triangles[triangle_key(a, b)];
+            // Very common symmetric triangles carry little identifying
+            // information. Skip them to bound the matching work.
+            if matches.len() > 240 {
+                continue;
+            }
+            for t in matches {
+                let s1 = a.len / t.a.len;
+                let s2 = b.len / t.b.len;
+                if (s1 / s2 - 1.0).abs() > 0.15 {
+                    continue;
+                }
+                // Both vectors must agree on orientation.
+                let d1 = (a.dx * t.a.dy - a.dy * t.a.dx).abs() / (a.len * t.a.len);
+                let d2 = (b.dx * t.b.dy - b.dy * t.b.dx).abs() / (b.len * t.b.len);
+                if d1 > 0.15 || d2 > 0.15 {
+                    continue;
+                }
+                let scale = (a.len + b.len) / (t.a.len + t.b.len);
+                if !(min_scale..=max_scale).contains(&scale) {
+                    continue;
+                }
+                let world_anchor = world[t.anchor];
+                let s_bin = (scale.ln() / SCALE_LOG_STEP).round() as i16;
+                for scale_bin in s_bin.saturating_sub(1)..=s_bin.saturating_add(1) {
+                    let bin_scale = (f64::from(scale_bin) * SCALE_LOG_STEP).exp();
+                    let tx = pixel.x - bin_scale * world_anchor.x;
+                    let ty = pixel.y - bin_scale * world_anchor.y;
+                    let key = VoteKey {
+                        scale: scale_bin,
+                        tx: (tx / t_bucket).round() as i32,
+                        ty: (ty / t_bucket).round() as i32,
+                    };
+                    let vote = votes.entry(key).or_insert_with(|| Vote {
+                        fit: Fit::default(),
+                        last: usize::MAX,
+                    });
+                    // Multiple neighboring triangles at one observed center
+                    // must not inflate the support for a hypothesis.
+                    if vote.last != i {
+                        vote.fit.add(world_anchor, pixel);
+                        vote.last = i;
+                    }
+                }
+            }
+        }
+        // Fail closed on an unusual/malformed image or geometry instead of
+        // growing the accumulator without bound.
+        if votes.len() > 2_500_000 {
+            return None;
+        }
+    }
+
+    let mut peaks: Vec<_> = votes
+        .into_iter()
+        .filter(|(_, v)| v.fit.count >= 4)
+        .collect();
+    peaks.sort_unstable_by(|a, b| b.1.fit.count.cmp(&a.1.fit.count));
+    peaks.truncate(120);
+    Some(
+        peaks
+            .into_iter()
+            .filter_map(|(key, vote)| {
+                let scale = (f64::from(key.scale) * SCALE_LOG_STEP).exp();
+                let count = f64::from(vote.fit.count);
+                let mut fit = Registration {
+                    scale,
+                    tx: (vote.fit.px - scale * vote.fit.wx) / count,
+                    ty: (vote.fit.py - scale * vote.fit.wy) / count,
+                    confidence: 0.0,
+                };
+                if let Some(solved) = vote.fit.solve() {
+                    if (solved.scale / scale - 1.0).abs() < 0.06 {
+                        fit = solved;
+                    }
+                }
+                Some(fit)
+            })
+            .collect(),
+    )
+}
+
+struct PixelGrid<'a> {
+    points: &'a [Point],
+    cells: Vec<Vec<usize>>,
+    width: usize,
+    height: usize,
+}
+
+impl<'a> PixelGrid<'a> {
+    const CELL: f64 = 8.0;
+
+    fn new(points: &'a [Point], width: usize, height: usize) -> Self {
+        let w = ((width as f64) / Self::CELL).ceil() as usize + 1;
+        let h = ((height as f64) / Self::CELL).ceil() as usize + 1;
+        let mut cells = vec![Vec::new(); w * h];
+        for (i, &p) in points.iter().enumerate() {
+            cells[(p.y / Self::CELL) as usize * w + (p.x / Self::CELL) as usize].push(i);
+        }
+        Self {
+            points,
+            cells,
+            width: w,
+            height: h,
+        }
+    }
+
+    fn nearest(&self, point: Point, radius: f64) -> Option<(usize, f64)> {
+        let x0 = ((point.x - radius) / Self::CELL).floor().max(0.0) as usize;
+        let x1 = ((point.x + radius) / Self::CELL).floor().max(0.0) as usize;
+        let y0 = ((point.y - radius) / Self::CELL).floor().max(0.0) as usize;
+        let y1 = ((point.y + radius) / Self::CELL).floor().max(0.0) as usize;
+        let mut closest = None;
+        let mut best = radius * radius;
+        for y in y0..=y1.min(self.height - 1) {
+            for x in x0..=x1.min(self.width - 1) {
+                for &i in &self.cells[y * self.width + x] {
+                    let d2 = point.distance2(self.points[i]);
+                    if d2 < best {
+                        closest = Some(i);
+                        best = d2;
+                    }
+                }
+            }
+        }
+        closest.map(|i| (i, best))
+    }
+}
+
+struct Match {
+    fit: Fit,
+    expected: usize,
+    count: usize,
+    error: f64,
+    span_x: f64,
+    span_y: f64,
+    cells: usize,
+}
+
+fn match_points(
+    world: &[Point],
+    grid: &PixelGrid<'_>,
+    reg: Registration,
+    width: f64,
+    height: f64,
+    radius: f64,
+    game_ui: bool,
+) -> Match {
+    let mut used = vec![None::<(usize, f64)>; grid.points.len()];
+    let mut expected = 0usize;
+    for (i, &w) in world.iter().enumerate() {
+        let (x, y) = reg.position(w.x, w.y);
+        if !registration_area(x, y, width, height, radius + 1.0, game_ui) {
+            continue;
+        }
+        expected += 1;
+        if let Some((j, d2)) = grid.nearest(Point { x, y }, radius) {
+            if used[j].is_none_or(|(_, best)| d2 < best) {
+                used[j] = Some((i, d2));
+            }
+        }
+    }
+    let mut fit = Fit::default();
+    let mut error = 0.0;
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (0.0f64, 0.0f64);
+    let mut occupied = [false; 24];
+    for (j, pair) in used.into_iter().enumerate() {
+        if let Some((i, d2)) = pair {
+            let p = grid.points[j];
+            fit.add(world[i], p);
+            error += d2;
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+            let x = ((p.x / width * 6.0) as usize).min(5);
+            let y = ((p.y / height * 4.0) as usize).min(3);
+            occupied[y * 6 + x] = true;
+        }
+    }
+    let count = fit.count as usize;
+    Match {
+        fit,
+        expected,
+        count,
+        error: (error / count.max(1) as f64).sqrt(),
+        span_x: max_x - min_x,
+        span_y: max_y - min_y,
+        cells: occupied.iter().filter(|&&b| b).count(),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Verified {
+    registration: Registration,
+    score: f64,
+    recall: f64,
+    precision: f64,
+    count: usize,
+}
+
+fn verify(
+    world: &[Point],
+    grid: &PixelGrid<'_>,
+    reg: Registration,
+    width: f64,
+    height: f64,
+) -> Option<Verified> {
+    verify_in(world, grid, reg, width, height, true)
+}
+fn verify_in(
+    world: &[Point],
+    grid: &PixelGrid<'_>,
+    mut reg: Registration,
+    width: f64,
+    height: f64,
+    game_ui: bool,
+) -> Option<Verified> {
+    if !reg.scale.is_finite() || reg.scale <= 0.0 || !reg.tx.is_finite() || !reg.ty.is_finite() {
+        return None;
+    }
+    // Progressively tighten the gate. In each iteration use one observation
+    // at most once; a dense, incorrect projection cannot increase support
+    // by claiming the same detected node multiple times.
+    let unit = (height / 720.0).clamp(0.75, 1.5);
+    for tolerance in [8.0, 5.0, 3.2, 2.5] {
+        let m = match_points(world, grid, reg, width, height, tolerance * unit, game_ui);
+        if m.count < 12 {
+            return None;
+        }
+        let next = m.fit.solve()?;
+        if (next.scale / reg.scale - 1.0).abs() > 0.075 {
+            return None;
+        }
+        reg = next;
+    }
+    let m = match_points(world, grid, reg, width, height, 2.5 * unit, game_ui);
+    let recall = m.count as f64 / m.expected.max(1) as f64;
+    let precision = m.count as f64 / grid.points.len().max(1) as f64;
+    if m.count < 15
+        || m.cells < 4
+        || m.span_x < width * 0.17
+        || m.span_y < height * 0.16
+        || recall < 0.38
+        || precision < 0.23
+    {
+        return None;
+    }
+    reg.confidence =
+        (0.50 * recall + 0.35 * precision + 0.15 * (1.0 - m.error / (2.5 * unit))).clamp(0.0, 1.0);
+    Some(Verified {
+        registration: reg,
+        score: m.count as f64 * (0.50 + 0.50 * recall),
+        recall,
+        precision,
+        count: m.count,
+    })
+}
+
+// For continuity between already verified frames, search a restricted
+// pan/zoom neighborhood first. Vote for the offset between nearby projected
+// world points and current image features at a few scale hypotheses. The
+// full geometric verifier and ambiguity check still decide acceptance.
+#[cfg(test)]
+fn local_registration(
+    world: &[Point],
+    grid: &PixelGrid<'_>,
+    previous: Registration,
+    width: f64,
+    height: f64,
+) -> Option<Registration> {
+    local_registration_in(world, grid, previous, width, height, true)
+}
+fn local_registration_in(
+    world: &[Point],
+    grid: &PixelGrid<'_>,
+    previous: Registration,
+    width: f64,
+    height: f64,
+    game_ui: bool,
+) -> Option<Registration> {
+    if !previous.scale.is_finite() || previous.scale <= 0.0 || previous.confidence < 0.58 {
+        return None;
+    }
+    let cx = width * 0.5;
+    let cy = height * 0.5;
+    let points: Vec<_> = world
+        .iter()
+        .filter_map(|w| {
+            let (x, y) = previous.position(w.x, w.y);
+            (x > -width * 0.35 && x < width * 1.35 && y > -height * 0.35 && y < height * 1.35)
+                .then_some(Point {
+                    x: x - cx,
+                    y: y - cy,
+                })
+        })
+        .collect();
+    let stride = points.len().div_ceil(300).max(1);
+    let shift_x = width * 0.23;
+    let shift_y = height * 0.23;
+    let step = 8.0 * (height / 720.0).clamp(0.75, 1.5);
+    let nx = (2.0 * shift_x / step).ceil() as usize + 1;
+    let ny = (2.0 * shift_y / step).ceil() as usize + 1;
+    let mut candidates = Vec::new();
+    let mut votes = vec![0u32; nx * ny];
+    for bin in -11..=11 {
+        let factor = (f64::from(bin) * 0.025).exp();
+        votes.fill(0);
+        for p in points.iter().step_by(stride) {
+            let x = cx + p.x * factor;
+            let y = cy + p.y * factor;
+            for q in grid.points {
+                let dy = q.y - y + shift_y;
+                if dy < 0.0 || dy >= 2.0 * shift_y {
+                    continue;
+                }
+                let dx = q.x - x + shift_x;
+                if dx < 0.0 || dx >= 2.0 * shift_x {
+                    continue;
+                }
+                votes[(dy / step) as usize * nx + (dx / step) as usize] += 1;
+            }
+        }
+        // Accumulate adjacent cells to survive bin boundaries and the
+        // small scale quantization error at the viewport edges.
+        let mut best = [(0u32, 0usize, 0usize); 3];
+        for y in 0..ny - 1 {
+            for x in 0..nx - 1 {
+                let i = y * nx + x;
+                let score = votes[i] + votes[i + 1] + votes[i + nx] + votes[i + nx + 1];
+                if score <= best[2].0 {
+                    continue;
+                }
+                if let Some(existing) = best
+                    .iter_mut()
+                    .find(|e| e.0 > 0 && e.1.abs_diff(x) <= 2 && e.2.abs_diff(y) <= 2)
+                {
+                    if existing.0 < score {
+                        *existing = (score, x, y);
+                    }
+                } else {
+                    best[2] = (score, x, y);
+                }
+                best.sort_unstable_by_key(|e| std::cmp::Reverse(e.0));
+            }
+        }
+        for (score, x, y) in best {
+            if score < 8 {
+                continue;
+            }
+            candidates.push((
+                score,
+                Registration {
+                    scale: previous.scale * factor,
+                    tx: cx + (previous.tx - cx) * factor + (x + 1) as f64 * step - shift_x,
+                    ty: cy + (previous.ty - cy) * factor + (y + 1) as f64 * step - shift_y,
+                    confidence: 0.0,
+                },
+            ));
+        }
+    }
+    candidates.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
+    let mut verified: Vec<Verified> = Vec::new();
+    for (_, seed) in candidates {
+        if let Some(v) = verify_in(world, grid, seed, width, height, game_ui) {
+            if let Some(existing) = verified
+                .iter_mut()
+                .find(|e| !distinct(e.registration, v.registration, width, height))
+            {
+                if existing.score < v.score {
+                    *existing = v;
+                }
+            } else {
+                verified.push(v);
+            }
+        }
+    }
+    verified.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
+    let best = *verified.first()?;
+    if best.recall < 0.60
+        || best.precision < 0.36
+        || best.count < 30
+        || verified
+            .get(1)
+            .is_some_and(|r| r.score >= 0.87 * best.score)
+    {
+        return None;
+    }
+    // Do not accept a distant refinement of a local seed.
+    let (wx, wy) = (
+        (cx - previous.tx) / previous.scale,
+        (cy - previous.ty) / previous.scale,
+    );
+    let (x, y) = best.registration.position(wx, wy);
+    if (x - cx).abs() > shift_x + step
+        || (y - cy).abs() > shift_y + step
+        || !(0.73..=1.36).contains(&(best.registration.scale / previous.scale))
+    {
+        return None;
+    }
+    Some(best.registration)
+}
+
+fn distinct(a: Registration, b: Registration, width: f64, height: f64) -> bool {
+    let unit = (height / 720.0).clamp(0.75, 1.5);
+    let difference = |x: f64, y: f64| {
+        let wx = (x - a.tx) / a.scale;
+        let wy = (y - a.ty) / a.scale;
+        let (bx, by) = b.position(wx, wy);
+        (x - bx).hypot(y - by)
+    };
+    difference(0.0, 0.0) > 5.0 * unit || difference(width, height) > 5.0 * unit
+}
+
+fn unique_world(nodes: &[WorldNode]) -> Vec<Point> {
+    let mut world: Vec<Point> = nodes
+        .iter()
+        .filter(|n| n.x.is_finite() && n.y.is_finite())
+        .map(|n| Point { x: n.x, y: n.y })
+        .collect();
+    // Some public graph entries share an exact coordinate and render as one
+    // icon. Keep one geometric point rather than counting it repeatedly.
+    world.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    world.dedup_by(|a, b| (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01);
+    world
+}
+
+fn verify_dense_canvas(
+    world: &[Point],
+    grid: &PixelGrid<'_>,
+    seed: Registration,
+    width: f64,
+    height: f64,
+) -> Option<Verified> {
+    // At whole-tree zoom, ordinary icons are only a few pixels apart.
+    // A tighter final gate is necessary to distinguish neighboring nodes.
+    let mut r = seed;
+    let unit = (height / 720.0).clamp(0.75, 1.3);
+    for tolerance in [4.0, 2.6, 1.8, 1.25] {
+        let m = match_points(world, grid, r, width, height, tolerance * unit, false);
+        if m.count < 30 {
+            return None;
+        }
+        let next = m.fit.solve()?;
+        if (next.scale / r.scale - 1.0).abs() > 0.04 {
+            return None;
+        }
+        r = next;
+    }
+    let m = match_points(world, grid, r, width, height, 1.25 * unit, false);
+    let recall = m.count as f64 / m.expected.max(1) as f64;
+    let precision = m.count as f64 / grid.points.len().max(1) as f64;
+    if m.count < 70
+        || m.cells < 4
+        || m.span_x < width * 0.17
+        || m.span_y < height * 0.16
+        || recall < 0.36
+        || precision < 0.32
+    {
+        return None;
+    }
+    r.confidence =
+        (0.50 * recall + 0.35 * precision + 0.15 * (1.0 - m.error / (1.25 * unit))).clamp(0.0, 1.0);
+    Some(Verified {
+        registration: r,
+        score: m.count as f64 * (0.5 + 0.5 * recall),
+        recall,
+        precision,
+        count: m.count,
+    })
+}
+
+fn dense_distinct(a: Registration, b: Registration, width: f64, height: f64) -> bool {
+    let gate = 2.0 * (height / 720.0).clamp(0.75, 1.3);
+    let difference = |x: f64, y: f64| {
+        let (u, v) = b.position((x - a.tx) / a.scale, (y - a.ty) / a.scale);
+        (x - u).hypot(y - v)
+    };
+    difference(0.0, 0.0) > gate || difference(width, height) > gate
+}
+
+fn register_dense_canvas(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    previous: Option<&Registration>,
+) -> Option<Registration> {
+    if nodes.len() < 70 || nodes.len() > 20_000 || image.width() < 320 || image.height() < 220 {
+        return None;
+    }
+    let features = FeatureImage::new_in(image, false);
+    let points = features.points_mode(false, true);
+    if points.len() < 70 {
+        return None;
+    }
+    let world = unique_world(nodes);
+    let (width, height) = (features.width as f64, features.height as f64);
+    let grid = PixelGrid::new(&points, features.width, features.height);
+    if let Some(old) = previous.map(|r| features.to_feature_registration(*r)) {
+        if let Some(v) = verify_dense_canvas(&world, &grid, old, width, height) {
+            if v.recall > 0.55
+                && v.precision > 0.40
+                && v.count >= 100
+                && !dense_distinct(old, v.registration, width, height)
+            {
+                return Some(features.to_image_registration(v.registration));
+            }
+        }
+    }
+    let candidates = propose(&world, &points, width, height, true)?;
+    let mut results: Vec<Verified> = Vec::new();
+    for candidate in candidates {
+        if let Some(v) = verify_dense_canvas(&world, &grid, candidate, width, height) {
+            if let Some(prior) = results
+                .iter_mut()
+                .find(|e| !dense_distinct(e.registration, v.registration, width, height))
+            {
+                if v.score > prior.score {
+                    *prior = v;
+                }
+            } else {
+                results.push(v);
+            }
+        }
+    }
+    results.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
+    let best = *results.first()?;
+    if results
+        .get(1)
+        .is_some_and(|other| other.score > best.score * 0.82)
+    {
+        return None;
+    }
+    Some(features.to_image_registration(best.registration))
+}
+
+/// Register the actual bare planner canvas. It has no game title or fixed
+/// HUD; callers must supply only the authenticated site's rendered canvas.
+/// This does not affect the stricter passive-screen gate used by register().
+pub fn register_tree_image(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    previous: Option<&Registration>,
+) -> Option<Registration> {
+    register_geometry(image, nodes, previous, false, || {})
+        .or_else(|| register_dense_canvas(image, nodes, previous))
+}
+
+/// Register a complete passive-screen capture against the versioned graph.
+/// `previous` must be a previously verified projection for these nodes and
+/// this window. It is never returned without current-frame validation.
+pub fn register(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    previous: Option<&Registration>,
+) -> Option<Registration> {
+    register_with_invalidation(image, nodes, previous, || {})
+}
+
+/// As register(), with one notification if the previous projection no
+/// longer matches confidently. Fire it before the potentially expensive
+/// global search so callers can clear stale visual markers promptly.
+pub fn register_with_invalidation(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    previous: Option<&Registration>,
+    on_lost: impl FnOnce(),
+) -> Option<Registration> {
+    register_geometry(image, nodes, previous, true, on_lost)
+}
+
+fn register_geometry(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    previous: Option<&Registration>,
+    game_ui: bool,
+    on_lost: impl FnOnce(),
+) -> Option<Registration> {
+    if nodes.len() < 15
+        || nodes.len() > 20_000
+        || image.width() < 320
+        || image.height() < 220
+        || (game_ui && !is_passive_tree(image))
+    {
+        if previous.is_some() {
+            on_lost();
+        }
+        return None;
+    }
+    let features = FeatureImage::new_in(image, game_ui);
+    let points = features.points_in(game_ui);
+    if points.len() < 15 {
+        if previous.is_some() {
+            on_lost();
+        }
+        return None;
+    }
+    let world = unique_world(nodes);
+    let (width, height) = (features.width as f64, features.height as f64);
+    let grid = PixelGrid::new(&points, features.width, features.height);
+    let prior = previous.map(|r| features.to_feature_registration(*r));
+    let prior_match = prior.and_then(|r| verify_in(&world, &grid, r, width, height, game_ui));
+    // An already verified, essentially stationary view can be checked
+    // against current pixels without another global search. This is not a
+    // fallback to stale coordinates: the current frame must match strongly.
+    if let (Some(old), Some(current)) = (prior, prior_match) {
+        if current.recall > 0.57
+            && current.precision > 0.34
+            && current.count >= 25
+            && !distinct(old, current.registration, width, height)
+        {
+            return Some(features.to_image_registration(current.registration));
+        }
+    }
+
+    if previous.is_some() {
+        on_lost();
+    }
+    if let Some(old) = prior {
+        if let Some(updated) = local_registration_in(&world, &grid, old, width, height, game_ui) {
+            return Some(features.to_image_registration(updated));
+        }
+    }
+    let mut candidates = propose(&world, &points, width, height, false)?;
+    if let Some(r) = prior_match {
+        candidates.push(r.registration);
+    }
+    let mut verified: Vec<Verified> = Vec::new();
+    for reg in candidates {
+        if let Some(v) = verify_in(&world, &grid, reg, width, height, game_ui) {
+            if let Some(existing) = verified
+                .iter_mut()
+                .find(|e| !distinct(e.registration, v.registration, width, height))
+            {
+                if existing.score < v.score {
+                    *existing = v;
+                }
+            } else {
+                verified.push(v);
+            }
+        }
+    }
+    verified.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
+    let best = *verified.first()?;
+    if let Some(runner) = verified.get(1) {
+        if runner.score >= best.score * 0.87 {
+            return None;
+        }
+    }
+    Some(features.to_image_registration(best.registration))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LinkEvidence {
+    Bright,
+    Dim,
+    Unknown,
+}
+
+fn sample_rgb(image: &RgbImage, x: f64, y: f64) -> [u8; 3] {
+    let x = (x.round() as i64).clamp(0, image.width().saturating_sub(1) as i64);
+    let y = (y.round() as i64).clamp(0, image.height().saturating_sub(1) as i64);
+    image.get_pixel(x as u32, y as u32).0
+}
+
+fn luminance(rgb: [u8; 3]) -> i32 {
+    (rgb[0] as i32 * 3 + rgb[1] as i32 * 5 + rgb[2] as i32 * 2) / 10
+}
+
+/// Require local rendered icon evidence before sending a user-requested
+/// pointer interaction to a projected node on the bare planner canvas.
+/// Public exports include some nodes that a particular planner/class does
+/// not actually render; geometry alone is not sufficient evidence.
+pub fn tree_image_node_visible(image: &RgbImage, reg: &Registration, node: &WorldNode) -> bool {
+    if !reg.scale.is_finite() || reg.scale <= 0.0 || !reg.tx.is_finite() || !reg.ty.is_finite() {
+        return false;
+    }
+    let (x, y) = reg.position(node.x, node.y);
+    let (w, h) = (image.width() as f64, image.height() as f64);
+    if !registration_area(x, y, w, h, 3.0, false) {
+        return false;
+    }
+    // Bound ring radii by the scale of the public node geometry. A distant
+    // class portrait or cluster is not evidence for an absent node center.
+    let max_radius = (reg.scale * 145.0).ceil().clamp(3.0, 55.0) as i32;
+    let min_radius = (reg.scale * 18.0).floor().clamp(2.0, max_radius as f64) as i32;
+    for rad in (min_radius..=max_radius).step_by(if max_radius > 24 { 2 } else { 1 }) {
+        let radius = f64::from(rad);
+        let outer_radius = radius + (radius * 0.30).max(1.5);
+        if !registration_area(x, y, w, h, outer_radius + 2.0, false) {
+            continue;
+        }
+        let inner = offsets(radius);
+        let outer = offsets(outer_radius);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let sample = |sx: i32, sy: i32| {
+                    let rgb = sample_rgb(image, x + f64::from(dx + sx), y + f64::from(dy + sy));
+                    i32::from(rgb[0].max(rgb[1]).max(rgb[2]))
+                };
+                let mut good = 0;
+                let mut sum = 0;
+                for (&(ix, iy), &(ox, oy)) in inner.iter().zip(&outer) {
+                    let difference = sample(ix, iy) - sample(ox, oy);
+                    if difference > 6 {
+                        good += 1;
+                        sum += difference.min(90);
+                    }
+                }
+                if good >= 6 && f64::from(sum * good * good) / 512.0 >= 9.0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn icon_radius(image: &RgbImage, p: Point, unit: f64) -> Option<f64> {
+    let mut best = 0.0;
+    let mut chosen = None;
+    let (w, h) = (image.width() as f64, image.height() as f64);
+    for rad in RADII {
+        let radius = (rad as f64 * unit).round().max(2.0);
+        let outside = radius + (radius * 0.30).max(1.5 * unit);
+        if !tree_area(p.x, p.y, w, h, outside + 2.0) {
+            continue;
+        }
+        let inner = offsets(radius);
+        let outer = offsets(outside);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let score = radial_score(
+                    |sx, sy| {
+                        let rgb =
+                            sample_rgb(image, p.x + f64::from(sx + dx), p.y + f64::from(sy + dy));
+                        i32::from(rgb[0].max(rgb[1]).max(rgb[2]))
+                    },
+                    &inner,
+                    &outer,
+                    radius,
+                );
+                if score > best {
+                    best = score;
+                    chosen = Some(radius);
+                }
+            }
+        }
+    }
+    if best >= 8.0 {
+        chosen
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+struct IconRadii {
+    // The strongest local feature can be a bright glyph or inset jewel.
+    core: f64,
+    // Independently supported outer frame, for dim/neutral proof.
+    outer: f64,
+}
+
+/// Locate the icon's outer rim rather than only its strongest inner glyph.
+/// Require broad circular support at scale-aware radii. A crossing link
+/// or nearby icon must not enlarge the node's exclusion zone.
+fn icon_outer_radius(
+    image: &RgbImage,
+    p: Point,
+    core: f64,
+    unit: f64,
+    scale: f64,
+    separation: f64,
+    known_core: bool,
+) -> f64 {
+    const RING: [(f64, f64); 16] = [
+        (1.0, 0.0),
+        (0.9238795325, 0.3826834324),
+        (
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ),
+        (0.3826834324, 0.9238795325),
+        (0.0, 1.0),
+        (-0.3826834324, 0.9238795325),
+        (
+            -std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ),
+        (-0.9238795325, 0.3826834324),
+        (-1.0, 0.0),
+        (-0.9238795325, -0.3826834324),
+        (
+            -std::f64::consts::FRAC_1_SQRT_2,
+            -std::f64::consts::FRAC_1_SQRT_2,
+        ),
+        (-0.3826834324, -0.9238795325),
+        (0.0, -1.0),
+        (0.3826834324, -0.9238795325),
+        (
+            std::f64::consts::FRAC_1_SQRT_2,
+            -std::f64::consts::FRAC_1_SQRT_2,
+        ),
+        (0.9238795325, -0.3826834324),
+    ];
+    let limit = (scale * 110.0)
+        .clamp(3.0 * unit, 45.0 * unit)
+        .min(if known_core {
+            core * 3.5 + unit
+        } else {
+            f64::INFINITY
+        })
+        .min(separation * 0.46);
+    let step = (unit * 0.5).max(0.5);
+    let mut chosen = core;
+    let (w, h) = (image.width() as f64, image.height() as f64);
+    let mut radius = core + step;
+    while radius <= limit {
+        let outside = radius + (radius * 0.30).max(1.5 * unit);
+        if !tree_area(p.x, p.y, w, h, outside + 2.0 * unit) {
+            break;
+        }
+        // Fractional centering errors are possible after sampled capture.
+        // Keep the allowed offset smaller than the core itself.
+        let mut found = false;
+        for dy in [-0.5, 0.0, 0.5] {
+            for dx in [-0.5, 0.0, 0.5] {
+                let (cx, cy) = (p.x + dx * unit, p.y + dy * unit);
+                let mut good = 0i32;
+                let mut sum = 0i32;
+                let lum = |r: f64, ux: f64, uy: f64| {
+                    let a = sample_rgb(image, cx + r * ux, cy + r * uy);
+                    i32::from(a[0].max(a[1]).max(a[2]))
+                };
+                for (ux, uy) in RING {
+                    let delta = lum(radius, ux, uy) - lum(outside, ux, uy);
+                    if delta > 6 {
+                        good += 1;
+                        sum += delta.min(90);
+                    }
+                }
+                if good >= 11 && f64::from(sum * good * good) / 4096.0 >= 9.0 {
+                    found = true;
+                    break;
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        if found {
+            chosen = radius;
+        }
+        radius += step;
+    }
+    chosen
+}
+
+fn icon_radii(
+    image: &RgbImage,
+    p: Point,
+    unit: f64,
+    scale: f64,
+    separation: f64,
+) -> Option<IconRadii> {
+    if let Some(core) = icon_radius(image, p, unit) {
+        Some(IconRadii {
+            core,
+            outer: icon_outer_radius(image, p, core, unit, scale, separation, true),
+        })
+    } else if scale / unit >= 0.095 {
+        // At close zoom a narrow rendered outer rim can lie between the
+        // fixed fast core radii. Recover visibility only with the same
+        // stronger, sixteen-direction bounded outer-rim proof.
+        let minimum = 1.5 * unit;
+        let outer = icon_outer_radius(image, p, minimum, unit, scale, separation, false);
+        (outer > minimum).then_some(IconRadii { core: outer, outer })
+    } else {
+        None
+    }
+}
+
+// A bright isolated icon (for example a jewel-enabled allocation or a
+// planner/search highlight) is not proven unallocated merely because its
+// links look dim. Require a muted rendered icon as additional evidence.
+fn icon_is_muted(image: &RgbImage, p: Point, radius: f64) -> bool {
+    let r = radius.ceil().max(2.0);
+    let stride = (r / 8.0).ceil().max(1.0) as usize;
+    // Test actual integer pixel centers against the continuous registered
+    // icon center. Rounding the center first shifts the entire disk/rim
+    // by a pixel when the camera crosses a half-pixel boundary.
+    let bounds = |rad: f64| {
+        (
+            ((p.x - rad).ceil() as i32).max(0)
+                ..=((p.x + rad).floor() as i32).min(image.width() as i32 - 1),
+            ((p.y - rad).ceil() as i32).max(0)
+                ..=((p.y + rad).floor() as i32).min(image.height() as i32 - 1),
+        )
+    };
+    let (xs, ys) = bounds(radius);
+    let mut total = 0usize;
+    let mut bright = 0usize;
+    let mut intensity = 0usize;
+    for y in ys.step_by(stride) {
+        for x in xs.clone().step_by(stride) {
+            if (f64::from(x) - p.x).powi(2) + (f64::from(y) - p.y).powi(2) > radius * radius {
+                continue;
+            }
+            let rgb = image.get_pixel(x as u32, y as u32).0;
+            let value = usize::from(rgb[0].max(rgb[1]).max(rgb[2]));
+            let low = usize::from(rgb[0].min(rgb[1]).min(rgb[2]));
+            // Even a small vivid allocated/search/jewel glow must not be
+            // diluted by a larger dark disk.
+            if value >= 145 && value - low >= 55 {
+                return false;
+            }
+            total += 1;
+            bright += (value >= 150) as usize;
+            intensity += value;
+        }
+    }
+    if total > 0 && bright * 8 <= total && intensity <= 112 * total {
+        return true;
+    }
+
+    // The generic Attribute glyph is an intrinsically bright, neutral
+    // white plus on an otherwise muted frame. The strongest radial feature
+    // often measures the glyph, not the outer icon edge (especially after
+    // half-resolution capture). Admit only neutral brightness confined to
+    // that core, with independent dark-rim evidence. A bright colored core,
+    // gold/white rim, or large neutral glow remains ambiguous.
+    let outer = radius * 1.5;
+    let stride = (outer / 8.0).ceil().max(1.0) as usize;
+    let (xs, ys) = bounds(outer);
+    let (mut total, mut bright, mut intensity, mut rim_count, mut rim_sum) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
+    for y in ys.step_by(stride) {
+        for x in xs.clone().step_by(stride) {
+            let distance = (f64::from(x) - p.x).powi(2) + (f64::from(y) - p.y).powi(2);
+            if distance > outer * outer {
+                continue;
+            }
+            let rgb = image.get_pixel(x as u32, y as u32).0;
+            let hi = usize::from(rgb[0].max(rgb[1]).max(rgb[2]));
+            let lo = usize::from(rgb[0].min(rgb[1]).min(rgb[2]));
+            if hi >= 125 && hi - lo >= 50 {
+                return false;
+            }
+            if hi >= 150 {
+                if hi - lo > 30 || distance > (radius * 0.97).powi(2) {
+                    return false;
+                }
+                bright += 1;
+            }
+            if distance >= (radius * 0.92).powi(2) {
+                if hi >= 150 || (hi >= 140 && hi - lo >= 35) {
+                    return false;
+                }
+                rim_count += 1;
+                rim_sum += hi;
+            }
+            total += 1;
+            intensity += hi;
+        }
+    }
+    total > 0
+        && rim_count >= 4
+        && bright > 0
+        && bright * 5 <= total
+        && intensity <= 112 * total
+        && rim_sum <= 92 * rim_count
+}
+
+#[derive(Clone, Copy)]
+enum LinkPath {
+    Line {
+        p: Point,
+        dx: f64,
+        dy: f64,
+        length: f64,
+    },
+    Arc {
+        center: Point,
+        radius: f64,
+        angle: f64,
+        turn: f64,
+        length: f64,
+    },
+}
+
+impl LinkPath {
+    fn new(p: Point, q: Point, center: Option<Point>) -> Option<Self> {
+        if let Some(c) = center {
+            // The export supplies the center of the circular orbit. A
+            // malformed center or ambiguous semicircle is unsupported.
+            let r1 = p.distance2(c).sqrt();
+            let r2 = q.distance2(c).sqrt();
+            let radius = (r1 + r2) * 0.5;
+            if !radius.is_finite() || radius < 2.0 || (r1 - r2).abs() > (0.02 * radius).max(0.8) {
+                return None;
+            }
+            let angle = (p.y - c.y).atan2(p.x - c.x);
+            let angle2 = (q.y - c.y).atan2(q.x - c.x);
+            let turn = (angle2 - angle + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                - std::f64::consts::PI;
+            if turn.abs() < 0.0001 || (std::f64::consts::PI - turn.abs()) < 0.003 {
+                return None;
+            }
+            Some(Self::Arc {
+                center: c,
+                radius,
+                angle,
+                turn,
+                length: radius * turn.abs(),
+            })
+        } else {
+            let length = p.distance2(q).sqrt();
+            if !length.is_finite() || length < 2.0 {
+                return None;
+            }
+            Some(Self::Line {
+                p,
+                dx: (q.x - p.x) / length,
+                dy: (q.y - p.y) / length,
+                length,
+            })
+        }
+    }
+    fn length(self) -> f64 {
+        match self {
+            Self::Line { length, .. } | Self::Arc { length, .. } => length,
+        }
+    }
+    fn sample(self, distance: f64) -> (Point, Point) {
+        match self {
+            Self::Line { p, dx, dy, .. } => (
+                Point {
+                    x: p.x + dx * distance,
+                    y: p.y + dy * distance,
+                },
+                Point { x: -dy, y: dx },
+            ),
+            Self::Arc {
+                center,
+                radius,
+                angle,
+                turn,
+                length,
+            } => {
+                let theta = angle + turn * (distance / length);
+                let (sin, cos) = theta.sin_cos();
+                (
+                    Point {
+                        x: center.x + cos * radius,
+                        y: center.y + sin * radius,
+                    },
+                    Point { x: cos, y: sin },
+                )
+            }
+        }
+    }
+}
+
+fn possible_active_pixel(rgb: [u8; 3]) -> bool {
+    let high = rgb[0].max(rgb[1]).max(rgb[2]);
+    let low = rgb[0].min(rgb[1]).min(rgb[2]);
+    // Red/green/blue weapon-set or other saturated effects are not
+    // established dim links even if their weighted luminance is low.
+    luminance(rgb) > 110 || (high >= 125 && high - low >= 55)
+}
+
+/// A cropped far endpoint provides no new inactive-link proof. It can
+/// only corroborate continuity, and a visible active prefix outside the
+/// verified icon frame must still veto that continuity.
+fn cropped_prefix_clear(
+    image: &RgbImage,
+    p: Point,
+    q: Point,
+    center: Option<Point>,
+    outer: f64,
+    unit: f64,
+) -> bool {
+    let Some(path) = LinkPath::new(p, q, center) else {
+        return false;
+    };
+    let mut d = outer + 2.0 * unit;
+    let end = (d + 14.0 * unit).min(path.length());
+    while d < end {
+        let (point, normal) = path.sample(d);
+        if !tree_area(
+            point.x,
+            point.y,
+            image.width() as f64,
+            image.height() as f64,
+            2.7 * unit,
+        ) {
+            break;
+        }
+        for step in -5..=5 {
+            let offset = f64::from(step) * 0.30 * unit;
+            let rgb = sample_rgb(
+                image,
+                point.x + normal.x * offset,
+                point.y + normal.y * offset,
+            );
+            if possible_active_pixel(rgb) {
+                return false;
+            }
+        }
+        d += 0.85 * unit;
+    }
+    true
+}
+
+fn interior_dim_link(
+    image: &RgbImage,
+    path: LinkPath,
+    radius_p: f64,
+    radius_q: f64,
+    unit: f64,
+) -> bool {
+    // The radial detector may lock onto an icon's bright inner artwork
+    // rather than its actual outer edge. For *dim* proof, exclude a larger
+    // normalized endpoint region: an allocated neighboring jewel's rim
+    // does not make the intervening long brown connection active.
+    let trim = |radius: f64| radius * 1.65 + 1.5 * unit;
+    let start = trim(radius_p);
+    let end = path.length() - trim(radius_q);
+    if end - start < (3.2 * unit).max(3.5) {
+        return false;
+    }
+    let count = (((end - start) / (0.85 * unit)).ceil() as usize + 1).clamp(5, 100);
+    let mut dim = 0usize;
+    let mut gap = 0usize;
+    let mut longest_gap = 0usize;
+    for i in 0..count {
+        let distance = start + (end - start) * i as f64 / (count - 1) as f64;
+        let (point, normal) = path.sample(distance);
+        if !tree_area(
+            point.x,
+            point.y,
+            image.width() as f64,
+            image.height() as f64,
+            4.0 * unit,
+        ) {
+            return false;
+        }
+        let sample = |offset: f64| {
+            sample_rgb(
+                image,
+                point.x + normal.x * offset,
+                point.y + normal.y * offset,
+            )
+        };
+        let mut supported = false;
+        // A thin antialiased curve may straddle pixels after direct 2x
+        // capture sampling. Traverse the entire narrow perpendicular
+        // band densely enough that subpixel camera rounding cannot skip
+        // the dim line. The same band vetoes every possible active color;
+        // stronger dim coverage does not weaken that veto.
+        for step in -5..=5 {
+            let offset = f64::from(step) * 0.30 * unit;
+            let rgb = sample(offset);
+            if possible_active_pixel(rgb) {
+                return false;
+            }
+            let intensity = luminance(rgb);
+            let flank =
+                luminance(sample(offset - 2.6 * unit)).max(luminance(sample(offset + 2.6 * unit)));
+            let [r, g, b] = rgb.map(i32::from);
+            let contrast = intensity - flank;
+            if (24..=105).contains(&intensity)
+                && r >= g - 3
+                && r >= b + 6
+                && contrast >= 8
+                && ((intensity >= 27 && r >= b + 9) || contrast >= 12)
+            {
+                supported = true;
+            }
+        }
+        if supported {
+            dim += 1;
+            gap = 0;
+        } else {
+            gap += 1;
+            longest_gap = longest_gap.max(gap);
+        }
+    }
+    // Require sustained evidence, not an isolated crossing or two dim
+    // fragments on an otherwise missing/obscured connection.
+    dim * 100 >= count * 80 && longest_gap <= (count / 10).max(3)
+}
+
+fn link_evidence(
+    image: &RgbImage,
+    p: Point,
+    q: Point,
+    center: Option<Point>,
+    radius_p: IconRadii,
+    radius_q: IconRadii,
+    unit: f64,
+) -> LinkEvidence {
+    let Some(path) = LinkPath::new(p, q, center) else {
+        return LinkEvidence::Unknown;
+    };
+    let length = path.length();
+    let margin = unit.max(1.5);
+    let start = radius_p.core + margin;
+    let end = length - radius_q.core - margin;
+    if !length.is_finite()
+        || end - start < (3.2 * unit).max(3.5)
+        || length > 0.8 * image.height() as f64
+    {
+        return LinkEvidence::Unknown;
+    }
+    let count = (((end - start) / unit).ceil() as usize + 1).clamp(5, 80);
+    let mut bright = 0;
+    let mut dim = 0;
+    let mut possible_bright = 0;
+    for i in 0..count {
+        let distance = start + (end - start) * i as f64 / (count - 1) as f64;
+        let (point, normal) = path.sample(distance);
+        if !tree_area(
+            point.x,
+            point.y,
+            image.width() as f64,
+            image.height() as f64,
+            2.7 * unit,
+        ) {
+            return LinkEvidence::Unknown;
+        }
+        let sample = |offset: f64| {
+            sample_rgb(
+                image,
+                point.x + normal.x * offset,
+                point.y + normal.y * offset,
+            )
+        };
+        let center = [-0.85, 0.0, 0.85]
+            .into_iter()
+            .map(|v| sample(v * unit))
+            .max_by_key(|&rgb| luminance(rgb))
+            .unwrap();
+        let flank = luminance(sample(2.6 * unit)).max(luminance(sample(-2.6 * unit)));
+        let intensity = luminance(center);
+        let [r, g, b] = center.map(i32::from);
+        // Gold active links (with white hot centers); red/green weapon-set
+        // effects without independently confirmed link colors remain unknown.
+        let active = r > 130 && g > 105 && b > 55 && r > b + 18 && r >= g - 8;
+        if possible_active_pixel(center) {
+            possible_bright += 1;
+        }
+        if active && intensity - flank > 40 {
+            bright += 1;
+        } else if (27..=105).contains(&intensity)
+            && r >= g - 3
+            && r > b + 8
+            && intensity - flank >= 8
+        {
+            dim += 1;
+        }
+    }
+    if bright * 5 >= count * 4 {
+        LinkEvidence::Bright
+    } else if (dim * 5 >= count * 4 && possible_bright == 0)
+        || interior_dim_link(image, path, radius_p.core, radius_q.core, unit)
+        || ((radius_p.outer > radius_p.core || radius_q.outer > radius_q.core)
+            // Do not trim away most of a short link to evade a colored
+            // segment. The long middle corridor must remain visible.
+            && length - (radius_p.outer+radius_q.outer)*1.65-3.0*unit >=
+                (length*0.40).max(8.0*unit)
+            && interior_dim_link(image,path,radius_p.outer,radius_q.outer,unit))
+    {
+        LinkEvidence::Dim
+    } else {
+        LinkEvidence::Unknown
+    }
+}
+
+/// Public passive-tree edge geometry. A center specifies a circular arc.
+#[derive(Clone, Copy, Debug)]
+pub struct WorldEdge {
+    pub from: u32,
+    pub to: u32,
+    pub center: Option<(f64, f64)>,
+}
+
+/// Current-frame evidence for a verified projected node. A partial dim
+/// observation cannot establish a new unallocated node. It can only
+/// corroborate continuity of an already-confirmed state when zoom/pan
+/// crops genuinely hidden neighbors from the viewport.
+#[derive(Clone, Copy, Debug)]
+pub struct AllocationObservation {
+    pub node: VisibleNode,
+    pub partial_dim: bool,
+}
+
+/// Compare the verified projection against rendered icons and its exact
+/// public straight/arc connections. Unsupported edges remain unknown.
+pub fn observe_nodes_with_edges(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    edges: &[WorldEdge],
+    registration: &Registration,
+) -> Vec<AllocationObservation> {
+    use std::collections::{HashMap, HashSet};
+    if !registration.scale.is_finite()
+        || registration.scale <= 0.0
+        || !registration.tx.is_finite()
+        || !registration.ty.is_finite()
+        || !is_passive_tree(image)
+    {
+        return Vec::new();
+    }
+    let unit = (image.height() as f64 / 720.0).clamp(0.75, 3.0);
+    let (width, height) = (image.width() as f64, image.height() as f64);
+    let positions: HashMap<_, _> = nodes
+        .iter()
+        .filter_map(|node| {
+            let (x, y) = registration.position(node.x, node.y);
+            (x.is_finite() && y.is_finite()).then_some((node.id, Point { x, y }))
+        })
+        .collect();
+    let mut projected: Vec<_> = positions
+        .iter()
+        .filter_map(|(&id, &p)| tree_area(p.x, p.y, width, height, 3.0 * unit).then_some((id, p)))
+        .collect();
+    projected.sort_unstable_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    let mut ambiguous = HashSet::new();
+    for (i, &(id, p)) in projected.iter().enumerate() {
+        for &(other, q) in &projected[i + 1..] {
+            if q.x - p.x > 1.5 * unit {
+                break;
+            }
+            if p.distance2(q) <= (1.5 * unit).powi(2) {
+                ambiguous.insert(id);
+                ambiguous.insert(other);
+            }
+        }
+    }
+    let mut icons = HashMap::new();
+    for node in nodes {
+        if ambiguous.contains(&node.id) {
+            continue;
+        }
+        let Some(&p) = positions.get(&node.id) else {
+            continue;
+        };
+        if tree_area(p.x, p.y, width, height, 3.0 * unit) {
+            // Restrict any outer-rim candidate to this node's local
+            // projected neighborhood, including unrelated nearby nodes.
+            let reach = (registration.scale * 110.0).clamp(3.0 * unit, 45.0 * unit) * 2.2;
+            let left = projected.partition_point(|&(_, other)| other.x < p.x - reach);
+            let separation = projected[left..]
+                .iter()
+                .take_while(|&&(_, other)| other.x <= p.x + reach)
+                .filter(|&&(id, _)| id != node.id)
+                .map(|&(_, other)| p.distance2(other))
+                .min_by(f64::total_cmp)
+                .unwrap_or(f64::INFINITY)
+                .sqrt();
+            if let Some(radius) = icon_radii(image, p, unit, registration.scale, separation) {
+                icons.insert(node.id, (p, radius));
+            }
+        }
+    }
+
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    let mut geometry = HashMap::new();
+    let mut ambiguous_edges = HashSet::new();
+    for edge in edges {
+        if edge.from == edge.to {
+            continue;
+        }
+        let k = key(edge.from, edge.to);
+        let center = edge.center.map(|(x, y)| {
+            let (x, y) = registration.position(x, y);
+            Point { x, y }
+        });
+        if geometry.insert(k, center).is_some() {
+            ambiguous_edges.insert(k);
+        }
+    }
+    let mut links = HashMap::new();
+    let mut result = Vec::new();
+    for node in nodes {
+        let Some(&(p, r)) = icons.get(&node.id) else {
+            continue;
+        };
+        let mut any_bright = false;
+        let mut all_dim = true;
+        let mut observed_edge = false;
+        let mut visible_dim = 0usize;
+        let mut cropped = 0usize;
+        let mut unresolved = false;
+        for &id in &node.neighbors {
+            if id == node.id {
+                continue;
+            }
+            let k = key(node.id, id);
+            let evidence = if let Some(&(q, s)) = icons.get(&id) {
+                if ambiguous_edges.contains(&k) {
+                    LinkEvidence::Unknown
+                } else {
+                    // A missing public arc entry is not guessed: use the
+                    // straight path, requiring actual line evidence there.
+                    let center = geometry.get(&k).copied().flatten();
+                    *links
+                        .entry(k)
+                        .or_insert_with(|| link_evidence(image, p, q, center, r, s, unit))
+                }
+            } else {
+                // Missing evidence in the playable canvas is not a
+                // cropped endpoint. Only an actual public position
+                // outside the unpadded content/HUD mask qualifies.
+                if !ambiguous_edges.contains(&k)
+                    && positions.get(&id).is_some_and(|q| {
+                        !tree_area(q.x, q.y, width, height, 0.0)
+                            && cropped_prefix_clear(
+                                image,
+                                p,
+                                *q,
+                                geometry.get(&k).copied().flatten(),
+                                r.outer,
+                                unit,
+                            )
+                    })
+                {
+                    cropped += 1;
+                } else {
+                    unresolved = true;
+                }
+                LinkEvidence::Unknown
+            };
+            if icons.contains_key(&id) {
+                match evidence {
+                    LinkEvidence::Dim => visible_dim += 1,
+                    LinkEvidence::Unknown => unresolved = true,
+                    LinkEvidence::Bright => {}
+                }
+            }
+            observed_edge = true;
+            any_bright |= evidence == LinkEvidence::Bright;
+            all_dim &= evidence == LinkEvidence::Dim;
+        }
+        let partial_candidate = cropped > 0 && visible_dim > 0 && !unresolved && !any_bright;
+        let muted =
+            !any_bright && (all_dim || partial_candidate) && icon_is_muted(image, p, r.outer);
+        let allocation = if any_bright {
+            Allocation::Allocated
+        } else if observed_edge && all_dim && muted {
+            Allocation::Unallocated
+        } else {
+            Allocation::Unknown
+        };
+        result.push(AllocationObservation {
+            node: VisibleNode {
+                id: node.id,
+                x: p.x,
+                y: p.y,
+                allocation,
+            },
+            partial_dim: allocation == Allocation::Unknown && partial_candidate && muted,
+        });
+    }
+    result
+}
+
+/// Strict allocation classifications, without continuity-only evidence.
+pub fn visible_nodes_with_edges(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    edges: &[WorldEdge],
+    registration: &Registration,
+) -> Vec<VisibleNode> {
+    observe_nodes_with_edges(image, nodes, edges, registration)
+        .into_iter()
+        .map(|o| o.node)
+        .collect()
+}
+
+/// Straight-link evidence when arc geometry is unavailable.
+pub fn visible_nodes(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    registration: &Registration,
+) -> Vec<VisibleNode> {
+    visible_nodes_with_edges(image, nodes, &[], registration)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgb;
+
+    fn scene(width: u32, height: u32) -> RgbImage {
+        let mut im = RgbImage::from_pixel(width, height, Rgb([10, 12, 16]));
+        let height = height as f64;
+        let left = width as f64 / 2.0 - 0.118 * height;
+        let right = width as f64 / 2.0 + 0.118 * height;
+        for y in (height * 0.01) as u32..(height * 0.039) as u32 {
+            for x in left as u32..right as u32 {
+                let color = if y as f64 > height * 0.022 && x % 13 < 2 {
+                    [86, 61, 30]
+                } else {
+                    [224, 190, 128]
+                };
+                im.put_pixel(x, y, Rgb(color));
+            }
+        }
+        // Two bronze point-count bars separated by the darker weapon rows
+        // distinguish the passive screen from other dark game interfaces.
+        let w = width as f64;
+        for (top, bottom) in [(0.018, 0.040), (0.131, 0.161)] {
+            for y in (height * top) as u32..(height * bottom) as u32 {
+                for x in (w - 0.225 * height) as u32..(w - 0.01 * height) as u32 {
+                    im.put_pixel(x, y, Rgb([83, 64, 41]));
+                }
+            }
+        }
+        im
+    }
+
+    fn paint_circle(im: &mut RgbImage, x: f64, y: f64, radius: f64, rgb: [u8; 3]) {
+        let (w, h) = (im.width() as i64, im.height() as i64);
+        for i in (x - radius - 1.0) as i64..=(x + radius + 1.0) as i64 {
+            for j in (y - radius - 1.0) as i64..=(y + radius + 1.0) as i64 {
+                if i < 0 || j < 0 || i >= w || j >= h {
+                    continue;
+                }
+                let d = (i as f64 - x).hypot(j as f64 - y);
+                if d <= radius {
+                    let color = if d < radius * 0.55 {
+                        [rgb[0] / 2, rgb[1] / 2, rgb[2] / 2]
+                    } else {
+                        rgb
+                    };
+                    im.put_pixel(i as u32, j as u32, Rgb(color));
+                }
+            }
+        }
+    }
+
+    fn paint_link(im: &mut RgbImage, a: (f64, f64), b: (f64, f64), color: [u8; 3]) {
+        let len = (a.0 - b.0).hypot(a.1 - b.1);
+        for i in 0..=(len * 2.0).ceil() as u32 {
+            let f = i as f64 / (len * 2.0).ceil();
+            let x = (a.0 + f * (b.0 - a.0)).round() as i64;
+            let y = (a.1 + f * (b.1 - a.1)).round() as i64;
+            if x >= 0 && y >= 0 && x < im.width() as i64 && y < im.height() as i64 {
+                im.put_pixel(x as u32, y as u32, Rgb(color));
+            }
+        }
+    }
+
+    fn graph() -> Vec<WorldNode> {
+        let mut nodes = Vec::new();
+        let mut rng = 439u32;
+        for row in 0..8 {
+            for col in 0..10 {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                let x = col as f64 * 320.0 + (rng % 150) as f64;
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                let y = row as f64 * 290.0 + (rng % 130) as f64;
+                let id = (row * 10 + col) as u32;
+                let mut neighbors = Vec::new();
+                if col > 0 {
+                    neighbors.push(id - 1);
+                }
+                if col < 9 {
+                    neighbors.push(id + 1);
+                }
+                nodes.push(WorldNode {
+                    id,
+                    x,
+                    y,
+                    neighbors,
+                });
+            }
+        }
+        nodes
+    }
+
+    fn render(nodes: &[WorldNode], scale: f64, tx: f64, ty: f64, outliers: bool) -> RgbImage {
+        let mut im = scene(820, 550);
+        for n in nodes {
+            let p = (n.x * scale + tx, n.y * scale + ty);
+            if !n.neighbors.is_empty() && n.id % 8 != 2 {
+                for m in nodes.iter().filter(|v| n.neighbors.contains(&v.id)) {
+                    paint_link(
+                        &mut im,
+                        p,
+                        (m.x * scale + tx, m.y * scale + ty),
+                        [51, 42, 32],
+                    );
+                }
+            }
+        }
+        for n in nodes {
+            if n.id % 13 == 3 {
+                continue;
+            } // Occluded.
+            let p = (n.x * scale + tx, n.y * scale + ty);
+            paint_circle(
+                &mut im,
+                p.0,
+                p.1,
+                if n.id % 7 == 3 { 6.0 } else { 3.7 },
+                [87, 77, 67],
+            );
+        }
+        if outliers {
+            for i in 0..30 {
+                paint_circle(
+                    &mut im,
+                    40.0 + ((i * 157) % 730) as f64,
+                    40.0 + ((i * 97) % 430) as f64,
+                    4.0,
+                    [113, 106, 97],
+                );
+            }
+        }
+        im
+    }
+
+    #[test]
+    fn recognizes_passive_header_with_dark_tree_backdrop() {
+        assert!(is_passive_tree(&scene(1280, 720)));
+    }
+
+    #[test]
+    fn rejects_menu_header_without_tree_backdrop_and_dark_screen_without_header() {
+        let mut im = RgbImage::from_pixel(820, 550, Rgb([10, 12, 16]));
+        assert!(!is_passive_tree(&im));
+        im = scene(820, 550);
+        for y in 45..550 {
+            for x in 0..820 {
+                im.put_pixel(x, y, Rgb([104, 63, 42]));
+            }
+        }
+        assert!(!is_passive_tree(&im));
+    }
+
+    #[test]
+    fn registers_pan_zoom_and_missing_and_extraneous_features() {
+        let nodes = graph();
+        let first = render(&nodes, 0.19, 65.0, 76.0, true);
+        let r = register(&first, &nodes, None).expect("unambiguous registration");
+        assert!((r.scale - 0.19).abs() < 0.003, "{r:?}");
+        assert!(
+            (r.tx - 65.0).abs() < 4.0 && (r.ty - 76.0).abs() < 4.0,
+            "{r:?}"
+        );
+        let pan = render(&nodes, 0.244, -140.0, -76.0, true);
+        let r2 = register(&pan, &nodes, Some(&r)).expect("pan/zoom re-registration");
+        assert!((r2.scale - 0.244).abs() < 0.004, "{r2:?}");
+        assert!(
+            (r2.tx + 140.0).abs() < 5.0 && (r2.ty + 76.0).abs() < 5.0,
+            "{r2:?}"
+        );
+        assert!(register(
+            &RgbImage::from_pixel(820, 550, Rgb([9, 10, 15])),
+            &nodes,
+            Some(&r2)
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn invalidates_stale_markers_before_global_reregistration() {
+        use std::cell::Cell;
+        let nodes = graph();
+        let first = render(&nodes, 0.19, 65.0, 76.0, false);
+        let r = register(&first, &nodes, None).unwrap();
+        let calls = Cell::new(0);
+        let stationary =
+            register_with_invalidation(&first, &nodes, Some(&r), || calls.set(calls.get() + 1))
+                .unwrap();
+        assert_eq!(calls.get(), 0);
+        let pan = render(&nodes, 0.244, -140.0, -76.0, true);
+        let next = register_with_invalidation(&pan, &nodes, Some(&stationary), || {
+            calls.set(calls.get() + 1)
+        })
+        .unwrap();
+        assert_eq!(
+            calls.get(),
+            1,
+            "a stale projection must be invalidated before searching"
+        );
+        assert!((next.scale - 0.244).abs() < 0.004);
+        let closed = RgbImage::from_pixel(820, 550, Rgb([9, 10, 15]));
+        assert!(
+            register_with_invalidation(&closed, &nodes, Some(&next), || calls.set(calls.get() + 1))
+                .is_none()
+        );
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn locally_tracks_moderate_pan_and_zoom_without_global_search() {
+        let nodes = graph();
+        let r = Registration {
+            scale: 0.19,
+            tx: 65.0,
+            ty: 76.0,
+            confidence: 0.95,
+        };
+        let im = render(&nodes, 0.216, 34.0, 44.0, true);
+        let features = FeatureImage::new(&im);
+        let points = features.points();
+        let grid = PixelGrid::new(&points, features.width, features.height);
+        let local = local_registration(
+            &unique_world(&nodes),
+            &grid,
+            features.to_feature_registration(r),
+            features.width as f64,
+            features.height as f64,
+        )
+        .expect("a nearby projection should not require a global match");
+        let local = features.to_image_registration(local);
+        assert!((local.scale - 0.216).abs() < 0.004, "{local:?}");
+        assert!(
+            (local.tx - 34.0).abs() < 4.0 && (local.ty - 44.0).abs() < 4.0,
+            "{local:?}"
+        );
+    }
+
+    fn sparse_power_scene(nodes: &[WorldNode], scale: f64, tx: f64, ty: f64) -> RgbImage {
+        let mut image = RgbImage::from_pixel(820, 550, Rgb([8, 9, 17]));
+        // Muted underlying geometry, but only a sparse subset carries power.
+        for n in nodes {
+            let (x, y) = (n.x * scale + tx, n.y * scale + ty);
+            paint_circle(&mut image, x, y, 2.0, [32, 32, 32]);
+            if n.id % 7 < 3 {
+                paint_circle(
+                    &mut image,
+                    x,
+                    y,
+                    2.7,
+                    if n.id % 5 == 0 {
+                        [238, 126, 100]
+                    } else {
+                        [209, 26, 20]
+                    },
+                );
+            }
+        }
+        // Green text and neutral best-node rings must not become red dots.
+        for i in 0..15 {
+            let x = 35.0 + ((i * 173) % 740) as f64;
+            let y = 30.0 + ((i * 89) % 470) as f64;
+            paint_circle(&mut image, x, y, 4.0, [185, 185, 185]);
+            paint_link(
+                &mut image,
+                (x - 5.0, y - 10.0),
+                (x + 9.0, y - 10.0),
+                [0, 235, 84],
+            );
+        }
+        image
+    }
+
+    #[test]
+    fn sparse_power_dots_register_and_follow_changed_canvas_camera() {
+        let nodes = graph();
+        let a = sparse_power_scene(&nodes, 0.19, 65.0, 76.0);
+        let r = register_power_image(&a, &nodes, None)
+            .expect("sparse power subset should identify the full graph");
+        assert!(
+            (r.scale - 0.19).abs() < 0.002
+                && (r.tx - 65.0).abs() < 2.0
+                && (r.ty - 76.0).abs() < 2.0,
+            "{r:?}"
+        );
+        let b = sparse_power_scene(&nodes, 0.215, 39.0, 52.0);
+        let r2 = register_power_image(&b, &nodes, Some(&r)).expect("changed power camera");
+        assert!(
+            (r2.scale - 0.215).abs() < 0.002
+                && (r2.tx - 39.0).abs() < 2.0
+                && (r2.ty - 52.0).abs() < 2.0,
+            "{r2:?}"
+        );
+    }
+
+    #[test]
+    fn sparse_power_accepts_cyan_and_mixed_palettes_without_matching_text() {
+        let nodes = graph();
+        for mixed in [false, true] {
+            let mut im = sparse_power_scene(&nodes, 0.19, 65.0, 76.0);
+            for (x, y, p) in im.enumerate_pixels_mut() {
+                let [r, g, b] = p.0;
+                if r > 100
+                    && r > g.saturating_add(35)
+                    && r > b.saturating_add(35)
+                    && (!mixed || (x / 90 + y / 80) % 2 == 0)
+                {
+                    *p = Rgb([36, 197, 239]);
+                }
+            }
+            // Colored label strokes and glyph-like outlines are outliers,
+            // not node centers, even when the label uses the dot hue.
+            for i in 0..12 {
+                let x = 32.0 + ((i * 181) % 745) as f64;
+                let y = 23.0 + ((i * 103) % 480) as f64;
+                paint_link(&mut im, (x, y), (x, y + 8.0), [36, 210, 245]);
+                paint_link(&mut im, (x + 4.0, y), (x + 4.0, y + 8.0), [36, 210, 245]);
+                paint_link(&mut im, (x, y), (x + 4.0, y), [36, 210, 245]);
+            }
+            let r = register_power_image(&im, &nodes, None)
+                .expect("blue/cyan and mixed power palettes");
+            assert!(
+                (r.scale - 0.19).abs() < 0.002
+                    && (r.tx - 65.0).abs() < 2.0
+                    && (r.ty - 76.0).abs() < 2.0,
+                "{r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_power_dots_reject_ambiguous_copied_geometry() {
+        let nodes = graph();
+        let im = sparse_power_scene(&nodes, 0.19, 65.0, 76.0);
+        let mut repeated = nodes.clone();
+        repeated.extend(nodes.into_iter().map(|mut n| {
+            n.id += 500;
+            n.x += 12000.0;
+            n
+        }));
+        assert!(register_power_image(&im, &repeated, None).is_none());
+        assert!(register_power_image(
+            &RgbImage::from_pixel(820, 550, Rgb([8, 9, 17])),
+            &repeated,
+            None
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn cached_marker_projection_omits_native_controls() {
+        assert!(game_tree_content_position(530.0, 310.0, 1280, 720));
+        assert!(!game_tree_content_position(640.0, 20.0, 1280, 720));
+        assert!(!game_tree_content_position(1230.0, 90.0, 1280, 720));
+        assert!(!game_tree_content_position(60.0, 680.0, 1280, 720));
+        assert!(!game_tree_content_position(-2.0, 300.0, 1280, 720));
+    }
+
+    #[test]
+    fn bare_canvas_click_requires_a_rendered_node_at_the_projected_center() {
+        let mut im = RgbImage::from_pixel(820, 550, Rgb([8, 9, 17]));
+        let reg = Registration {
+            scale: 0.1,
+            tx: 0.0,
+            ty: 0.0,
+            confidence: 0.9,
+        };
+        let present = WorldNode {
+            id: 1,
+            x: 7600.0,
+            y: 600.0,
+            neighbors: vec![],
+        };
+        let absent = WorldNode {
+            id: 2,
+            x: 7200.0,
+            y: 600.0,
+            neighbors: vec![],
+        };
+        let outside = WorldNode {
+            id: 3,
+            x: 8500.0,
+            y: 600.0,
+            neighbors: vec![],
+        };
+        paint_circle(&mut im, 760.0, 60.0, 4.0, [100, 85, 70]);
+        // The planner has no game HUD: top-right canvas nodes are valid.
+        assert!(tree_image_node_visible(&im, &reg, &present));
+        assert!(!tree_image_node_visible(&im, &reg, &absent));
+        assert!(!tree_image_node_visible(&im, &reg, &outside));
+        paint_link(&mut im, (700.0, 60.0), (748.0, 60.0), [65, 56, 44]);
+        assert!(
+            !tree_image_node_visible(&im, &reg, &absent),
+            "a bare link is not a node"
+        );
+    }
+
+    #[test]
+    fn planner_feature_resolution_keeps_1920_canvas_pixels() {
+        let image = RgbImage::from_pixel(1920, 1080, Rgb([8, 9, 17]));
+        let site = FeatureImage::new_in(&image, false);
+        assert_eq!((site.width, site.height, site.step), (1920, 1080, 1));
+        // The game path retains its existing bounded sampling policy.
+        let game = FeatureImage::new_in(&image, true);
+        assert_eq!((game.width, game.height, game.step), (960, 540, 2));
+    }
+
+    #[test]
+    fn zoomed_out_dense_planner_retains_tiny_nodes_and_registers() {
+        let mut im = RgbImage::from_pixel(820, 550, Rgb([8, 9, 17]));
+        let mut nodes = Vec::new();
+        let mut rng = 149u32;
+        for row in 0..43 {
+            for col in 0..64 {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                let x = (col as f64 - 31.5) * 185.0 + (rng % 70) as f64;
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                let y = (row as f64 - 21.0) * 185.0 + (rng % 70) as f64;
+                if (x / 6100.0).powi(2) + (y / 4000.0).powi(2) > 1.0 {
+                    continue;
+                }
+                let id = nodes.len() as u32;
+                nodes.push(WorldNode {
+                    id,
+                    x,
+                    y,
+                    neighbors: Vec::new(),
+                });
+                paint_circle(
+                    &mut im,
+                    x * 0.026 + 377.0,
+                    y * 0.026 + 289.0,
+                    if id % 17 == 0 { 2.5 } else { 1.36 },
+                    [82, 73, 62],
+                );
+            }
+        }
+        for (x, y) in [(100.0, 90.0), (670.0, 140.0), (620.0, 480.0)] {
+            paint_circle(&mut im, x, y, 27.0, [100, 80, 60]);
+        }
+        let r = register_tree_image(&im, &nodes, None)
+            .expect("dense bare planner must register visible small nodes");
+        assert!(
+            (r.scale - 0.026).abs() < 0.0005
+                && (r.tx - 377.0).abs() < 1.5
+                && (r.ty - 289.0).abs() < 1.5,
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn bare_planner_canvas_registers_without_weakening_game_detection() {
+        let nodes = graph();
+        let mut image = render(&nodes, 0.19, 65.0, 76.0, false);
+        // A planner canvas has no native title or point-counter controls.
+        for y in 0..145 {
+            for x in 690..820 {
+                image.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        for y in 0..35 {
+            for x in 330..490 {
+                image.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        assert!(!is_passive_tree(&image));
+        assert!(register(&image, &nodes, None).is_none());
+        let r = register_tree_image(&image, &nodes, None).expect("bare canvas geometry");
+        assert!(
+            (r.scale - 0.19).abs() < 0.003
+                && (r.tx - 65.0).abs() < 3.0
+                && (r.ty - 76.0).abs() < 3.0,
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn quick_tracker_follows_a_pan_zoom_sequence_without_drift() {
+        let nodes = graph();
+        let initial = render(&nodes, 0.19, 65.0, 76.0, false);
+        let registration = register(&initial, &nodes, None).unwrap();
+        let mut tracker = QuickTracker::new(&initial, &nodes, registration)
+            .expect("tracker initialized from verified geometry");
+        for (scale, tx, ty) in [
+            (0.19, 89.0, 64.0),
+            (0.20, 73.0, 57.0),
+            (0.212, 56.0, 49.0),
+            (0.212, 33.0, 66.0),
+            (0.203, 48.0, 76.0),
+            (0.19, 65.0, 76.0),
+        ] {
+            let frame = render(&nodes, scale, tx, ty, false);
+            let r = tracker.track(&frame).expect("incremental tracking");
+            assert!(
+                (r.scale - scale).abs() < 0.002
+                    && (r.tx - tx).abs() < 2.0
+                    && (r.ty - ty).abs() < 2.0,
+                "{r:?}, expected {scale} {tx} {ty}"
+            );
+        }
+    }
+
+    #[test]
+    fn quick_tracker_fails_closed_on_lost_tree_or_unrelated_pixels() {
+        let nodes = graph();
+        let initial = render(&nodes, 0.19, 65.0, 76.0, false);
+        let registration = register(&initial, &nodes, None).unwrap();
+        let mut tracker = QuickTracker::new(&initial, &nodes, registration).unwrap();
+        let lost = RgbImage::from_pixel(820, 550, Rgb([10, 12, 16]));
+        assert!(tracker.track(&lost).is_none());
+        assert!(tracker.current().is_none());
+        assert!(
+            tracker.track(&initial).is_none(),
+            "lost tracker cannot return former coordinates"
+        );
+        let mut tracker = QuickTracker::new(&initial, &nodes, registration).unwrap();
+        assert!(
+            tracker.track(&scene(820, 550)).is_none(),
+            "unrelated dark screen with controls cannot prove motion"
+        );
+        assert!(tracker.current().is_none());
+    }
+
+    #[test]
+    fn refuses_identical_geometric_matches() {
+        let nodes = graph();
+        let im = render(&nodes, 0.19, 65.0, 76.0, false);
+        let mut repeated = nodes.clone();
+        repeated.extend(nodes.into_iter().map(|mut n| {
+            n.id += 500;
+            n.x += 12000.0;
+            n
+        }));
+        assert!(register(&im, &repeated, None).is_none());
+    }
+
+    #[test]
+    fn reports_only_supported_visible_allocation_states() {
+        let mut nodes = vec![
+            WorldNode {
+                id: 1,
+                x: 0.0,
+                y: 0.0,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 62.0,
+                y: 0.0,
+                neighbors: vec![1],
+            },
+            WorldNode {
+                id: 3,
+                x: 130.0,
+                y: 100.0,
+                neighbors: vec![4],
+            },
+            WorldNode {
+                id: 4,
+                x: 190.0,
+                y: 100.0,
+                neighbors: vec![3],
+            },
+            WorldNode {
+                id: 5,
+                x: 100.0,
+                y: 190.0,
+                neighbors: vec![6],
+            },
+            WorldNode {
+                id: 6,
+                x: 180.0,
+                y: 190.0,
+                neighbors: vec![5],
+            },
+            WorldNode {
+                id: 7,
+                x: 50.0,
+                y: 1200.0,
+                neighbors: vec![],
+            },
+        ];
+        let mut im = scene(700, 500);
+        let r = Registration {
+            scale: 1.0,
+            tx: 100.0,
+            ty: 100.0,
+            confidence: 0.99,
+        };
+        paint_link(&mut im, (100.0, 100.0), (162.0, 100.0), [220, 184, 124]);
+        paint_link(&mut im, (230.0, 200.0), (290.0, 200.0), [55, 47, 35]);
+        for n in &nodes {
+            if n.id != 7 {
+                paint_circle(&mut im, n.x + 100.0, n.y + 100.0, 4.0, [85, 72, 60]);
+            }
+        }
+        let evidence = visible_nodes(&im, &nodes, &r);
+        let status = |id| evidence.iter().find(|v| v.id == id).map(|v| v.allocation);
+        assert_eq!(status(1), Some(Allocation::Allocated));
+        assert_eq!(status(2), Some(Allocation::Allocated));
+        assert_eq!(status(3), Some(Allocation::Unallocated));
+        assert_eq!(status(4), Some(Allocation::Unallocated));
+        assert_eq!(status(5), Some(Allocation::Unknown));
+        assert_eq!(status(7), None);
+        // Obscured/off-screen adjacent nodes cannot establish non-allocation.
+        nodes[2].neighbors.push(7);
+        let evidence = visible_nodes(&im, &nodes, &r);
+        assert_eq!(
+            evidence.iter().find(|v| v.id == 3).unwrap().allocation,
+            Allocation::Unknown
+        );
+    }
+
+    #[test]
+    fn rejects_unrelated_dark_gold_plaque_without_passive_controls() {
+        let mut im = scene(820, 550);
+        for y in 0..150 {
+            for x in 690..820 {
+                im.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        assert!(!is_passive_tree(&im));
+    }
+
+    #[test]
+    fn does_not_treat_identical_positions_or_self_links_as_verified() {
+        let nodes = vec![
+            WorldNode {
+                id: 1,
+                x: 0.0,
+                y: 0.0,
+                neighbors: vec![1],
+            },
+            WorldNode {
+                id: 2,
+                x: 70.0,
+                y: 0.0,
+                neighbors: vec![4],
+            },
+            WorldNode {
+                id: 3,
+                x: 70.0,
+                y: 0.0,
+                neighbors: vec![4],
+            },
+            WorldNode {
+                id: 4,
+                x: 130.0,
+                y: 0.0,
+                neighbors: vec![2, 3],
+            },
+        ];
+        let mut im = scene(700, 500);
+        let r = Registration {
+            scale: 1.0,
+            tx: 100.0,
+            ty: 100.0,
+            confidence: 0.99,
+        };
+        paint_link(&mut im, (170.0, 100.0), (230.0, 100.0), [220, 184, 124]);
+        for n in &nodes {
+            paint_circle(&mut im, n.x + 100.0, n.y + 100.0, 4.0, [85, 72, 60]);
+        }
+        let visible = visible_nodes(&im, &nodes, &r);
+        assert_eq!(
+            visible.iter().find(|n| n.id == 1).unwrap().allocation,
+            Allocation::Unknown
+        );
+        assert!(visible.iter().all(|n| n.id != 2 && n.id != 3));
+        assert_eq!(
+            visible.iter().find(|n| n.id == 4).unwrap().allocation,
+            Allocation::Unknown
+        );
+    }
+
+    #[test]
+    fn partial_dim_is_only_continuity_evidence_for_genuinely_cropped_endpoints() {
+        let mut nodes = vec![
+            WorldNode {
+                id: 1,
+                x: 0.,
+                y: 0.,
+                neighbors: vec![2, 3],
+            },
+            WorldNode {
+                id: 2,
+                x: 85.,
+                y: 0.,
+                neighbors: vec![1],
+            },
+            WorldNode {
+                id: 3,
+                x: -450.,
+                y: 0.,
+                neighbors: vec![1],
+            },
+        ];
+        let r = Registration {
+            scale: 1.,
+            tx: 300.,
+            ty: 260.,
+            confidence: 0.99,
+        };
+        let mut im = scene(900, 600);
+        paint_link(&mut im, (300., 260.), (385., 260.), [55, 48, 37]);
+        paint_circle(&mut im, 300., 260., 5., [75, 65, 53]);
+        paint_circle(&mut im, 385., 260., 5., [75, 65, 53]);
+        let observation = |im: &RgbImage, nodes: &[WorldNode]| {
+            observe_nodes_with_edges(im, nodes, &[], &r)
+                .into_iter()
+                .find(|n| n.node.id == 1)
+                .unwrap()
+        };
+        let evidence = observation(&im, &nodes);
+        assert_eq!(evidence.node.allocation, Allocation::Unknown);
+        assert!(
+            evidence.partial_dim,
+            "visible dim edge can corroborate prior state when other endpoint is cropped"
+        );
+        // Move the unrendered neighbor inside the canvas. This is unknown
+        // evidence, not a cropped endpoint.
+        nodes[2].x = -80.;
+        assert!(!observation(&im, &nodes).partial_dim);
+        // Missing graph identity must not be mistaken for outside view.
+        nodes[2].x = -450.;
+        nodes[0].neighbors.push(99);
+        assert!(!observation(&im, &nodes).partial_dim);
+        nodes[0].neighbors.pop();
+        let mut cropped_active = im.clone();
+        paint_link(
+            &mut cropped_active,
+            (270., 260.),
+            (288., 260.),
+            [225, 185, 125],
+        );
+        assert!(
+            !observation(&cropped_active, &nodes).partial_dim,
+            "visible active prefix toward cropped endpoint contradicts held dim state"
+        );
+        let mut no_link = scene(900, 600);
+        paint_circle(&mut no_link, 300., 260., 5., [75, 65, 53]);
+        paint_circle(&mut no_link, 385., 260., 5., [75, 65, 53]);
+        assert!(
+            !observation(&no_link, &nodes).partial_dim,
+            "visible unsupported edge is not partial proof"
+        );
+        // Vividly bright isolated icon or active edge remains decisive.
+        let mut vivid = im.clone();
+        paint_circle(&mut vivid, 300., 260., 5., [160, 80, 230]);
+        assert!(!observation(&vivid, &nodes).partial_dim);
+        paint_link(&mut im, (300., 260.), (385., 260.), [225, 185, 125]);
+        let active = observation(&im, &nodes);
+        assert_eq!(active.node.allocation, Allocation::Allocated);
+        assert!(!active.partial_dim);
+    }
+
+    #[test]
+    fn enlarged_neutral_glyph_and_inset_jewel_keep_dim_proof_through_zoom_levels() {
+        let nodes = vec![
+            WorldNode {
+                id: 1,
+                x: 0.,
+                y: 0.,
+                neighbors: vec![2, 3, 4],
+            },
+            WorldNode {
+                id: 2,
+                x: 0.,
+                y: 1000.,
+                neighbors: vec![1, 5],
+            },
+            WorldNode {
+                id: 3,
+                x: -280.,
+                y: -270.,
+                neighbors: vec![1],
+            },
+            WorldNode {
+                id: 4,
+                x: 310.,
+                y: 25.,
+                neighbors: vec![1],
+            },
+            WorldNode {
+                id: 5,
+                x: 800.,
+                y: 1000.,
+                neighbors: vec![2],
+            },
+        ];
+        for scale in [0.117, 0.162, 0.207, 0.252] {
+            let r = Registration {
+                scale,
+                tx: 520.2,
+                ty: 250.4,
+                confidence: 0.99,
+            };
+            let mut half = scene(1280, 720);
+            let p = |i: usize| r.position(nodes[i].x, nodes[i].y);
+            for i in [1, 2, 3] {
+                paint_link(&mut half, p(0), p(i), [55, 48, 37]);
+            }
+            paint_link(&mut half, p(1), p(4), [225, 185, 125]);
+            let (x, y) = p(0);
+            let outer = 42. * scale;
+            paint_circle(&mut half, x, y, outer, [68, 61, 49]);
+            paint_circle(&mut half, x, y, outer * 0.76, [33, 30, 26]);
+            // The neutral travel plus expands with camera zoom. Its
+            // bright core is not an allocated colored jewel/glow.
+            let glyph = 24. * scale;
+            for yy in (y - glyph).floor() as i32..=(y + glyph).ceil() as i32 {
+                for xx in (x - glyph).floor() as i32..=(x + glyph).ceil() as i32 {
+                    let dx = (f64::from(xx) - x).abs();
+                    let dy = (f64::from(yy) - y).abs();
+                    if (dx <= glyph && dy <= (7. * scale).max(0.55))
+                        || (dy <= glyph && dx <= (7. * scale).max(0.55))
+                    {
+                        half.put_pixel(xx as u32, yy as u32, Rgb([180, 174, 168]));
+                    }
+                }
+            }
+            let (x, y) = p(1);
+            paint_circle(&mut half, x, y, 61. * scale, [164, 138, 90]);
+            paint_circle(&mut half, x, y, 46. * scale, [33, 28, 32]);
+            paint_circle(&mut half, x, y, 24. * scale, [198, 155, 244]);
+            for i in [2, 3, 4] {
+                let (x, y) = p(i);
+                paint_circle(&mut half, x, y, 40. * scale, [78, 68, 56]);
+            }
+            let full =
+                image::imageops::resize(&half, 2560, 1440, image::imageops::FilterType::Nearest);
+            for (image, step) in [(&half, 1.), (&full, 2.)] {
+                let projected = Registration {
+                    scale: r.scale * step,
+                    tx: r.tx * step,
+                    ty: r.ty * step,
+                    ..r
+                };
+                let observed = visible_nodes(image, &nodes, &projected);
+                let state = |id| observed.iter().find(|n| n.id == id).map(|n| n.allocation);
+                assert_eq!(
+                    state(1),
+                    Some(Allocation::Unallocated),
+                    "zoom {scale}, sample {step}"
+                );
+                assert_eq!(
+                    state(2),
+                    Some(Allocation::Allocated),
+                    "jewel at zoom {scale}, sample {step}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn neutral_attribute_core_and_dim_link_to_bright_jewel_are_unallocated_at_both_scales() {
+        let nodes = vec![
+            WorldNode {
+                id: 1,
+                x: 0.0,
+                y: 0.0,
+                neighbors: vec![2, 3, 4],
+            },
+            WorldNode {
+                id: 2,
+                x: 0.0,
+                y: 170.0,
+                neighbors: vec![1, 5],
+            },
+            WorldNode {
+                id: 3,
+                x: 40.0,
+                y: 4.0,
+                neighbors: vec![1],
+            },
+            WorldNode {
+                id: 4,
+                x: -40.0,
+                y: -45.0,
+                neighbors: vec![1],
+            },
+            WorldNode {
+                id: 5,
+                x: 120.0,
+                y: 170.0,
+                neighbors: vec![2],
+            },
+        ];
+        let mut full = scene(2560, 1440);
+        let origin = (770.0, 630.0);
+        // Long muted connection ends at a large, bright allocated socket.
+        paint_link(&mut full, origin, (770.0, 800.0), [55, 48, 37]);
+        paint_link(&mut full, origin, (810.0, 634.0), [55, 48, 37]);
+        paint_link(
+            &mut full,
+            (origin.0, origin.1 + 1.0),
+            (810.0, 635.0),
+            [40, 35, 28],
+        );
+        paint_link(&mut full, (770.0, 800.0), (890.0, 800.0), [230, 190, 130]);
+        // A narrow curved muted connection, with a tiny crossing and
+        // alternating antialias brightness as in sampled game pixels.
+        let endpoint = Point { x: 730.0, y: 585.0 };
+        let center = Point {
+            x: 780.0,
+            y: 580.8333333333,
+        };
+        let path = LinkPath::new(
+            Point {
+                x: origin.0,
+                y: origin.1,
+            },
+            endpoint,
+            Some(center),
+        )
+        .unwrap();
+        for i in 0..=(path.length() * 3.0).ceil() as u32 {
+            let distance = path.length() * f64::from(i) / (path.length() * 3.0).ceil();
+            let (p, _) = path.sample(distance);
+            let color = if i % 11 < 2 {
+                [32, 29, 22]
+            } else {
+                [55, 48, 37]
+            };
+            let (x, y) = (p.x.round() as u32, p.y.round() as u32);
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let c = if dx == 0 && dy == 0 {
+                        color
+                    } else {
+                        [35, 31, 25]
+                    };
+                    let (xx, yy) = ((x as i32 + dx) as u32, (y as i32 + dy) as u32);
+                    if full.get_pixel(xx, yy).0[0] < c[0] {
+                        full.put_pixel(xx, yy, Rgb(c));
+                    }
+                }
+            }
+        }
+        // Attribute icons have a naturally bright, desaturated plus glyph
+        // on a muted frame; that is not an allocated glow.
+        paint_circle(&mut full, origin.0, origin.1, 6.0, [69, 61, 48]);
+        for x in -3i32..=3 {
+            for y in -3i32..=3 {
+                if (x == 0 || y == 0) && x * x + y * y <= 9 {
+                    full.put_pixel((770 + x) as u32, (630 + y) as u32, Rgb([171, 169, 158]));
+                }
+            }
+        }
+        paint_circle(&mut full, 770.0, 800.0, 9.0, [170, 143, 92]);
+        paint_circle(&mut full, 770.0, 800.0, 4.0, [175, 148, 240]);
+        paint_circle(&mut full, 810.0, 634.0, 5.0, [85, 73, 60]);
+        paint_circle(&mut full, 730.0, 585.0, 5.0, [85, 73, 60]);
+        paint_circle(&mut full, 890.0, 800.0, 5.0, [190, 145, 95]);
+        let edges = [WorldEdge {
+            from: 1,
+            to: 4,
+            center: Some((10.0, -49.1666666667)),
+        }];
+        for sample in [1u32, 2] {
+            let image = if sample == 1 {
+                full.clone()
+            } else {
+                RgbImage::from_fn(1280, 720, |x, y| *full.get_pixel(x * 2, y * 2))
+            };
+            let s = f64::from(sample);
+            let reg = Registration {
+                scale: 1.0 / s,
+                tx: origin.0 / s,
+                ty: origin.1 / s,
+                confidence: 0.99,
+            };
+            let visible = visible_nodes_with_edges(&image, &nodes, &edges, &reg);
+            let state = |id| visible.iter().find(|n| n.id == id).map(|n| n.allocation);
+            assert_eq!(
+                state(1),
+                Some(Allocation::Unallocated),
+                "sample={sample}, {visible:?}"
+            );
+            assert_eq!(
+                state(2),
+                Some(Allocation::Allocated),
+                "bright jewel must remain allocated"
+            );
+        }
+    }
+
+    #[test]
+    fn muted_attribute_glyph_stays_muted_at_fractional_pixel_boundary() {
+        let mut image = RgbImage::from_pixel(32, 32, Rgb([16, 12, 9]));
+        for (x, y) in [(15, 15), (15, 16), (15, 17), (14, 16), (16, 16)] {
+            image.put_pixel(x, y, Rgb([170, 165, 160]));
+        }
+        // The rendered neutral plus sits slightly below its fractional
+        // center. Rounding all samples to a different pixel center used
+        // to move part of this normal glyph into the alleged bright rim.
+        for y in [15.45, 15.65] {
+            assert!(
+                icon_is_muted(&image, Point { x: 15., y }, 2.),
+                "muted glyph changed state at y={y}"
+            );
+        }
+        image.put_pixel(15, 17, Rgb([200, 80, 30]));
+        assert!(!icon_is_muted(&image, Point { x: 15., y: 15.45 }, 2.));
+    }
+
+    #[test]
+    fn thin_sampled_arc_stays_dim_across_subpixel_motion() {
+        let p = Point {
+            x: 200.53,
+            y: 175.145,
+        };
+        let q = Point {
+            x: 224.99,
+            y: 199.155,
+        };
+        let c = Point {
+            x: 234.246,
+            y: 165.26,
+        };
+        let LinkPath::Arc {
+            radius,
+            angle,
+            turn,
+            ..
+        } = LinkPath::new(p, q, Some(c)).unwrap()
+        else {
+            unreachable!()
+        };
+        let mut im = scene(640, 480);
+        let background = [10., 12., 16.];
+        let foreground = [60., 51., 39.];
+        // A sub-pixel-wide anti-aliased curve, not a solid wide test line.
+        for y in 160..210u32 {
+            for x in 180..240u32 {
+                let dx = f64::from(x) - c.x;
+                let dy = f64::from(y) - c.y;
+                let delta = (dy.atan2(dx) - angle + std::f64::consts::PI)
+                    .rem_euclid(std::f64::consts::TAU)
+                    - std::f64::consts::PI;
+                if !(0.0..=1.0).contains(&(delta / turn)) {
+                    continue;
+                }
+                let alpha = (0.79 - (dx.hypot(dy) - radius).abs()).clamp(0., 1.);
+                im.put_pixel(
+                    x,
+                    y,
+                    Rgb(std::array::from_fn(|i| {
+                        (background[i] + (foreground[i] - background[i]) * alpha).round() as u8
+                    })),
+                );
+            }
+        }
+        for dx in [-0.2, 0., 0.2] {
+            for dy in [-0.2, 0., 0.2] {
+                let shifted = |p: Point| Point {
+                    x: p.x + dx,
+                    y: p.y + dy,
+                };
+                let path = LinkPath::new(shifted(p), shifted(q), Some(shifted(c))).unwrap();
+                assert!(
+                    interior_dim_link(&im, path, 2., 2., 1.),
+                    "thin connection lost at ({dx}, {dy})"
+                );
+            }
+        }
+        // Possible active coloration in the same corridor is still a veto.
+        let path = LinkPath::new(p, q, Some(c)).unwrap();
+        let (mid, _) = path.sample(path.length() * 0.5);
+        im.put_pixel(
+            mid.x.round() as u32,
+            mid.y.round() as u32,
+            Rgb([165, 40, 30]),
+        );
+        assert!(!interior_dim_link(&im, path, 2., 2., 1.));
+    }
+
+    #[test]
+    fn vivid_weapon_set_link_and_bright_neutral_ring_do_not_prove_unallocated() {
+        let nodes = vec![
+            WorldNode {
+                id: 1,
+                x: 0.0,
+                y: 0.0,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 100.0,
+                y: 0.0,
+                neighbors: vec![1],
+            },
+            WorldNode {
+                id: 3,
+                x: 0.0,
+                y: 100.0,
+                neighbors: vec![4],
+            },
+            WorldNode {
+                id: 4,
+                x: 100.0,
+                y: 100.0,
+                neighbors: vec![3],
+            },
+        ];
+        let mut image = scene(900, 600);
+        let r = Registration {
+            scale: 1.0,
+            tx: 200.0,
+            ty: 200.0,
+            confidence: 0.99,
+        };
+        paint_link(&mut image, (200.0, 200.0), (300.0, 200.0), [150, 35, 22]);
+        paint_link(&mut image, (200.0, 300.0), (300.0, 300.0), [55, 47, 35]);
+        for n in &nodes {
+            paint_circle(
+                &mut image,
+                n.x + 200.0,
+                n.y + 200.0,
+                4.0,
+                if n.id == 3 {
+                    [195, 195, 195]
+                } else {
+                    [85, 72, 60]
+                },
+            );
+        }
+        let visible = visible_nodes(&image, &nodes, &r);
+        assert_eq!(
+            visible.iter().find(|n| n.id == 1).unwrap().allocation,
+            Allocation::Unknown,
+            "vivid red link is not dim evidence"
+        );
+        assert_eq!(
+            visible.iter().find(|n| n.id == 3).unwrap().allocation,
+            Allocation::Unknown,
+            "neutral bright outer ring remains ambiguous"
+        );
+    }
+
+    #[test]
+    fn dim_links_do_not_prove_bright_isolated_node_unallocated() {
+        let nodes = vec![
+            WorldNode {
+                id: 1,
+                x: 0.0,
+                y: 0.0,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 70.0,
+                y: 0.0,
+                neighbors: vec![1],
+            },
+        ];
+        let mut im = scene(700, 500);
+        let r = Registration {
+            scale: 1.0,
+            tx: 100.0,
+            ty: 100.0,
+            confidence: 0.99,
+        };
+        paint_link(&mut im, (100.0, 100.0), (170.0, 100.0), [55, 47, 35]);
+        paint_circle(&mut im, 100.0, 100.0, 5.0, [175, 185, 250]);
+        paint_circle(&mut im, 170.0, 100.0, 4.0, [85, 72, 60]);
+        let visible = visible_nodes(&im, &nodes, &r);
+        assert_eq!(
+            visible.iter().find(|n| n.id == 1).unwrap().allocation,
+            Allocation::Unknown
+        );
+        assert_eq!(
+            visible.iter().find(|n| n.id == 2).unwrap().allocation,
+            Allocation::Unallocated
+        );
+    }
+
+    #[test]
+    fn classifies_known_curved_link_using_public_arc_center() {
+        let nodes = vec![
+            WorldNode {
+                id: 1,
+                x: 60.0,
+                y: 0.0,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 0.0,
+                y: 60.0,
+                neighbors: vec![1],
+            },
+        ];
+        let mut im = scene(700, 500);
+        let r = Registration {
+            scale: 1.0,
+            tx: 150.0,
+            ty: 150.0,
+            confidence: 0.99,
+        };
+        for i in 0..=400 {
+            let angle = i as f64 * std::f64::consts::FRAC_PI_2 / 400.0;
+            let x = (150.0 + 60.0 * angle.cos()).round() as u32;
+            let y = (150.0 + 60.0 * angle.sin()).round() as u32;
+            im.put_pixel(x, y, Rgb([220, 184, 124]));
+        }
+        paint_circle(&mut im, 210.0, 150.0, 4.0, [85, 72, 60]);
+        paint_circle(&mut im, 150.0, 210.0, 4.0, [85, 72, 60]);
+        let edges = [WorldEdge {
+            from: 1,
+            to: 2,
+            center: Some((0.0, 0.0)),
+        }];
+        let visible = visible_nodes_with_edges(&im, &nodes, &edges, &r);
+        assert_eq!(visible.len(), 2);
+        assert!(
+            visible
+                .iter()
+                .all(|n| n.allocation == Allocation::Allocated),
+            "{visible:?}"
+        );
+        // The chord has no allocated link evidence; do not infer an arc
+        // from a rendered glow without graph geometry.
+        assert!(visible_nodes(&im, &nodes, &r)
+            .iter()
+            .all(|n| n.allocation == Allocation::Unknown));
+    }
+
+    #[test]
+    #[ignore = "requires OVEREXILE_VISION_IMAGE, OVEREXILE_VISION_GRAPH and OVEREXILE_VISION_NODE"]
+    fn inspect_real_allocation_node() {
+        let image = image::open(std::env::var("OVEREXILE_VISION_IMAGE").unwrap())
+            .unwrap()
+            .into_rgb8();
+        let data = crate::build::TreeGraph::from_json(
+            &std::fs::read_to_string(std::env::var("OVEREXILE_VISION_GRAPH").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let nodes: Vec<_> = data
+            .nodes
+            .values()
+            .filter(|n| n.ascendancy.is_none() && n.is_playable())
+            .map(|n| WorldNode {
+                id: n.id,
+                x: n.x,
+                y: n.y,
+                neighbors: n.neighbors.clone(),
+            })
+            .collect();
+        let edges: Vec<_> = data
+            .edges
+            .iter()
+            .map(|e| WorldEdge {
+                from: e.from,
+                to: e.to,
+                center: e.center,
+            })
+            .collect();
+        let id: u32 = std::env::var("OVEREXILE_VISION_NODE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let reg = register(&image, &nodes, None).expect("actual frame registration");
+        if std::env::var_os("OVEREXILE_DEBUG_ALLOCATION_EVIDENCE").is_some() {
+            let node = nodes.iter().find(|n| n.id == id).unwrap();
+            let unit = (image.height() as f64 / 720.0).clamp(0.75, 3.0);
+            let point = |r: Registration, n: &WorldNode| {
+                let (x, y) = r.position(n.x, n.y);
+                Point { x, y }
+            };
+            for dy in [0., -0.2, 0.2, -0.4, 0.4] {
+                let r = Registration {
+                    ty: reg.ty + dy,
+                    ..reg
+                };
+                let p = point(r, node);
+                let separation = |p: Point, id: u32| {
+                    nodes
+                        .iter()
+                        .filter(|n| n.id != id)
+                        .map(|n| p.distance2(point(r, n)))
+                        .min_by(f64::total_cmp)
+                        .unwrap_or(f64::INFINITY)
+                        .sqrt()
+                };
+                let radius = icon_radii(&image, p, unit, r.scale, separation(p, id)).unwrap();
+                let mut values = Vec::new();
+                for neighbor in &node.neighbors {
+                    let q = point(r, nodes.iter().find(|n| n.id == *neighbor).unwrap());
+                    let Some(rr) = icon_radii(&image, q, unit, r.scale, separation(q, *neighbor))
+                    else {
+                        eprintln!(
+                            "neighbor {neighbor}: ({:.2},{:.2}) outside/obscured",
+                            q.x, q.y
+                        );
+                        continue;
+                    };
+                    let center = edges
+                        .iter()
+                        .find(|e| {
+                            (e.from == id && e.to == *neighbor)
+                                || (e.to == id && e.from == *neighbor)
+                        })
+                        .and_then(|e| e.center)
+                        .map(|(x, y)| {
+                            let (x, y) = r.position(x, y);
+                            Point { x, y }
+                        });
+                    values.push((
+                        *neighbor,
+                        (rr.core, rr.outer),
+                        link_evidence(&image, p, q, center, radius, rr, unit),
+                    ));
+                }
+                eprintln!(
+                    "dy={dy:.1}: center=({:.3},{:.3}) radius={:.1}/{:.1} muted={} links={values:?}",
+                    p.x,
+                    p.y,
+                    radius.core,
+                    radius.outer,
+                    icon_is_muted(&image, p, radius.outer)
+                );
+            }
+        }
+        let visible = visible_nodes_with_edges(&image, &nodes, &edges, &reg);
+        let n = visible.iter().find(|n| n.id == id).unwrap();
+        eprintln!(
+            "actual node {id}: ({:.3},{:.3}), {:?}",
+            n.x, n.y, n.allocation
+        );
+        assert_eq!(
+            n.allocation,
+            Allocation::Unallocated,
+            "expected visibly muted unallocated node"
+        );
+        if std::env::var_os("OVEREXILE_VISION_SUBPIXEL_SWEEP").is_some() {
+            // The motion tracker has fractional-pixel accuracy. A thin
+            // inactive connection must stay inactive across its rounding
+            // boundary rather than blink on every slight fit variation.
+            for dy in [-0.2, 0., 0.2] {
+                for dx in [-0.2, 0., 0.2] {
+                    let shifted = Registration {
+                        tx: reg.tx + dx,
+                        ty: reg.ty + dy,
+                        ..reg
+                    };
+                    let current = visible_nodes_with_edges(&image, &nodes, &edges, &shifted);
+                    assert_eq!(
+                        current.iter().find(|n| n.id == id).map(|n| n.allocation),
+                        Some(Allocation::Unallocated),
+                        "missing node flickered at subpixel shift ({dx}, {dy})"
+                    );
+                }
+            }
+        }
+        // Optional private fixture checks also protect the known adjacent
+        // allocated parent and the originally matched build. Screenshots
+        // and user-specific build IDs remain outside the source tree.
+        if let Ok(neighbor) = std::env::var("OVEREXILE_VISION_EXPECT_ALLOCATED_NEIGHBOR") {
+            let neighbor: u32 = neighbor.parse().unwrap();
+            assert_eq!(
+                visible
+                    .iter()
+                    .find(|n| n.id == neighbor)
+                    .map(|n| n.allocation),
+                Some(Allocation::Allocated)
+            );
+        }
+        if let Ok(path) = std::env::var("OVEREXILE_VISION_ORIGINAL_PLAN") {
+            let originals: std::collections::HashSet<u32> =
+                serde_json::from_reader(std::fs::File::open(path).unwrap()).unwrap();
+            let false_missing: Vec<_> = visible
+                .iter()
+                .filter(|n| originals.contains(&n.id) && n.allocation == Allocation::Unallocated)
+                .map(|n| n.id)
+                .collect();
+            assert!(
+                false_missing.is_empty(),
+                "originally matched planned nodes falsely marked missing: {false_missing:?}"
+            );
+        }
+    }
+
+    // Opt-in validation on the player's own rendered screenshot and the
+    // matching pinned public graph. This keeps game artwork out of the repo.
+    #[test]
+    #[ignore = "requires OVEREXILE_VISION_IMAGE and OVEREXILE_VISION_GRAPH"]
+    fn register_real_game_frame() {
+        let image_file = std::env::var("OVEREXILE_VISION_IMAGE").unwrap();
+        let graph_file = std::env::var("OVEREXILE_VISION_GRAPH").unwrap();
+        let data =
+            crate::build::TreeGraph::from_json(&std::fs::read_to_string(graph_file).unwrap())
+                .unwrap();
+        let nodes: Vec<_> = data
+            .nodes
+            .values()
+            .filter(|n| n.ascendancy.is_none() && n.is_playable())
+            .map(|node| WorldNode {
+                id: node.id,
+                x: node.x,
+                y: node.y,
+                neighbors: node.neighbors.clone(),
+            })
+            .collect();
+        let edges: Vec<_> = data
+            .edges
+            .iter()
+            .map(|edge| WorldEdge {
+                from: edge.from,
+                to: edge.to,
+                center: edge.center,
+            })
+            .collect();
+        if let Ok(negative) = std::env::var("OVEREXILE_VISION_NEGATIVE") {
+            let frame = image::open(negative).unwrap().into_rgb8();
+            assert!(
+                !is_passive_tree(&frame),
+                "gameplay frame must not trigger overlay"
+            );
+            assert!(register(&frame, &nodes, None).is_none());
+        }
+        if let Ok(planner) = std::env::var("OVEREXILE_VISION_PLANNER") {
+            let canvas = image::open(planner).unwrap().into_rgb8();
+            let start = std::time::Instant::now();
+            let r =
+                register_tree_image(&canvas, &nodes, None).expect("real planner canvas alignment");
+            eprintln!("planner registration: {r:?} time {:?}", start.elapsed());
+            if let Ok(path) = std::env::var("OVEREXILE_VISION_PLANNER_MARKERS") {
+                let markers: Vec<_> = nodes
+                    .iter()
+                    .filter_map(|n| {
+                        let (x, y) = r.position(n.x, n.y);
+                        registration_area(
+                            x,
+                            y,
+                            canvas.width() as f64,
+                            canvas.height() as f64,
+                            2.0,
+                            false,
+                        )
+                        .then_some(serde_json::json!({"id":n.id,"x":x,"y":y,"rendered":tree_image_node_visible(&canvas,&r,n)}))
+                    })
+                    .collect();
+                std::fs::write(path, serde_json::to_vec(&markers).unwrap()).unwrap();
+            }
+        }
+        if let Ok(power) = std::env::var("OVEREXILE_VISION_POWER") {
+            let power = image::open(power).unwrap().into_rgb8();
+            let start = std::time::Instant::now();
+            let registration = register_power_image(&power, &nodes, None)
+                .expect("real sparse Node power registration");
+            eprintln!("power registration {registration:?}, {:?}", start.elapsed());
+            if let Ok(sequence) = std::env::var("OVEREXILE_VISION_POWER_PAN") {
+                let mut previous = registration;
+                for file in sequence.split(':') {
+                    let frame = image::open(file).unwrap().into_rgb8();
+                    let started = std::time::Instant::now();
+                    previous = register_power_image(&frame, &nodes, Some(&previous))
+                        .expect("power camera motion");
+                    eprintln!(
+                        "power camera motion {file}: {previous:?}, {:?}",
+                        started.elapsed()
+                    );
+                }
+            }
+            if let Ok(off) = std::env::var("OVEREXILE_VISION_POWER_OFF") {
+                let off = image::open(off).unwrap().into_rgb8();
+                let ordinary = register_tree_image(&off, &nodes, None)
+                    .expect("ordinary canvas at same camera");
+                eprintln!("same-camera ordinary registration {ordinary:?}");
+                for (x, y) in [
+                    (0.0, 0.0),
+                    (f64::from(power.width()), f64::from(power.height())),
+                ] {
+                    let (px, py) = registration.position(
+                        (x - ordinary.tx) / ordinary.scale,
+                        (y - ordinary.ty) / ordinary.scale,
+                    );
+                    assert!(
+                        (px - x).hypot(py - y) < 2.5,
+                        "power and ordinary canvas disagree"
+                    );
+                }
+                let prior = std::time::Instant::now();
+                let r2 = register_power_image(&power, &nodes, Some(&ordinary))
+                    .expect("power registration from ordinary prior");
+                eprintln!("power prior registration {r2:?}, {:?}", prior.elapsed());
+            }
+        }
+        let image = image::open(image_file).unwrap().into_rgb8();
+        let started = std::time::Instant::now();
+        assert!(is_passive_tree(&image), "passive tree detection");
+        let r = register(&image, &nodes, None).expect("reliable real registration");
+        eprintln!("real registration: {r:?}, time: {:?}", started.elapsed());
+        let prev = std::time::Instant::now();
+        let next = register(&image, &nodes, Some(&r)).expect("reliable subsequent registration");
+        eprintln!(
+            "subsequent registration: {next:?}, time: {:?}",
+            prev.elapsed()
+        );
+        if let Ok(pan) = std::env::var("OVEREXILE_VISION_PAN") {
+            let pan = image::open(pan).unwrap().into_rgb8();
+            let started = std::time::Instant::now();
+            let moved = register(&pan, &nodes, Some(&r)).expect("pan registration");
+            eprintln!("pan registration: {moved:?}, time: {:?}", started.elapsed());
+        }
+        if let Ok(sequence) = std::env::var("OVEREXILE_VISION_QUICK") {
+            let start = std::time::Instant::now();
+            let mut tracker =
+                QuickTracker::new(&image, &nodes, r).expect("quick tracker initialized");
+            eprintln!("quick tracker initialized in {:?}", start.elapsed());
+            for file in sequence.split(':') {
+                let frame = image::open(file).unwrap().into_rgb8();
+                let start = std::time::Instant::now();
+                let tracked = tracker.track(&frame);
+                eprintln!(
+                    "quick tracker {}: {:?} time {:?}",
+                    file,
+                    tracked,
+                    start.elapsed()
+                );
+                assert!(tracked.is_some(), "quick tracker failed for {file}");
+            }
+        }
+        let compare_started = std::time::Instant::now();
+        let visible = visible_nodes_with_edges(&image, &nodes, &edges, &r);
+        eprintln!("visible comparison took {:?}", compare_started.elapsed());
+        let allocated = visible
+            .iter()
+            .filter(|n| n.allocation == Allocation::Allocated)
+            .count();
+        let unallocated = visible
+            .iter()
+            .filter(|n| n.allocation == Allocation::Unallocated)
+            .count();
+        eprintln!(
+            "{} visible; {} allocated; {} unallocated",
+            visible.len(),
+            allocated,
+            unallocated
+        );
+        assert!(visible.len() > 15);
+        if let Ok(path) = std::env::var("OVEREXILE_VISION_MARKERS") {
+            let markers: Vec<_> = visible.iter().map(|n| serde_json::json!({"id": n.id, "x": n.x, "y": n.y, "allocation": format!("{:?}", n.allocation)})).collect();
+            std::fs::write(path, serde_json::to_vec(&markers).unwrap()).unwrap();
+        }
+    }
+}

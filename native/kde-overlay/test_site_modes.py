@@ -1,0 +1,285 @@
+"""Actual planner mode/alpha transitions in the private virtual KWin session."""
+import json
+import os
+from pathlib import Path
+import queue
+import subprocess
+import threading
+import time
+
+from PIL import Image
+
+tmp = Path(os.environ["OE_TMP"])
+events = queue.Queue()
+log = (tmp / "host.log").open("w")
+host = subprocess.Popen(
+    [os.environ.get("OVEREXILE_KDE_HOST", "target/kde-overlay/overexile-kde-host")],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+    text=True, env=dict(os.environ, WAYLAND_DEBUG="client"),
+)
+
+
+def reader():
+    for line in host.stdout:
+        events.put(json.loads(line))
+
+
+threading.Thread(target=reader, daemon=True).start()
+
+
+def send(cmd, **kwargs):
+    host.stdin.write(json.dumps({"cmd": cmd, **kwargs}) + "\n")
+    host.stdin.flush()
+
+
+def read_event(deadline):
+    while time.monotonic() < deadline:
+        if host.poll() is not None:
+            raise AssertionError(f"KDE host exited {host.returncode}")
+        try:
+            return events.get(timeout=.3)
+        except queue.Empty:
+            continue
+    raise TimeoutError
+
+
+sequence = 0
+
+
+def evaluate(script):
+    global sequence
+    sequence += 1
+    send("evaluate", id=sequence, script=script)
+    deadline = time.monotonic() + 6
+    while True:
+        e = read_event(deadline)
+        if e.get("kind") == "evaluation" and e.get("id") == sequence:
+            return e.get("value")
+
+
+def wait_snapshot(mode, tree=None, timeout=25):
+    deadline = time.monotonic() + timeout
+    recent = None
+    try:
+        while True:
+            e = read_event(deadline)
+            if e.get("kind") != "website":
+                continue
+            body = json.loads(e["body"])
+            if body.get("type") != "snapshot":
+                continue
+            recent = (body.get("mode"), body.get("tree"), body.get("viewport"))
+            if body.get("mode") == mode and (tree is None or body.get("tree") is tree):
+                send("regions", rects=body.get("rects", []),
+                     visual_rects=body.get("panel_rects", body.get("rects", [])),
+                     mode=body.get("mode"))
+                print(f"SITE snapshot: {recent}; regions={len(body.get('rects', []))}", flush=True)
+                return body
+    except TimeoutError:
+        print("SITE did not reach snapshot", mode, tree, "last", recent, flush=True)
+        print("SITE DOM diagnostic", evaluate(r"""(() => ({
+          path:location.pathname, mode:document.documentElement.dataset.overexileMode,
+          header:!!document.querySelector('header.desk-toolbar'),
+          main:document.querySelector('main.desk-work')?.getAttribute('data-desk-tab'),
+          pane:!!document.querySelector('#tabpanel-tree'),
+          canvas:!!document.querySelector('canvas.se-tree-bleed-canvas[data-tree-stage="passive"]')
+        }))()"""), flush=True)
+        raise AssertionError("The live planner did not establish its measured tree layout")
+
+
+def screenshot(name):
+    time.sleep(.8)
+    path = tmp / f"{name}.png"
+    result = subprocess.run(["spectacle", "-b", "-n", "-f", "-o", str(path)],
+                            capture_output=True, timeout=8)
+    if result.returncode != 0 or not path.exists():
+        raise AssertionError(f"Virtual screenshot failed: {result.returncode}")
+    return Image.open(path).convert("RGBA")
+
+
+def click(label):
+    result = evaluate(f"""(() => {{
+        const trigger=document.querySelector('[data-overexile-trigger]');
+        if(trigger && trigger.getAttribute('aria-expanded')!=='true') trigger.click();
+        const button=[...document.querySelectorAll('[data-overexile-control] button')]
+          .find(b=>b.textContent==={json.dumps(label)});
+        if (!button) return false;
+        button.click();return true;
+    }})()""")
+    assert result is True, f"Missing site control {label}"
+
+
+# Use the measured content viewport, away from floating controls/panels.
+box = None
+
+
+def central_alpha(image):
+    global box
+    if box is None:
+        rect = evaluate("""(() => {const r=document.querySelector('main.desk-work').getBoundingClientRect();
+          return {x:r.x,y:r.y,width:r.width,height:r.height}})()""")
+        assert rect, "Missing main work area"
+        # Mid/lower site tree should contain the real tree or be transparent.
+        x, y, w, h = (rect[key] for key in ("x","y","width","height"))
+        box = (round(x+w*.26), round(y+h*.28), round(x+w*.74), round(y+h*.80))
+        assert box[2] > box[0] and box[3] > box[1]
+    alpha = image.crop(box).getchannel("A")
+    histogram = alpha.histogram()
+    return (sum(histogram[10:]) / (alpha.width * alpha.height),
+            sum(histogram[245:]) / (alpha.width * alpha.height))
+
+
+def require_center(name, image, opaque):
+    fraction, solid = central_alpha(image)
+    print(f"SITE {name}: center nontransparent={fraction:.5f} opaque={solid:.5f} box={box}", flush=True)
+    if opaque:
+        assert solid > .85, "Full planner's actual center was not visible"
+    else:
+        assert fraction < .02, "Opaque website center survived Actual allocation transition"
+
+
+try:
+    script = ("window.__overexileStartMode='planner';"
+              "window.__overexileChannel='" + "b"*64 + "';\n"
+              + Path("assets/bridge.js").read_text())
+    send("init", data_dir=str(tmp / "profile"), url="https://app.solvedexile.com/poe2",
+         script=script, planner_only=False)
+    send("configure", x=0, y=0, width=2560, height=1440)
+    send("show", visible=True)
+    wait_snapshot("planner", tree=True)
+    send("ready", ready=True)
+    # A new isolated profile presents the site's normal welcome modal.
+    # Start a test-only empty draft through its own UI; never touch a user's
+    # profile, account, or saved builds.
+    did_start = evaluate("""(() => {
+      const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Start an empty build');
+      if (!button) return false;
+      button.click();return true;
+    })()""")
+    if did_start:
+        print("SITE dismissed new-profile welcome using Start an empty build", flush=True)
+        expires = time.monotonic()+10
+        while time.monotonic() < expires:
+            visible = evaluate("""[...document.querySelectorAll('button')].some(b=>
+              b.textContent.trim()==='Start an empty build' && b.getBoundingClientRect().width>0)""")
+            if not visible:
+                break
+            time.sleep(.25)
+        assert not visible, "Welcome modal stayed visible"
+        # The empty-build action opens a second Character setup dialog.
+        # Closing it with Cancel keeps the untouched default test draft.
+        expires=time.monotonic()+5
+        while time.monotonic()<expires:
+            closed=evaluate("""(() => {
+              const button=[...document.querySelectorAll('button')].find(b=>
+                b.textContent.trim()==='Cancel' && b.getBoundingClientRect().width>0);
+              if (!button) return false;
+              button.click();return true;
+            })()""")
+            if closed: break
+            time.sleep(.2)
+        if closed:
+            print("SITE closed empty-draft Character dialog", flush=True)
+        wait_snapshot("planner", tree=True, timeout=10)
+    require_center("full-planner", screenshot("site-full"), opaque=True)
+
+    click("Actual allocation")
+    wait_snapshot("game", tree=True, timeout=8)
+    game = screenshot("site-game")
+    if os.getenv("OE_DIAGNOSE_ALPHA"):
+        print("SITE computed canvas/center layers:", evaluate(r"""(() => {
+          const sample=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return {
+            tag:e.tagName, id:e.id, classes:String(e.className).slice(0,200),
+            rect:[r.x,r.y,r.width,r.height], visibility:s.visibility,opacity:s.opacity,
+            display:s.display,background:s.backgroundColor,position:s.position
+          }};
+          return {mode:document.documentElement.dataset.overexileMode,
+            canvases:[...document.querySelectorAll('canvas')].map(sample),
+            atCenter:document.elementsFromPoint(innerWidth/2,innerHeight/2).slice(0,12).map(sample),
+            ancestors:[...document.querySelectorAll('html,body,[data-build-root],.desk-shell,.desk-panes,main.desk-work,#tabpanel-tree')].map(sample)};
+        })()"""), flush=True)
+        # Change one composited property at a time in this isolated test
+        # document, preserving the actual site's geometry.
+        evaluate("""(()=>{document.querySelector('canvas.se-tree-bleed-canvas[data-tree-stage="passive"]')
+           .style.setProperty('opacity','0','important');return true})()""")
+        probe = screenshot("site-game-canvas-opacity")
+        print("SITE diagnostic canvas opacity 0:", central_alpha(probe), flush=True)
+        evaluate("""(()=>{document.querySelector('canvas.se-tree-bleed-canvas[data-tree-stage="passive"]')
+           .style.removeProperty('opacity');return true})()""")
+        send("ready", ready=False)
+        probe=screenshot("site-game-host-hidden")
+        print("SITE diagnostic html opacity 0:", central_alpha(probe), flush=True)
+        send("ready", ready=True)
+        probe=screenshot("site-game-host-restored")
+        print("SITE diagnostic html restored:", central_alpha(probe), flush=True)
+        evaluate("""(()=>{document.documentElement.style.setProperty('transform','translateZ(0)','important');return true})()""")
+        probe=screenshot("site-game-root-layer")
+        print("SITE diagnostic root compositing layer:", central_alpha(probe), flush=True)
+        evaluate("""(()=>{document.documentElement.style.removeProperty('transform');return true})()""")
+    require_center("actual-allocation", game, opaque=False)
+
+    click("Hide")
+    snapshot = wait_snapshot("collapsed", timeout=8)
+    assert len(snapshot["rects"]) == 1, snapshot["rects"]
+    hidden = screenshot("site-collapsed")
+    alpha = hidden.getchannel("A")
+    # The small control's drop shadow extends a few pixels outside its rect.
+    rect = snapshot["rects"][0]
+    allowed = (max(0,round(rect["x"]-12)),max(0,round(rect["y"]-12)),
+               min(alpha.width,round(rect["x"]+rect["width"]+12)),
+               min(alpha.height,round(rect["y"]+rect["height"]+12)))
+    alpha.paste(0, allowed)
+    leftovers = sum(alpha.histogram()[10:])
+    print(f"SITE collapsed: nontransparent pixels outside Show button={leftovers}", flush=True)
+    assert leftovers < 50, "Collapsed site left stale visible pixels outside Show button"
+
+    assert evaluate("(()=>{document.querySelector('[data-overexile-restore]').click();return true})()")
+    wait_snapshot("game", tree=True, timeout=8)
+    require_center("restored-actual", screenshot("site-restored"), opaque=False)
+
+    # An actual site dialog temporarily expands Planning to the full
+    # planner. Closing it must restore transparent center input without
+    # preserving the dialog pixels (same transition as attribute selection).
+    click("Planning")
+    planning = wait_snapshot("planning", tree=True, timeout=8)
+    assert len(planning["rects"]) >= len(planning["panel_rects"])
+    require_center("planning", screenshot("site-planning"), opaque=False)
+    opened = evaluate(r"""(() => {
+      const header=document.querySelector('header.desk-toolbar');
+      const b=[...header.querySelectorAll('button')].find(button=>
+        /Lv\s*\d+\s+Ranger/.test(button.textContent));
+      if (!b) return false;
+      b.click();return true;
+    })()""")
+    assert opened, "Unable to open the actual site's Character dialog"
+    wait_snapshot("planner", tree=True, timeout=8)
+    require_center("planning-dialog", screenshot("site-dialog"), opaque=True)
+    cancelled = evaluate("""(() => {
+      const b=[...document.querySelectorAll('button')].find(button=>
+        button.textContent.trim()==='Cancel' && button.getBoundingClientRect().width>0);
+      if (!b) return false;
+      b.click();return true;
+    })()""")
+    assert cancelled, "Missing Character dialog Cancel button"
+    wait_snapshot("planning", tree=True, timeout=8)
+    require_center("closed-dialog-planning", screenshot("site-dialog-closed"), opaque=False)
+
+    click("Full planner")
+    wait_snapshot("planner", tree=True, timeout=8)
+    require_center("full-planner-again", screenshot("site-full-again"), opaque=True)
+    click("Actual allocation")
+    wait_snapshot("game", tree=True, timeout=8)
+    require_center("actual-allocation-again", screenshot("site-game-again"), opaque=False)
+    print("SITE actual live planner transitions passed", flush=True)
+finally:
+    try:
+        send("quit")
+    except BrokenPipeError:
+        pass
+    host.stdin.close()
+    try:
+        host.wait(timeout=8)
+    except subprocess.TimeoutExpired:
+        host.kill()
+        host.wait()
+    log.close()

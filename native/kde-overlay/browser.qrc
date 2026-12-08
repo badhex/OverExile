@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/overexile">
+    <file>browser.qml</file>
+  </qresource>
+</RCC>

@@ -1,0 +1,1365 @@
+use crate::platform::{self, Capture, GameTarget, NativeSurface};
+use anyhow::{bail, Context, Result};
+use overexile::{
+    build::{self, BuildSelection, TreeGraph},
+    overlay::{self, Message, Mode, Rect, Snapshot, Viewport, Visibility},
+    vision::{self, Allocation, Registration, VisibleNode, WorldEdge, WorldNode},
+};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::{mpsc, Arc, Condvar, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+use tao::{
+    dpi::PhysicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Window, WindowBuilder},
+};
+use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
+
+mod motion;
+mod planning;
+#[cfg(target_os = "linux")]
+mod qt_backend;
+mod search_hotkey;
+use planning::{HostCommand, PlanningState};
+
+const PLANNER_URL: &str = "https://app.solvedexile.com/poe2";
+const TREE_URL: &str = "https://raw.githubusercontent.com/grindinggear/poe2-skilltree-export/bd87e6512c92b868542eddfb1ba4ea8b6dc2da36/data.json";
+const TREE_FILE: &str = "poe2-0.5.5.json";
+
+#[derive(Default)]
+struct Options {
+    profile: Option<PathBuf>,
+    planner_dir: Option<PathBuf>,
+    tree_data: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    no_native_guide: bool,
+    reimport: bool,
+    preview: bool,
+    focus_only: bool,
+    planner_only: bool,
+    capture: Option<PathBuf>,
+    inspect: bool,
+    backend: Option<String>,
+}
+impl Options {
+    fn parse() -> Result<Self> {
+        let mut args = std::env::args().skip(1);
+        let mut o = Self::default();
+        while let Some(arg) = args.next() {
+            let value = |args: &mut std::iter::Skip<std::env::Args>| -> Result<PathBuf> {
+                Ok(PathBuf::from(
+                    args.next().with_context(|| format!("{arg} needs a path"))?,
+                ))
+            };
+            match arg.as_str() {
+                "--firefox-profile" => o.profile = Some(value(&mut args)?),
+                "--build-planner" => o.planner_dir = Some(value(&mut args)?),
+                "--tree-data" => o.tree_data = Some(value(&mut args)?),
+                "--data-dir" => o.data_dir = Some(value(&mut args)?),
+                "--capture" => o.capture = Some(value(&mut args)?),
+                "--no-native-guide" => o.no_native_guide = true,
+                "--reimport" => o.reimport = true,
+                "--preview" => o.preview = true,
+                "--focus-only" => o.focus_only = true,
+                "--planner-only" => o.planner_only = true,
+                "--inspect" => o.inspect = true,
+                "--backend" => {
+                    let b = args.next().context("--backend needs auto, qt or gtk")?;
+                    if !matches!(b.as_str(), "auto" | "qt" | "gtk") {
+                        bail!("unknown backend");
+                    }
+                    o.backend = Some(b);
+                }
+                "-h" | "--help" => {
+                    println!("OverExile — Solved Exile over the real PoE2 passive tree\n\
+                        --firefox-profile PATH    Import from this Firefox profile\n\
+                        --reimport                Refresh local library from Firefox\n\
+                        --build-planner PATH      Override PoE2 BuildPlanner directory\n\
+                        --no-native-guide         Do not write an optional native guide\n\
+                        --tree-data PATH          Override public PoE2 tree metadata\n\
+                        --data-dir PATH           Isolated WebView data directory\n\
+                        --planner-only            Open the complete planner in a normal window\n\
+                        --capture PATH            Save a game-window diagnostic screenshot\n\
+                        --inspect                 Report import/target status and exit\n\
+                        --backend auto|qt|gtk     Linux native overlay backend\n\
+                        --focus-only              Hide when game and overlay lose focus\n\
+                        --preview                 Compatibility alias for focus-independent overlay");
+                    std::process::exit(0);
+                }
+                _ => bail!("unknown option {arg}; use --help"),
+            }
+        }
+        Ok(o)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct FrameUpdate {
+    target: Option<GameTarget>,
+    tree: bool,
+    captured_at: Instant,
+    size: (u32, u32),
+    registration: Option<Registration>,
+    nodes: Vec<VisibleNode>,
+    locked: bool,
+}
+impl FrameUpdate {
+    fn absent(locked: bool) -> Self {
+        Self {
+            target: None,
+            tree: false,
+            captured_at: Instant::now(),
+            size: (0, 0),
+            registration: None,
+            nodes: Vec::new(),
+            locked,
+        }
+    }
+}
+#[derive(Default)]
+struct LatestFrame {
+    current: Mutex<Option<FrameUpdate>>,
+    ready: Condvar,
+}
+type FrameMailbox = Arc<LatestFrame>;
+fn new_frames() -> FrameMailbox {
+    Arc::new(LatestFrame::default())
+}
+fn publish_frame(mailbox: &FrameMailbox, frame: FrameUpdate) -> bool {
+    if let Ok(mut current) = mailbox.current.lock() {
+        let was_empty = current.is_none();
+        *current = Some(frame);
+        mailbox.ready.notify_one();
+        return was_empty;
+    }
+    false
+}
+fn take_frame(mailbox: &FrameMailbox) -> Option<FrameUpdate> {
+    mailbox.current.lock().ok()?.take()
+}
+#[cfg(any(target_os = "linux", test))]
+fn wait_for_frame(mailbox: &FrameMailbox, timeout: Duration) {
+    if let Ok(current) = mailbox.current.lock() {
+        let _ = mailbox
+            .ready
+            .wait_timeout_while(current, timeout, |f| f.is_none());
+    }
+}
+
+#[derive(Clone)]
+struct TargetObservation {
+    target: Option<GameTarget>,
+    locked: bool,
+    observed_at: Instant,
+}
+type TargetMonitor = Arc<Mutex<TargetObservation>>;
+fn start_target_monitor() -> TargetMonitor {
+    let monitor = Arc::new(Mutex::new(TargetObservation {
+        target: None,
+        locked: false,
+        observed_at: Instant::now(),
+    }));
+    let output = Arc::clone(&monitor);
+    thread::spawn(move || {
+        let mut capture = None;
+        let mut last_lock = Instant::now() - Duration::from_secs(2);
+        let mut locked = false;
+        while Arc::strong_count(&output) > 1 {
+            if last_lock.elapsed() > Duration::from_secs(1) {
+                locked = platform::screen_locked();
+                last_lock = Instant::now();
+            }
+            if capture.is_none() {
+                capture = Capture::new().ok();
+            }
+            let target = match capture.as_ref().map(|c| c.target()) {
+                Some(Ok(target)) => target,
+                _ => {
+                    capture = None;
+                    None
+                }
+            };
+            if let Ok(mut current) = output.lock() {
+                *current = TargetObservation {
+                    target,
+                    locked,
+                    observed_at: Instant::now(),
+                };
+            }
+            thread::sleep(Duration::from_millis(90));
+        }
+    });
+    monitor
+}
+fn current_target(monitor: &TargetMonitor, frame: &FrameUpdate) -> (bool, bool, bool) {
+    let Ok(observation) = monitor.lock() else {
+        return (false, false, true);
+    };
+    let matches = observation.observed_at.elapsed() < Duration::from_millis(550)
+        && observation
+            .target
+            .as_ref()
+            .zip(frame.target.as_ref())
+            .is_some_and(|(a, b)| a.id == b.id && a.viewport == b.viewport);
+    (
+        matches,
+        matches && observation.target.as_ref().is_some_and(|t| t.focused),
+        observation.locked || frame.locked,
+    )
+}
+enum UserEvent {
+    Website(Message),
+    PageReset,
+    Evaluation(u64, Value),
+    FrameReady,
+    SearchHotkey,
+}
+
+/// Register the one requested shortcut only in the active game/overlay
+/// context. A focus-independent visible overlay must not take Ctrl+K
+/// away from a different application or while collapsed.
+fn search_shortcut_active(
+    visible: bool,
+    ready: bool,
+    mode: Option<Mode>,
+    game_focused: bool,
+    overlay_focused: bool,
+) -> bool {
+    visible
+        && ready
+        && mode.is_some_and(|m| m != Mode::Collapsed)
+        && (game_focused || overlay_focused)
+}
+fn data_dir(options: &Options) -> Result<PathBuf> {
+    let dir = options
+        .data_dir
+        .clone()
+        .or_else(|| dirs::data_local_dir().map(|p| p.join("overexile")))
+        .context("cannot determine local application data directory")?;
+    let existed = dir.exists();
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    if !existed || options.data_dir.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
+fn load_graph(options: &Options, dir: &Path) -> Result<TreeGraph> {
+    let path = if let Some(path) = &options.tree_data {
+        path.clone()
+    } else {
+        let cache = dir.join("tree");
+        fs::create_dir_all(&cache)?;
+        let path = cache.join(TREE_FILE);
+        if !path.is_file() {
+            let temp = tempfile::NamedTempFile::new_in(&cache)?;
+            eprintln!("Downloading public PoE2 0.5.5 tree metadata …");
+            let status = std::process::Command::new(if cfg!(target_os = "windows") {
+                "curl.exe"
+            } else {
+                "curl"
+            })
+            .args([
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location",
+                "--max-time",
+                "40",
+                "--max-filesize",
+                "12000000",
+                "--output",
+            ])
+            .arg(temp.path())
+            .arg(TREE_URL)
+            .status()
+            .context("curl is required for first-run public tree download")?;
+            if !status.success() {
+                bail!("failed to download official tree metadata");
+            }
+            // Validate before promoting the cache.
+            TreeGraph::from_pinned_json(&fs::read_to_string(temp.path())?)?;
+            temp.persist(&path)?;
+        }
+        path
+    };
+    if fs::metadata(&path)?.len() > 12_000_000 {
+        bail!("public tree file too large");
+    }
+    TreeGraph::from_pinned_json(&fs::read_to_string(path)?)
+}
+
+/// Seed only the explicitly imported build data into a newly isolated
+/// origin store. Never overwrite the browser's original store.
+fn import_script(storage: &BTreeMap<String, String>, force: bool) -> Result<String> {
+    if storage.is_empty() {
+        return Ok(String::new());
+    }
+    let active = storage
+        .get("solved_exile_poe2_active_build")
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|value| value.get("id")?.as_str().map(str::to_owned));
+    let data = serde_json::to_string(storage)?;
+    let active = serde_json::to_string(&active)?;
+    let run_id = serde_json::to_string(&format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ))?;
+    Ok(format!(
+        r#"(() => {{
+      if (location.origin !== "https://app.solvedexile.com" || window.top !== window) return;
+      const marker = "overexile:firefox-import-v1";
+      const pending = "overexile:initial-build-pending";
+      const run = {run_id};
+      const savedRun = localStorage.getItem(marker);
+      if (savedRun && (!{force} || savedRun === run)) {{
+        window.__overexileInitialBuild = localStorage.getItem(pending);
+        return;
+      }}
+      const incoming = {data};
+      try {{
+        // Merge libraries by id so a refresh does not erase overlay-only builds.
+        const key = "solved_exile_poe2_builds_v1";
+        const existing = JSON.parse(localStorage.getItem(key) || "[]");
+        const fresh = JSON.parse(incoming[key] || "[]");
+        if (Array.isArray(existing) && Array.isArray(fresh)) {{
+          const combined = new Map(existing.filter(x=>x && typeof x.id==="string").map(x=>[x.id,x]));
+          for (const x of fresh) {{
+            if (!x || typeof x.id!=="string") continue;
+            const old = combined.get(x.id);
+            if (!old || Number(x.savedAt||0) >= Number(old.savedAt||0)) combined.set(x.id,x);
+          }}
+          incoming[key] = JSON.stringify([...combined.values()]);
+        }}
+        for (const [key, value] of Object.entries(incoming)) {{
+          if (key === "solved_exile_poe2_builds_v1" || {force}
+              || localStorage.getItem(key) === null) localStorage.setItem(key,value);
+        }}
+        localStorage.setItem(marker,run);
+        window.__overexileInitialBuild = {active};
+        if (window.__overexileInitialBuild) localStorage.setItem(pending,window.__overexileInitialBuild);
+      }} catch (_) {{ /* leave the native site usable if storage is unavailable */ }}
+    }})();"#
+    ))
+}
+
+fn private_channel() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("generate IPC channel: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+fn channel_script(channel: &str) -> String {
+    format!("if (location.origin === 'https://app.solvedexile.com' && window.top === window) {{ window.__overexileChannel = {}; }}",
+        serde_json::to_string(channel).unwrap_or_default())
+}
+fn open_external(url: &str) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() > 4096 {
+        return;
+    }
+    // Launch only in response to the site's navigation/window actions.
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("rundll32.exe")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(url)
+        .spawn();
+}
+
+fn webview(
+    window: &Window,
+    context: &mut WebContext,
+    proxy: EventLoopProxy<UserEvent>,
+    import: String,
+    planner_only: bool,
+) -> Result<WebView> {
+    let planner_init = if planner_only {
+        "window.__overexileStartMode='planner';"
+    } else {
+        "window.__overexileStartMode='game';"
+    };
+    let channel = private_channel()?;
+    let script = format!(
+        "{import}\n{planner_init}\n{}\n{}",
+        channel_script(&channel),
+        include_str!("../assets/bridge.js")
+    );
+    let reset_proxy = proxy.clone();
+    let builder = WebViewBuilder::new_with_web_context(context)
+        .with_url(PLANNER_URL)
+        .with_transparent(!planner_only)
+        .with_background_color(if planner_only {
+            (12, 15, 21, 255)
+        } else {
+            (0, 0, 0, 0)
+        })
+        .with_clipboard(true)
+        .with_initialization_script_for_main_only(script, true)
+        .with_on_page_load_handler(move |event, url| {
+            if overlay::is_site_url(&url) {
+                let label = match event {
+                    wry::PageLoadEvent::Started => {
+                        let _ = reset_proxy.send_event(UserEvent::PageReset);
+                        "loading"
+                    }
+                    wry::PageLoadEvent::Finished => "loaded",
+                };
+                eprintln!("Live planner page: {label}");
+            }
+        })
+        .with_ipc_handler(move |request| {
+            let uri = request.uri().to_string();
+            if let Some(message) =
+                overlay::parse_authenticated_message(&uri, request.body(), &channel)
+            {
+                let _ = proxy.send_event(UserEvent::Website(message));
+            }
+        })
+        .with_navigation_handler(|url| {
+            if overlay::is_site_url(&url) {
+                true
+            } else {
+                open_external(&url);
+                false
+            }
+        })
+        .with_new_window_req_handler(|url, _| {
+            open_external(&url);
+            NewWindowResponse::Deny
+        });
+    #[cfg(target_os = "linux")]
+    let built = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder.build_gtk(
+            window
+                .default_vbox()
+                .context("GTK overlay container unavailable")?,
+        )?
+    };
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let built = builder.build(window)?;
+    Ok(built)
+}
+
+fn remaining_frame_time(interval: Duration, elapsed: Duration) -> Duration {
+    interval.saturating_sub(elapsed)
+}
+
+fn start_capture(
+    world: Arc<Vec<WorldNode>>,
+    edges: Arc<Vec<WorldEdge>>,
+    mailbox: FrameMailbox,
+    monitor: TargetMonitor,
+    wake: Option<EventLoopProxy<UserEvent>>,
+) {
+    thread::spawn(move || {
+        let mut capture = None;
+        let mut tracker = None::<vision::QuickTracker>;
+        let mut previous = None::<Registration>;
+        let mut previous_target = None::<(u64, Viewport)>;
+        let positions: HashMap<_, _> = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
+        let mut acquisition = motion::RegistrationWorker::new(world.clone());
+        let mut comparison = motion::ComparisonWorker::new(world.clone(), edges);
+        let mut locked = false;
+        let mut last_error = Instant::now() - Duration::from_secs(10);
+        let mut timing_start = Instant::now();
+        let mut tracked_frames = 0u32;
+        let mut fast_samples = 0u32;
+        let (mut capture_total, mut tracking_total, mut publish_total) =
+            (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        while Arc::strong_count(&mailbox) > 1 {
+            let started = Instant::now();
+            let mut capture_cost = Duration::ZERO;
+            let mut tracking_cost = Duration::ZERO;
+            let mut fast_frame = false;
+            let result: Result<FrameUpdate> = (|| {
+                // Window enumeration and screen-lock queries belong to the
+                // independent monitor. Reuse its fresh public observation
+                // instead of adding desktop round-trips to each pixel frame.
+                let (target, is_locked) = monitor
+                    .lock()
+                    .ok()
+                    .filter(|m| m.observed_at.elapsed() < Duration::from_millis(550))
+                    .map(|m| (m.target.clone(), m.locked))
+                    .unwrap_or((None, true));
+                locked = is_locked;
+                if locked {
+                    return Ok(FrameUpdate::absent(true));
+                }
+                let Some(target) = target else {
+                    return Ok(FrameUpdate::absent(false));
+                };
+                if capture.is_none() {
+                    capture = Some(Capture::new()?);
+                }
+                let c = capture.as_ref().unwrap();
+                let key = (target.id, target.viewport);
+                if previous_target != Some(key) {
+                    tracker = None;
+                    previous = None;
+                    acquisition.reset();
+                    comparison.reset();
+                    previous_target = Some(key);
+                }
+                // Sample desktop pixels directly at half resolution on large
+                // viewports. The precise projection is scaled back to native
+                // window coordinates; no game renderer or memory is hooked.
+                let sample = if target.viewport.width >= 1920 && target.viewport.height >= 1000 {
+                    2
+                } else {
+                    1
+                };
+                let capture_started = Instant::now();
+                let frame = c.capture_sampled(target, sample)?;
+                capture_cost = capture_started.elapsed();
+                let now = Instant::now();
+                let tracking_started = Instant::now();
+                let (tree, fast) = if let Some(tracker) = tracker.as_mut() {
+                    tracker.track_with_detection(&frame.image)
+                } else {
+                    (vision::is_passive_tree(&frame.image), None)
+                };
+                tracking_cost = tracking_started.elapsed();
+                fast_frame = fast.is_some();
+                let size = frame.image.dimensions();
+                let empty = || FrameUpdate {
+                    target: Some(frame.target.clone()),
+                    tree,
+                    captured_at: now,
+                    size,
+                    registration: None,
+                    nodes: Vec::new(),
+                    locked: false,
+                };
+                if !tree || world.is_empty() {
+                    tracker = None;
+                    // Retain only a historical camera proposal for this
+                    // same window/viewport. No registrations or
+                    // allocation evidence are exposed on a closed tree.
+                    acquisition.reset();
+                    comparison.reset();
+                    return Ok(empty());
+                }
+
+                let mut acquired = false;
+                let mut registration = fast;
+                // A historical acquisition is only a seed, not a frame
+                // to display. Validate it against the newest pixels before
+                // handing it to either of the presentation backends.
+                let ready = acquisition.take_ready();
+                if registration.is_none() {
+                    if let Some(candidate) = ready {
+                        if let Some((reg, followed)) = candidate.follow(&frame.image) {
+                            tracker = followed;
+                            registration = Some(reg);
+                            acquired = true;
+                        }
+                    }
+                    if registration.is_none() {
+                        // A single LOD transition need not trigger a global
+                        // search. The tracker retains its verified seed
+                        // briefly but never returns it as a current frame.
+                        if tracker.as_ref().is_none_or(|t| !t.can_retry()) {
+                            if tracker.is_some() {
+                                comparison.reset();
+                            }
+                            tracker = None;
+                            acquisition.request(&frame.image, previous);
+                        }
+                        acquisition.record(&frame.image);
+                    }
+                }
+                let nodes = if let Some(reg) = registration.as_ref() {
+                    comparison.project(&frame.image, reg, now, &positions, acquired)
+                } else {
+                    Vec::new()
+                };
+                if registration.is_some() {
+                    previous = registration;
+                }
+                if registration.is_some() {
+                    tracked_frames = tracked_frames.saturating_add(1);
+                }
+                Ok(FrameUpdate {
+                    target: Some(frame.target),
+                    tree,
+                    captured_at: now,
+                    size,
+                    registration,
+                    nodes,
+                    locked: false,
+                })
+            })();
+            let frame = match result {
+                Ok(f) => f,
+                Err(error) => {
+                    previous = None;
+                    previous_target = None;
+                    tracker = None;
+                    acquisition.reset();
+                    comparison.reset();
+                    capture = None;
+                    if last_error.elapsed() > Duration::from_secs(5) {
+                        eprintln!("Game capture waiting: {error:#}");
+                        last_error = Instant::now();
+                    }
+                    FrameUpdate::absent(locked)
+                }
+            };
+            if frame.target.is_none() || !frame.tree {
+                if frame.target.is_none() {
+                    previous = None;
+                    previous_target = None;
+                }
+                tracker = None;
+                acquisition.reset();
+                comparison.reset();
+                // Release obsolete worker results as soon as they finish,
+                // including when the game/window is no longer visible.
+                let _ = acquisition.take_ready();
+            }
+            let live = frame.tree;
+            if fast_frame && frame.registration.is_some() {
+                fast_samples = fast_samples.saturating_add(1);
+                capture_total += capture_cost;
+                tracking_total += tracking_cost;
+                publish_total += frame.captured_at.elapsed();
+            }
+            if publish_frame(&mailbox, frame) {
+                if let Some(proxy) = &wake {
+                    let _ = proxy.send_event(UserEvent::FrameReady);
+                }
+            }
+            if timing_start.elapsed() > Duration::from_secs(5) {
+                if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() && tracked_frames > 0 {
+                    let count = f64::from(fast_samples.max(1));
+                    eprintln!("Verified motion updates: {:.1} Hz · capture {:.1} ms · tracking {:.1} ms · publication age {:.1} ms · allocation scan {:.1} ms (async)",
+                        f64::from(tracked_frames)/timing_start.elapsed().as_secs_f64(),
+                        capture_total.as_secs_f64()*1000./count,tracking_total.as_secs_f64()*1000./count,
+                        publish_total.as_secs_f64()*1000./count,comparison.last_elapsed.as_secs_f64()*1000.);
+                }
+                timing_start = Instant::now();
+                tracked_frames = 0;
+                fast_samples = 0;
+                capture_total = Duration::ZERO;
+                tracking_total = Duration::ZERO;
+                publish_total = Duration::ZERO;
+            }
+            let interval = if live {
+                Duration::from_millis(10)
+            } else {
+                Duration::from_millis(400)
+            };
+            let remaining = remaining_frame_time(interval, started.elapsed());
+            if !remaining.is_zero() {
+                thread::sleep(remaining);
+            }
+        }
+    });
+}
+
+/// Reconcile only the app-owned guide. Desired state is not treated as
+/// persisted state until the validated atomic write/delete succeeds.
+struct GuideSync {
+    applied: Option<Value>,
+    initialized: bool,
+    invalid_since: Option<Instant>,
+    retry_after: Instant,
+}
+impl GuideSync {
+    fn new() -> Self {
+        Self {
+            applied: None,
+            initialized: false,
+            invalid_since: None,
+            retry_after: Instant::now(),
+        }
+    }
+    fn update(
+        &mut self,
+        path: Option<&Path>,
+        selection: Option<&BuildSelection>,
+        graph: Option<&TreeGraph>,
+    ) {
+        let Some(path) = path else {
+            return;
+        };
+        let now = Instant::now();
+        let wanted = selection
+            .zip(graph)
+            .and_then(|(s, g)| build::native_guide(s, g).ok());
+        if wanted.is_some() {
+            self.invalid_since = None;
+        } else {
+            self.invalid_since.get_or_insert(now);
+        }
+        if now < self.retry_after {
+            return;
+        }
+        if self.initialized && self.applied == wanted {
+            return;
+        }
+        if wanted.is_none()
+            && self
+                .invalid_since
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1500))
+        {
+            return;
+        }
+        let result = if let (Some(s), Some(g), Some(_)) = (selection, graph, wanted.as_ref()) {
+            build::write_native_guide(path, s, g).map(|_| ())
+        } else {
+            build::clear_native_guide(path)
+        };
+        match result {
+            Ok(()) => {
+                if wanted.is_some() {
+                    eprintln!(
+                        "Updated native guide ({} planned graph nodes).",
+                        selection.unwrap().nodes.len()
+                    );
+                }
+                self.applied = wanted;
+                self.initialized = true;
+            }
+            Err(error) => {
+                eprintln!("Native guide synchronization waiting: {error:#}");
+                self.retry_after = now + Duration::from_secs(3);
+            }
+        }
+    }
+}
+
+fn set_status(view: &WebView, status: &str) {
+    if let Ok(text) = serde_json::to_string(status) {
+        let _ = view.evaluate_script(&format!("window.__overexile?.setStatus({text})"));
+    }
+}
+fn clear_projection(view: &WebView) {
+    let _ = view.evaluate_script(
+        "window.__overexile?.setProjection(null);window.__overexile?.setPlanTargets([])",
+    );
+}
+
+pub fn run() -> Result<()> {
+    let options = Options::parse()?;
+    if let Some(output) = options.capture.as_ref() {
+        let capture = Capture::new()?;
+        let target = capture.target()?.context("PoE2 window not found")?;
+        let frame = capture.capture(target)?;
+        frame.image.save(output)?;
+        println!(
+            "Captured {}×{}; passive tree: {}",
+            frame.image.width(),
+            frame.image.height(),
+            vision::is_passive_tree(&frame.image)
+        );
+        return Ok(());
+    }
+    let dir = data_dir(&options)?;
+    let import = match build::import_firefox(options.profile.as_deref()) {
+        Ok(storage) => {
+            eprintln!(
+                "Firefox import: {} allowlisted values available (no credentials).",
+                storage.len()
+            );
+            storage
+        }
+        Err(error) => {
+            eprintln!("Firefox import unavailable: {error:#}. The live site's own import controls remain available.");
+            BTreeMap::new()
+        }
+    };
+    let graph = match load_graph(&options, &dir) {
+        Ok(g) => {
+            eprintln!(
+                "Loaded public tree: {} nodes, version {}.",
+                g.nodes.len(),
+                g.tree_version
+            );
+            Some(Arc::new(g))
+        }
+        Err(error) => {
+            eprintln!("Tree highlighting unavailable: {error:#}");
+            None
+        }
+    };
+    let guide_dir = if options.no_native_guide || options.planner_only {
+        None
+    } else {
+        match build::find_build_planner(options.planner_dir.as_deref()) {
+            Ok(path) => {
+                eprintln!("Native guidance: {}", path.display());
+                Some(path)
+            }
+            Err(error) => {
+                eprintln!("Native guide directory unavailable: {error:#}");
+                None
+            }
+        }
+    };
+    if options.inspect {
+        let capture = Capture::new()?;
+        println!("Target: {:?}", capture.target()?);
+        println!(
+            "Local storage imported: {} keys; public graph: {}; native guide: {}.",
+            import.len(),
+            graph.is_some(),
+            guide_dir.is_some()
+        );
+        return Ok(());
+    }
+
+    // Protect the persistent browser profile and owned guide from a second
+    // concurrently running OverExile controller.
+    let instance_lock = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join("session.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&instance_lock)
+        .context("OverExile is already running for this profile")?;
+
+    #[cfg(target_os = "linux")]
+    if !options.planner_only
+        && (options.backend.as_deref() == Some("qt")
+            || (options.backend.as_deref() != Some("gtk")
+                && std::env::var_os("WAYLAND_DISPLAY").is_some()
+                && std::env::var("XDG_CURRENT_DESKTOP")
+                    .unwrap_or_default()
+                    .contains("KDE")))
+    {
+        if let Some(helper) = qt_backend::find_helper() {
+            return qt_backend::run(&options, &dir, helper, &import, graph, guide_dir);
+        }
+        if options.backend.as_deref() == Some("qt") {
+            bail!("KDE host not built; run scripts/build-kde-overlay.sh");
+        }
+        eprintln!(
+            "KDE host not built, trying GTK. On KDE build scripts/build-kde-overlay.sh instead."
+        );
+    }
+
+    // Site data lives in a separate persistent profile. No Firefox
+    // cookies/session credentials are copied.
+    let mut event_builder = EventLoopBuilder::<UserEvent>::with_user_event();
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::EventLoopBuilderExtUnix;
+        event_builder.with_app_id("com.overexile.desktop");
+    }
+    let event_loop = event_builder.build();
+    // Tao initializes GTK before WebKit creates its persistent context.
+    let mut context = WebContext::new(Some(dir.join("webview")));
+    let mut builder = WindowBuilder::new()
+        .with_title("OverExile")
+        .with_inner_size(PhysicalSize::new(1600, 900))
+        .with_decorations(options.planner_only)
+        .with_visible(options.planner_only)
+        .with_transparent(!options.planner_only)
+        .with_always_on_top(!options.planner_only)
+        .with_focused(false)
+        .with_resizable(options.planner_only);
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowBuilderExtUnix;
+        builder = builder
+            .with_skip_taskbar(!options.planner_only)
+            .with_rgba_visual(!options.planner_only);
+    }
+    let window = builder.build(&event_loop)?;
+    let surface = if options.planner_only {
+        None
+    } else {
+        Some(NativeSurface::new(&window)?)
+    };
+    let eval_proxy = event_loop.create_proxy();
+    let mut search_hotkey =
+        search_hotkey::SearchHotkey::new(event_loop.create_proxy(), !options.planner_only);
+    let view = webview(
+        &window,
+        &mut context,
+        event_loop.create_proxy(),
+        import_script(&import, options.reimport)?,
+        options.planner_only,
+    )?;
+    let world: Arc<Vec<WorldNode>> = Arc::new(
+        graph
+            .as_ref()
+            .map(|g| {
+                g.nodes
+                    .values()
+                    .filter(|n| n.ascendancy.is_none() && n.is_playable())
+                    .map(|n| WorldNode {
+                        id: n.id,
+                        x: n.x,
+                        y: n.y,
+                        neighbors: n.neighbors.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    );
+    let edges = Arc::new(
+        graph
+            .as_ref()
+            .map(|g| {
+                g.edges
+                    .iter()
+                    .map(|e| WorldEdge {
+                        from: e.from,
+                        to: e.to,
+                        center: e.center,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    );
+    let frames = new_frames();
+    let mut planning = PlanningState::new(world.clone());
+    let target_monitor = (!options.planner_only).then(start_target_monitor);
+    if !options.planner_only {
+        start_capture(
+            world,
+            edges,
+            frames.clone(),
+            target_monitor.as_ref().unwrap().clone(),
+            Some(event_loop.create_proxy()),
+        );
+    }
+    let mut frame = FrameUpdate::absent(false);
+    let mut snapshot = None::<Snapshot>;
+    let mut selection = None::<BuildSelection>;
+    let mut visibility = Visibility::default();
+    let mut configured = None::<(u64, Viewport)>;
+    let mut configured_at = Instant::now();
+    let mut visible = options.planner_only;
+    let mut last_regions = Vec::<Rect>::new();
+    let mut guide_sync = GuideSync::new();
+    let mut last_status = String::new();
+
+    let mut last_log = String::new();
+    let mut last_snapshot_at = Instant::now();
+    let mut frame_dirty = true;
+    let mut page_ready = false;
+    let mut site_layout = overlay::SiteLayoutGate::default();
+    eprintln!("OverExile running. Open the passive tree to show the overlay.");
+    event_loop.run(move |event, _, flow| {
+        // Keep the persistent WebContext alive for the WebView.
+        let _ = (&context, &instance_lock);
+        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(10));
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                search_hotkey.set_active(false);
+                *flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::SearchHotkey) => {
+                let (_, game_focused, locked) = target_monitor.as_ref()
+                    .map(|m| current_target(m, &frame))
+                    .unwrap_or((false, false, true));
+                let overlay_focused = surface.as_ref().is_some_and(|n| n.focused(&window));
+                if !locked && search_shortcut_active(
+                    visible, page_ready, snapshot.as_ref().map(|s| s.mode),
+                    game_focused, overlay_focused,
+                ) {
+                    window.set_focus();
+                    let _ = view.focus();
+                    let _ = view.evaluate_script("window.__overexile?.openSearch()");
+                }
+            }
+            Event::UserEvent(UserEvent::PageReset) => {
+                search_hotkey.set_active(false);
+                site_layout.reset();
+                snapshot = None;
+                selection = None;
+                last_status.clear();
+                planning.reset();clear_projection(&view);
+                if let Some(native) = surface.as_ref() {
+                    native.apply_input(&window, &[]);
+                    native.set_ready(&window, false);
+                }
+                last_regions.clear();
+                page_ready = false;
+                frame_dirty = true;
+                last_snapshot_at = Instant::now();
+            }
+            Event::UserEvent(UserEvent::Evaluation(id,value))=>{
+                planning.on_evaluation(id,value);frame_dirty=true;
+            }
+            Event::UserEvent(UserEvent::Website(Message::PlanNode{id,x,y,revision,frame_generation}))=>{
+                let dims=platform::logical_size(&window);
+                planning.queue_click(id,x,y,revision,frame_generation,snapshot.as_ref(),&frame,dims,selection.as_ref());
+                frame_dirty=true;
+            }
+            Event::UserEvent(UserEvent::Website(Message::Close)) => {
+                *flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::Website(Message::Hide)) => {
+                if options.planner_only {
+                    *flow = ControlFlow::Exit;
+                } else {
+                    visibility.hide_until_next_tree();
+                }
+                frame_dirty = true;
+            }
+            Event::UserEvent(UserEvent::Website(Message::Snapshot(message))) => {
+                site_layout.observe(&message);
+                if snapshot.is_none() {
+                    eprintln!("Live planner bridge connected.");
+                    last_status.clear();
+                }
+                last_snapshot_at = Instant::now();
+                let new = message
+                    .build
+                    .as_ref()
+                    .and_then(|value| serde_json::from_value::<BuildSelection>(value.clone()).ok())
+                    .filter(|s| s.nodes.len() <= 6000 && s.id.len() <= 256 && s.name.len() <= 512);
+                let changed = snapshot.as_ref().map(|s| &s.build) != Some(&message.build)
+                    || snapshot.as_ref().map(|s| s.mode) != Some(message.mode)
+                    || snapshot.as_ref().map(|s| s.rects.as_slice())
+                        != Some(message.rects.as_slice());
+                selection = new;
+                guide_sync.update(guide_dir.as_deref(), selection.as_ref(), graph.as_deref());
+                snapshot = Some(message);
+                if changed {
+                    frame_dirty = true;
+                }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_),
+                ..
+            } => {
+                last_regions.clear();
+                frame_dirty = true;
+            }
+            Event::MainEventsCleared => {
+                if let Some(update) = take_frame(&frames) {
+                    frame = update;
+                    frame_dirty = true;
+                }
+                let (width, height) = platform::logical_size(&window);
+                let dims = snapshot
+                    .as_ref()
+                    .and_then(|s| s.viewport.map(|[w, h]| (w, h)))
+                    .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
+                    .unwrap_or((width, height));
+                if let Some(native) = surface.as_ref() {
+                    if let Some(target) = frame.target.as_ref() {
+                        let key = (target.id, target.viewport);
+                        if configured != Some(key) {
+                            // Old shape and markers cannot be reused across viewports.
+                            native.apply_input(&window, &[]);
+                            planning.reset();clear_projection(&view);
+                            native.configure(&window, target.viewport);
+                            configured = Some(key);
+                            configured_at = Instant::now();
+                            last_regions.clear();
+                            frame_dirty = true;
+                        }
+                    } else {
+                        configured = None;
+                    }
+                    let (present, active, locked) = target_monitor
+                        .as_ref()
+                        .map(|m| current_target(m, &frame))
+                        .unwrap_or((false, false, true));
+                    let game_focused=active;
+                    let active = active || options.preview || !options.focus_only;
+                    let overlay_focus = native.focused(&window) && visible;
+                    let desired = visibility.update(
+                        frame.captured_at,
+                        present,
+                        frame.tree,
+                        active,
+                        overlay_focus,
+                        locked,
+                    );
+                    if desired != visible {
+                        if !desired {
+                            native.apply_input(&window, &[]);
+                            planning.reset();clear_projection(&view);
+                        }
+                        if desired {
+                            native.set_ready(&window, false);
+                            page_ready = false;
+                        }
+                        native.show(&window, desired);
+                        visible = desired;
+                        last_regions.clear();
+                        frame_dirty = true;
+                    }
+                    let ready = site_layout.established() && configured.is_some()
+                        && last_snapshot_at >= configured_at
+                        && last_snapshot_at.elapsed() < Duration::from_secs(5)
+                        && snapshot
+                            .as_ref()
+                            .is_some_and(|s| overlay::viewport_matches(s, (width, height)));
+                    if ready != page_ready {
+                        native.set_ready(&window, ready);
+                        page_ready = ready;
+                        frame_dirty = true;
+                    }
+                    search_hotkey.set_active(!locked && search_shortcut_active(
+                        visible,
+                        page_ready,
+                        snapshot.as_ref().map(|s|s.mode),
+                        game_focused,
+                        overlay_focus,
+                    ));
+                    search_hotkey.poll();
+                    let regions = if visible && ready {
+                        snapshot
+                            .as_ref()
+                            .map(|s| s.regions(dims.0, dims.1))
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    // On desktop systems without native per-rectangle input
+                    // masks, the adapter checks the current pointer position.
+                    // GTK's mask affects input only and preserves the visible projection.
+                    #[cfg(target_os = "linux")]
+                    if regions != last_regions || frame_dirty {
+                        native.apply_input(&window, &regions);
+                        last_regions = regions;
+                    }
+                    #[cfg(any(target_os = "windows", target_os = "macos"))]
+                    {
+                        native.apply_input(&window, &regions);
+                        last_regions = regions;
+                    }
+                    let log = format!(
+                        "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} build={}",
+                        frame.target.is_some(),
+                        frame.tree,
+                        game_focused,
+                        visible,
+                        page_ready,
+                        frame.registration.is_some(),
+                        snapshot.as_ref().map(|s|s.mode),
+                        selection.as_ref().map(|s| s.nodes.len()).unwrap_or(0)
+                    );
+                    if log != last_log {
+                        eprintln!("{log}");
+                        last_log = log;
+                    }
+                }
+                if visible
+                    && last_snapshot_at.elapsed() > Duration::from_secs(7)
+                    && !options.planner_only
+                {
+                    guide_sync.update(guide_dir.as_deref(), None, graph.as_deref());
+                }
+                let commands=planning.tick(snapshot.as_ref(),selection.as_ref(),graph.as_deref(),
+                    &frame,dims,visible&&page_ready&&!options.planner_only,frame_dirty);
+                for command in commands {
+                    match command {
+                        HostCommand::Script(script)=>{let _=view.evaluate_script(&script);}
+                        HostCommand::SiteImage(_,_)=>{}
+                        HostCommand::Projection{projection,revision,generation}=>{
+                            if let Ok(data)=serde_json::to_string(&projection){
+                                let _=view.evaluate_script(&format!("window.__overexile?.setProjection({data},{revision},{generation})"));
+                            }
+                        }
+                        HostCommand::Eval(id,script)=>{
+                            let proxy=eval_proxy.clone();
+                            let _=view.evaluate_script_with_callback(&script,move|raw|{
+                                let value=serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null);
+                                let _=proxy.send_event(UserEvent::Evaluation(id,value));
+                            });
+                        }
+                    }
+                }
+                let status=if let Some(text)=planning.status(){text}
+                    else if !frame.tree&&!options.planner_only{"Waiting for passive tree"}
+                    else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Collapsed){"Overlay hidden · Show OverExile to restore"}
+                    else if selection.is_none(){"Select a saved build"}
+                    else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Planner){"Full website planner"}
+                    else if graph.as_ref().is_none_or(|g|selection.as_ref().is_some_and(|s|s.tree_version!=g.tree_version)){"Tree version not supported"}
+                    else if frame.registration.is_none(){"Aligning visible tree…"}
+                    else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Game&&s.node_power_loading){"Node power · calculating…"}
+                    else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Game&&s.node_power)&&!planning.mapped(){"Aligning live Node power…"}
+                    else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Planning)&&!planning.mapped(){"Matching live planner rendering…"}
+                    else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Planning){"Planning · click game nodes"}
+                    else if snapshot.as_ref().is_some_and(|s|s.node_power){"Actual allocation · Node power"}
+                    else{"Actual allocation · differences only"};
+                if last_status!=status{set_status(&view,status);last_status=status.to_owned();}
+                frame_dirty=false;
+            }
+            _ => {}
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn search_shortcut_only_consumes_keys_in_an_open_focused_overlay() {
+        assert!(search_shortcut_active(
+            true,
+            true,
+            Some(Mode::Game),
+            true,
+            false
+        ));
+        assert!(search_shortcut_active(
+            true,
+            true,
+            Some(Mode::Planning),
+            false,
+            true
+        ));
+        assert!(search_shortcut_active(
+            true,
+            true,
+            Some(Mode::Planner),
+            false,
+            true
+        ));
+        assert!(!search_shortcut_active(
+            true,
+            true,
+            Some(Mode::Collapsed),
+            true,
+            false
+        ));
+        assert!(!search_shortcut_active(
+            true,
+            true,
+            Some(Mode::Game),
+            false,
+            false
+        ));
+        assert!(!search_shortcut_active(
+            false,
+            true,
+            Some(Mode::Game),
+            true,
+            false
+        ));
+        assert!(!search_shortcut_active(
+            true,
+            false,
+            Some(Mode::Game),
+            true,
+            false
+        ));
+        assert!(!search_shortcut_active(true, true, None, true, false));
+    }
+    #[test]
+    fn frame_mailbox_notifies_once_and_keeps_only_the_latest_frame() {
+        let frames = new_frames();
+        assert!(publish_frame(&frames, FrameUpdate::absent(false)));
+        assert!(!publish_frame(&frames, FrameUpdate::absent(true)));
+        assert!(take_frame(&frames).unwrap().locked);
+        assert!(take_frame(&frames).is_none());
+        let producer = Arc::clone(&frames);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            publish_frame(&producer, FrameUpdate::absent(false));
+        });
+        let started = Instant::now();
+        wait_for_frame(&frames, Duration::from_secs(1));
+        assert!(take_frame(&frames).is_some());
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+    #[test]
+    fn capture_scheduler_does_not_underflow_on_an_overrun() {
+        let interval = Duration::from_millis(16);
+        assert_eq!(
+            remaining_frame_time(interval, Duration::from_millis(15)),
+            Duration::from_millis(1)
+        );
+        assert_eq!(remaining_frame_time(interval, interval), Duration::ZERO);
+        assert_eq!(
+            remaining_frame_time(interval, Duration::from_millis(17)),
+            Duration::ZERO
+        );
+    }
+    #[test]
+    fn guide_sync_retries_failed_writes_and_clears_only_owned_guidance() {
+        let directory = tempfile::tempdir().unwrap();
+        let graph=TreeGraph::from_json(r#"{"tree":"Default","nodes":{"1":{"id":"strength1","skill":1,"name":"Strength","x":0,"y":0}}}"#).unwrap();
+        let selection: BuildSelection = serde_json::from_str(
+            r#"{"id":"b_fixture","name":"Fixture","tree_version":5,"nodes":[1]}"#,
+        )
+        .unwrap();
+        let path = directory.path().join("OverExile.build");
+        fs::write(&path, "unowned").unwrap();
+        let mut sync = GuideSync::new();
+        sync.update(Some(directory.path()), Some(&selection), Some(&graph));
+        assert!(sync.applied.is_none() && !sync.initialized);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "unowned");
+        fs::remove_file(&path).unwrap(); // disposable test collision
+        sync.retry_after = Instant::now() - Duration::from_secs(1);
+        sync.update(Some(directory.path()), Some(&selection), Some(&graph));
+        assert!(sync.applied.is_some() && path.is_file());
+        sync.invalid_since = Some(Instant::now() - Duration::from_secs(2));
+        sync.update(Some(directory.path()), None, Some(&graph));
+        assert!(!path.exists() && sync.applied.is_none());
+    }
+    #[test]
+    fn explicit_import_is_applied_once_per_launch_even_after_reload() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return; // Native-only installations do not need Node to run the app.
+        }
+        let storage = BTreeMap::from([
+            (
+                "solved_exile_poe2_builds_v1".to_owned(),
+                r#"[{"id":"fixture","name":"Imported","savedAt":10}]"#.to_owned(),
+            ),
+            (
+                "solved_exile_poe2_active_build".to_owned(),
+                r#"{"id":"fixture","scope":"local"}"#.to_owned(),
+            ),
+        ]);
+        let script = import_script(&storage, true).unwrap();
+        let test = format!(
+            r#"
+            global.location={{origin:"https://app.solvedexile.com"}};
+            global.window={{}};window.top=window;
+            const m=new Map();global.localStorage={{getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,String(v))}};
+            const run=()=>{{ {script} }};
+            run();
+            if(!m.get("solved_exile_poe2_builds_v1")?.includes("Imported")) process.exit(2);
+            m.set("solved_exile_poe2_active_build",'{{"id":"user-edit","scope":"local"}}');
+            run();
+            if(!m.get("solved_exile_poe2_active_build")?.includes("user-edit"))process.exit(3);
+        "#
+        );
+        let status = std::process::Command::new("node")
+            .arg("-e")
+            .arg(test)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "an explicit import must not overwrite later edits on navigation"
+        );
+    }
+}

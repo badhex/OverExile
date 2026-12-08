@@ -1,0 +1,1691 @@
+/* The website owns its UI and calculations. OverExile only measures it,
+ * makes the passive canvas transparent, and projects verified native marks. */
+(() => {
+  'use strict';
+
+  const ORIGIN = 'https://app.solvedexile.com';
+  const PREFIX = 'solved_exile_poe2_';
+  const MAX_STORAGE = 2 * 1024 * 1024;
+  // Larger than any playable passive allocation; also bounds combined
+  // node, highlight, weapon-set and layout JSON below the IPC budget.
+  const MAX_NODES = 4096;
+  const MAX_REGIONS = 96;
+  const MAX_MESSAGE = 256 * 1024;
+  const MAX_MARKERS = 4096;
+  const MAX_CAPTURE_PIXELS = 16 * 1024 * 1024;
+  const PLAN_TARGET_TTL = 1800;
+  const CAPTURE_ACTION_TTL = 15000;
+  const PENDING_IMPORT = 'overexile:initial-build-pending';
+  const SHOW_ALLOCATED_PREF = 'overexile:show-allocated';
+  const CORE = 'header.desk-toolbar, aside#desk-side-pane, aside.desk-insp, ' +
+    '[data-testid="ptr-promo-banner"], [data-testid="ad-slot-bottom-banner"], [data-testid="alpha-panel-open"]';
+  const SEARCH_BUTTON = 'header.desk-toolbar button[data-testid="desk-search"]';
+  const SEARCH_PALETTE = '[data-testid="desk-palette"]';
+  const SEARCH_INPUT = SEARCH_PALETTE + ' input[data-testid="desk-palette-input"]';
+  const COMPARE_BUTTON = 'button#tab-compare[role="tab"][data-desk-view="compare"]';
+  const POE1_SWITCH = '[data-testid="header-game-poe1"]';
+  const POE1_DISABLED_REASON = 'PoE1 support not available in OverExile yet';
+  // The live PoE2 travel-node chooser is a site-owned body portal with
+  // these test IDs and a dialog role. Recognize the concrete surface even
+  // if its ARIA role is briefly absent during a site transition.
+  const TREE_MODAL = '[data-testid="poe2-attribute-picker"], [data-testid="poe2-attribute-backdrop"], .tree-pop.se-modal-surface';
+  const DIALOG = 'dialog[open], [role="dialog"], [aria-modal="true"], [data-modal-action-host], ' +
+    TREE_MODAL + ', ' + SEARCH_PALETTE;
+  const POPUP = '[role="menu"], [role="listbox"], [data-state="open"], [data-popover], ' +
+    '[aria-expanded="true"][aria-controls]';
+
+  function readJson(storage, key) {
+    try {
+      const raw = storage.getItem(PREFIX + key);
+      if (!raw || raw.length > MAX_STORAGE) return null;
+      return JSON.parse(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function boundedText(value, limit) {
+    return typeof value === 'string' ? value.trim().slice(0, limit) : '';
+  }
+
+  function validId(value) {
+    return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(value);
+  }
+
+  function validNode(id) {
+    return Number.isSafeInteger(id) && id > 0 && id <= 0xffffffff;
+  }
+
+  function ids(values, strict = false) {
+    if (!Array.isArray(values) || values.length > MAX_NODES) return strict ? null : [];
+    if (strict && values.some(value => !validNode(value))) return null;
+    return [...new Set(values.filter(validNode))].sort((a, b) => a - b);
+  }
+
+  function readActive(storage) {
+    const active = readJson(storage, 'active_build');
+    const library = readJson(storage, 'builds_v1');
+    if (!active || active.scope !== 'local' || !validId(active.id) ||
+        typeof active.sourceValue !== 'string' || !active.sourceValue ||
+        typeof active.libraryCode !== 'string' || !active.libraryCode.startsWith('SEB1:') ||
+        !Array.isArray(library)) return null;
+    const row = library.find(entry => entry && entry.id === active.id);
+    if (!row || row.code !== active.libraryCode) return null;
+    return {active, row};
+  }
+
+  function readSelection(storage, ui = {}) {
+    const linked = readActive(storage);
+    if (!linked || ui.loading) return null;
+    const {active, row} = linked;
+    const model = readJson(storage, 'model_v1');
+    const display = readJson(storage, 'display_v1');
+    const view = display?.shown?.view;
+
+    // The active ID can be present while the engine is still displaying
+    // a different build (including the default draft on a fresh profile).
+    // Compare opaque calculation state only within this page. Never send
+    // its values, URLs, build codes, or unrelated storage through IPC.
+    if (!model || model.v !== 1 || model.game !== 'poe2' ||
+        model.savedSource !== active.sourceValue ||
+        !display || display.v !== 1 ||
+        typeof model.token !== 'string' || !model.token || model.token !== display.token ||
+        typeof model.item_view !== 'string' || !model.item_view || model.item_view !== display.item_view ||
+        !view || view.reply !== 'view' || view.game !== 2 ||
+        !Number.isSafeInteger(view.tree_version) || view.tree_version < 1 || view.tree_version > 255) return null;
+
+    const savedName = boundedText(active.name, 240) || boundedText(row.name, 240);
+    const liveName = boundedText(ui.name, 240);
+    // A dirty Solved Exile model retains the saved calculation as an
+    // object; the current title may be auto-generated from the newly
+    // selected skill (or edited) without changing the saved library
+    // record. The verified savedSource/current token/item_view above,
+    // not that mutable title, identify this linked dirty calculation.
+    // Keep the clean-title guard for pending switches/default drafts.
+    const baseline = model.saved;
+    const linkedDirty = !!baseline && typeof baseline==='object' && !Array.isArray(baseline) &&
+      typeof baseline.token==='string' && !!baseline.token &&
+      typeof baseline.item_view==='string' && !!baseline.item_view;
+    if (savedName && liveName && savedName!==liveName) {
+      if (!linkedDirty) return null;
+      // On the live site the active-skill combobox group is zero based;
+      // view.main_group is one based. If both are exposed but disagree,
+      // the title/calculation is still catching up with a UI transition.
+      if (Number.isSafeInteger(ui.skillGroup) && Number.isSafeInteger(view.main_group) &&
+          ui.skillGroup!==view.main_group) return null;
+    }
+    const name = liveName || savedName;
+    const nodes = ids(view.nodes, true);
+    if (!nodes || !Array.isArray(view.node_modes) || view.node_modes.length > MAX_NODES) return null;
+
+    const planned = new Set(nodes);
+    const weapons = new Map();
+    // Observed live v5 view rows are [node, weapon-set, attribute-choice].
+    // A value of 0 in the weapon-set column means shared allocation.
+    for (const mode of view.node_modes) {
+      if (!Array.isArray(mode) || mode.length < 2 || !validNode(mode[0]) ||
+          ![0, 1, 2].includes(mode[1])) return null;
+      const [id, set] = mode;
+      if (!planned.has(id) || set === 0) continue;
+      if (weapons.has(id) && weapons.get(id) !== set) return null;
+      weapons.set(id, set);
+    }
+    const build = {
+      id: active.id, name: name || 'Saved build',
+      tree_version: view.tree_version, nodes,
+      weapon_sets: [...weapons].sort(([a], [b]) => a - b).map(([id, set]) => ({id, set})),
+      search_ids: ids(ui.searchIds), selected_ids: ids(ui.selectedIds)
+    };
+    const query = boundedText(ui.searchQuery, 128);
+    if (query) build.search_query = query;
+    // The engine's class and ascendancy numbers are internal indexes.
+    // Pass the actual current display name; Rust resolves it against the
+    // official graph or infers it from allocated ascendancy nodes.
+    if (view.ascend > 0) {
+      const ascendancy = boundedText(ui.ascendancy, 100) ||
+        (model.savedClean ? boundedText(row.summary?.ascendancy, 100) : '');
+      if (ascendancy) build.ascendancy = ascendancy;
+    }
+    return build;
+  }
+
+  function clipRect(rect, viewport) {
+    const [width, height] = viewport;
+    if (!rect || ![rect.x, rect.y, rect.width, rect.height, width, height].every(Number.isFinite) ||
+        rect.width <= 0 || rect.height <= 0 || width <= 0 || height <= 0) return null;
+    const x = Math.max(0, Math.min(width, Math.floor(rect.x)));
+    const y = Math.max(0, Math.min(height, Math.floor(rect.y)));
+    const right = Math.max(0, Math.min(width, Math.ceil(rect.x + rect.width)));
+    const bottom = Math.max(0, Math.min(height, Math.ceil(rect.y + rect.height)));
+    if (right <= x || bottom <= y) return null;
+    return {x, y, width: right - x, height: bottom - y};
+  }
+
+  function normalizeMarkers(markers, viewport) {
+    if (!Array.isArray(markers)) return [];
+    return markers.slice(0, MAX_MARKERS).flatMap(marker => {
+      if (!marker || ![marker.x, marker.y, marker.r].every(Number.isFinite) ||
+          marker.r <= 0 || marker.r > 160 ||
+          marker.x < 0 || marker.x > viewport[0] ||
+          marker.y < 0 || marker.y > viewport[1] ||
+          typeof marker.color !== 'string' || !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(marker.color)) return [];
+      const result = {x: marker.x, y: marker.y, r: marker.r, color: marker.color};
+      const label = boundedText(marker.label, 100);
+      if (label) result.label = label;
+      return [result];
+    });
+  }
+
+  function containsPoint(rect, x, y) {
+    return !!rect && Number.isFinite(x) && Number.isFinite(y) &&
+      x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height;
+  }
+
+  function normalizePlanTargets(targets, area) {
+    if (!Array.isArray(targets) || !area) return [];
+    const unique = new Map();
+    for (const target of targets.slice(0,MAX_MARKERS)) {
+      if (!target || !validNode(target.id) ||
+          !containsPoint(area, target.x, target.y) ||
+          !Number.isFinite(target.r) || target.r <= 0 || target.r > 100) continue;
+      unique.set(target.id,unique.has(target.id)?null:
+        {id:target.id,x:target.x,y:target.y,r:target.r});
+    }
+    return [...unique.values()].filter(Boolean);
+  }
+
+  function nearestPlanTarget(targets, x, y) {
+    if (![x,y].every(Number.isFinite)) return null;
+    let nearest = null, best = Infinity, second = Infinity;
+    for (const target of targets) {
+      const distance = Math.hypot(x - target.x, y - target.y);
+      if (distance > target.r) continue;
+      if (distance < best) { second = best; best = distance; nearest = target; }
+      else if (distance < second) second = distance;
+    }
+    return second - best <= 1 ? null : nearest;
+  }
+
+  function subtractRects(area, blockers) {
+    if (!area) return [];
+    let pieces=[area];
+    for (const b of blockers) {
+      const next=[];
+      for (const a of pieces) {
+        const left=Math.max(a.x,b.x),top=Math.max(a.y,b.y);
+        const right=Math.min(a.x+a.width,b.x+b.width),bottom=Math.min(a.y+a.height,b.y+b.height);
+        if (right<=left||bottom<=top) {next.push(a);continue;}
+        for (const r of [
+          {x:a.x,y:a.y,width:a.width,height:top-a.y},
+          {x:a.x,y:bottom,width:a.width,height:a.y+a.height-bottom},
+          {x:a.x,y:top,width:left-a.x,height:bottom-top},
+          {x:right,y:top,width:a.x+a.width-right,height:bottom-top}
+        ]) if (r.width>0&&r.height>0) next.push(r);
+      }
+      if (next.length>256) return null;
+      pieces=next;
+    }
+    return pieces;
+  }
+
+  // Read only the site's already-rendered power effect. In the observed
+  // live renderer the ordinary tree (including portraits and links) is
+  // grayscale, while power dots and percentage labels retain chroma.
+  // White label-associated node rings are also part of the same pixels.
+  function extractNodePowerPixels(pixels,width,height,cssScaleX=1,cssScaleY=1) {
+    const count=width*height;
+    if (!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<=0||height<=0||
+        count>MAX_CAPTURE_PIXELS||!ArrayBuffer.isView(pixels)||pixels.length!==count*4) return null;
+    const selected=new Uint8Array(count),labels=new Uint8Array(count),white=[];
+    let visibleCount=0,chromaCount=0;
+    const sx=Math.max(.5,Math.min(4,Number.isFinite(cssScaleX)?cssScaleX:1));
+    const sy=Math.max(.5,Math.min(4,Number.isFinite(cssScaleY)?cssScaleY:1));
+    for(let p=0;p<count;p++) {
+      const i=p*4,r=pixels[i],g=pixels[i+1],b=pixels[i+2],a=pixels[i+3];
+      if(!a)continue;
+      const lo=Math.min(r,g,b),hi=Math.max(r,g,b),chroma=hi-lo;
+      if(a>16&&hi>=20){visibleCount++;if(chroma>=12)chromaCount++;}
+      if(hi>=28&&chroma>=8)selected[p]=1;
+      // Green/cyan/blue percentage glyphs, not red/orange node dots.
+      if((g>=90&&g-r>=20&&g-b>=12)||(b>=110&&b-r>=20&&b-g>=8))labels[p]=1;
+      if(lo>=155&&chroma<=35&&hi>=185&&a>=24)white.push(p);
+    }
+    // Never accidentally expose the ordinary colorful planner if the
+    // power renderer has not yet switched its base tree to grayscale.
+    if(visibleCount<64||chromaCount/visibleCount>.5)return null;
+    const labelX=Math.max(1,Math.round(2*sx)),labelY=Math.max(1,Math.round(2*sy));
+    for(let p=0;p<count;p++)if(labels[p]) {
+      const x=p%width,y=Math.floor(p/width);
+      for(let yy=Math.max(0,y-labelY);yy<=Math.min(height-1,y+labelY);yy++)
+        for(let xx=Math.max(0,x-labelX);xx<=Math.min(width-1,x+labelX);xx++) {
+          const q=yy*width+xx,i=q*4;
+          // Preserve the actual dark outline behind the percentage text.
+          if(pixels[i+3]>60&&Math.max(pixels[i],pixels[i+1],pixels[i+2])<=45)selected[q]=1;
+        }
+    }
+    const nearX=Math.max(1,Math.round(18*sx)),aboveMin=Math.max(1,Math.round(3*sy)),aboveMax=Math.max(4,Math.round(32*sy));
+    const edgeX=Math.max(1,Math.round(sx)),edgeY=Math.max(1,Math.round(sy));
+    for(const p of white) {
+      const x=p%width,y=Math.floor(p/width);
+      let matched=0;
+      for(let yy=Math.max(0,y-aboveMax);yy<=y-aboveMin&&matched<3;yy++)
+        for(let xx=Math.max(0,x-nearX);xx<=Math.min(width-1,x+nearX)&&matched<3;xx++)matched+=labels[yy*width+xx];
+      if(matched<3)continue;
+      selected[p]=1;
+      // Keep the site's anti-aliased bright ring edge, not arbitrary
+      // disconnected white/gray tree artwork.
+      for(let yy=Math.max(0,y-edgeY);yy<=Math.min(height-1,y+edgeY);yy++)
+        for(let xx=Math.max(0,x-edgeX);xx<=Math.min(width-1,x+edgeX);xx++) {
+          const q=yy*width+xx,i=q*4,hi=Math.max(pixels[i],pixels[i+1],pixels[i+2]),lo=Math.min(pixels[i],pixels[i+1],pixels[i+2]);
+          if(pixels[i+3]&&hi>=70&&hi-lo<=40)selected[q]=1;
+        }
+    }
+    const output=new Uint8ClampedArray(pixels.length);
+    for(let p=0;p<count;p++)if(selected[p]) {
+      const i=p*4;output[i]=pixels[i];output[i+1]=pixels[i+1];output[i+2]=pixels[i+2];output[i+3]=pixels[i+3];
+    }
+    return output;
+  }
+
+  if (typeof module === 'object' && module.exports) {
+    module.exports = {readSelection,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels};
+  }
+
+  // This script is installed at document-start, including before app
+  // hydration. Refuse other origins and subframes before accessing them.
+  if (typeof window === 'undefined' || window.location.origin !== ORIGIN ||
+      window.top !== window || window.__overexile) return;
+
+  const win = window;
+  const doc = win.document;
+  const CSS = `
+/* Suppress only the embedded page shell's entrance, not site dialogs,
+   tooltips, or other functional animations. */
+body > .animate-shell-in, [data-build-root].animate-shell-in {
+  animation: none !important; transform: none !important;
+}
+${POE1_SWITCH}[aria-disabled="true"] {
+  opacity: .45 !important; cursor: not-allowed !important;
+}
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]),
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) body,
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) [data-build-root],
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) .desk-shell,
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) .desk-panes,
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) main.desk-work { background: transparent !important; }
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) #tabpanel-tree {
+  visibility: hidden !important; pointer-events: none !important;
+}
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) #tabpanel-tree .se-tree-bleed-canvas {
+  visibility: hidden !important; pointer-events: none !important;
+}
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) #tabpanel-tree [data-tree-hud-band] {
+  visibility: visible !important;
+}
+/* Inactive desk tabs stay mounted to retain their editing state. Never
+   expose a parked tab's transition/backing texture through native crops. */
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) main.desk-work > [id^="tabpanel-"]:not(#tabpanel-tree),
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) main.desk-work > [data-se-tab-region] > [id^="tabpanel-"]:not(#tabpanel-tree),
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) main.desk-work .se-tab-parked {
+  visibility: hidden !important; opacity: 0 !important; pointer-events: none !important;
+}
+[data-overexile-markers] {
+  position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
+  margin: 0 !important; padding: 0 !important; border: 0 !important;
+  background: transparent !important; pointer-events: none !important; z-index: -4 !important;
+}
+html:not(:is([data-overexile-mode="game"],[data-overexile-mode="planning"])) [data-overexile-markers] { display: none !important; }
+[data-overexile-plan-hit] {
+  display: none !important; position: fixed !important; z-index: 5 !important;
+  background: transparent !important; pointer-events: none !important;
+  touch-action: none !important; user-select: none !important; cursor: crosshair !important;
+}
+[data-overexile-plan-piece] {
+  position: absolute !important; background: transparent !important;
+  pointer-events: auto !important; cursor: crosshair !important; touch-action: none !important;
+}
+html[data-overexile-mode="planning"] [data-overexile-plan-hit] { display: block !important; }
+[data-overexile-trigger], [data-overexile-restore], [data-overexile-control] button {
+  box-sizing: border-box !important; margin: 0 !important; white-space: nowrap !important;
+  color: var(--se-ink-2, var(--color-ink-secondary, ButtonText)) !important;
+  background: var(--se-surface-solid, var(--panel-solid, ButtonFace)) !important;
+  border: 1px solid var(--border-card, var(--border-subtle, ButtonText)) !important;
+  border-radius: var(--radius-sm, 4px) !important; cursor: pointer !important;
+  font-family: var(--oe-font, system-ui, sans-serif) !important;
+  font-size: var(--oe-font-size, 13px) !important; font-weight: 600 !important;
+  line-height: var(--oe-line-height, 1.3) !important;
+}
+[data-overexile-trigger] {
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  position: fixed !important; z-index: 54 !important; flex: none !important;
+  min-height: var(--oe-trigger-height, 28px) !important; height: auto !important;
+  min-width: 0 !important; width: max-content !important; padding: 0 9px !important;
+}
+[data-overexile-trigger][data-overexile-anchor="toolbar"] {
+  position: relative !important; inset: auto !important; z-index: 2 !important;
+  flex: 0 0 auto !important; align-self: center !important;
+}
+/* Extend the site's own two-row desk toolbar layout only when adding
+   our button leaves insufficient space for its real side controls. */
+.desk-shell:has(> header.desk-toolbar[data-overexile-toolbar-wrap="true"]) {
+  --desk-tb-h: 86px !important;
+}
+header.desk-toolbar[data-overexile-toolbar-wrap="true"] {
+  flex-wrap: wrap !important; height: auto !important; transition: none !important;
+  padding: 9px 8px 8px !important; gap: 6px 12px !important;
+}
+header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
+  order: 1 !important; flex: 1 0 100% !important; justify-content: center !important;
+  background: transparent !important; border-color: transparent !important;
+}
+[data-overexile-trigger]:hover, [data-overexile-control] button:hover {
+  background: var(--bg-hover, var(--se-surface-raised, ButtonFace)) !important;
+}
+[data-overexile-trigger][aria-expanded="true"], [data-overexile-control] button[aria-pressed="true"] {
+  background: var(--accent-wash, var(--bg-hover, ButtonFace)) !important;
+  border-color: var(--accent, var(--se-accent-ink, Highlight)) !important;
+  color: var(--se-selected-ink, var(--color-ink, ButtonText)) !important;
+}
+[data-overexile-trigger]:focus-visible, [data-overexile-control] button:focus-visible,
+[data-overexile-restore]:focus-visible {
+  outline: 2px solid var(--accent, Highlight) !important; outline-offset: 2px !important;
+}
+[data-overexile-control] {
+  position: fixed !important; z-index: 55 !important; display: flex !important; box-sizing: border-box !important;
+  align-items: center !important; flex-wrap: wrap !important;
+  gap: 7px !important; width: min(334px, calc(100vw - 12px)) !important;
+  max-height: calc(100vh - 12px) !important; overflow: auto !important;
+  padding: 10px !important; margin: 0 !important;
+  background: var(--se-surface-solid, var(--panel-solid, Canvas)) !important;
+  color: var(--color-ink, var(--se-ink-2, CanvasText)) !important;
+  border: 1px solid var(--border-card, var(--border-subtle, CanvasText)) !important;
+  border-radius: var(--radius-md, 6px) !important;
+  font: 12px/1.35 var(--oe-font, system-ui, sans-serif) !important; pointer-events: auto !important;
+}
+[data-overexile-control][hidden] { display: none !important; }
+[data-overexile-control] strong { display: block !important; flex-basis: 100% !important; font-size: 13px !important; font-weight: 600 !important; }
+[data-overexile-control] button {
+  padding: 4px 7px !important; font-size: 12px !important; line-height: 1.35 !important;
+}
+[data-overexile-status] { display: block !important; flex-basis: 100% !important; max-width: 100% !important;
+  font-size: 11px !important; color: var(--ink-muted, var(--se-ink-3, CanvasText)) !important;
+  overflow-wrap: anywhere !important; border-top: 1px solid var(--border-subtle, transparent) !important;
+  padding-top: 6px !important;
+}
+[data-overexile-legend] { display: flex !important; flex-basis: 100% !important;
+  flex-wrap: wrap !important; gap: 4px 9px !important;
+  font-size: 11px !important; color: var(--se-ink-2, CanvasText) !important;
+}
+[data-overexile-legend] > span { display: inline-flex !important;
+  align-items: center !important; gap: 3px !important; white-space: nowrap !important;
+}
+[data-overexile-dot] { display: inline-block !important; width: 7px !important;
+  height: 7px !important; border-radius: 50% !important; flex: 0 0 7px !important;
+}
+html:not([data-overexile-mode="game"]) [data-overexile-legend="actual"],
+html:not([data-overexile-mode="planning"]) [data-overexile-legend="planning"] { display: none !important; }
+/* Collapse is a visual/pointer change, not navigation. Keep the real
+   site's DOM and layout mounted (including dialogs and unsaved edits). */
+html[data-overexile-mode="collapsed"],
+html[data-overexile-mode="collapsed"] body { background: transparent !important; }
+html[data-overexile-mode="collapsed"] body > :not([data-overexile-restore]) {
+  opacity: 0 !important; visibility: hidden !important; pointer-events: none !important;
+}
+html[data-overexile-mode="collapsed"] body > :not([data-overexile-restore]) * {
+  visibility: hidden !important; pointer-events: none !important;
+}
+html[data-overexile-mode="collapsed"] dialog::backdrop,
+html[data-overexile-mode="collapsed"] [popover]::backdrop {
+  background: transparent !important; visibility: hidden !important; pointer-events: none !important;
+}
+[data-overexile-restore] {
+  display: none !important; position: fixed !important; left: 8px !important; top: 8px !important;
+  z-index: 10000 !important; padding: 6px 10px !important;
+  visibility: visible !important; pointer-events: auto !important; cursor: pointer !important;
+}
+html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block !important; }
+`;
+
+  const transparentMode = mode => mode === 'game' || mode === 'planning';
+  let preferredMode = ['planner','planning','collapsed'].includes(win.__overexileStartMode) ? win.__overexileStartMode : 'game';
+  let effectiveMode = 'planner';
+  let controls, controlsTrigger, modeButtons, statusNode, markerCanvas, markerContext, planHitLayer, showControl, style;
+  let controlsOpen = false;
+  let toolbarFit = {header:null, width:0, overlapSince:0};
+  let allocatedToggle, actualLegend, completedLegendItem;
+  let showAllocated = false;
+  try { showAllocated = win.localStorage.getItem(SHOW_ALLOCATED_PREF) === 'true'; } catch (_) {}
+  let nativeStatus = 'Waiting for linked build…';
+  let markerData = [];
+  let projectionData = null;
+  let projectionGeneration = -1;
+  let projectionCanvas, maskCanvas;
+  let planTargets = [], planGeneration = -1, planTargetsAt = 0;
+  let planPointerDown = null;
+  let siteSnapshots = [];
+  let siteFrameCounter = Date.now() * 1024 + Math.floor(Math.random()*1024);
+  let markerBuildKey = '';
+  let lastMessage = '';
+  let lastSentAt = 0;
+  let lastStateKey = '';
+  // Seed per document (rather than restarting at 1) so a late native
+  // paint from a previous navigation cannot match by accident.
+  let revision = Date.now() * 1024 + Math.floor(Math.random() * 1024);
+  let scheduled = false;
+  let timerStarted = false;
+  let restore = null;
+  let searchFocusRequest = null;
+  let mainRect = null;
+  let panelRects = [];
+  let planPiecesKey = '';
+
+  function post(message) {
+    try {
+      if (win.location.origin !== ORIGIN || win.top !== win ||
+          typeof win.ipc?.postMessage !== 'function') return false;
+      const channel = win.__overexileChannel;
+      // The native host verifies its private per-launch channel. Test-only
+      // standalone fixtures can run with no host token.
+      const serialized = JSON.stringify(typeof channel === 'string' && /^[a-f0-9]{64}$/.test(channel)
+        ? {...message, channel} : message);
+      if (serialized.length > MAX_MESSAGE) return false;
+      win.ipc.postMessage(serialized);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function storage() {
+    try { return win.localStorage; } catch (_) { return null; }
+  }
+
+  function liveRoute() {
+    return win.location.pathname === '/poe2' || win.location.pathname.startsWith('/poe2/');
+  }
+
+  function rawRect(element) {
+    if (!element) return null;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 ? rect : null;
+  }
+
+  function box(element, viewport) {
+    return clipRect(rawRect(element), viewport);
+  }
+
+  function visible(element, viewport, pointer = false) {
+    if (!element || !box(element, viewport)) return false;
+    const computed = win.getComputedStyle(element);
+    if (computed.display === 'none' || computed.visibility === 'hidden' ||
+        computed.visibility === 'collapse' || Number(computed.opacity) === 0 ||
+        (pointer && computed.pointerEvents === 'none')) return false;
+    const desk = element.closest('main.desk-work');
+    const active = desk?.getAttribute('data-desk-tab');
+    // The native host deliberately hides the document element until it
+    // receives a first layout. Still report that prospective layout.
+    for (let parent = element; parent && parent !== doc.documentElement; parent = parent.parentElement) {
+      // Descendant opacity is not effective opacity. Solved Exile keeps
+      // inactive panes mounted with opacity zero (and retains open cards
+      // inside them). During a tab transition they can also briefly fade.
+      if (desk && desk.contains(parent) &&
+          (parent.classList.contains('se-tab-parked') ||
+           (active && parent.id.startsWith('tabpanel-') &&
+            (parent.parentElement === desk ||
+             (parent.parentElement?.hasAttribute('data-se-tab-region') &&
+              parent.parentElement.parentElement === desk)) &&
+            parent.id !== 'tabpanel-' + active))) return false;
+      if (parent === element) continue;
+      const style = win.getComputedStyle(parent);
+      if (style.display === 'none' || Number(style.opacity) === 0) return false;
+      // Do not reject inherited visibility/pointer-events here: the real
+      // Tree HUD can explicitly override our hidden passive-tree pane.
+    }
+    return true;
+  }
+
+  function readUi(viewport) {
+    const text = selector => boundedText(doc.querySelector(selector)?.textContent, 240);
+    // Only accept node IDs if the real site explicitly exposes a semantic
+    // selection or search-result attribute. Do not inspect framework internals.
+    const collect = selector => [...doc.querySelectorAll(selector)].slice(0, MAX_NODES)
+      .map(element => {
+        const id = element.getAttribute('data-node-id') || element.getAttribute('data-passive-id');
+        return /^\d+$/.test(id || '') ? Number(id) : 0;
+      });
+    const skillValue=doc.querySelector('[data-testid="sidebar-selected-skill-select"]')?.getAttribute('data-value');
+    const skillGroup=/^(\d{1,4}):/.exec(skillValue||'');
+    return {
+      name: text('header.desk-toolbar .desk-tb-name'),
+      ascendancy: text('[data-testid="character-readout-ascendancy"]'),
+      loading: visible(doc.querySelector('[data-testid="header-loading-bar"]'), viewport),
+      skillGroup: skillGroup ? Number(skillGroup[1])+1 : undefined,
+      searchQuery: boundedText(doc.querySelector('input[placeholder*="Search nodes" i]')?.value, 128),
+      searchIds: collect('[data-node-id][data-search-match="true"], [data-passive-id][data-search-match="true"]'),
+      selectedIds: collect('[data-node-id][aria-selected="true"], [data-passive-id][aria-selected="true"]')
+    };
+  }
+
+  function readNodePower(viewport) {
+    const test=id=>doc.querySelector('[data-testid="'+id+'"]');
+    const enabled=liveRoute()&&test('node-power-toggle')?.getAttribute('aria-pressed')==='true';
+    if (!enabled) return {node_power:false,node_power_loading:false,node_power_key:''};
+    const loading=visible(test('node-power-door-computing'),viewport)||
+      visible(test('node-power-running'),viewport)||
+      (test('tree-node-power-sweeping')?.getAttribute('aria-busy')==='true'&&
+        visible(test('tree-node-power-sweeping'),viewport));
+    const mode=['dps','defence','both'].find(m=>test('node-power-mode-'+m)?.getAttribute('aria-pressed')==='true')||'';
+    const value=id=>{
+      const button=test(id);
+      return boundedText(button?.getAttribute('data-value'),80)||boundedText(button?.textContent,80);
+    };
+    const key=JSON.stringify([mode,value('node-power-metric'),value('node-power-main-skill')]).slice(0,240);
+    return {node_power:true,node_power_loading:loading,node_power_key:key};
+  }
+
+  function siteDialogOpen(pane,viewport) {
+    const insideHiddenTree=transparentMode(doc.documentElement.getAttribute('data-overexile-mode'));
+    return [...doc.querySelectorAll(DIALOG)].some(element=>{
+      if (visible(element,viewport)) return true;
+      // Our transparent mode deliberately hides the entire passive pane.
+      // A site modal mounted within that pane can inherit this visibility
+      // while still having its real positive layout bounds. Do not let
+      // our own CSS conceal an open interactive dialog or its backdrop.
+      if (!insideHiddenTree||!pane?.contains(element)||!box(element,viewport)||
+          !element.matches(TREE_MODAL+', dialog[open], [role="dialog"], [aria-modal="true"]')) return false;
+      if (element.getAttribute('aria-hidden')==='true'&&!element.matches('[data-testid="poe2-attribute-backdrop"]')) return false;
+      for (let parent=element;parent&&parent!==pane;parent=parent.parentElement) {
+        const style=win.getComputedStyle(parent);
+        if (parent.hidden||parent.getAttribute('data-state')==='closed'||
+            parent.style.visibility==='hidden'||style.display==='none'||Number(style.opacity)===0) return false;
+      }
+      return true;
+    });
+  }
+
+  function websiteLayout(viewport) {
+    const header = doc.querySelector('header.desk-toolbar');
+    const main = doc.querySelector('main.desk-work');
+    const pane = main?.querySelector('#tabpanel-tree');
+    const canvas = pane?.querySelector('canvas.se-tree-bleed-canvas[data-tree-stage="passive"]');
+    const shell = doc.querySelector('.desk-shell');
+    const left = doc.querySelector('aside#desk-side-pane');
+    const right = doc.querySelector('aside.desk-insp');
+    // Check geometry rather than visibility of the tree: our CSS hides
+    // the canvas without removing it from the underlying site's layout.
+    const tree = liveRoute() && !!(
+      visible(header, viewport) && visible(main, viewport) && rawRect(pane) && rawRect(canvas) &&
+      main.getAttribute('data-desk-tab') === 'tree' &&
+      (!shell || shell.getAttribute('data-side') !== 'true' || left) &&
+      (!shell || shell.getAttribute('data-insp') !== 'true' || right)
+    );
+    const dialog = siteDialogOpen(pane,viewport);
+    return {tree, dialog, header, main, pane, canvas};
+  }
+
+  function addRect(rects, element, viewport) {
+    if (!visible(element, viewport, true)) return;
+    const rect = box(element, viewport);
+    if (!rect) return;
+    // Keeping one enclosing interactive parent avoids sending its many
+    // descendants as redundant native input rectangles.
+    if (rects.some(r => rect.x >= r.x && rect.y >= r.y &&
+        rect.x + rect.width <= r.x + r.width && rect.y + rect.height <= r.y + r.height)) return;
+    rects.push(rect);
+  }
+
+  function hudRects(layout, viewport) {
+    const result = [];
+    function visit(element, depth) {
+      if (!visible(element, viewport) || depth > 7) return;
+      if (win.getComputedStyle(element).pointerEvents !== 'none') {
+        addRect(result, element, viewport);
+      } else {
+        for (const child of element.children) visit(child, depth + 1);
+      }
+    }
+    for (const band of layout.pane?.querySelectorAll('[data-tree-hud-band]') || []) {
+      for (const child of band.children) visit(child, 0);
+    }
+    return result;
+  }
+
+  function regions(layout, viewport, hud) {
+    const result = [];
+    for (const element of doc.querySelectorAll(CORE)) addRect(result, element, viewport);
+    for (const rect of hud) result.push(rect);
+    addRect(result, controlsTrigger, viewport);
+    addRect(result, controls, viewport);
+    for (const element of doc.querySelectorAll(POPUP)) {
+      if (element.hasAttribute('aria-controls') && element.getAttribute('aria-expanded') === 'true') {
+        const target = doc.getElementById(element.getAttribute('aria-controls'));
+        addRect(result, target, viewport);
+      } else {
+        addRect(result, element, viewport);
+      }
+    }
+    // Site portal popups can be siblings of the app root rather than
+    // standard ARIA widgets. Capture visible, interactive floating hosts.
+    for (const element of doc.body?.children || []) {
+      if (element === controls || element === controlsTrigger || element === markerCanvas || element === planHitLayer || element === showControl ||
+          element.hasAttribute('data-build-root')) continue;
+      const computed = win.getComputedStyle(element);
+      if (computed.position === 'fixed' || computed.position === 'absolute') addRect(result, element, viewport);
+    }
+    return result;
+  }
+
+  function setAttr(element,name,value) {
+    if (element.getAttribute(name)!==value) element.setAttribute(name,value);
+  }
+
+  function setCss(element,name,value) {
+    if (element.style.getPropertyValue(name)!==value) element.style.setProperty(name,value);
+  }
+
+  function setPosition(element,x,y) {
+    setCss(element,'left',Math.round(x)+'px');
+    setCss(element,'top',Math.round(y)+'px');
+  }
+
+  function setControlsOpen(open,focusTrigger=false) {
+    controlsOpen=!!open&&preferredMode!=='collapsed';
+    if (controls) controls.hidden=!controlsOpen;
+    if (controlsTrigger) {
+      setAttr(controlsTrigger,'aria-expanded',String(controlsOpen));
+      if (focusTrigger) controlsTrigger.focus({preventScroll:true});
+    }
+  }
+
+  function disablePoe1() {
+    for (const element of doc.querySelectorAll(POE1_SWITCH)) {
+      setAttr(element,'aria-disabled','true');
+      setAttr(element,'title',POE1_DISABLED_REASON);
+      setAttr(element,'tabindex','-1');
+      if (element.tagName==='A') {
+        // Removing href also prevents native middle-click/new-tab
+        // navigation. Keep an explicitly disabled accessible link.
+        if (element.hasAttribute('href')) element.removeAttribute('href');
+        setAttr(element,'role','link');
+      } else if (element.tagName==='BUTTON'&&!element.disabled) element.disabled=true;
+    }
+  }
+
+  function fitToolbar(header,tablist) {
+    // Match only the real desk toolbar and its two side groups.
+    if (header?.getAttribute('data-testid')!=='desk-toolbar') return;
+    const left=header.querySelector(':scope > .desk-tb-l');
+    const right=header.querySelector(':scope > .desk-tb-r');
+    if (!left||!right||!tablist) {
+      header.removeAttribute('data-overexile-toolbar-wrap');
+      toolbarFit={header:null,width:0,overlapSince:0};
+      return;
+    }
+    const width=Math.round(rawRect(header)?.width||0);
+    // On resize, let the site's own responsive layout try its normal
+    // one/two-row arrangement first. Do not keep a stale expanded row.
+    if (toolbarFit.header!==header||toolbarFit.width!==width) {
+      toolbarFit={header,width,overlapSince:0};
+      header.removeAttribute('data-overexile-toolbar-wrap');
+    }
+    if (header.getAttribute('data-overexile-toolbar-wrap')==='true'||
+        win.getComputedStyle(header).flexWrap==='wrap') return;
+    const row=rawRect(tablist),bounds=rawRect(header);
+    if (!row||!bounds) return;
+    const overlap=[...left.querySelectorAll('button,a,input,select'),...right.querySelectorAll('button,a,input,select')]
+      .some(element=>{
+        const r=element.getBoundingClientRect(),s=win.getComputedStyle(element);
+        if (!r.height||s.display==='none'||s.visibility!=='visible'||Number(s.opacity)===0) return false;
+        return r.width<2||r.left<bounds.left-1||r.right>bounds.right+1||
+          (r.left<row.right-1&&r.right>row.left+1&&r.top<row.bottom&&r.bottom>row.top);
+      });
+    if (!overlap) {toolbarFit.overlapSince=0;return;}
+    // Wait for the site's own compact-label/resize pass. Only a genuine
+    // continuing overlap justifies its familiar two-row arrangement.
+    if (!toolbarFit.overlapSince) toolbarFit.overlapSince=Date.now();
+    else if (Date.now()-toolbarFit.overlapSince>=200)
+      setAttr(header,'data-overexile-toolbar-wrap','true');
+  }
+
+  function positionControls(layout, viewport) {
+    const header=layout.header;
+    const compare=header?.querySelector(COMPARE_BUTTON);
+    const compareRect=visible(compare,viewport)?rawRect(compare):null;
+    const reference=compareRect?compare:header?.querySelector('button');
+    if (reference) {
+      const computed=win.getComputedStyle(reference);
+      for (const element of [controlsTrigger,controls,showControl]) {
+        setCss(element,'--oe-font',computed.fontFamily);
+        setCss(element,'--oe-font-size',computed.fontSize);
+        setCss(element,'--oe-line-height',computed.lineHeight);
+      }
+    }
+    if (compareRect) setCss(controlsTrigger,'--oe-trigger-height',Math.max(24,Math.min(44,Math.round(compareRect.height)))+'px');
+    const headerRect=rawRect(header);
+    const tablist=compare?.closest('nav.desk-seg[role="tablist"]');
+    // This is an ordinary configuration button in the actual Build
+    // sections flex row. It has no role=tab or site navigation attributes.
+    // Reattach the owned element when the real toolbar is remounted.
+    if (compareRect&&tablist&&compare.parentElement===tablist) {
+      if (compare.nextElementSibling!==controlsTrigger) compare.after(controlsTrigger);
+      setAttr(controlsTrigger,'data-overexile-anchor','toolbar');
+      if (controlsTrigger.style.left) controlsTrigger.style.removeProperty('left');
+      if (controlsTrigger.style.top) controlsTrigger.style.removeProperty('top');
+      fitToolbar(header,tablist);
+    } else {
+      // Mobile/unknown layouts have no usable Compare tab. Keep only a
+      // small reachable trigger below the real header, never an opaque
+      // floating settings panel over the game.
+      if (controlsTrigger.parentElement!==doc.body) doc.body.appendChild(controlsTrigger);
+      fitToolbar(header,null);
+      setAttr(controlsTrigger,'data-overexile-anchor','fallback');
+      const size=rawRect(controlsTrigger);
+      if (!size) return;
+      const visibleHeader=headerRect||rawRect([...doc.querySelectorAll('header')].find(e=>visible(e,viewport)));
+      setPosition(controlsTrigger,Math.max(4,viewport[0]-size.width-6),
+        Math.max(4,Math.min(viewport[1]-size.height-4,(visibleHeader?.bottom||0)+6)));
+    }
+    if (!controlsOpen) return;
+    const anchor=rawRect(controlsTrigger),menu=rawRect(controls);
+    if (!anchor||!menu) return;
+    const left=Math.max(4,Math.min(viewport[0]-menu.width-4,anchor.left));
+    let top=anchor.bottom+6;
+    if (top+menu.height>viewport[1]-4&&anchor.top-menu.height-6>=4) top=anchor.top-menu.height-6;
+    top=Math.max(4,Math.min(viewport[1]-menu.height-4,top));
+    setPosition(controls,left,top);
+  }
+
+  function positionPlanHit(centre,panels) {
+    const pieces=subtractRects(centre,panels);
+    if (!pieces||!pieces.length) return false;
+    Object.assign(planHitLayer.style,{left:centre.x+'px',top:centre.y+'px',width:centre.width+'px',height:centre.height+'px'});
+    const key=JSON.stringify([centre,pieces]);
+    if (key!==planPiecesKey) {
+      const children=pieces.map(r=>{
+        const piece=doc.createElement('div');
+        piece.setAttribute('data-overexile-plan-piece','');
+        Object.assign(piece.style,{left:(r.x-centre.x)+'px',top:(r.y-centre.y)+'px',width:r.width+'px',height:r.height+'px'});
+        return piece;
+      });
+      planHitLayer.replaceChildren(...children);
+      planPiecesKey=key;
+    }
+    return true;
+  }
+
+  function setStatus(text) {
+    nativeStatus = boundedText(text, 180);
+    refreshStatus();
+  }
+
+  function refreshStatus() {
+    if (!controls) return;
+    const text = restore ? 'Opening imported build…' : nativeStatus;
+    if (statusNode.textContent !== text) statusNode.textContent = text;
+    if (statusNode.title !== text) statusNode.title = text;
+    if (controlsTrigger) setAttr(controlsTrigger,'title','OverExile settings · '+text);
+  }
+
+  function refreshAllocatedControl() {
+    if (!allocatedToggle || !actualLegend || !completedLegendItem) return;
+    const label = showAllocated ? 'Allocated: On' : 'Allocated: Off';
+    if (allocatedToggle.textContent !== label) allocatedToggle.textContent = label;
+    allocatedToggle.setAttribute('aria-pressed',String(showAllocated));
+    if (showAllocated && completedLegendItem.parentNode !== actualLegend) actualLegend.appendChild(completedLegendItem);
+    else if (!showAllocated && completedLegendItem.parentNode) completedLegendItem.remove();
+  }
+
+  function toggleAllocated() {
+    showAllocated = !showAllocated;
+    try { storage()?.setItem(SHOW_ALLOCATED_PREF,String(showAllocated)); } catch (_) {}
+    update();
+  }
+
+  function siteTreeContext() {
+    const viewport = [win.innerWidth, win.innerHeight];
+    const layout = websiteLayout(viewport);
+    const canvas = layout.canvas;
+    const stage = canvas?.parentElement;
+    if (!layout.tree || layout.dialog || !canvas ||
+        stage?.getAttribute('data-testid') !== 'tree-input-surface') return null;
+    const rect = rawRect(canvas);
+    const stageRect = box(stage, viewport);
+    if (!rect || !stageRect || !canvas.width || !canvas.height ||
+        canvas.width * canvas.height > MAX_CAPTURE_PIXELS) return null;
+    return {
+      canvas, stage, viewport,
+      rect: {x:rect.x,y:rect.y,width:rect.width,height:rect.height},
+      stage_rect: stageRect,
+      blocked_rects: regions(layout, viewport, hudRects(layout, viewport))
+    };
+  }
+
+  function frameFingerprint(canvas) {
+    try {
+      const sample = doc.createElement('canvas');
+      const scale = 128 / Math.max(canvas.width,canvas.height);
+      sample.width = Math.max(1,Math.round(canvas.width*scale));
+      sample.height = Math.max(1,Math.round(canvas.height*scale));
+      const context = sample.getContext('2d', {willReadFrequently:true});
+      context.drawImage(canvas, 0, 0, sample.width, sample.height);
+      const pixels = context.getImageData(0,0,sample.width,sample.height).data;
+      let hash = 2166136261, colorful = 0;
+      for (let i=0;i<pixels.length;i++) {
+        hash = Math.imul(hash ^ pixels[i], 16777619);
+        if (i%4 === 3 && pixels[i] > 0 && pixels[i-3]+pixels[i-2]+pixels[i-1] > 48) colorful++;
+      }
+      if (colorful < 20) return null; // not a rendered tree yet
+      return `${canvas.width}x${canvas.height}:${hash >>> 0}`;
+    } catch (_) { return null; }
+  }
+
+  function captureTree(maxSide = 1600, knownFrame = null, power = false) {
+    update();
+    if (!markerBuildKey || !liveRoute()) return null;
+    const tree = siteTreeContext();
+    if (!tree) return null;
+    try {
+      const source = doc.createElement('canvas');
+      source.width = tree.canvas.width; source.height = tree.canvas.height;
+      source.getContext('2d').drawImage(tree.canvas, 0, 0);
+      const fingerprint = frameFingerprint(tree.canvas);
+      if (!fingerprint) return null;
+      const side = Math.max(480,Math.min(1920,Number.isFinite(maxSide)?Math.round(maxSide):1600));
+      const scale = Math.min(1,side / Math.max(source.width,source.height));
+      const image = doc.createElement('canvas');
+      image.width = Math.max(1,Math.round(source.width*scale));
+      image.height = Math.max(1,Math.round(source.height*scale));
+      image.getContext('2d').drawImage(source,0,0,image.width,image.height);
+      const data_url = image.toDataURL('image/png');
+      if (!data_url.startsWith('data:image/png;base64,') || data_url.length > 6*1024*1024) return null;
+      const powerState=readNodePower(tree.viewport);
+      const powerRequested=power===true&&powerState.node_power&&!powerState.node_power_loading;
+      const metadata = {revision,width:image.width,height:image.height,viewport:tree.viewport,
+        rect:tree.rect,stage_rect:tree.stage_rect,blocked_rects:tree.blocked_rects};
+      const previous = siteSnapshots.at(-1);
+      // A stationary hidden planner does not need to be geometrically
+      // registered or sent across IPC again. Compare the exact encoded
+      // bitmap as well as the input fingerprint; a tiny new highlight must
+      // not be treated as an unchanged camera just because it was small.
+      if (previous && previous.frame_id===knownFrame && previous.revision===revision &&
+          !previous.consumed && previous.fingerprint===fingerprint && previous.data_url===data_url &&
+          previous.powerRequested===powerRequested&&previous.powerKey===powerState.node_power_key &&
+          sameRect(previous.rect,tree.rect) && sameRect(previous.stage_rect,tree.stage_rect)) {
+        previous.at=Date.now();
+        source.width=1;source.height=1;
+        return {...metadata,frame_id:previous.frame_id,unchanged:true};
+      }
+      let powerSource=null,power_data_url=null;
+      if(powerRequested) {
+        // The private source bitmap is exact renderer evidence. Extract a
+        // transparent effect copy, not a second calculation of node power.
+        const pixels=source.getContext('2d').getImageData(0,0,source.width,source.height);
+        const effect=extractNodePowerPixels(pixels.data,source.width,source.height,
+          source.width/tree.rect.width,source.height/tree.rect.height);
+        if(effect) {
+          powerSource=doc.createElement('canvas');
+          powerSource.width=source.width;powerSource.height=source.height;
+          const pc=powerSource.getContext('2d');
+          pc.putImageData(new win.ImageData(effect,source.width,source.height),0,0);
+          // Geometry can register a 1920px image, but the sparse effect
+          // contains small text and antialiased rings. Preserve its native
+          // renderer pixels instead of downsampling those labels twice.
+          let effectExport=powerSource;
+          const effectScale=Math.min(1,4096/Math.max(source.width,source.height));
+          if(effectScale<1) {
+            effectExport=doc.createElement('canvas');
+            effectExport.width=Math.max(1,Math.round(source.width*effectScale));
+            effectExport.height=Math.max(1,Math.round(source.height*effectScale));
+            effectExport.getContext('2d').drawImage(powerSource,0,0,effectExport.width,effectExport.height);
+          }
+          const encoded=effectExport.toDataURL('image/png');
+          if(encoded.startsWith('data:image/png;base64,')&&encoded.length<=2*1024*1024)
+            power_data_url=encoded;
+          else {powerSource.width=1;powerSource.height=1;powerSource=null;}
+        }
+      }
+      const frame_id = ++siteFrameCounter;
+      // This private bitmap and the exported downsample are from the same
+      // render. Never project a subsequently panned live canvas.
+      const frame = {frame_id,revision,source,fingerprint,data_url,powerSource,powerRequested,
+        powerKey:powerState.node_power_key,rect:tree.rect,
+        stage_rect:tree.stage_rect, at:Date.now(), consumed:false};
+      for (const old of siteSnapshots.slice(0,-1)) {
+        old.source.width=1;old.source.height=1;
+        if(old.powerSource){old.powerSource.width=1;old.powerSource.height=1;}
+      }
+      siteSnapshots = [...siteSnapshots.slice(-1), frame];
+      return {...metadata,frame_id,data_url,...(power_data_url?{power_data_url}:{})};
+    } catch (_) { return null; }
+  }
+
+  function sameRect(a,b) {
+    return !!a && !!b && ['x','y','width','height'].every(k =>
+      Number.isFinite(a[k]) && Number.isFinite(b[k]) && Math.abs(a[k]-b[k]) <= 0.5);
+  }
+
+  function currentActionTree(sourceRevision, frame_id, cameraOnly = false) {
+    update();
+    if ((cameraOnly?!transparentMode(effectiveMode):effectiveMode!=='planning') ||
+        !markerBuildKey || sourceRevision !== revision) return null;
+    const last = siteSnapshots.at(-1);
+    const tree = siteTreeContext();
+    if (!last || last.frame_id !== frame_id || last.revision !== revision || last.consumed ||
+        Date.now()-last.at > CAPTURE_ACTION_TTL || !tree ||
+        !sameRect(last.rect,tree.rect) || !sameRect(last.stage_rect,tree.stage_rect) ||
+        frameFingerprint(tree.canvas) !== last.fingerprint) return null;
+    return {tree,last};
+  }
+
+  function dispatchPointer(stage,type,x,y,buttons,dx=0,dy=0) {
+    const EventType = type.startsWith('pointer') ? win.PointerEvent : win.MouseEvent;
+    stage.dispatchEvent(new EventType(type,{bubbles:true,cancelable:true,clientX:x,clientY:y,
+      button:0,buttons,pointerId:1,pointerType:'mouse',isPrimary:true,movementX:dx,movementY:dy}));
+  }
+
+  function planAt(x,y,sourceRevision,frame_id) {
+    const action = currentActionTree(sourceRevision,frame_id);
+    if (!action || !containsPoint(action.tree.stage_rect,x,y) ||
+        action.tree.blocked_rects.some(rect=>containsPoint(rect,x,y))) return false;
+    const {tree,last} = action;
+    last.consumed = true;
+    // Standard DOM pointer/mouse sequence on the site's own input
+    // surface. It performs all of its own validation and calculation.
+    // No events are delivered to any native game window.
+    try {
+      for (const type of ['pointerdown','mousedown','pointerup','mouseup','click'])
+        dispatchPointer(tree.stage,type,x,y,type.endsWith('down')?1:0);
+      schedule();
+      return true;
+    } catch (_) { return false; }
+  }
+
+  function panTree(dx,dy,sourceRevision,frame_id) {
+    const action = currentActionTree(sourceRevision,frame_id,true);
+    if (!action || ![dx,dy].every(Number.isFinite)) return false;
+    const {tree,last} = action, r = tree.stage_rect;
+    if (Math.hypot(dx,dy) < 16 || Math.abs(dx)>r.width*0.85 || Math.abs(dy)>r.height*0.85) return false;
+    // Pick a start/end pair inside the real input surface, avoiding HUD
+    // and controls. A drag never sends a click event.
+    const x = r.x+r.width/2-dx/2, y = r.y+r.height/2-dy/2;
+    if (![ [x,y], [x+dx,y+dy] ].every(([cx,cy]) => containsPoint(r,cx,cy) &&
+        !tree.blocked_rects.some(rect=>containsPoint(rect,cx,cy)))) return false;
+    last.consumed = true;
+    try {
+      dispatchPointer(tree.stage,'pointerdown',x,y,1);
+      dispatchPointer(tree.stage,'mousedown',x,y,1);
+      const steps=8;
+      for (let i=1;i<=steps;i++) {
+        const cx=x+dx*i/steps,cy=y+dy*i/steps;
+        dispatchPointer(tree.stage,'pointermove',cx,cy,1,dx/steps,dy/steps);
+        dispatchPointer(tree.stage,'mousemove',cx,cy,1,dx/steps,dy/steps);
+      }
+      dispatchPointer(tree.stage,'pointerup',x+dx,y+dy,0);
+      dispatchPointer(tree.stage,'mouseup',x+dx,y+dy,0);
+      schedule();
+      return true;
+    } catch (_) { return false; }
+  }
+
+  function zoomTree(delta,sourceRevision,frame_id) {
+    const action=currentActionTree(sourceRevision,frame_id,true);
+    if (!action||!Number.isFinite(delta)||Math.abs(delta)<1||Math.abs(delta)>600) return false;
+    const {tree,last}=action,r=tree.stage_rect;
+    // Use a clear point of the actual site stage; never zoom a modal or
+    // send a pointer action to the game. The site's normal wheel handler
+    // controls its own camera and limits.
+    const point=[[.5,.55],[.5,.7],[.35,.6],[.65,.6]]
+      .map(([a,b])=>[r.x+r.width*a,r.y+r.height*b])
+      .find(([x,y])=>!tree.blocked_rects.some(rect=>containsPoint(rect,x,y)));
+    if (!point) return false;
+    last.consumed=true;
+    try {
+      tree.stage.dispatchEvent(new win.WheelEvent('wheel',{
+        bubbles:true,cancelable:true,clientX:point[0],clientY:point[1],deltaY:delta,deltaMode:0
+      }));
+      schedule();return true;
+    } catch (_) {return false;}
+  }
+
+  function setPlanTargets(targets,sourceRevision,frame_generation) {
+    if (!Array.isArray(targets)) return false;
+    if (!targets.length) {planTargets=[];planTargetsAt=0;return true;}
+    update();
+    if (effectiveMode !== 'planning' || !markerBuildKey || sourceRevision !== revision ||
+        !Number.isSafeInteger(frame_generation) || frame_generation < 0 ||
+        frame_generation < planGeneration) return false;
+    planTargets=normalizePlanTargets(targets,mainRect).filter(target=>
+      !panelRects.some(rect=>containsPoint(rect,target.x,target.y)));
+    planGeneration=frame_generation;
+    planTargetsAt=Date.now();
+    return true;
+  }
+
+  function planHit(event) {
+    event.preventDefault(); event.stopPropagation();
+    // Only the player's real pointer click can request a native plan
+    // node. DOM-generated clicks do not emit node requests.
+    const down=planPointerDown;planPointerDown=null;
+    if (!event.isTrusted || event.button !== 0 || !down || down.dragged ||
+        Math.hypot(event.clientX-down.x,event.clientY-down.y)>6) return;
+    update();
+    if (effectiveMode !== 'planning' ||
+        !markerBuildKey || Date.now()-planTargetsAt>PLAN_TARGET_TTL ||
+        !containsPoint(mainRect,event.clientX,event.clientY)) return;
+    const target=nearestPlanTarget(planTargets,event.clientX,event.clientY);
+    if (!target) return;
+    post({type:'plan-node',id:target.id,x:event.clientX,y:event.clientY,revision,frame_generation:planGeneration});
+  }
+
+  function paintPath(ctx, path) {
+    ctx.beginPath();
+    for (let i=0;i<path.points.length;i++) {
+      const [x,y]=path.points[i];
+      if (!i) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+    }
+    ctx.lineCap='round'; ctx.lineJoin='round'; ctx.lineWidth=path.width;
+    ctx.stroke();
+  }
+
+  function glow(ctx, marker) {
+    // Fill a subtle tint, never invent an outline/ring around a node.
+    const color=(marker.color||'#ffd36c').slice(0,7);
+    const fill=ctx.createRadialGradient(marker.x,marker.y,0,marker.x,marker.y,marker.r);
+    const difference=marker.kind==='missing'||marker.kind==='incorrect';
+    fill.addColorStop(0,color+(difference?'c8':'66'));fill.addColorStop(.65,color+(difference?'70':'40'));fill.addColorStop(1,color+'00');
+    ctx.fillStyle=fill;
+    ctx.beginPath();ctx.arc(marker.x,marker.y,marker.r,0,Math.PI*2);ctx.fill();
+  }
+
+  function normalizeProjection(projection,viewport) {
+    if (!projection || typeof projection!=='object') return null;
+    const color = v => typeof v==='string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v) ? v : '#ffd36c';
+    const kind = v => boundedText(v,40);
+    const nodes=(Array.isArray(projection.nodes)?projection.nodes:[]).slice(0,MAX_MARKERS).flatMap(n=>{
+      if (!n || ![n.x,n.y,n.r].every(Number.isFinite) || n.r<=0 || n.r>160 ||
+          n.x<0||n.x>viewport[0]||n.y<0||n.y>viewport[1]) return [];
+      return [{x:n.x,y:n.y,r:n.r,color:color(n.color),kind:kind(n.kind)}];
+    });
+    const paths=(Array.isArray(projection.paths)?projection.paths:[]).slice(0,MAX_MARKERS).flatMap(p=>{
+      if (!p||!Array.isArray(p.points)||p.points.length<2||p.points.length>64||
+          !Number.isFinite(p.width)||p.width<=0||p.width>64||
+          p.points.some(v=>!Array.isArray(v)||v.length!==2||!v.every(Number.isFinite)||
+            v[0]<-viewport[0]||v[0]>viewport[0]*2||v[1]<-viewport[1]||v[1]>viewport[1]*2)) return [];
+      return [{points:p.points,width:p.width,color:color(p.color),kind:kind(p.kind)}];
+    });
+    const m=projection.matrix;
+    const matrix=Array.isArray(m)&&m.length===6&&m.every(Number.isFinite)&&
+      m[0]>0&&m[0]<=32&&m[3]>0&&m[3]<=32&&m[1]===0&&m[2]===0&&
+      Math.abs(m[4])<1000000&&Math.abs(m[5])<1000000 ? m : null;
+    const power_clip=(Array.isArray(projection.power_clip)?projection.power_clip:[])
+      .slice(0,4096).map(r=>clipRect(r,viewport)).filter(Boolean);
+    return {nodes,paths,matrix,frame_id:projection.frame_id,source_rect:projection.source_rect,
+      power_layer:projection.power_layer===true,power_clip};
+  }
+
+  function paintProjection(ctx,dpr,width,height,projection) {
+    const fallbackKind = k => ['extra','fallback','mismatch','offscreen','missing','incorrect','completed'].includes(k);
+    const source=siteSnapshots.find(f=>f.frame_id===projection.frame_id&&f.revision===revision);
+    const m=projection.matrix;
+    const frame=source&&m&&sameRect(source.rect,projection.source_rect)?source:null;
+    const covered = (x,y) => frame&&containsPoint(frame.rect,(x-m[4])/m[0],(y-m[5])/m[3]);
+    const sourceNodes=[],sourcePaths=[],otherNodes=[],otherPaths=[];
+    for (const n of projection.nodes)
+      (covered(n.x,n.y)&&!fallbackKind(n.kind)?sourceNodes:otherNodes).push(n);
+    for (const p of projection.paths)
+      (p.points.every(([x,y])=>covered(x,y))&&!fallbackKind(p.kind)?sourcePaths:otherPaths).push(p);
+    if (frame && (sourceNodes.length || sourcePaths.length)) {
+      // One transformed source image; one union mask; one composite. The
+      // visible shape is the captured website pixels, not a painted ring.
+      projectionCanvas ||= doc.createElement('canvas');
+      maskCanvas ||= doc.createElement('canvas');
+      const w=Math.round(width*dpr),h=Math.round(height*dpr);
+      for (const c of [projectionCanvas,maskCanvas]) {
+        if (c.width!==w) c.width=w;
+        if (c.height!==h) c.height=h;
+      }
+      const image=projectionCanvas.getContext('2d'),mask=maskCanvas.getContext('2d');
+      image.setTransform(1,0,0,1,0,0);image.globalCompositeOperation='source-over';image.clearRect(0,0,w,h);
+      mask.setTransform(1,0,0,1,0,0);mask.clearRect(0,0,w,h);
+      image.setTransform(dpr*m[0],0,0,dpr*m[3],dpr*m[4],dpr*m[5]);
+      const r=frame.rect;
+      image.drawImage(frame.source,r.x,r.y,r.width,r.height);
+      image.setTransform(1,0,0,1,0,0);
+      mask.setTransform(dpr,0,0,dpr,0,0);
+      mask.fillStyle='#fff';mask.strokeStyle='#fff';
+      for (const n of sourceNodes) {mask.beginPath();mask.arc(n.x,n.y,n.r,0,Math.PI*2);mask.fill();}
+      for (const p of sourcePaths) paintPath(mask,p);
+      image.globalCompositeOperation='destination-in';
+      image.drawImage(maskCanvas,0,0);
+      image.globalCompositeOperation='source-over';
+      ctx.drawImage(projectionCanvas,0,0,width,height);
+    }
+    for (const p of otherPaths) {
+      ctx.strokeStyle=p.color.slice(0,7)+(p.kind==='missing'||p.kind==='incorrect'?'c8':'65');paintPath(ctx,p);
+    }
+    for (const n of otherNodes) glow(ctx,n);
+    if(projection.power_layer&&frame?.powerSource&&projection.power_clip.length) {
+      // Draw the actual extracted labels/dots after comparison paths so
+      // their original pixels remain readable. The native host supplies
+      // only verified current game-node rectangles as a union clip.
+      ctx.save();
+      try {
+        ctx.beginPath();
+        for(const r of projection.power_clip)ctx.rect(r.x,r.y,r.width,r.height);
+        ctx.clip();
+        ctx.transform(m[0],0,0,m[3],m[4],m[5]);
+        const r=frame.rect;
+        ctx.drawImage(frame.powerSource,r.x,r.y,r.width,r.height);
+      } finally {ctx.restore();}
+    }
+  }
+
+  function drawMarkers() {
+    if (!markerCanvas || !markerContext) return;
+    const width = Math.max(0, win.innerWidth);
+    const height = Math.max(0, win.innerHeight);
+    const dpr = Math.max(1, Math.min(2, win.devicePixelRatio || 1));
+    const w = Math.round(width * dpr), h = Math.round(height * dpr);
+    if (markerCanvas.width !== w) markerCanvas.width = w;
+    if (markerCanvas.height !== h) markerCanvas.height = h;
+    markerContext.setTransform(dpr, 0, 0, dpr, 0, 0);
+    markerContext.clearRect(0, 0, width, height);
+    if (!transparentMode(effectiveMode) || !mainRect || !markerBuildKey) return;
+    const c = markerContext;
+    c.save();
+    c.beginPath();
+    c.rect(mainRect.x, mainRect.y, mainRect.width, mainRect.height);
+    c.clip();
+    try {
+      if (projectionData) paintProjection(c,dpr,width,height,projectionData);
+      else for (const marker of markerData) glow(c,marker);
+    } catch (_) {
+      // Failed or lost paint resources must never preserve old pixels.
+      c.clearRect(0,0,width,height);
+    } finally {c.restore();}
+  }
+
+  function setMode(mode) {
+    if (!['game','planning','planner','collapsed'].includes(mode)) return false;
+    setControlsOpen(false);
+    if (mode==='collapsed'||preferredMode==='collapsed') {
+      searchFocusRequest=null;
+      try {doc.activeElement?.blur();} catch (_) {}
+    }
+    preferredMode = mode;
+    update();
+    return true;
+  }
+
+  // The native shortcut invokes the site's actual toolbar action, never
+  // a replacement search UI or a keyboard event directed at the game.
+  // A second invocation focuses the existing palette without toggling it
+  // closed, losing the query, or clicking another site control.
+  function openSearch() {
+    if (win.location.origin!==ORIGIN || win.top!==win || !liveRoute() ||
+        preferredMode==='collapsed') return false;
+    const viewport=[win.innerWidth,win.innerHeight];
+    const paletteOpen=()=>visible(doc.querySelector(SEARCH_PALETTE),viewport);
+    const focusInput=()=>{
+      const input=doc.querySelector(SEARCH_INPUT);
+      if (!visible(input,viewport,true)||input.disabled) return false;
+      try {
+        if (doc.activeElement!==input) input.focus({preventScroll:true});
+        return doc.activeElement===input;
+      } catch (_) { return false; }
+    };
+    if (focusInput()) {
+      setControlsOpen(false);
+      searchFocusRequest=null;
+      update();
+      return true;
+    }
+    // Avoid double activation when the real site's palette is mounting.
+    if (searchFocusRequest) return true;
+    const alreadyOpen=paletteOpen();
+    const button=doc.querySelector(SEARCH_BUTTON);
+    if (!alreadyOpen) {
+      if (!visible(button,viewport,true)||button.disabled||
+          button.getAttribute('aria-disabled')==='true') return false;
+      const rect=box(button,viewport);
+      // Do not click through another site's modal/backdrop.
+      if (!rect||!button.contains(doc.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return false;
+    }
+    if (restore) finishRestore(true); // same explicit user action as a toolbar click
+    setControlsOpen(false);
+    const request={deadline:Date.now()+1000,seen:alreadyOpen};
+    searchFocusRequest=request;
+    try { if (!alreadyOpen) button.click(); }
+    catch (_) { searchFocusRequest=null; return false; }
+    // The live palette normally focuses itself. This narrow, bounded
+    // fallback handles its asynchronous mount in an embedded browser.
+    // Stop on close/collapse so there is no delayed focus theft.
+    const check=()=>{
+      if (searchFocusRequest!==request) return;
+      if (!liveRoute()||preferredMode==='collapsed'||Date.now()>request.deadline) {
+        searchFocusRequest=null;
+        return;
+      }
+      if (focusInput()) {
+        searchFocusRequest=null;
+        update();
+        return;
+      }
+      const open=paletteOpen();
+      if (request.seen&&!open) {
+        searchFocusRequest=null;
+        return;
+      }
+      if (open&&!request.seen) update();
+      request.seen=request.seen||open;
+      win.setTimeout(check,50);
+    };
+    schedule();
+    check();
+    return true;
+  }
+
+  function setMarkers(markers, sourceRevision) {
+    if (!Array.isArray(markers)) return false;
+    if (markers.length) update();
+    if (markers.length && (sourceRevision !== revision || !markerBuildKey || !transparentMode(effectiveMode))) {
+      return false;
+    }
+    projectionData = null;
+    markerData = normalizeMarkers(markers, [win.innerWidth, win.innerHeight]);
+    drawMarkers();
+    return true;
+  }
+
+  function setProjection(projection,sourceRevision,frame_generation) {
+    if (projection == null) {
+      projectionData=null;markerData=[];drawMarkers();return true;
+    }
+    update();
+    if (!transparentMode(effectiveMode)||!markerBuildKey||sourceRevision!==revision||
+        !Number.isSafeInteger(frame_generation)||frame_generation<0||frame_generation<projectionGeneration) return false;
+    const data=normalizeProjection(projection,[win.innerWidth,win.innerHeight]);
+    if (!data) return false;
+    projectionGeneration=frame_generation;
+    markerData=[];
+    projectionData=data;
+    drawMarkers();
+    return true;
+  }
+
+  function ensureElements() {
+    if (!doc.body || !doc.documentElement) return false;
+    if (!style) {
+      style = doc.createElement('style');
+      style.setAttribute('data-overexile-style', '');
+      style.textContent = CSS;
+      (doc.head || doc.documentElement).appendChild(style);
+    }
+    if (!markerCanvas) {
+      markerCanvas = doc.createElement('canvas');
+      markerCanvas.setAttribute('data-overexile-markers', '');
+      markerCanvas.setAttribute('aria-hidden', 'true');
+      markerContext = markerCanvas.getContext('2d');
+      doc.body.appendChild(markerCanvas);
+    }
+    if (!planHitLayer) {
+      planHitLayer=doc.createElement('div');
+      planHitLayer.setAttribute('data-overexile-plan-hit','');
+      planHitLayer.setAttribute('aria-label','Plan passives on the visible game tree');
+      planHitLayer.addEventListener('click',planHit);
+      planHitLayer.addEventListener('pointerdown',e=>{
+        planPointerDown=e.isTrusted&&e.button===0?{x:e.clientX,y:e.clientY,dragged:false}:null;
+        e.stopPropagation();
+      });
+      planHitLayer.addEventListener('pointermove',e=>{
+        if (planPointerDown&&Math.hypot(e.clientX-planPointerDown.x,e.clientY-planPointerDown.y)>6) planPointerDown.dragged=true;
+        e.stopPropagation();
+      });
+      planHitLayer.addEventListener('pointercancel',()=>{planPointerDown=null;});
+      // Full centre is intentionally captured during planning. Even an
+      // unregistered click, drag, wheel or context click must never be
+      // forwarded through to the native game.
+      for (const type of ['pointerup','mousedown','mouseup','auxclick'])
+        planHitLayer.addEventListener(type,e=>e.stopPropagation());
+      for (const type of ['contextmenu','wheel','touchmove'])
+        planHitLayer.addEventListener(type,e=>{e.preventDefault();e.stopPropagation();},{passive:false});
+      doc.body.appendChild(planHitLayer);
+    }
+    if (!showControl) {
+      showControl=doc.createElement('button');
+      showControl.type='button';
+      showControl.setAttribute('data-overexile-restore','');
+      showControl.textContent='Show OverExile';
+      showControl.title='Restore the overlay in actual allocation mode';
+      showControl.addEventListener('click',()=>setMode('game'));
+      doc.body.appendChild(showControl);
+    }
+    if (!controlsTrigger) {
+      controlsTrigger=doc.createElement('button');
+      controlsTrigger.type='button';
+      controlsTrigger.id='overexile-options-button';
+      controlsTrigger.setAttribute('data-overexile-trigger','');
+      controlsTrigger.setAttribute('aria-controls','overexile-options');
+      controlsTrigger.setAttribute('aria-expanded','false');
+      controlsTrigger.textContent='OverExile';
+      controlsTrigger.addEventListener('click',event=>{
+        // The site's tablist owns its actual tabs, not this button.
+        event.stopPropagation();
+        setControlsOpen(!controlsOpen);
+        update();
+      });
+      controlsTrigger.addEventListener('keydown',event=>{
+        if (['Enter',' ','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key))
+          event.stopPropagation();
+      });
+      doc.body.appendChild(controlsTrigger);
+    }
+    if (!controls) {
+      controls = doc.createElement('div');
+      controls.setAttribute('data-overexile-control', '');
+      controls.id='overexile-options';
+      controls.setAttribute('role','group');
+      controls.setAttribute('aria-labelledby',controlsTrigger.id);
+      controls.hidden=true;
+      const brand = doc.createElement('strong');
+      brand.textContent = 'OverExile settings';
+      modeButtons=new Map();
+      for (const [mode,label,title] of [
+        ['planning','Planning','Edit desired passives by clicking the visible game tree; game input is blocked'],
+        ['game','Actual allocation','Let all tree clicks and camera gestures go to the game'],
+        ['planner','Full planner','Open the complete Solved Exile tree and all website tools']
+      ]) {
+        const button=doc.createElement('button');button.type='button';button.textContent=label;button.title=title;
+        button.addEventListener('click',()=>setMode(mode));modeButtons.set(mode,button);
+      }
+      const hide = doc.createElement('button');
+      hide.type = 'button';
+      hide.textContent = 'Hide';
+      hide.title = 'Collapse to a small Show OverExile button';
+      hide.addEventListener('click', () => setMode('collapsed'));
+      const quit = doc.createElement('button');
+      quit.type = 'button';
+      quit.textContent = 'Quit';
+      quit.title = 'Close OverExile';
+      quit.addEventListener('click', () => {setControlsOpen(false);update();post({type: 'close'});});
+      allocatedToggle=doc.createElement('button');
+      allocatedToggle.type='button';
+      allocatedToggle.setAttribute('data-overexile-show-allocated','');
+      allocatedToggle.setAttribute('aria-label','Show allocated guide nodes and connections');
+      allocatedToggle.title='Also highlight nodes and paths that already match the selected build';
+      allocatedToggle.addEventListener('click',toggleAllocated);
+      statusNode = doc.createElement('span');
+      statusNode.setAttribute('data-overexile-status', '');
+      const makeLegendItem=(color,label,meaning)=>{
+        const item=doc.createElement('span');item.title=meaning;
+        const dot=doc.createElement('span');dot.setAttribute('data-overexile-dot','');
+        dot.style.backgroundColor=color;
+        item.append(dot,doc.createTextNode(label));
+        return item;
+      };
+      const makeLegend=(mode,title,items)=>{
+        const legend=doc.createElement('div');
+        legend.setAttribute('data-overexile-legend',mode);
+        legend.setAttribute('aria-label',title);
+        for (const [color,label,meaning] of items) {
+          legend.appendChild(makeLegendItem(color,label,meaning));
+        }
+        return legend;
+      };
+      actualLegend=makeLegend('actual','Verified allocation comparison',[
+        ['#00e5ff','Needs allocation','Verified planned node or path missing in the game'],
+        ['#ff3545','Incorrect allocation','Verified game allocation outside the selected plan']
+      ]);
+      completedLegendItem=makeLegendItem('#68b8c4','Allocated','Verified correctly allocated node or path');
+      const planningLegend=makeLegend('planning','Live planner visuals',[
+        ['#d3bf86','Live planner','Mapped pixels from the actual Solved Exile plan'],
+        ['#f4a55f','Set I','Planned weapon set I fallback tint'],
+        ['#b994ff','Set II','Planned weapon set II fallback tint'],
+        ['#55eaff','Search','Planner search if exposed']
+      ]);
+      controls.append(brand,...modeButtons.values(),allocatedToggle,hide,quit,statusNode,actualLegend,planningLegend);
+      doc.body.appendChild(controls);
+      refreshStatus();
+    }
+    if (!controls.isConnected) doc.body.appendChild(controls);
+    if (!controlsTrigger.isConnected) doc.body.appendChild(controlsTrigger);
+    if (!markerCanvas.isConnected) doc.body.appendChild(markerCanvas);
+    if (!planHitLayer.isConnected) doc.body.appendChild(planHitLayer);
+    if (!showControl.isConnected) doc.body.appendChild(showControl);
+    if (!style.isConnected) (doc.head || doc.documentElement).appendChild(style);
+    return true;
+  }
+
+  function clearPending(id) {
+    try {
+      const store = storage();
+      if (store?.getItem(PENDING_IMPORT) === id) store.removeItem(PENDING_IMPORT);
+    } catch (_) { /* Site remains usable when storage is unavailable. */ }
+  }
+
+  function finishRestore(clear) {
+    if (clear && restore) clearPending(restore.id);
+    restore = null;
+    refreshStatus();
+  }
+
+  function updateRestore(viewport, selected) {
+    if (!restore) return;
+    if (selected?.id === restore.id) {
+      finishRestore(true);
+      return;
+    }
+    if (Date.now() > restore.deadline || !liveRoute()) {
+      finishRestore(false);
+      return;
+    }
+    const linked = readActive(storage());
+    if (!linked || linked.active.id !== restore.id) {
+      finishRestore(!!linked);
+      return;
+    }
+    const test = selector => doc.querySelector('[data-testid="' + selector + '"]');
+    const usable = element => visible(element, viewport, true) && !element.disabled;
+    const dialog = test('observatory');
+    // Only normal site UI actions on the exact imported local build are
+    // used. Never resume this one-shot import after user input, never
+    // click Save or overwrite a build, and never dismiss a confirmation.
+    if (restore.step === 'wait' && !dialog && !visible(test('header-loading-bar'), viewport)) {
+      const open = test('desk-builds-button');
+      if (usable(open) && ![...doc.querySelectorAll(DIALOG)].some(e => visible(e, viewport))) {
+        restore.step = 'library';
+        open.click();
+      }
+    } else if (restore.step === 'library' && usable(dialog)) {
+      const browse = test('browse-place-builds');
+      if (usable(browse)) {
+        restore.step = 'row';
+        if (browse.getAttribute('aria-pressed') !== 'true') browse.click();
+      }
+    } else if (restore.step === 'row' && usable(dialog)) {
+      const row = [...dialog.querySelectorAll('[data-testid="builds-row"]')]
+        .find(element => element.getAttribute('data-build-key') === 'local:' + restore.id);
+      const load = row?.querySelector('[data-testid="builds-load"]');
+      if (usable(load)) {
+        restore.step = 'calculation';
+        load.click();
+      } else if (!restore.all) {
+        const all = test('builds-realm-all');
+        if (usable(all) && all.getAttribute('aria-pressed') !== 'true') all.click();
+        restore.all = true;
+      }
+    }
+  }
+
+  function update() {
+    scheduled = false;
+    if (!ensureElements()) return;
+    disablePoe1();
+    const viewport = [win.innerWidth, win.innerHeight];
+    if (!viewport.every(value => Number.isFinite(value) && value > 0)) return;
+    // Remove collapsed visibility rules before measuring on restore.
+    // Both updates happen in this task, before a browser paint.
+    if (preferredMode!=='collapsed'&&doc.documentElement.getAttribute('data-overexile-mode')==='collapsed')
+      doc.documentElement.setAttribute('data-overexile-mode','planner');
+    const layout = websiteLayout(viewport);
+    const full = [{x: 0, y: 0, width: viewport[0], height: viewport[1]}];
+    let mode = preferredMode==='collapsed'?'collapsed':
+      layout.tree && !layout.dialog && transparentMode(preferredMode) ? preferredMode : 'planner';
+    if (controlsOpen&&(layout.dialog||mode==='collapsed')) setControlsOpen(false);
+    doc.documentElement.setAttribute('data-overexile-mode', mode);
+    refreshAllocatedControl();
+
+    if (mode!=='collapsed') positionControls(layout, viewport);
+    // An in-flow toolbar can wrap; measure the real tree HUD only after
+    // its geometry has settled so native crops never use the old row.
+    const hud = mode==='collapsed'?[]:hudRects(layout, viewport);
+    const centre=box(layout.main,viewport);
+    const showRect=mode==='collapsed'?box(showControl,viewport):null;
+    let visiblePanels=mode==='collapsed'?(showRect?[showRect]:[]):
+      transparentMode(mode)?regions(layout,viewport,hud):full;
+    let rects=visiblePanels.slice();
+    let planLayoutOk=true;
+    if (mode==='planning' && centre) {
+      rects.push(centre);
+      planLayoutOk=positionPlanHit(centre,visiblePanels);
+    }
+    if (transparentMode(mode) && (!rects.length || rects.length > MAX_REGIONS || !planLayoutOk ||
+        visiblePanels.some(r => r.width >= viewport[0] * 0.8 && r.height >= viewport[1] * 0.8))) {
+      // An unrecognized full-screen popup/backdrop must visibly restore the
+      // planner, not leave a transparent surface intercepting the game.
+      mode = 'planner';
+      rects = full;
+      visiblePanels=full;
+      doc.documentElement.setAttribute('data-overexile-mode', mode);
+    }
+    for (const [value,button] of modeButtons) button.setAttribute('aria-pressed',String(mode===value));
+    const build = liveRoute() ? readSelection(storage(), readUi(viewport)) : null;
+    updateRestore(viewport, build);
+
+    const state = {mode, tree: mode==='collapsed'?false:layout.tree, show_allocated:showAllocated,
+      ...readNodePower(viewport),rects,panel_rects:visiblePanels,build,viewport};
+    const stateKey = JSON.stringify(state);
+    if (stateKey !== lastStateKey) {
+      // Never carry old marker positions forward after a selection or a
+      // viewport/mode change. The host must send fresh registered markers.
+      markerData = [];
+      projectionData=null;projectionGeneration=-1;
+      planTargets=[];planGeneration=-1;planTargetsAt=0;
+      planPointerDown=null;
+      for (const old of siteSnapshots) {
+        old.source.width=1;old.source.height=1;
+        if(old.powerSource){old.powerSource.width=1;old.powerSource.height=1;}
+      }
+      siteSnapshots=[];
+      markerBuildKey = build ? JSON.stringify(build) : '';
+      revision += 1;
+      lastStateKey = stateKey;
+      effectiveMode = mode;
+      mainRect = box(layout.main, viewport);
+      panelRects=visiblePanels;
+      drawMarkers();
+    } else {
+      mainRect = box(layout.main, viewport);
+      panelRects=visiblePanels;
+    }
+
+    const message = {type: 'snapshot', ...state, revision};
+    const serialized = JSON.stringify(message);
+    const now = Date.now();
+    // The desktop host's safe input region expires without fresh evidence.
+    // Send an unchanged heartbeat as well as immediate layout changes.
+    if ((serialized !== lastMessage || now - lastSentAt >= 1000) && post(message)) {
+      lastMessage = serialized;
+      lastSentAt = now;
+    }
+  }
+
+  function schedule() {
+    if (scheduled) return;
+    scheduled = true;
+    win.requestAnimationFrame(update);
+  }
+
+  Object.defineProperty(win, '__overexile', {
+    value: Object.freeze({setMode,setMarkers,setStatus,setProjection,setPlanTargets,captureTree,planAt,panTree,zoomTree,openSearch}),
+    configurable: false, enumerable: false
+  });
+
+  // Seeding this ID is an explicit first-run import action by the native
+  // host. Ordinary navigation and subsequent launches leave the site alone.
+  const initialId = win.__overexileInitialBuild;
+  if (liveRoute() && validId(initialId)) {
+    restore = {id: initialId, step: 'wait', deadline: Date.now() + 30000};
+    const cancelOnUserInput = event => {
+      if (!event.isTrusted) return;
+      if (restore) finishRestore(true);
+      else clearPending(initialId);
+      doc.removeEventListener('pointerdown', cancelOnUserInput, true);
+      doc.removeEventListener('keydown', cancelOnUserInput, true);
+    };
+    doc.addEventListener('pointerdown', cancelOnUserInput, {capture: true, passive: true});
+    doc.addEventListener('keydown', cancelOnUserInput, {capture: true, passive: true});
+  }
+
+  function start() {
+    if (timerStarted || !ensureElements()) return;
+    timerStarted = true;
+    new MutationObserver(records => {
+      // Ignore our own paint/control updates and mode attribute so the
+      // adapter cannot create a mutation-observer feedback loop.
+      if (records.some(record =>
+        record.target !== controls && !controls.contains(record.target) &&
+        record.target !== controlsTrigger && !controlsTrigger.contains(record.target) &&
+        record.target !== markerCanvas && record.target !== planHitLayer && record.target !== showControl &&
+        !planHitLayer.contains(record.target) && record.target !== style &&
+        record.attributeName !== 'data-overexile-mode')) schedule();
+    }).observe(doc.documentElement, {subtree: true, childList: true, attributes: true, characterData: true});
+    win.addEventListener('resize', schedule, {passive: true});
+    win.addEventListener('storage', schedule);
+    win.addEventListener('popstate', schedule);
+    doc.addEventListener('visibilitychange', schedule);
+    doc.addEventListener('input', schedule, {capture: true, passive: true});
+    // The only unsupported game switch is the actual PoE1 toolbar link.
+    // Guard delegated site handlers as well as its removed href.
+    const blockPoe1=event=>{
+      if (!(event.target instanceof win.Element)||!event.target.closest(POE1_SWITCH)) return;
+      if (event.type.startsWith('key')&&!['Enter',' ','Spacebar'].includes(event.key)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    for (const type of ['pointerdown','click','auxclick','contextmenu','keydown','keyup'])
+      doc.addEventListener(type,blockPoe1,{capture:true,passive:false});
+    doc.addEventListener('pointerdown',event=>{
+      if (controlsOpen&&!controls.contains(event.target)&&!controlsTrigger.contains(event.target)) {
+        setControlsOpen(false);
+        schedule();
+      }
+    },{capture:true,passive:true});
+    doc.addEventListener('keydown',event=>{
+      if (controlsOpen&&event.key==='Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setControlsOpen(false,true);
+        update();
+      }
+    },{capture:true});
+    // The real site's Tree tab is the fast route back to the game. Let its
+    // normal click handler select the web tab, then measure its layout with
+    // Actual allocation preferred. Full planner is still an explicit mode.
+    if (win.__overexileStartMode !== 'planner') {
+      doc.addEventListener('click',event=>{
+        if (!event.isTrusted || !(event.target instanceof win.Element)) return;
+        const treeTab=event.target.closest('header.desk-toolbar button#tab-tree[role="tab"][data-desk-view="tree"]');
+        if (treeTab && !treeTab.disabled) { preferredMode='game'; schedule(); }
+      },{capture:true,passive:true});
+    }
+    // Same-document localStorage changes do not dispatch a storage event.
+    // A bounded poll catches those and CSS-only layout changes without
+    // modifying the site's browser APIs or reading its network traffic.
+    win.setInterval(update, 250);
+    update();
+  }
+
+  if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', start, {once: true});
+  else start();
+})();

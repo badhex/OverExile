@@ -1,0 +1,1721 @@
+//! Read-only Firefox import and the public PoE2 passive-tree / Build Planner formats.
+//!
+//! The embedded website remains the source of truth for calculated selections.
+//! This module never connects to the browser or game processes.
+
+use anyhow::{bail, ensure, Context, Result};
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+use tempfile::{NamedTempFile, TempDir};
+
+const ORIGIN_DB: &str = "storage/default/https+++app.solvedexile.com/ls/data.sqlite";
+const LIBRARY_KEY: &str = "solved_exile_poe2_builds_v1";
+const RECOVERY_KEY: &str = "solved_exile_poe2_tab_recovery_v1";
+const HISTORY_PREFIX: &str = "solved_exile_poe2_history_v1:local:";
+const STORAGE_KEYS: &[&str] = &[
+    LIBRARY_KEY,
+    "solved_exile_poe2_active_build",
+    "solved_exile_poe2_build_folders_v1",
+    "solved_exile_poe2_active_tab",
+    RECOVERY_KEY,
+    "se:game",
+    "se:firstRunPromptDone",
+    "se_save_local_chosen",
+    "se:ws:layouts",
+    "se:updatesSeenSlug",
+];
+const MAX_SNAPSHOT_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_VALUE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_LOCAL_BUILDS: usize = 1024;
+const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+const MAX_TREE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_TREE_NODES: usize = 100_000;
+
+/// This graph revision matches Solved Exile's tree_version = 5. The official
+/// export does not include a revision field, so its caller must use the pinned
+/// data at TREE_EXPORT_URL, not a moving branch or another patch's export.
+pub const TREE_VERSION: u32 = 5;
+pub const TREE_EXPORT_PATCH: &str = "0.5.5";
+pub const TREE_EXPORT_SHA256: &str =
+    "b52be9c4f17e4114064255ef1b8c58292e9db0e395d95af235a8d3fef0d44642";
+pub const TREE_EXPORT_URL: &str =
+    "https://raw.githubusercontent.com/grindinggear/poe2-skilltree-export/bd87e6512c92b868542eddfb1ba4ea8b6dc2da36/data.json";
+
+const GUIDE_FILENAME: &str = "OverExile.build";
+const GUIDE_AUTHOR: &str = "OverExile";
+const GUIDE_DESCRIPTION: &str =
+    "OverExile managed guide — regenerated from the current Solved Exile build.";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeaponSet {
+    pub id: u32,
+    /// 0 = shared; 1 and 2 = the two weapon sets.
+    pub set: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildSelection {
+    pub id: String,
+    pub name: String,
+    pub tree_version: u32,
+    pub nodes: Vec<u32>,
+    #[serde(default)]
+    pub weapon_sets: Vec<WeaponSet>,
+    #[serde(default)]
+    pub ascendancy: Option<String>,
+    #[serde(default)]
+    pub search_ids: Vec<u32>,
+    #[serde(default)]
+    pub search_query: Option<String>,
+    #[serde(default)]
+    pub selected_ids: Vec<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TreeNode {
+    pub id: u32,
+    pub passive_id: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    pub name: String,
+    search_text: String,
+    pub ascendancy: Option<String>,
+    pub neighbors: Vec<u32>,
+    pub is_class_start: bool,
+    pub is_ascendancy_start: bool,
+    pub is_mastery: bool,
+    pub is_blighted: bool,
+    pub is_notable: bool,
+    pub is_keystone: bool,
+    pub is_jewel_socket: bool,
+}
+
+impl TreeNode {
+    /// A passive that can be represented in the native planned tree, rather
+    /// than a start, placeholder, mastery label, or anoint-only node.
+    pub fn is_playable(&self) -> bool {
+        self.passive_id.as_ref().is_some_and(|id| !id.is_empty())
+            && !self.name.is_empty()
+            && !self.is_class_start
+            && !self.is_ascendancy_start
+            && !self.is_mastery
+            && !self.is_blighted
+    }
+
+    /// A normal small passive, useful for matching the ordinary tree's
+    /// repeating node features independently of special artwork.
+    pub fn is_ordinary(&self) -> bool {
+        self.is_playable()
+            && self.ascendancy.is_none()
+            && !self.is_notable
+            && !self.is_keystone
+            && !self.is_jewel_socket
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TreeEdge {
+    pub from: u32,
+    pub to: u32,
+    pub center: Option<(f64, f64)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TreeGraph {
+    ascendancy_names: BTreeMap<String, String>,
+    pub edges: Vec<TreeEdge>,
+    pub nodes: BTreeMap<u32, TreeNode>,
+    pub tree_version: u32,
+}
+
+#[derive(Deserialize)]
+struct ExportGraph {
+    tree: String,
+    #[serde(default)]
+    classes: Vec<ExportClass>,
+    nodes: BTreeMap<String, ExportNode>,
+    #[serde(default)]
+    edges: Vec<ExportEdge>,
+    #[serde(default)]
+    tree_version: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct ExportClass {
+    #[serde(default)]
+    ascendancies: Vec<ExportAscendancy>,
+}
+#[derive(Deserialize)]
+struct ExportAscendancy {
+    id: Option<String>,
+    name: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportNode {
+    id: Option<String>,
+    skill: Option<u32>,
+    name: Option<String>,
+    stats: Option<Vec<String>>,
+    x: Option<f64>,
+    y: Option<f64>,
+    ascendancy_id: Option<String>,
+    class_start_index: Option<Vec<u32>>,
+    #[serde(default)]
+    is_ascendancy_start: bool,
+    #[serde(default)]
+    is_mastery: bool,
+    #[serde(default)]
+    is_blighted: bool,
+    #[serde(default)]
+    is_notable: bool,
+    #[serde(default)]
+    is_keystone: bool,
+    #[serde(default)]
+    is_jewel_socket: bool,
+    #[serde(rename = "in", default)]
+    incoming: Vec<ExportNodeId>,
+    #[serde(default)]
+    out: Vec<ExportNodeId>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ExportNodeId {
+    Number(u32),
+    String(String),
+}
+
+impl ExportNodeId {
+    fn numeric(&self) -> Result<Option<u32>> {
+        match self {
+            Self::Number(id) => Ok(Some(*id)),
+            Self::String(id) if id == "root" => Ok(None),
+            Self::String(id) => Ok(Some(id.parse().context("Invalid numeric graph link")?)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportEdge {
+    from: ExportNodeId,
+    to: ExportNodeId,
+    orbit_x: Option<f64>,
+    orbit_y: Option<f64>,
+}
+
+impl TreeGraph {
+    /// Parse the pinned official GGG export. Geometry is supplied directly by
+    /// GGG; graph node numbers are not the documented native-guide string IDs.
+    pub fn from_json(input: &str) -> Result<Self> {
+        ensure!(
+            input.len() <= MAX_TREE_BYTES,
+            "Passive tree export is too large"
+        );
+        let raw: ExportGraph =
+            serde_json::from_str(input).context("Invalid passive tree export")?;
+        ensure!(
+            raw.tree == "Default",
+            "Expected the PoE2 default passive tree"
+        );
+        ensure!(
+            raw.tree_version
+                .is_none_or(|version| version == TREE_VERSION),
+            "Unsupported passive tree revision"
+        );
+        ensure!(
+            !raw.nodes.is_empty() && raw.nodes.len() <= MAX_TREE_NODES,
+            "Invalid passive node count"
+        );
+
+        let mut nodes = BTreeMap::new();
+        let mut edges = BTreeSet::new();
+        let mut passive_ids = BTreeSet::new();
+        for (key, node) in raw.nodes {
+            if key == "root" {
+                continue;
+            }
+            let id: u32 = key.parse().context("Invalid numeric passive tree key")?;
+            ensure!(
+                node.skill.is_none_or(|skill| skill == id),
+                "Conflicting passive node number"
+            );
+            let x = node.x.context("Missing passive node x coordinate")?;
+            let y = node.y.context("Missing passive node y coordinate")?;
+            ensure!(
+                x.is_finite() && y.is_finite() && x.abs() <= 1e7 && y.abs() <= 1e7,
+                "Invalid passive node coordinate"
+            );
+            let passive_id = node.id.filter(|id| !id.is_empty());
+            if let Some(passive_id) = &passive_id {
+                ensure!(
+                    passive_ids.insert(passive_id.clone()),
+                    "Duplicate documented passive ID"
+                );
+            }
+            for link in node.incoming.iter().chain(&node.out) {
+                if let Some(other) = link.numeric()? {
+                    if id != other {
+                        edges.insert((id.min(other), id.max(other)));
+                    }
+                }
+            }
+            let old = nodes.insert(
+                id,
+                TreeNode {
+                    id,
+                    passive_id,
+                    x,
+                    y,
+                    search_text: format!(
+                        "{} {}",
+                        node.name.as_deref().unwrap_or_default(),
+                        node.stats.as_deref().unwrap_or_default().join(" ")
+                    )
+                    .to_lowercase(),
+                    name: node.name.context("Missing passive node name")?,
+                    ascendancy: node.ascendancy_id.filter(|id| !id.is_empty()),
+                    neighbors: Vec::new(),
+                    is_class_start: node.class_start_index.is_some(),
+                    is_ascendancy_start: node.is_ascendancy_start,
+                    is_mastery: node.is_mastery,
+                    is_blighted: node.is_blighted,
+                    is_notable: node.is_notable,
+                    is_keystone: node.is_keystone,
+                    is_jewel_socket: node.is_jewel_socket,
+                },
+            );
+            ensure!(old.is_none(), "Duplicate numeric passive node ID");
+        }
+        ensure!(!nodes.is_empty(), "No numeric passive nodes in export");
+        let mut explicit_edges = BTreeMap::new();
+        for edge in raw.edges {
+            if let (Some(from), Some(to)) = (edge.from.numeric()?, edge.to.numeric()?) {
+                if from == to {
+                    continue;
+                }
+                let center = match (edge.orbit_x, edge.orbit_y) {
+                    (Some(x), Some(y)) => {
+                        ensure!(
+                            x.is_finite() && y.is_finite() && x.abs() <= 1e7 && y.abs() <= 1e7,
+                            "Invalid passive edge orbit center"
+                        );
+                        Some((x, y))
+                    }
+                    (None, None) => None,
+                    _ => bail!("Incomplete passive edge orbit center"),
+                };
+                let key = (from.min(to), from.max(to));
+                edges.insert(key);
+                ensure!(
+                    explicit_edges
+                        .insert(key, TreeEdge { from, to, center })
+                        .is_none(),
+                    "Duplicate explicit passive tree edge"
+                );
+            }
+        }
+        let mut graph_edges = Vec::with_capacity(edges.len());
+        for (a, b) in edges {
+            ensure!(
+                nodes.contains_key(&a) && nodes.contains_key(&b),
+                "Dangling passive tree link"
+            );
+            nodes.get_mut(&a).unwrap().neighbors.push(b);
+            nodes.get_mut(&b).unwrap().neighbors.push(a);
+            graph_edges.push(explicit_edges.remove(&(a, b)).unwrap_or(TreeEdge {
+                from: a,
+                to: b,
+                center: None,
+            }));
+        }
+        for node in nodes.values_mut() {
+            node.neighbors.sort_unstable();
+        }
+        let ascendancy_names = raw
+            .classes
+            .into_iter()
+            .flat_map(|c| c.ascendancies)
+            .filter_map(|a| a.id.zip(a.name))
+            .filter(|(id, name)| !id.is_empty() && !name.is_empty())
+            .collect();
+        Ok(Self {
+            ascendancy_names,
+            edges: graph_edges,
+            nodes,
+            tree_version: TREE_VERSION,
+        })
+    }
+
+    /// Verify exact versioned export bytes before parsing. Use this for
+    /// runtime downloads, cached copies, and manually supplied data files:
+    /// the GGG JSON itself does not identify its patch.
+    pub fn from_pinned_json(input: &str) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        ensure!(
+            input.len() <= MAX_TREE_BYTES,
+            "Passive tree export is too large"
+        );
+        let checksum = Sha256::digest(input.as_bytes());
+        ensure!(
+            format!("{checksum:x}") == TREE_EXPORT_SHA256,
+            "Passive tree export does not match the pinned 0.5.5 data"
+        );
+        Self::from_json(input)
+    }
+
+    /// Text fallback for the real site's search input when its canvas
+    /// result IDs aren't exposed. This is public stat/name matching, not
+    /// the site's private search or node-power calculation.
+    pub fn search_nodes(&self, query: &str) -> Vec<u32> {
+        if query.len() > 256 || query.trim().chars().count() < 2 {
+            return Vec::new();
+        }
+        let q = query.to_lowercase();
+        let terms: Vec<_> = q.split_whitespace().take(12).collect();
+        self.nodes
+            .values()
+            .filter(|n| n.is_playable() && terms.iter().all(|term| n.search_text.contains(term)))
+            .map(|n| n.id)
+            .collect()
+    }
+
+    fn ascendancy_id(&self, requested: &str) -> Result<String> {
+        // Site selection may carry either the documented ID or the visible
+        // ascendancy name. Exclude empty/unreleased placeholder branches.
+        // Some public start node labels retain internal/older names
+        // (e.g. Gambler), while class metadata has the current UI name.
+        let class_matches: BTreeSet<_> = self
+            .ascendancy_names
+            .iter()
+            .filter(|(id, name)| {
+                id.eq_ignore_ascii_case(requested) || name.eq_ignore_ascii_case(requested)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if class_matches.len() == 1 {
+            return Ok(class_matches.into_iter().next().unwrap());
+        }
+        ensure!(
+            class_matches.is_empty(),
+            "Selected ascendancy name is ambiguous"
+        );
+        let mut matches = BTreeSet::new();
+        for node in self.nodes.values() {
+            if node.passive_id.is_none() {
+                continue;
+            }
+            if let Some(id) = &node.ascendancy {
+                if id.eq_ignore_ascii_case(requested)
+                    || (node.is_ascendancy_start && node.name.eq_ignore_ascii_case(requested))
+                {
+                    matches.insert(id.clone());
+                }
+            }
+        }
+        ensure!(
+            matches.len() == 1,
+            "Selected ascendancy is unknown or ambiguous in this tree revision"
+        );
+        Ok(matches.into_iter().next().unwrap())
+    }
+}
+
+/// Import a single Firefox profile, never cookies, login sessions, engine
+/// tokens, or another origin. Opening SQLite on the live browser files can
+/// touch its lock/shared-memory files, so even recovery is done on a private
+/// bounded snapshot.
+pub fn import_firefox(explicit_profile: Option<&Path>) -> Result<BTreeMap<String, String>> {
+    let profile = match explicit_profile {
+        Some(path) => path.to_path_buf(),
+        None => discover_firefox_profile(&firefox_roots())?,
+    };
+    let source = safe_origin_db(&profile)?;
+    let (_temp, snapshot) = snapshot_database(&source)?;
+    // SQLite can reconstruct a WAL index or roll back an unfinished
+    // transaction here, on the temporary files only.
+    let conn = Connection::open_with_flags(
+        snapshot,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .context("Cannot read Firefox's temporary Solved Exile snapshot")?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+    let page_count: u32 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+    let page_size: u32 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    ensure!(
+        u64::from(page_count).saturating_mul(u64::from(page_size)) <= MAX_SNAPSHOT_BYTES,
+        "Firefox snapshot exceeds storage limit"
+    );
+    let integrity: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    ensure!(
+        integrity == "ok",
+        "Firefox Solved Exile snapshot is inconsistent"
+    );
+    let schema: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='data'",
+            [],
+            |r| r.get(0),
+        )
+        .context("Missing Firefox local-storage data table")?;
+    ensure!(
+        schema.to_ascii_uppercase().starts_with("CREATE TABLE"),
+        "Unexpected Firefox local-storage table"
+    );
+
+    let mut map = BTreeMap::new();
+    let mut decoded_bytes = 0usize;
+    for &key in STORAGE_KEYS {
+        if let Some(value) = read_storage_value(&conn, key)? {
+            add_import_size(&mut decoded_bytes, value.len())?;
+            if key == RECOVERY_KEY {
+                // Recovery can contain serialized engine model tokens rather
+                // than a normal share code. Never forward the opaque models.
+                if let Some(recovery) = sanitize_recovery(&value)? {
+                    map.insert(key.to_owned(), recovery);
+                }
+            } else {
+                map.insert(key.to_owned(), sanitize_build_storage(value)?);
+            }
+        }
+    }
+
+    // Request each known local build's exact history key. Do not select
+    // values by a broad prefix (which can also match unrelated/private keys).
+    if let Some(library) = map.get(LIBRARY_KEY) {
+        #[derive(Deserialize)]
+        struct StoredBuild {
+            id: String,
+        }
+        let builds: Vec<StoredBuild> = serde_json::from_str(library)
+            .map_err(|_| anyhow::anyhow!("Invalid Firefox PoE2 saved-build library"))?;
+        ensure!(
+            builds.len() <= MAX_LOCAL_BUILDS,
+            "Too many stored PoE2 builds"
+        );
+        let ids: BTreeSet<_> = builds.into_iter().map(|build| build.id).collect();
+        for id in ids {
+            if !id.starts_with("b_")
+                || id.len() > 128
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                continue;
+            }
+            let key = format!("{HISTORY_PREFIX}{id}");
+            if let Some(history) = read_storage_value(&conn, &key)? {
+                add_import_size(&mut decoded_bytes, history.len())?;
+                map.insert(key, sanitize_build_storage(history)?);
+            }
+        }
+    }
+    Ok(map)
+}
+
+fn scrub_credentials(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.retain(|key, _| {
+                let normalized: String = key
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                !matches!(
+                    normalized.as_str(),
+                    "auth"
+                        | "authtoken"
+                        | "authorization"
+                        | "accesstoken"
+                        | "refreshtoken"
+                        | "sessiontoken"
+                        | "idtoken"
+                        | "token"
+                        | "password"
+                        | "credentials"
+                        | "cookie"
+                        | "cookies"
+                        | "secret"
+                        | "apikey"
+                        | "clientsecret"
+                )
+            });
+            for child in object.values_mut() {
+                scrub_credentials(child);
+            }
+        }
+        Value::Array(array) => {
+            for child in array {
+                scrub_credentials(child);
+            }
+        }
+        _ => {}
+    }
+}
+fn sanitize_build_storage(value: String) -> Result<String> {
+    // Some UI preferences contain plain strings. Keep them as stored;
+    // JSON objects and arrays may contain nested extension fields.
+    if !matches!(value.trim_start().chars().next(), Some('{' | '[')) {
+        return Ok(value);
+    }
+    let mut parsed: Value = serde_json::from_str(&value).context("Invalid saved build data")?;
+    let before = parsed.clone();
+    scrub_credentials(&mut parsed);
+    if before == parsed {
+        Ok(value)
+    } else {
+        Ok(serde_json::to_string(&parsed)?)
+    }
+}
+
+fn add_import_size(total: &mut usize, value_bytes: usize) -> Result<()> {
+    *total = total.saturating_add(value_bytes);
+    ensure!(
+        *total <= MAX_IMPORT_BYTES,
+        "Firefox build import exceeds decoded size limit"
+    );
+    Ok(())
+}
+
+fn read_storage_value(conn: &Connection, key: &str) -> Result<Option<String>> {
+    let mut statement = conn.prepare(
+        "SELECT utf16_length, conversion_type, compression_type, value
+         FROM data WHERE key = ?1",
+    )?;
+    let mut rows = statement.query([key])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let utf16_length: usize = row
+        .get::<_, i64>(0)?
+        .try_into()
+        .context("Invalid Firefox value length")?;
+    let conversion_type: i32 = row.get(1)?;
+    let compression_type: i32 = row.get(2)?;
+    let bytes = row
+        .get_ref(3)?
+        .as_blob()
+        .context("Expected a Firefox local-storage blob")?;
+    let value = decode_storage_value(utf16_length, conversion_type, compression_type, bytes)?;
+    ensure!(
+        rows.next()?.is_none(),
+        "Duplicate Firefox local-storage key"
+    );
+    Ok(Some(value))
+}
+
+fn decode_storage_value(
+    utf16_length: usize,
+    conversion_type: i32,
+    compression_type: i32,
+    raw: &[u8],
+) -> Result<String> {
+    ensure!(
+        raw.len() <= MAX_VALUE_BYTES && utf16_length <= MAX_VALUE_BYTES,
+        "Firefox value exceeds import size limit"
+    );
+    let decoded = match compression_type {
+        0 => raw.to_vec(),
+        1 => {
+            // Raw Snappy stores the output length in its header. Check it
+            // before allocating the decompression buffer.
+            let size = snap::raw::decompress_len(raw).context("Invalid Firefox Snappy header")?;
+            ensure!(
+                size <= MAX_VALUE_BYTES,
+                "Firefox Snappy value exceeds decoded size limit"
+            );
+            snap::raw::Decoder::new()
+                .decompress_vec(raw)
+                .context("Invalid Firefox Snappy value")?
+        }
+        _ => bail!("Unsupported Firefox compression format"),
+    };
+    let text = match conversion_type {
+        1 => String::from_utf8(decoded)
+            .map_err(|_| anyhow::anyhow!("Invalid Firefox UTF-8 value"))?,
+        0 => {
+            // Firefox stores raw native UTF-16 code units when UTF-8
+            // conversion was impossible. Import losslessly or reject.
+            ensure!(
+                decoded.len() % 2 == 0,
+                "Invalid Firefox UTF-16 value length"
+            );
+            let units: Vec<u16> = decoded
+                .chunks_exact(2)
+                .map(|bytes| u16::from_ne_bytes([bytes[0], bytes[1]]))
+                .collect();
+            String::from_utf16(&units)
+                .map_err(|_| anyhow::anyhow!("Invalid Firefox UTF-16 value"))?
+        }
+        _ => bail!("Unsupported Firefox string conversion format"),
+    };
+    ensure!(
+        text.len() <= MAX_VALUE_BYTES && text.encode_utf16().count() == utf16_length,
+        "Firefox value length does not match its metadata"
+    );
+    Ok(text)
+}
+
+fn sanitize_recovery(input: &str) -> Result<Option<String>> {
+    let entries: Vec<Value> = serde_json::from_str(input)
+        .map_err(|_| anyhow::anyhow!("Invalid Firefox PoE2 tab recovery data"))?;
+    let mut safe = Vec::new();
+    for entry in entries {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        if entry.get("model").and_then(Value::as_bool) != Some(false) {
+            continue;
+        }
+        let Some(code) = entry
+            .get("code")
+            .and_then(Value::as_str)
+            .filter(|code| code.starts_with("SEB1:"))
+            .or_else(|| {
+                entry
+                    .get("savedCode")
+                    .and_then(Value::as_str)
+                    .filter(|code| code.starts_with("SEB1:"))
+            })
+        else {
+            continue;
+        };
+        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut clean = Map::new();
+        clean.insert("model".into(), Value::Bool(false));
+        clean.insert("code".into(), Value::String(code.to_owned()));
+        clean.insert("id".into(), Value::String(id.to_owned()));
+        for key in ["at", "name", "className", "ascendancy", "level", "edits"] {
+            if let Some(value) = entry
+                .get(key)
+                .filter(|v| v.is_string() || v.is_number() || v.is_boolean() || v.is_null())
+            {
+                clean.insert(key.into(), value.clone());
+            }
+        }
+        if let Some(value) = entry
+            .get("savedCode")
+            .filter(|v| v.is_null() || v.as_str().is_some_and(|s| s.starts_with("SEB1:")))
+        {
+            clean.insert("savedCode".into(), value.clone());
+        }
+        if let Some(keys) = entry.get("keys").and_then(Value::as_object) {
+            let mut clean_keys = Map::new();
+            for key in ["solved_exile_draft_build_name", "solved_exile_active_tab"] {
+                if let Some(value) = keys.get(key).filter(|v| v.is_null() || v.is_string()) {
+                    clean_keys.insert(key.into(), value.clone());
+                }
+            }
+            // A non-null model recovery active selection can itself contain
+            // serialized opaque state; never import it.
+            if keys
+                .get("solved_exile_active_build")
+                .is_some_and(Value::is_null)
+            {
+                clean_keys.insert("solved_exile_active_build".into(), Value::Null);
+            }
+            clean.insert("keys".into(), Value::Object(clean_keys));
+        }
+        safe.push(Value::Object(clean));
+    }
+    if safe.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(serde_json::to_string(&safe)?))
+    }
+}
+
+fn firefox_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(home) = dirs::home_dir() {
+        #[cfg(target_os = "linux")]
+        {
+            roots.push(home.join(".mozilla/firefox"));
+            roots.push(home.join("snap/firefox/common/.mozilla/firefox"));
+            roots.push(home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"));
+        }
+        #[cfg(target_os = "macos")]
+        roots.push(home.join("Library/Application Support/Firefox"));
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(config) = dirs::config_dir() {
+        roots.push(config.join("Mozilla/Firefox"));
+    }
+    roots
+}
+
+fn safe_origin_db(profile: &Path) -> Result<PathBuf> {
+    let profile = profile
+        .canonicalize()
+        .context("Firefox profile directory not found")?;
+    let expected = profile.join(ORIGIN_DB);
+    let source = expected
+        .canonicalize()
+        .context("The Firefox profile has no Solved Exile site storage")?;
+    ensure!(
+        source == expected && source.is_file(),
+        "Solved Exile storage does not resolve to the expected origin file"
+    );
+    Ok(source)
+}
+
+fn profiles_from_ini(root: &Path) -> Vec<(u8, PathBuf)> {
+    let Ok(bytes) = read_limited(&root.join("profiles.ini"), MAX_CONFIG_BYTES) else {
+        return Vec::new();
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let mut sections = Vec::<(String, BTreeMap<&str, &str>)>::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        {
+            sections.push((name.to_owned(), BTreeMap::new()));
+        } else if let Some((key, value)) = line.split_once('=') {
+            if let Some((_, values)) = sections.last_mut() {
+                values.insert(key.trim(), value.trim());
+            }
+        }
+    }
+    let mut profiles = Vec::new();
+    for (section, values) in sections {
+        if section.starts_with("Install") {
+            if let Some(path) = values.get("Default") {
+                if !path.is_empty() {
+                    profiles.push((0, root.join(path)));
+                }
+            }
+        } else if section.starts_with("Profile") {
+            if let Some(path) = values.get("Path") {
+                if path.is_empty() {
+                    continue;
+                }
+                let path = PathBuf::from(path);
+                let path = if values.get("IsRelative") == Some(&"0") {
+                    path
+                } else {
+                    root.join(path)
+                };
+                let priority = if values.get("Default") == Some(&"1") {
+                    1
+                } else {
+                    2
+                };
+                profiles.push((priority, path));
+            }
+        }
+    }
+    profiles
+}
+
+fn discover_firefox_profile(roots: &[PathBuf]) -> Result<PathBuf> {
+    let mut candidates = Vec::new();
+    for root in roots {
+        candidates.extend(profiles_from_ini(root));
+        // Some installations lack an INI entry for an old profile. Scan
+        // only immediate profile directories, never unrelated origins.
+        for parent in [root.clone(), root.join("Profiles")] {
+            if let Ok(entries) = fs::read_dir(parent) {
+                for entry in entries.take(256).flatten() {
+                    if entry.path().is_dir() {
+                        candidates.push((3, entry.path()));
+                    }
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (priority, path) in candidates {
+        if let Ok(db) = safe_origin_db(&path) {
+            let modified = fs::metadata(&db)
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            found.push((priority, std::cmp::Reverse(modified), path.canonicalize()?));
+        }
+    }
+    found.sort();
+    found.into_iter().next().map(|(_, _, path)| path)
+        .context("No Firefox profile with Solved Exile local storage found; specify the Firefox profile directory")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+
+fn file_stamp(path: &Path) -> Result<Option<FileStamp>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        metadata.file_type().is_file(),
+        "Unexpected file type in Firefox storage snapshot"
+    );
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Ok(Some(FileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        #[cfg(unix)]
+        inode: (metadata.dev(), metadata.ino()),
+    }))
+}
+
+fn snapshot_stamps(paths: &[PathBuf; 3]) -> Result<[Option<FileStamp>; 3]> {
+    let stamps = [
+        file_stamp(&paths[0])?,
+        file_stamp(&paths[1])?,
+        file_stamp(&paths[2])?,
+    ];
+    ensure!(
+        stamps[0].is_some(),
+        "Firefox Solved Exile database disappeared"
+    );
+    let size = stamps
+        .iter()
+        .flatten()
+        .fold(0u64, |sum, file| sum.saturating_add(file.len));
+    ensure!(
+        size <= MAX_SNAPSHOT_BYTES,
+        "Firefox database and journals exceed snapshot size limit"
+    );
+    Ok(stamps)
+}
+
+fn copy_exact(source: &Path, target: &Path, len: u64) -> Result<bool> {
+    let mut input = File::open(source)?.take(len + 1);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut output = options.open(target)?;
+    let copied = io::copy(&mut input, &mut output)?;
+    output.flush()?;
+    Ok(copied == len)
+}
+
+fn same_contents(source: &Path, target: &Path, mut remaining: u64) -> Result<bool> {
+    let mut source = File::open(source)?;
+    let mut target = File::open(target)?;
+    let mut a = [0; 64 * 1024];
+    let mut b = [0; 64 * 1024];
+    while remaining != 0 {
+        let n = remaining.min(a.len() as u64) as usize;
+        source.read_exact(&mut a[..n])?;
+        target.read_exact(&mut b[..n])?;
+        if a[..n] != b[..n] {
+            return Ok(false);
+        }
+        remaining -= n as u64;
+    }
+    Ok(source.read(&mut a[..1])? == 0 && target.read(&mut b[..1])? == 0)
+}
+
+fn snapshot_once(source: &Path) -> Result<Option<(TempDir, PathBuf)>> {
+    let filenames = ["data.sqlite", "data.sqlite-wal", "data.sqlite-journal"];
+    let sources = filenames.map(|file| source.with_file_name(file));
+    let stamps = snapshot_stamps(&sources)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("overexile-firefox-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Directory defaults can be world traversable under a normal umask.
+        // The source DB is private even though only selected rows are read.
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let directory = builder.tempdir()?;
+    let targets = filenames.map(|file| directory.path().join(file));
+    for i in 0..sources.len() {
+        if let Some(stamp) = &stamps[i] {
+            if !copy_exact(&sources[i], &targets[i], stamp.len)? {
+                return Ok(None);
+            }
+        }
+    }
+    if snapshot_stamps(&sources)? != stamps {
+        return Ok(None);
+    }
+    // Metadata alone is not sufficient: a writer can update pages without
+    // changing the file length or a coarse timestamp. Require a second full
+    // content match for the DB, WAL and journal, and recheck all file stamps.
+    for i in 0..sources.len() {
+        if let Some(stamp) = &stamps[i] {
+            if !same_contents(&sources[i], &targets[i], stamp.len)? {
+                return Ok(None);
+            }
+        }
+    }
+    if snapshot_stamps(&sources)? != stamps {
+        return Ok(None);
+    }
+    Ok(Some((directory, targets[0].clone())))
+}
+
+fn snapshot_database(source: &Path) -> Result<(TempDir, PathBuf)> {
+    let mut last_error = None;
+    for _ in 0..3 {
+        match snapshot_once(source) {
+            Ok(Some(snapshot)) => return Ok(snapshot),
+            Ok(None) => (),
+            Err(error) => last_error = Some(error),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let message = "Unable to obtain a stable bounded Firefox Solved Exile snapshot; retry after Firefox finishes writing";
+    match last_error {
+        Some(error) => Err(error.context(message)),
+        None => bail!("{message}"),
+    }
+}
+
+fn read_limited(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    ensure!(
+        file.metadata()?.is_file() && file.metadata()?.len() <= max_bytes as u64,
+        "File exceeds size limit or is not a regular file"
+    );
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut file)
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= max_bytes, "File exceeds size limit");
+    Ok(bytes)
+}
+
+/// Encode the documented native guide without writing anything. Invalid IDs,
+/// stale tree revisions and inconsistent weapon assignments fail closed.
+pub fn native_guide(selection: &BuildSelection, graph: &TreeGraph) -> Result<Value> {
+    ensure!(
+        selection.tree_version == graph.tree_version && graph.tree_version == TREE_VERSION,
+        "Selected build tree revision does not match the pinned public export"
+    );
+    ensure!(
+        !selection.id.trim().is_empty()
+            && selection.id.len() <= 512
+            && !selection.name.trim().is_empty()
+            && selection.name.len() <= 4096
+            && !selection.name.contains('\0'),
+        "Invalid selected build identity"
+    );
+    ensure!(
+        selection.nodes.len() <= graph.nodes.len()
+            && selection.weapon_sets.len() <= graph.nodes.len()
+            && selection.search_ids.len() <= MAX_TREE_NODES
+            && selection.selected_ids.len() <= MAX_TREE_NODES,
+        "Selection exceeds passive tree bounds"
+    );
+
+    let selected: BTreeSet<u32> = selection.nodes.iter().copied().collect();
+    let mut weapons = BTreeMap::new();
+    for assignment in &selection.weapon_sets {
+        ensure!(
+            assignment.set <= 2 && selected.contains(&assignment.id),
+            "Invalid selected passive weapon-set assignment"
+        );
+        if let Some(previous) = weapons.insert(assignment.id, assignment.set) {
+            ensure!(
+                previous == assignment.set,
+                "Conflicting passive weapon-set assignments"
+            );
+        }
+    }
+
+    let mut ascendancy = selection
+        .ascendancy
+        .as_deref()
+        .map(|requested| graph.ascendancy_id(requested))
+        .transpose()?;
+    let mut emitted = BTreeSet::new();
+    let mut passives = Vec::new();
+    for id in &selection.nodes {
+        if !emitted.insert(*id) {
+            continue;
+        }
+        let node = graph
+            .nodes
+            .get(id)
+            .context("Selected passive is not present in this tree revision")?;
+        let set = weapons.get(id).copied().unwrap_or(0);
+        // These anchors have no allocatable passive but commonly occur in
+        // the website's calculated numeric node list.
+        if let Some(id) = &node.ascendancy {
+            ensure!(
+                ascendancy.as_ref().is_none_or(|current| current == id),
+                "Selection contains inconsistent ascendancies"
+            );
+            ascendancy.get_or_insert_with(|| id.clone());
+        }
+        if node.is_class_start || node.is_ascendancy_start {
+            ensure!(
+                node.passive_id.is_some() && set == 0,
+                "Invalid selected class or ascendancy start"
+            );
+            continue;
+        }
+        ensure!(
+            node.is_playable(),
+            "Selection contains a passive that is not a playable tree node"
+        );
+        ensure!(
+            node.ascendancy.is_none() || set == 0,
+            "Ascendancy passive cannot belong to a weapon set"
+        );
+        passives.push(json!({"id":node.passive_id.as_ref().unwrap(), "weapon_set":set}));
+    }
+    let mut guide = json!({
+        "name": selection.name,
+        "author": GUIDE_AUTHOR,
+        "description": GUIDE_DESCRIPTION,
+        "passives": passives
+    });
+    if let Some(ascendancy) = ascendancy {
+        guide["ascendancy"] = Value::String(ascendancy);
+    }
+    Ok(guide)
+}
+
+fn existing_guide(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            ensure!(
+                metadata.file_type().is_file(),
+                "Refusing to replace a non-regular native guide"
+            );
+            let bytes = read_limited(path, MAX_TREE_BYTES)?;
+            let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+                anyhow::anyhow!("Refusing to overwrite an unrecognized OverExile.build file")
+            })?;
+            ensure!(
+                value["author"].as_str() == Some(GUIDE_AUTHOR)
+                    && value["description"].as_str() == Some(GUIDE_DESCRIPTION),
+                "Refusing to overwrite an existing guide not owned by OverExile"
+            );
+            Ok(Some(bytes))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Atomically create or update only OverExile.build. A colliding filename
+/// without the ownership marker is an error, not permission to overwrite it.
+pub fn write_native_guide(
+    directory: &Path,
+    selection: &BuildSelection,
+    graph: &TreeGraph,
+) -> Result<PathBuf> {
+    let guide = native_guide(selection, graph)?;
+    let mut bytes = serde_json::to_vec_pretty(&guide)?;
+    bytes.push(b'\n');
+    fs::create_dir_all(directory).context("Cannot create the BuildPlanner directory")?;
+    let path = directory.join(GUIDE_FILENAME);
+    let previous = existing_guide(&path)?;
+    if previous.as_ref() == Some(&bytes) {
+        return Ok(path);
+    }
+
+    let mut temp = NamedTempFile::new_in(directory)?;
+    temp.write_all(&bytes)?;
+    temp.flush()?;
+    temp.as_file().sync_all()?;
+    if let Some(previous) = previous {
+        ensure!(
+            existing_guide(&path)?.as_ref() == Some(&previous),
+            "OverExile.build changed during the update"
+        );
+        temp.persist(&path).map_err(|error| error.error)?;
+    } else {
+        // In particular, don't overwrite a user's file created between the
+        // existence check and our first write.
+        temp.persist_noclobber(&path).map_err(|error| error.error)?;
+    }
+    Ok(path)
+}
+
+/// Invalidate a stale generated guide without touching any other build.
+/// A differently owned file at this path is never removed.
+pub fn clear_native_guide(directory: &Path) -> Result<()> {
+    let path = directory.join(GUIDE_FILENAME);
+    if let Some(previous) = existing_guide(&path)? {
+        ensure!(
+            existing_guide(&path)?.as_ref() == Some(&previous),
+            "OverExile.build changed before removal"
+        );
+        fs::remove_file(&path).context("Cannot remove the stale OverExile guide")?;
+    }
+    Ok(())
+}
+
+fn planner_in_documents(documents: &Path) -> PathBuf {
+    documents.join("My Games/Path of Exile 2/BuildPlanner")
+}
+
+fn usable_planner(path: &Path) -> bool {
+    path.is_dir() || (!path.exists() && path.parent().is_some_and(Path::is_dir))
+}
+
+#[cfg(target_os = "linux")]
+fn steam_libraries() -> BTreeSet<PathBuf> {
+    let mut bases = Vec::new();
+    if let Some(data) = dirs::data_dir() {
+        bases.push(data.join("Steam"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        bases.extend([
+            home.join(".local/share/Steam"),
+            home.join(".steam/steam"),
+            home.join(".steam/root"),
+            home.join(".steam/debian-installation"),
+            home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+        ]);
+    }
+    let mut libraries = BTreeSet::new();
+    for base in bases {
+        if let Ok(canonical) = base.canonicalize() {
+            libraries.insert(canonical);
+        }
+        let Ok(vdf) = read_limited(&base.join("steamapps/libraryfolders.vdf"), MAX_CONFIG_BYTES)
+        else {
+            continue;
+        };
+        let Ok(vdf) = String::from_utf8(vdf) else {
+            continue;
+        };
+        for line in vdf.lines() {
+            let Some(path) = line.trim().strip_prefix("\"path\"").map(str::trim) else {
+                continue;
+            };
+            if let Some(path) = path.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                let path = PathBuf::from(path.replace("\\\\", "\\"));
+                if path.is_absolute() && path.is_dir() {
+                    libraries.insert(path.canonicalize().unwrap_or(path));
+                }
+            }
+        }
+    }
+    libraries
+}
+
+/// Resolve the documented local native guide directory. Discovery is read
+/// only; the folder is created only if write_native_guide is explicitly used.
+pub fn find_build_planner(explicit: Option<&Path>) -> Result<PathBuf> {
+    if let Some(directory) = explicit {
+        ensure!(
+            !directory.exists() || directory.is_dir(),
+            "Configured BuildPlanner path is not a directory"
+        );
+        return Ok(directory.to_path_buf());
+    }
+    let mut candidates = Vec::new();
+    if let Some(documents) = dirs::document_dir() {
+        candidates.push(planner_in_documents(&documents));
+    }
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(planner_in_documents(&home.join("Documents")));
+        #[cfg(target_os = "macos")]
+        candidates.push(home.join("Library/Application Support/Path of Exile 2/BuildPlanner"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for root in steam_libraries() {
+            for app_id in ["2694490", "2315204395"] {
+                let documents = root
+                    .join("steamapps/compatdata")
+                    .join(app_id)
+                    .join("pfx/drive_c/users/steamuser/Documents");
+                candidates.push(planner_in_documents(&documents));
+            }
+        }
+    }
+    // Prefer an existing watched directory, otherwise a real game settings
+    // directory that has not yet created BuildPlanner.
+    if let Some(path) = candidates.iter().find(|path| path.is_dir()) {
+        return Ok(path.clone());
+    }
+    candidates
+        .into_iter()
+        .find(|path| usable_planner(path))
+        .context("Path of Exile 2 BuildPlanner directory not found; specify its path")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::{params, Connection};
+    use serde_json::json;
+    use std::fs;
+    use tempfile::tempdir;
+
+    const LIBRARY: &str = "solved_exile_poe2_builds_v1";
+    const ACTIVE: &str = "solved_exile_poe2_active_build";
+    const RECOVERY: &str = "solved_exile_poe2_tab_recovery_v1";
+    const BUILD_ID: &str = "b_12345678-1234-1234-1234-123456789abc";
+    const OTHER_ID: &str = "b_87654321-1234-1234-1234-123456789abc";
+
+    fn fixture_database(profile: &Path) -> (PathBuf, Connection) {
+        let path = profile.join("storage/default/https+++app.solvedexile.com/ls/data.sqlite");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE data (
+                key TEXT PRIMARY KEY,
+                utf16_length INTEGER NOT NULL,
+                conversion_type INTEGER NOT NULL,
+                compression_type INTEGER NOT NULL,
+                value BLOB NOT NULL
+            )",
+        )
+        .unwrap();
+        (path, conn)
+    }
+
+    fn insert(conn: &Connection, key: &str, value: &str, compressed: bool) {
+        let bytes = if compressed {
+            snap::raw::Encoder::new()
+                .compress_vec(value.as_bytes())
+                .unwrap()
+        } else {
+            value.as_bytes().to_vec()
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO data VALUES (?1, ?2, 1, ?3, ?4)",
+            params![
+                key,
+                value.encode_utf16().count() as i64,
+                i32::from(compressed),
+                bytes
+            ],
+        )
+        .unwrap();
+    }
+
+    fn library() -> String {
+        json!([{"id": BUILD_ID, "name": "Fixture", "code": "SEB1:fixture"}]).to_string()
+    }
+
+    #[test]
+    fn nested_credential_fields_in_allowlisted_json_are_not_imported() {
+        let input = json!([{"id":"b_fixture","name":"Build","code":"SEB1:fixture",
+            "authToken":"redacted","summary":{"level":74,"access_token":"redacted"},
+            "notes":"Keep this note"}])
+        .to_string();
+        let out: Value = serde_json::from_str(&sanitize_build_storage(input).unwrap()).unwrap();
+        assert_eq!(out[0]["summary"]["level"], 74);
+        assert_eq!(out[0]["notes"], "Keep this note");
+        assert!(out[0].get("authToken").is_none());
+        assert!(out[0]["summary"].get("access_token").is_none());
+    }
+
+    #[test]
+    fn copies_only_poe2_saved_build_keys_and_their_local_histories() {
+        let profile = tempdir().unwrap();
+        let (_, conn) = fixture_database(profile.path());
+        let builds = library();
+        let history = format!("solved_exile_poe2_history_v1:local:{BUILD_ID}");
+        let unrelated_history = format!("solved_exile_poe2_history_v1:local:{OTHER_ID}");
+        let active = json!({"id":BUILD_ID,"scope":"local"}).to_string();
+        for (key, value) in [
+            (LIBRARY, builds.as_str()),
+            (ACTIVE, active.as_str()),
+            ("solved_exile_poe2_build_folders_v1", "{}"),
+            ("solved_exile_poe2_active_tab", "tree"),
+            (history.as_str(), "{\"versions\":[]}"),
+            ("se:ws:layouts", "{}"),
+        ] {
+            insert(&conn, key, value, false);
+        }
+        for key in [
+            unrelated_history.as_str(),
+            "solved_exile_poe2_history_v1:local:token",
+            "solved_exile_poe2_history_v1:cloud:b_123",
+            "solved_exile_poe1_builds_v1",
+            "solved_exile_builds_v1",
+            "solved_exile_poe2_model_v1",
+            "solved_exile_poe2_display_v1",
+            "solved_exile_poe2_auth",
+            "access_token",
+            "cookies",
+        ] {
+            // This deliberately uses an invalid compression type on private
+            // keys; decoding them, rather than excluding them, must fail.
+            conn.execute("INSERT INTO data VALUES (?1, 5, 1, 99, X'000000')", [key])
+                .unwrap();
+        }
+        drop(conn);
+        let imported = import_firefox(Some(profile.path())).unwrap();
+        assert_eq!(imported.len(), 6);
+        assert_eq!(imported[LIBRARY], builds);
+        assert_eq!(imported[ACTIVE], active);
+        assert_eq!(imported[&history], "{\"versions\":[]}");
+        assert!(!imported.contains_key(&unrelated_history));
+        assert!(!imported.contains_key("solved_exile_poe2_model_v1"));
+    }
+
+    #[test]
+    fn copies_sqlite_snapshot_including_committed_wal_without_changing_source() {
+        let profile = tempdir().unwrap();
+        let (path, conn) = fixture_database(profile.path());
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+        let builds = library();
+        let history = format!("solved_exile_poe2_history_v1:local:{BUILD_ID}");
+        insert(&conn, LIBRARY, &builds, false);
+        let value = json!({"notes":"日本語 🔥", "versions":[1,2]}).to_string();
+        insert(&conn, &history, &value, true);
+        // The latest committed rows are only in the WAL, as the writer is
+        // still open with automatic checkpoints disabled.
+        let wal = path.with_file_name("data.sqlite-wal");
+        let shm = path.with_file_name("data.sqlite-shm");
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        insert(&conn, LIBRARY, "[]", false);
+        let before = [
+            fs::read(&path).unwrap(),
+            fs::read(&wal).unwrap(),
+            fs::read(&shm).unwrap(),
+        ];
+        let imported = import_firefox(Some(profile.path())).unwrap();
+        assert_eq!(imported[&history], value);
+        assert_eq!(imported[LIBRARY], builds);
+        assert_eq!(
+            before,
+            [
+                fs::read(&path).unwrap(),
+                fs::read(&wal).unwrap(),
+                fs::read(&shm).unwrap()
+            ]
+        );
+        conn.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn recovery_preserves_known_code_backed_tabs_without_engine_tokens() {
+        let profile = tempdir().unwrap();
+        let (_, conn) = fixture_database(profile.path());
+        insert(&conn, LIBRARY, &library(), false);
+        let recovery = json!([
+            {
+                "id": "t_safe",
+                "at": 123,
+                "model": false,
+                "code": "SEB1:fixture",
+                "name": "Fixture",
+                "keys": {"solved_exile_active_tab": "tree", "access_token":"private"},
+                "token":"private"
+            },
+            {
+                "id": "t_opaque",
+                "model": true,
+                "code": "{\"token\":\"private\"}"
+            }
+        ]);
+        insert(&conn, RECOVERY, &recovery.to_string(), true);
+        drop(conn);
+        let imported = import_firefox(Some(profile.path())).unwrap();
+        let safe: serde_json::Value = serde_json::from_str(&imported[RECOVERY]).unwrap();
+        assert_eq!(safe.as_array().unwrap().len(), 1);
+        assert_eq!(safe[0]["code"], "SEB1:fixture");
+        assert_eq!(safe[0]["keys"]["solved_exile_active_tab"], "tree");
+        assert!(safe[0].get("token").is_none());
+        assert!(safe[0]["keys"].get("access_token").is_none());
+    }
+
+    #[test]
+    fn rejects_malformed_or_oversized_allowed_values() {
+        let profile = tempdir().unwrap();
+        let (_, conn) = fixture_database(profile.path());
+        // 2^28 declared uncompressed bytes in a Snappy header; an importer
+        // must reject it before attempting allocation.
+        conn.execute(
+            "INSERT INTO data VALUES (?1, 10, 1, 1, X'8080808001')",
+            [LIBRARY],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(import_firefox(Some(profile.path())).is_err());
+    }
+
+    #[test]
+    fn does_not_fall_back_to_another_origin_or_database() {
+        let profile = tempdir().unwrap();
+        let unrelated = profile
+            .path()
+            .join("storage/default/https+++other.example/ls");
+        fs::create_dir_all(&unrelated).unwrap();
+        let conn = Connection::open(unrelated.join("data.sqlite")).unwrap();
+        conn.execute_batch("CREATE TABLE data(key, value);")
+            .unwrap();
+        drop(conn);
+        assert!(import_firefox(Some(profile.path())).is_err());
+    }
+
+    #[test]
+    fn finds_snap_or_custom_profiles_through_profiles_ini() {
+        let home = tempdir().unwrap();
+        let root = home.path().join("snap/firefox/common/.mozilla/firefox");
+        fs::create_dir_all(&root).unwrap();
+        let profile = home.path().join("external-profile");
+        let (_, conn) = fixture_database(&profile);
+        drop(conn);
+        fs::write(
+            root.join("profiles.ini"),
+            format!(
+                "[Profile0]\nName=default\nIsRelative=0\nPath={}\nDefault=1\n",
+                profile.display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            discover_firefox_profile(&[root]).unwrap(),
+            profile.canonicalize().unwrap()
+        );
+    }
+
+    // Fixture reflects the official 0.5.5 export's numeric object keys,
+    // nullable placeholder ids, explicit geometry, string links, and
+    // nonnumeric root.
+    fn graph_json() -> String {
+        json!({
+            "tree":"Default",
+            "nodes":{
+                "root":{"out":["20"],"in":[]},
+                "10":{"id":"strength89","skill":10,"name":"Strength","x":10.25,"y":-9.0,"in":["20"],"out":["30"]},
+                "11":{"id":"melee17","skill":11,"name":"Melee Damage","x":20,"y":-9.0,"in":["30"],"out":[]},
+                "20":{"id":"marauder594","skill":20,"name":"MARAUDER","classStartIndex":[0,6],"x":1,"y":1,"out":["10"],"in":[]},
+                "30":{"id":"AscendancyWarrior1Notable4","skill":30,"name":"Hulking Form","ascendancyId":"Warrior1","isNotable":true,"x":40,"y":50,"in":["10"],"out":["11"]},
+                "40":{"id":"AscendancyWarrior1Start","skill":40,"name":"Titan","ascendancyId":"Warrior1","isAscendancyStart":true,"x":39,"y":49,"in":[],"out":["30"]},
+                "50":{"id":null,"skill":50,"name":"","ascendancyId":"Marauder1","x":0,"y":0,"in":[],"out":[]},
+                "60":{"id":"mastery_fire122","skill":60,"name":"Fire Mastery","isMastery":true,"x":50,"y":10,"in":[],"out":[]},
+                "70":{"id":"jewel_slot1","skill":70,"name":"Jewel Socket","isJewelSocket":true,"x":55,"y":11,"in":[],"out":[]}
+            }
+        }).to_string()
+    }
+
+    fn selection() -> BuildSelection {
+        serde_json::from_value(json!({
+            "id":BUILD_ID,"name":"Fixture Build","tree_version":5,
+            "nodes":[20,10,40,30,11],
+            "weapon_sets":[{"id":10,"set":1},{"id":11,"set":2}],
+            "ascendancy":"Titan"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pinned_parser_rejects_unversioned_or_substituted_graph_bytes() {
+        // Merely having a valid Default graph does not prove its patch.
+        assert!(TreeGraph::from_json(&graph_json()).is_ok());
+        assert!(TreeGraph::from_pinned_json(&graph_json()).is_err());
+    }
+
+    #[test]
+    fn reads_committed_state_from_an_exclusively_locked_rollback_snapshot() {
+        let profile = tempdir().unwrap();
+        let (path, conn) = fixture_database(profile.path());
+        let saved = library();
+        insert(&conn, LIBRARY, &saved, false);
+        // Force dirty SQLite pages to spill to the DB *before* commit,
+        // while the rollback journal and exclusive lock are active.
+        conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; PRAGMA cache_spill=ON; BEGIN EXCLUSIVE;").unwrap();
+        insert(&conn, LIBRARY, "[]", false);
+        insert(&conn, "se:ws:layouts", &"x".repeat(256 * 1024), false);
+        let journal = path.with_file_name("data.sqlite-journal");
+        let before_db = fs::read(&path).unwrap();
+        let before_journal = fs::read(&journal).unwrap();
+        let imported = import_firefox(Some(profile.path())).unwrap();
+        assert_eq!(imported[LIBRARY], saved);
+        assert!(!imported.contains_key("se:ws:layouts"));
+        assert_eq!(fs::read(&path).unwrap(), before_db);
+        assert_eq!(fs::read(&journal).unwrap(), before_journal);
+        conn.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn graph_keeps_exact_arc_centers_and_straight_links() {
+        let mut export: serde_json::Value = serde_json::from_str(&graph_json()).unwrap();
+        export["edges"] = json!([
+            {"from":"root","to":20},
+            {"from":10,"to":30,"orbitX":12.5,"orbitY":-37.0},
+            {"from":30,"to":11}
+        ]);
+        let graph = TreeGraph::from_json(&export.to_string()).unwrap();
+        assert!(graph
+            .edges
+            .iter()
+            .any(|edge| edge.from == 10 && edge.to == 30 && edge.center == Some((12.5, -37.0))));
+        assert!(graph
+            .edges
+            .iter()
+            .any(|edge| edge.from == 30 && edge.to == 11 && edge.center.is_none()));
+        assert!(graph
+            .edges
+            .iter()
+            .any(|edge| (edge.from == 10 && edge.to == 20) || (edge.from == 20 && edge.to == 10)));
+        assert_eq!(graph.edges.len(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_directory_is_private_and_cleaned_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let profile = tempdir().unwrap();
+        let (path, conn) = fixture_database(profile.path());
+        drop(conn);
+        let (directory, snapshot) = snapshot_database(&path).unwrap();
+        assert_eq!(
+            directory.path().metadata().unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert_eq!(snapshot.metadata().unwrap().permissions().mode() & 0o077, 0);
+        let temp_path = directory.path().to_owned();
+        drop(directory);
+        assert!(!temp_path.exists());
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn clear_only_removes_the_overexile_owned_guide() {
+        let dir = tempdir().unwrap();
+        let graph = TreeGraph::from_json(&graph_json()).unwrap();
+        let owned = dir.path().join("OverExile.build");
+        let other = dir.path().join("My Build.build");
+        fs::write(&other, b"unrelated").unwrap();
+        fs::write(&owned, b"do not touch").unwrap();
+        assert!(clear_native_guide(dir.path()).is_err());
+        assert_eq!(fs::read(&owned).unwrap(), b"do not touch");
+        fs::remove_file(&owned).unwrap();
+        write_native_guide(dir.path(), &selection(), &graph).unwrap();
+        clear_native_guide(dir.path()).unwrap();
+        assert!(!owned.exists());
+        assert_eq!(fs::read(&other).unwrap(), b"unrelated");
+        clear_native_guide(dir.path()).unwrap(); // absent guide is a no-op
+    }
+
+    #[test]
+    fn maps_export_numeric_ids_and_ordinary_geometry() {
+        let graph = TreeGraph::from_json(&graph_json()).unwrap();
+        assert_eq!(graph.nodes.len(), 8);
+        let node = &graph.nodes[&10];
+        assert_eq!(node.passive_id.as_deref(), Some("strength89"));
+        assert_eq!((node.x, node.y), (10.25, -9.0));
+        assert_eq!(node.neighbors, vec![20, 30]);
+        assert_eq!(graph.nodes[&30].ascendancy.as_deref(), Some("Warrior1"));
+        assert!(node.is_ordinary());
+        assert!(!graph.nodes[&20].is_playable());
+        assert!(!graph.nodes[&40].is_playable());
+        assert!(!graph.nodes[&50].is_playable());
+        assert!(!graph.nodes[&60].is_playable());
+        assert!(graph.nodes[&70].is_playable());
+        assert!(!graph.nodes[&70].is_ordinary());
+    }
+
+    #[test]
+    fn search_matches_public_stats_and_names_without_private_site_model() {
+        let mut data: Value = serde_json::from_str(&graph_json()).unwrap();
+        data["nodes"]["10"]["stats"] = json!(["15% increased Mana"]);
+        let graph = TreeGraph::from_json(&data.to_string()).unwrap();
+        assert_eq!(graph.search_nodes("increased mana"), vec![10]);
+        assert_eq!(graph.search_nodes("melee damage"), vec![11]);
+        assert!(graph.search_nodes("x").is_empty());
+    }
+
+    #[test]
+    fn guide_uses_public_class_display_name_when_tree_start_name_differs() {
+        let mut raw: Value = serde_json::from_str(&graph_json()).unwrap();
+        raw["nodes"]["40"]["name"] = json!("Internal legacy name");
+        raw["classes"] =
+            json!([{"name":"Warrior","ascendancies":[{"id":"Warrior1","name":"Titan"}]}]);
+        let graph = TreeGraph::from_json(&raw.to_string()).unwrap();
+        let guide = native_guide(&selection(), &graph).unwrap();
+        assert_eq!(guide["ascendancy"], "Warrior1");
+    }
+
+    #[test]
+    fn guide_uses_documented_passive_ids_and_weapon_sets_not_graph_ids() {
+        let graph = TreeGraph::from_json(&graph_json()).unwrap();
+        let guide = native_guide(&selection(), &graph).unwrap();
+        assert_eq!(guide["name"], "Fixture Build");
+        assert_eq!(guide["ascendancy"], "Warrior1");
+        assert_eq!(
+            guide["passives"],
+            json!([
+                {"id":"strength89", "weapon_set":1},
+                {"id":"AscendancyWarrior1Notable4", "weapon_set":0},
+                {"id":"melee17", "weapon_set":2}
+            ])
+        );
+    }
+
+    #[test]
+    fn rejects_version_mismatch_and_unknown_or_inconsistent_selection() {
+        let graph = TreeGraph::from_json(&graph_json()).unwrap();
+        let mut build = selection();
+        build.tree_version = 4;
+        assert!(native_guide(&build, &graph).is_err());
+        build.tree_version = 5;
+        build.nodes.push(999_999);
+        assert!(native_guide(&build, &graph).is_err());
+        build.nodes.pop();
+        build.weapon_sets[0].set = 3;
+        assert!(native_guide(&build, &graph).is_err());
+        build.weapon_sets[0].set = 1;
+        build.weapon_sets.push(WeaponSet { id: 10, set: 2 });
+        assert!(native_guide(&build, &graph).is_err());
+        build.weapon_sets.pop();
+        build.weapon_sets.push(WeaponSet { id: 999, set: 1 });
+        assert!(native_guide(&build, &graph).is_err());
+    }
+
+    #[test]
+    fn native_write_refuses_unowned_existing_build_and_leaves_other_files() {
+        let temp = tempdir().unwrap();
+        let graph = TreeGraph::from_json(&graph_json()).unwrap();
+        let dir = temp.path().join("BuildPlanner");
+        fs::create_dir(&dir).unwrap();
+        let other = dir.join("My Build.build");
+        let owned = dir.join("OverExile.build");
+        let unrelated = b"{\"name\":\"my build\"}";
+        fs::write(&other, unrelated).unwrap();
+        fs::write(&owned, unrelated).unwrap();
+        assert!(write_native_guide(&dir, &selection(), &graph).is_err());
+        assert_eq!(fs::read(&owned).unwrap(), unrelated);
+        fs::remove_file(&owned).unwrap();
+        let path = write_native_guide(&dir, &selection(), &graph).unwrap();
+        assert_eq!(path, owned);
+        let first = fs::read(&path).unwrap();
+        let mut changed = selection();
+        changed.name = "changed".into();
+        write_native_guide(&dir, &changed, &graph).unwrap();
+        let second = fs::read(&path).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&second).unwrap()["name"],
+            "changed"
+        );
+        assert_eq!(fs::read(other).unwrap(), unrelated);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(find_build_planner(Some(&dir)).unwrap(), dir);
+    }
+}

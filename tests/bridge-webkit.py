@@ -1,0 +1,813 @@
+#!/usr/bin/env python3
+"""Run the injection against a real WebKit DOM in a disposable profile.
+
+Linux: GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py
+The fixture has no external assets or network requests. Its HTML uses only
+a few known selectors from the live site, not the site's UI or artwork.
+"""
+import json
+import os
+import sys
+import ctypes
+from pathlib import Path
+
+# GTK can otherwise prefer the real Wayland desktop even when xvfb-run
+# supplies a temporary X11 display.
+os.environ["GDK_BACKEND"] = "x11"
+if not os.environ.get("DISPLAY") or not Path(os.environ.get("XAUTHORITY","")).parent.name.startswith("xvfb-run."):
+    raise SystemExit("Run this test in xvfb-run")
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("WebKit2", "4.1")
+from gi.repository import Gtk, Gdk, WebKit2, GLib
+
+BRIDGE = Path(__file__).resolve().parents[1] / "assets" / "bridge.js"
+FIXTURE = """<!doctype html><html>
+<head><style>
+ html,body{margin:0;width:100%;height:100%;background:#171819}
+ :root{--se-surface-solid:#263038;--se-ink-2:#dce4e8;--border-card:#647485}
+ @keyframes fixture-shell-entry{from{transform:scale(.98)}to{transform:none}}
+ .animate-shell-in{animation:fixture-shell-entry 8s both}
+ [data-build-root],.desk-shell{height:100%}
+ .desk-shell{display:flex;flex-direction:column}
+ .desk-toolbar{height:44px;background:#27313a;position:relative;z-index:3;display:flex;align-items:center;gap:8px}
+ .desk-tb-l{width:292px;flex:none;display:flex;align-items:center;gap:5px}
+ .desk-seg{display:flex;align-items:center;gap:4px}
+ .desk-tb-r{margin-left:auto;display:flex;gap:8px;padding-right:8px}
+ .desk-panes{display:flex;flex:1}
+ .desk-side-pane,.desk-insp{width:180px;background:#263038}
+ .desk-work{flex:1;position:relative}
+ #tabpanel-tree{width:100%;height:100%}
+ #tabpanel-items{position:absolute;inset:0}
+ #parked-item-card{position:absolute;left:200px;top:200px;width:300px;height:200px;background:#345}
+ #parked-portal{position:fixed;left:450px;top:260px;width:220px;height:130px;opacity:0}
+ #parked-portal>[role=menu]{width:100%;height:100%;background:#345}
+ [data-testid=tree-input-surface]{position:relative;width:100%;height:100%}
+ .se-tree-bleed-canvas{position:fixed;inset:0;width:100%;height:100%;background:#556677}
+ [data-tree-hud-band]{position:absolute;top:4px;left:8px;right:8px;display:flex;justify-content:space-between;pointer-events:none}
+ [data-tree-hud-band]>div{pointer-events:auto}
+ #embedded-attribute{position:absolute;left:180px;top:200px;width:220px;height:150px;background:#263747;z-index:20}
+ #popover{position:fixed;left:300px;top:220px;width:150px;height:90px;background:#283747}
+ #dialoghost{position:fixed;inset:0;background:#2229}
+ #dialoghost>[role=dialog]{position:absolute;top:110px;left:100px;width:360px;height:200px;background:#345}
+ [data-testid=desk-palette]{position:fixed;inset:0;background:#2229;z-index:40}
+ [data-testid=desk-palette]>[role=dialog]{position:absolute;top:100px;left:260px;width:500px;height:350px;background:#345}
+ [hidden]{display:none!important}
+</style></head>
+<body><div data-build-root class="animate-shell-in"><div class="desk-shell" data-side="true" data-insp="true">
+ <header class="desk-toolbar"><div class="desk-tb-l"><div class="desk-tb-name">Fixture build</div>
+  <button id="panel-button">Stats</button>
+  <button type="button" data-testid="desk-search" aria-label="Search">Search</button>
+  </div><nav class="desk-seg" role="tablist" aria-label="Build sections">
+   <button id="tab-tree" role="tab" data-desk-view="tree">Tree</button>
+   <button id="tab-compare" role="tab" data-desk-view="compare" aria-label="Compare">Compare</button>
+  </nav><div class="desk-tb-r">
+   <a data-testid="header-game-poe1" href="/poe1">PoE 1</a>
+   <a data-testid="header-game-poe2" href="/poe2">PoE 2</a>
+   <button data-testid="ptr-open-current-build">PTR</button>
+  </div>
+ </header>
+ <div class="desk-panes">
+  <aside class="desk-side-pane" id="desk-side-pane">Statistics</aside>
+  <main class="desk-work" data-desk-tab="tree">
+   <div id="tabpanel-tree">
+    <div data-testid="tree-input-surface">
+     <canvas data-tree-stage="passive" class="se-tree-bleed-canvas"></canvas>
+     <div data-tree-hud-band><div><button>Passives</button></div><div><button>Search</button>
+       <button data-testid="node-power-toggle" aria-pressed="false">Node power</button>
+       <span data-testid="node-power-door-computing" hidden>Computing</span>
+     </div></div>
+     <div id="embedded-attribute" data-testid="poe2-attribute-picker" hidden>
+       Choose attribute <button id="attr-close" type="button">Close</button>
+       <button id="attr-strength" type="button">Strength</button>
+     </div>
+    </div>
+   </div>
+   <div id="tabpanel-items" role="tabpanel" hidden><div id="parked-item-card" data-state="open">Retained item list</div></div>
+  </main>
+  <aside class="desk-insp">Inspector
+   <button data-testid="node-power-mode-dps" aria-pressed="true">DPS</button>
+   <button data-testid="node-power-mode-defence" aria-pressed="false">Defence</button>
+   <button data-testid="node-power-mode-both" aria-pressed="false">Both</button>
+   <button data-testid="node-power-metric" data-value="">Combined DPS</button>
+   <button data-testid="node-power-main-skill" data-value="5:0:SparkPlayer">Spark</button>
+  </aside>
+ </div></div></div>
+ <div id="popover" role="menu" hidden><button>Menu item</button></div>
+ <div id="dialoghost" data-modal-action-host hidden><div role="dialog" aria-modal="true">Dialog</div></div>
+ <div id="parked-portal" hidden><div role="menu">Retained invisible popup</div></div>
+ <div data-testid="desk-palette" hidden><div role="dialog" aria-modal="true" aria-label="Search">
+  <input data-testid="desk-palette-input" aria-label="Search" type="text" />
+ </div></div>
+ <script>
+  const canvas=document.querySelector('canvas[data-tree-stage=passive]');
+  canvas.width=1100;canvas.height=740;
+  const context=canvas.getContext('2d');
+  for(let x=280;x<850;x+=28)for(let y=150;y<610;y+=28){
+    context.fillStyle=(x+y)%3?'#4a81c5':'#ad702e';
+    context.fillRect(x,y,13,13);
+  }
+  context.fillStyle='#ca2b92';context.fillRect(530,280,40,40);
+  context.strokeStyle='#4cda81';context.lineWidth=7;
+  context.beginPath();context.moveTo(570,300);context.lineTo(674,300);context.stroke();
+  window.siteClicks=[];
+  window.siteWheels=[];
+  window.siteDrags=0;
+  window.inputEvents=[];
+  window.searchOpens=0;
+  window.toolbarActions={poe1:0,poe2:0,ptr:0,compare:0};
+  window.navConfigClicks=0;
+  document.querySelector('nav.desk-seg').addEventListener('click',e=>{
+    if(e.target.closest('[data-overexile-trigger]')) window.navConfigClicks++;
+  });
+  for (const [id,key] of [['header-game-poe1','poe1'],['header-game-poe2','poe2'],['ptr-open-current-build','ptr']]) {
+    const item=document.querySelector('[data-testid='+id+']');
+    for(const event of ['click','auxclick','keydown'])
+      item.addEventListener(event,e=>{window.toolbarActions[key]++;e.preventDefault()});
+  }
+  document.querySelector('#tab-compare').addEventListener('click',()=>window.toolbarActions.compare++);
+  const searchPalette=document.querySelector('[data-testid=desk-palette]');
+  const searchInput=searchPalette.querySelector('input');
+  document.querySelector('[data-testid=desk-search]').addEventListener('click',()=>{
+    window.searchOpens++;
+    // The actual site mounts its palette asynchronously. Deliberately omit
+    // autofocus here so the adapter's narrow focus fallback is exercised.
+    setTimeout(()=>{searchPalette.hidden=false;},60);
+  });
+  document.addEventListener('keydown',e=>{
+    if (e.key==='Escape'&&!searchPalette.hidden) {
+      searchInput.blur();searchPalette.hidden=true;
+    }
+  });
+  for(const type of ['pointerdown','pointerup','mousedown','mouseup','click'])
+    document.addEventListener(type,e=>window.inputEvents.push([type,e.isTrusted,e.clientX,e.clientY]),true);
+  document.querySelector('[data-testid=tree-input-surface]').addEventListener('click',e=>{
+    if(e.target===e.currentTarget)window.siteClicks.push([e.clientX,e.clientY]);
+  });
+  document.querySelector('[data-testid=tree-input-surface]').addEventListener('wheel',e=>window.siteWheels.push(e.deltaY));
+  document.querySelector('[data-testid=tree-input-surface]').addEventListener('mousemove',e=>{if(e.buttons===1)window.siteDrags++;});
+  document.querySelector('#attr-close').addEventListener('click',()=>document.querySelector('#embedded-attribute').hidden=true);
+  document.querySelector('#attr-strength').addEventListener('click',()=>{
+    const key='solved_exile_poe2_display_v1',d=JSON.parse(localStorage.getItem(key));
+    d.shown.view.nodes=[77,88];localStorage.setItem(key,JSON.stringify(d));
+    document.querySelector('#embedded-attribute').hidden=true;
+  });
+ </script>
+</body></html>"""
+
+capture = """(() => {
+ const s=window.messages.filter(m=>m.type==='snapshot').at(-1);
+ const cv=document.querySelector('[data-overexile-markers]');
+ const at=(x,y)=>[...cv.getContext('2d').getImageData(Math.round(x*devicePixelRatio),Math.round(y*devicePixelRatio),1,1).data];
+ const p=at(550,300)[3];
+ const hit=document.querySelector('[data-overexile-plan-hit]');
+ const show=document.querySelector('[data-overexile-restore]');
+ const trigger=document.querySelector('[data-overexile-trigger]');
+ const options=document.querySelector('[data-overexile-control]');
+ const compare=document.querySelector('#tab-compare');
+ const p1=document.querySelector('[data-testid=header-game-poe1]');
+ const r=e=>{const b=e?.getBoundingClientRect();return b?[b.x,b.y,b.width,b.height]:null};
+ const realVisible=e=>!!e&&e.getBoundingClientRect().width>0&&getComputedStyle(e).visibility==='visible';
+ const realHit=e=>{const b=e?.getBoundingClientRect();return !!b&&b.width>0&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))};
+ const allocatedToggle=document.querySelector('[data-overexile-show-allocated]');
+ const attr=document.querySelector('#embedded-attribute');
+ const legends=[...document.querySelectorAll('[data-overexile-legend]')];
+ const legend=legends.find(e=>getComputedStyle(e).display!=='none')||legends[0];
+ const closeAttr=document.querySelector('#attr-close');
+ const closeAttrRect=closeAttr.getBoundingClientRect();
+ const closeAttrHit=document.elementFromPoint(closeAttrRect.x+closeAttrRect.width/2,closeAttrRect.y+closeAttrRect.height/2);
+ const hudButton=document.querySelector('[data-tree-hud-band] button');
+ const hudRect=hudButton?.getBoundingClientRect();
+ const hudTop=hudRect&&document.elementFromPoint(hudRect.x+hudRect.width/2,hudRect.y+hudRect.height/2);
+ const planMessage=window.messages.filter(m=>m.type==='plan-node').at(-1);
+ const pngSize=url=>{if(!url)return null;const s=atob(url.slice(url.indexOf(',')+1));const u32=n=>((s.charCodeAt(n)*256+s.charCodeAt(n+1))*256+s.charCodeAt(n+2))*256+s.charCodeAt(n+3);return [u32(16),u32(20)];};
+ return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),
+   htmlBg:getComputedStyle(document.documentElement).backgroundColor,
+   canvasVisibility:getComputedStyle(document.querySelector('.se-tree-bleed-canvas')).visibility,
+   toolbarVisibility:getComputedStyle(document.querySelector('.desk-toolbar')).visibility,
+   markerPointer:getComputedStyle(document.querySelector('[data-overexile-markers]')).pointerEvents,
+   messageCount:window.messages.length,
+   markerAlpha:p,
+   markerPixel:at(550,300),
+   movedPixel:at(630,300),
+   pathPixel:at(600,300),
+   outsidePixel:at(590,400),
+   siteClicks:window.siteClicks,
+   siteWheels:window.siteWheels,
+   siteDrags:window.siteDrags,
+   inputEvents:window.inputEvents.slice(-12),
+   planningHit:hit&&getComputedStyle(hit).display!=='none',
+   planningTarget:!!hit&&hit.contains(document.elementFromPoint(550,300)),
+   hudHit:!!hudButton&&!!hudTop&&hudButton.contains(hudTop),
+   planMessage:planMessage??null,
+   planMessageCount:window.messages.filter(m=>m.type==='plan-node').length,
+   actionResult:window.actionResult??null,
+   cacheResult:window.cacheResult??null,
+   storedCapture:window.storedCapture&&{revision:window.storedCapture.revision,frame_id:window.storedCapture.frame_id,width:window.storedCapture.width,height:window.storedCapture.height,rect:window.storedCapture.rect,stage_rect:window.storedCapture.stage_rect,png:window.storedCapture.data_url?.startsWith('data:image/png;base64,')},
+   powerCapture:window.powerCapture&&{revision:window.powerCapture.revision,frame_id:window.powerCapture.frame_id,png:window.powerCapture.power_data_url?.startsWith('data:image/png;base64,'),effectSize:pngSize(window.powerCapture.power_data_url)},
+   oldRevision:window.oldRevision ?? null,
+   pending:localStorage.getItem('overexile:initial-build-pending'),
+   legend:legend?.textContent??'',
+   legendMode:legend?.getAttribute('data-overexile-legend'),
+   legendDisplay:legend&&getComputedStyle(legend).display,
+   legendColors:[...legend?.querySelectorAll('[data-overexile-dot]')||[]].map(e=>getComputedStyle(e).backgroundColor),
+   allocatedToggleVisible:!!allocatedToggle&&getComputedStyle(allocatedToggle).display!=='none'&&getComputedStyle(allocatedToggle).visibility!=='hidden',
+   allocatedTogglePressed:allocatedToggle?.getAttribute('aria-pressed')??null,
+   allocatedPreference:localStorage.getItem('overexile:show-allocated'),
+   hideSent:window.messages.some(m=>m.type==='hide'),
+   closeSent:window.messages.some(m=>m.type==='close'),
+   restoreVisible:!!show&&getComputedStyle(show).display!=='none'&&getComputedStyle(show).visibility!=='hidden',
+   restoreText:show?.textContent??'',
+   controlsVisibility:getComputedStyle(document.querySelector('[data-overexile-control]')).visibility,
+   portalVisibility:getComputedStyle(document.querySelector('#dialoghost')).visibility,
+   popupVisibility:getComputedStyle(document.querySelector('#popover')).visibility,
+   parkedItemsVisibility:getComputedStyle(document.querySelector('#tabpanel-items')).visibility,
+   triggerLabel:trigger?.textContent??'',triggerVisible:realVisible(trigger),triggerHit:realHit(trigger),
+   triggerRect:r(trigger),compareRect:r(compare),menuRect:r(options),menuOpen:realVisible(options),
+   triggerAdjacent:!!trigger&&trigger.parentElement===compare.parentElement&&trigger.previousElementSibling===compare,
+   triggerPosition:trigger&&getComputedStyle(trigger).position,
+   triggerRole:trigger?.getAttribute('role'),triggerDeskView:trigger?.getAttribute('data-desk-view'),
+   triggerCount:document.querySelectorAll('[data-overexile-trigger]').length,
+   navConfigClicks:window.navConfigClicks,
+   triggerExpanded:trigger?.getAttribute('aria-expanded'),menuBg:getComputedStyle(options).backgroundColor,
+   menuOptions:[...options.querySelectorAll('button')].map(e=>e.textContent),
+   menuHit:realHit(options),toolbarActions:window.toolbarActions,
+   poe1:{disabled:p1.getAttribute('aria-disabled'),title:p1.title,tabIndex:p1.tabIndex,href:p1.getAttribute('href')},
+   poe2Href:document.querySelector('[data-testid=header-game-poe2]').getAttribute('href'),
+   shellAnimation:getComputedStyle(document.querySelector('.animate-shell-in')).animationName,
+   shellTransform:getComputedStyle(document.querySelector('.animate-shell-in')).transform,
+   searchOpen:!document.querySelector('[data-testid=desk-palette]').hidden,
+   searchFocused:document.activeElement===document.querySelector('[data-testid=desk-palette-input]'),
+   searchOpens:window.searchOpens,
+   searchValue:document.querySelector('[data-testid=desk-palette-input]').value,
+   attrVisible:!attr.hidden&&getComputedStyle(attr).visibility==='visible',
+   attrCloseHit:!!closeAttrHit&&closeAttr.contains(closeAttrHit),
+   inspectorVisibility:getComputedStyle(document.querySelector('.desk-insp')).visibility,
+   hudVisibility:getComputedStyle(document.querySelector('[data-tree-hud-band]')).visibility
+ });
+})()"""
+
+checks = []
+errors = []
+
+
+def covers(rects, x, y):
+    return any(r["x"] <= x < r["x"] + r["width"] and
+               r["y"] <= y < r["y"] + r["height"] for r in rects)
+
+
+def game(state):
+    assert state["s"]["type"] == "snapshot", state
+    assert state["s"]["mode"] == "game", state
+    assert state["s"]["tree"] is True, state
+    assert state["mode"] == "game", state
+    assert state["htmlBg"] == "rgba(0, 0, 0, 0)", state
+    assert state["canvasVisibility"] == "hidden", state
+    assert state["toolbarVisibility"] == "visible", state
+    assert state["inspectorVisibility"] == "visible", state
+    assert state["hudVisibility"] == "visible", state
+    assert state["markerPointer"] == "none", state
+    w, h = state["s"]["viewport"]
+    assert covers(state["s"]["rects"], 50, 25), state
+    assert covers(state["s"]["rects"], 50, h / 2), state
+    assert covers(state["s"]["rects"], w - 50, h / 2), state
+    assert not covers(state["s"]["rects"], w / 2, h / 2), state
+
+
+def planner(state):
+    assert state["s"]["mode"] == "planner", state
+    assert state["canvasVisibility"] == "visible", state
+    assert state["htmlBg"] != "rgba(0, 0, 0, 0)", state
+    w, h = state["s"]["viewport"]
+    assert covers(state["s"]["rects"], w / 2, h / 2), state
+
+
+def popup(state):
+    game(state)
+    assert covers(state["s"]["rects"], 330, 240), state
+
+
+def resized(state):
+    game(state)
+    assert covers(state["s"]["rects"], 205, 300), state
+
+
+def unknown(state):
+    assert state["s"]["tree"] is False, state
+    planner(state)
+
+def parked_items(state):
+    game(state)
+    assert state["parkedItemsVisibility"] == "hidden",state
+    assert not covers(state["s"]["panel_rects"],550,300),state
+
+OPEN_OPTIONS="document.querySelector('[data-overexile-trigger]').click()"
+ESCAPE_OPTIONS="document.querySelector('[data-overexile-trigger]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))"
+
+def toolbar_closed(state):
+    game(state)
+    assert state["triggerLabel"]=="OverExile" and state["triggerVisible"] and state["triggerHit"],state
+    assert state["triggerAdjacent"] and state["triggerExpanded"]=="false" and not state["menuOpen"],state
+    assert state["triggerPosition"] in ("relative","static") and state["triggerRole"] is None and state["triggerDeskView"] is None,state
+    assert state["triggerCount"]==1,state
+    x,y,w,h=state["triggerRect"];cx,cy,cw,ch=state["compareRect"]
+    assert 0 <= x-(cx+cw) <= 12 and abs((y+h/2)-(cy+ch/2))<3,state
+    assert covers(state["s"]["panel_rects"],x+w/2,y+h/2),state
+    assert state["shellAnimation"]=="none" and state["shellTransform"]=="none",state
+    assert state["poe1"]=={"disabled":"true","title":"PoE1 support not available in OverExile yet","tabIndex":-1,"href":None},state
+    assert state["poe2Href"]=="/poe2",state
+
+def toolbar_open(state,color="rgb(38, 48, 56)"):
+    game(state)
+    assert state["triggerExpanded"]=="true" and state["menuOpen"] and state["menuHit"],state
+    assert state["navConfigClicks"]==0,state
+    x,y,w,h=state["triggerRect"];mx,my,mw,mh=state["menuRect"]
+    assert my>=y+h and abs(mx-x)<8,state
+    assert covers(state["s"]["panel_rects"],mx+mw/2,my+mh/2),state
+    assert any(r["x"]<=mx and r["y"]<=my and r["x"]+r["width"]>=mx+mw-1 and r["y"]+r["height"]>=my+mh-1 for r in state["s"]["panel_rects"]),state
+    assert set(state["menuOptions"])=={"Planning","Actual allocation","Full planner","Allocated: Off","Hide","Quit"},state
+    assert state["menuBg"]==color,state
+
+def toolbar_planning(state):
+    assert state["s"]["mode"]=="planning",state
+    assert not state["menuOpen"] and state["triggerExpanded"]=="false",state
+    assert state["planningHit"],state
+
+def toolbar_fallback(state):
+    game(state)
+    assert state["triggerVisible"] and state["triggerHit"] and not state["triggerAdjacent"],state
+    x,y,w,h=state["triggerRect"]
+    assert covers(state["s"]["rects"],x+w/2,y+h/2),state
+
+def unsupported_game(state):
+    toolbar_closed(state)
+    assert state["toolbarActions"]=={"compare":1,"poe1":0,"poe2":1,"ptr":1},state
+
+toolbar_checks=[
+    ("closed toolbar contains only the adjacent OverExile button, with shell entrance disabled", "", toolbar_closed),
+    ("all OverExile options open in an anchored transparent-mode popover", OPEN_OPTIONS, toolbar_open),
+    ("popover follows the site's active theme tokens","document.documentElement.style.setProperty('--se-surface-solid','#47515b')",lambda s:toolbar_open(s,"rgb(71, 81, 91)")),
+    ("Escape dismisses only the OverExile popover",ESCAPE_OPTIONS,toolbar_closed),
+    ("outside click closes the menu without capturing the center",OPEN_OPTIONS+";document.querySelector('#panel-button').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))",toolbar_closed),
+    ("selecting Planning from the popover closes it and preserves planning capture",OPEN_OPTIONS+";[...document.querySelectorAll('[data-overexile-control] button')].find(b=>b.textContent==='Planning').click()",toolbar_planning),
+    ("actual allocation is selected from the same toolbar",OPEN_OPTIONS+";[...document.querySelectorAll('[data-overexile-control] button')].find(b=>b.textContent==='Actual allocation').click()",toolbar_closed),
+    ("fallback remains reachable when responsive site removes Compare","document.querySelector('#tab-compare').style.display='none'",toolbar_fallback),
+    ("Compare and OverExile re-anchor when the desktop tab returns","document.querySelector('#tab-compare').style.display=''",toolbar_closed),
+    ("PoE1 button is inert for click, pointer and keyboard; others remain functional",
+     "const p=document.querySelector('[data-testid=header-game-poe1]');p.click();p.dispatchEvent(new MouseEvent('auxclick',{button:1,bubbles:true,cancelable:true}));p.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));document.querySelector('[data-testid=header-game-poe2]').click();document.querySelector('[data-testid=ptr-open-current-build]').click();document.querySelector('#tab-compare').click()",unsupported_game),
+    ("replacing site's complete toolbar section reattaches one owned normal-flow button",
+     "const nav=document.querySelector('nav.desk-seg');const replacement=nav.cloneNode(true);replacement.querySelector('[data-overexile-trigger]').remove();nav.replaceWith(replacement)",toolbar_closed)
+]
+
+if "--planner" in sys.argv:
+    checks.extend([
+        ("native startup preference uses full planner mode", "", planner),
+        ("planner can opt into game mode", "window.__overexile.setMode('game')", game),
+    ])
+checks.extend(toolbar_checks)
+
+def linked_game(state):
+    game(state)
+    assert state["s"]["build"]["nodes"] == [11, 19], state
+    assert state["pending"] is None, state
+    assert isinstance(state["s"]["revision"], int), state
+    assert state["legendMode"] == "actual", state
+    assert state["legend"] == "Needs allocationIncorrect allocation", state
+    assert state["legendColors"] == ["rgb(0, 229, 255)", "rgb(255, 53, 69)"], state
+    assert state["legendDisplay"] != "none", state
+
+def painted(state):
+    game(state)
+    assert state["markerAlpha"] > 0, state
+
+def invalidated(state):
+    game(state)
+    assert state["markerAlpha"] == 0, state
+    assert state["s"]["revision"] != state["oldRevision"], state
+
+def planning(state):
+    assert state["s"]["mode"] == "planning", state
+    assert state["htmlBg"] == "rgba(0, 0, 0, 0)", state
+    assert state["canvasVisibility"] == "hidden", state
+    assert state["planningHit"] and state["planningTarget"], state
+    assert state["hudHit"], state
+    assert state["legendMode"] == "planning" and "Live planner" in state["legend"], state
+    assert "Needs allocation" not in state["legend"], state
+    assert covers(state["s"]["rects"], 550, 300), state
+    assert not covers(state["s"]["panel_rects"], 550, 300), state
+
+def targets_ready(state):
+    planning(state)
+    assert state["actionResult"] is True, state
+    assert state["planMessage"] is None, state  # untrusted page-generated click
+    assert state["siteClicks"] == [], state
+
+def hit_message(state):
+    planning(state)
+    m=state["planMessage"]
+    assert m and m["id"] == 77 and m["frame_generation"] == 345, state
+    assert m["revision"] == state["s"]["revision"], state
+    assert m["channel"] == "a"*64, state
+    assert abs(m["x"]-550)<4 and abs(m["y"]-300)<4, state
+    assert state["siteClicks"] == [], state  # planning hit never auto-clicks the site
+
+def captured(state):
+    planning(state)
+    c=state["storedCapture"]
+    assert c and c["png"] and c["width"] == 640, state
+    assert c["revision"] == state["s"]["revision"], state
+    assert c["rect"]["width"] == 1100 and c["stage_rect"]["width"] == 740, state
+
+def allocated_on(state):
+    game(state)
+    assert state["s"].get("show_allocated") is True, state
+    assert state["allocatedToggleVisible"] and state["allocatedTogglePressed"] == "true", state
+    assert state["allocatedPreference"] == "true", state
+    assert state["legend"] == "Needs allocationIncorrect allocationAllocated", state
+    assert state["legendColors"] == ["rgb(0, 229, 255)", "rgb(255, 53, 69)", "rgb(104, 184, 196)"], state
+
+def allocated_off(state):
+    linked_game(state)
+    assert state["s"].get("show_allocated") is False, state
+    assert state["allocatedToggleVisible"] and state["allocatedTogglePressed"] == "false", state
+    assert state["allocatedPreference"] == "false", state
+
+def unchanged_capture(state):
+    captured(state)
+    assert state["cacheResult"] == {"same": True, "unchanged": True, "hasPixels": False}, state
+
+def projected(state):
+    planning(state)
+    assert state["actionResult"] is True, state
+    assert state["markerPixel"] == [202,43,146,255], state  # exact old frame, not newly green live canvas
+    assert state["outsidePixel"][3] == 0, state
+
+def path_projected(state):
+    planning(state)
+    assert state["markerPixel"][3] == 0, state
+    assert state["pathPixel"] == [76,218,129,255], state
+
+def projection_moved(state):
+    planning(state)
+    assert state["markerPixel"][3] == 0 and state["movedPixel"] == [202,43,146,255], state
+
+def late_projection_rejected(state):
+    projection_moved(state)
+    assert state["actionResult"] is False, state
+
+def site_clicked(state):
+    planning(state)
+    assert state["actionResult"] is True and state["siteClicks"] == [[550,300]], state
+
+def site_click_rejected(state):
+    planning(state)
+    assert state["actionResult"] is False and state["siteClicks"] == [[550,300]], state
+
+def camera_zoom(state):
+    game(state)
+    assert state["actionResult"] is True and state["siteWheels"] == [-120], state
+    assert state["siteClicks"] == [[550,300]], state
+
+def camera_pan(state):
+    game(state)
+    assert state["actionResult"] is True and state["siteDrags"] == 8, state
+    assert state["siteClicks"] == [[550,300]], state
+
+def power_loading(state):
+    game(state)
+    assert state["s"]["node_power"] is True and state["s"]["node_power_loading"] is True, state
+    assert "Combined DPS" in state["s"]["node_power_key"] and "SparkPlayer" in state["s"]["node_power_key"], state
+
+def power_captured(state):
+    game(state)
+    assert state["s"]["node_power"] is True and state["s"]["node_power_loading"] is False, state
+    assert state["powerCapture"]["png"], state
+    assert state["powerCapture"]["effectSize"] == [1100,740], state  # keep renderer-native label resolution
+
+def power_painted(state):
+    game(state)
+    assert state["markerPixel"] == [238,54,30,255], state
+    assert state["outsidePixel"][3] == 0 and state["pathPixel"][3] == 0, state
+
+def power_cleared(state):
+    game(state)
+    assert state["markerPixel"][3] == 0, state
+
+def defence_switch(state):
+    power_cleared(state)
+    assert json.loads(state["s"]["node_power_key"])[0] == "defence", state
+    assert state["s"]["node_power_loading"] and state["actionResult"] is False, state
+
+def defence_power(state):
+    power_captured(state)
+    assert json.loads(state["s"]["node_power_key"])[0] == "defence", state
+    assert state["markerPixel"] == [30,173,255,255], state
+
+def both_switch(state):
+    power_cleared(state)
+    assert json.loads(state["s"]["node_power_key"])[0] == "both", state
+
+def both_power(state):
+    power_captured(state)
+    assert json.loads(state["s"]["node_power_key"])[0] == "both", state
+    assert state["markerPixel"] == [238,54,30,255] and state["movedPixel"] == [30,173,255,255], state
+
+def power_off(state):
+    game(state)
+    assert state["s"]["node_power"] is False and state["s"]["node_power_loading"] is False, state
+    assert state["s"]["node_power_key"] == "", state
+
+def attribute_open(state):
+    planner(state)
+    assert state["attrVisible"] and state["attrCloseHit"], state
+    assert not state["planningHit"], state
+
+def attribute_chosen(state):
+    planning(state)
+    assert not state["attrVisible"] and state["s"]["build"]["nodes"] == [77,88], state
+
+def attribute_closed(state):
+    planning(state)
+    assert not state["attrVisible"] and state["s"]["build"]["nodes"] == [77,88], state
+
+checks.extend([
+    ("initial transparent tree with validated build and own legend", "", linked_game),
+    ("show allocated includes completed guide nodes and stores preference", "document.querySelector('[data-overexile-show-allocated]')?.click()", allocated_on),
+    ("completed node preference survives switching planning modes", "window.__overexile.setMode('planning');window.__overexile.setMode('game')", allocated_on),
+    ("disable show allocated restores difference-only legend and state", "document.querySelector('[data-overexile-show-allocated]')?.click()", allocated_off),
+    ("matching snapshot revision draws a filled fallback", "window.oldRevision=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;window.__overexile.setMarkers([{x:550,y:300,r:10,color:'#ffd36c'}],window.oldRevision)", painted),
+    ("new calculation clears prior marks", "const key='solved_exile_poe2_display_v1';const d=JSON.parse(localStorage.getItem(key));d.shown.view.nodes=[77];d.shown.view.node_modes=[];localStorage.setItem(key,JSON.stringify(d))", invalidated),
+    ("late old-revision marks cannot be painted", "window.__overexile.setMarkers([{x:550,y:300,r:10,color:'#ffd36c'}],window.oldRevision)", invalidated),
+    ("matching revision can paint again", "window.__overexile.setMarkers([{x:550,y:300,r:10,color:'#ffd36c'}],window.messages.filter(m=>m.type==='snapshot').at(-1).revision)", painted),
+    ("planning intercepts the whole center but preserves actual site panels", "window.__overexile.setMode('planning')", planning),
+    ("registered target accepts bounded native frame and rejects synthetic hit", "window.actionResult=window.__overexile.setPlanTargets([{id:77,x:550,y:300,r:20}],window.messages.filter(m=>m.type==='snapshot').at(-1).revision,345);document.querySelector('[data-overexile-plan-hit]').dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:550,clientY:300}))", targets_ready),
+    ("trusted planning click sends authenticated node identity", "@trusted-click", hit_message),
+    ("capture reads the hidden real site canvas", "window.storedCapture=window.__overexile.captureTree(640)", captured),
+    ("an identical renderer frame retains its registered image without retransmission",
+     "const f=window.storedCapture;const repeat=window.__overexile.captureTree(640,f.frame_id);window.cacheResult={same:repeat.frame_id===f.frame_id,unchanged:repeat.unchanged===true,hasPixels:!!repeat.data_url}", unchanged_capture),
+    ("projection uses exact captured pixels, not shifted live canvas",
+     "const c=document.querySelector('canvas[data-tree-stage=passive]').getContext('2d');c.fillStyle='#00ff00';c.fillRect(530,280,40,40);const f=window.storedCapture;window.actionResult=window.__overexile.setProjection({frame_id:f.frame_id,matrix:[1,0,0,1,0,0],source_rect:f.rect,nodes:[{x:550,y:300,r:13}],paths:[]},f.revision,400)", projected),
+    ("edge mask reproduces captured site's path pixels without a synthetic stroke",
+     "const f=window.storedCapture;window.actionResult=window.__overexile.setProjection({frame_id:f.frame_id,matrix:[1,0,0,1,0,0],source_rect:f.rect,nodes:[],paths:[{points:[[570,300],[674,300]],width:10}]},f.revision,401)", path_projected),
+    ("moving the projection clears its previous pixels",
+     "const f=window.storedCapture;window.actionResult=window.__overexile.setProjection({frame_id:f.frame_id,matrix:[1,0,0,1,80,0],source_rect:f.rect,nodes:[{x:630,y:300,r:13}],paths:[]},f.revision,402)", projection_moved),
+    ("late previous-generation projection cannot repaint old coordinates",
+     "const f=window.storedCapture;window.actionResult=window.__overexile.setProjection({frame_id:f.frame_id,matrix:[1,0,0,1,0,0],source_rect:f.rect,nodes:[{x:550,y:300,r:13}],paths:[]},f.revision,400)", late_projection_rejected),
+    ("one verified native point dispatches the actual hidden site click",
+     "const f=window.storedCapture=window.__overexile.captureTree(640);window.actionResult=window.__overexile.planAt(550,300,f.revision,f.frame_id)", site_clicked),
+    ("replaying a consumed camera frame cannot click twice",
+     "const f=window.storedCapture;window.actionResult=window.__overexile.planAt(550,300,f.revision,f.frame_id)", site_click_rejected),
+    ("camera pixel change invalidates click mapping",
+     "const f=window.storedCapture=window.__overexile.captureTree(640);const c=document.querySelector('canvas[data-tree-stage=passive]').getContext('2d');c.fillStyle='#ff0000';c.fillRect(300,300,220,180);window.actionResult=window.__overexile.planAt(550,300,f.revision,f.frame_id)", site_click_rejected),
+    ("embedded attribute picker escapes hidden tree and blocks planning hit layer",
+     "document.querySelector('#embedded-attribute').hidden=false", attribute_open),
+    ("attribute choice closes picker and resumes linked planning",
+     "document.querySelector('#attr-strength').click()", attribute_chosen),
+    ("reopening attribute chooser restores full hit access",
+     "document.querySelector('#embedded-attribute').hidden=false", attribute_open),
+    ("attribute close leaves plan unchanged and restores planning",
+     "document.querySelector('#attr-close').click()", attribute_closed),
+    ("restore fixture planned list", "const key='solved_exile_poe2_display_v1',d=JSON.parse(localStorage.getItem(key));d.shown.view.nodes=[77];localStorage.setItem(key,JSON.stringify(d))", planning),
+    ("actual allocation returns center pointer input to the game", "window.__overexile.setMode('game')", game),
+    ("camera-only zoom can navigate hidden website in allocation mode without node edit",
+     "const f=window.__overexile.captureTree(640);window.actionResult=window.__overexile.zoomTree(-120,f.revision,f.frame_id)", camera_zoom),
+    ("camera-only pan can navigate hidden website in allocation mode without node edit",
+     "const f=window.__overexile.captureTree(640);window.actionResult=window.__overexile.panTree(-160,50,f.revision,f.frame_id)", camera_pan),
+    ("live Node power pressed/loading/metric controls reach snapshot",
+     "document.querySelector('[data-testid=node-power-toggle]').setAttribute('aria-pressed','true');document.querySelector('[data-testid=node-power-door-computing]').hidden=false", power_loading),
+    ("capture extracts the actual sparse Node power layer",
+     "document.querySelector('[data-testid=node-power-door-computing]').hidden=true;const c=document.querySelector('canvas[data-tree-stage=passive]').getContext('2d');c.clearRect(0,0,1100,740);c.fillStyle='#444444';c.fillRect(300,150,500,500);c.fillStyle='#ee361e';c.fillRect(548,298,5,5);c.fillStyle='#33ff77';c.fillRect(597,275,10,7);c.fillStyle='#f3f4ee';c.fillRect(597,298,7,7);window.powerCapture=window.__overexile.captureTree(640,null,true)", power_captured),
+    ("power projection draws original effect pixels only within verified clip union",
+     "const f=window.powerCapture;window.actionResult=window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[{x:540,y:290,width:23,height:23}],nodes:[],paths:[]},f.revision,700)", power_painted),
+    ("switching from DPS to Defence invalidates the old effect during calculation",
+     "const f=window.powerCapture;document.querySelector('[data-testid=node-power-mode-dps]').setAttribute('aria-pressed','false');document.querySelector('[data-testid=node-power-mode-defence]').setAttribute('aria-pressed','true');document.querySelector('[data-testid=node-power-metric]').textContent='Defence';document.querySelector('[data-testid=node-power-door-computing]').hidden=false;window.actionResult=window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[{x:540,y:290,width:23,height:23}],nodes:[],paths:[]},f.revision,702)", defence_switch),
+    ("Defence projects the actual blue/cyan renderer pixels",
+     "document.querySelector('[data-testid=node-power-door-computing]').hidden=true;const c=document.querySelector('canvas[data-tree-stage=passive]').getContext('2d');c.fillStyle='#1eadff';c.fillRect(548,298,5,5);const f=window.powerCapture=window.__overexile.captureTree(640,null,true);window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[{x:540,y:290,width:23,height:23}],nodes:[],paths:[]},f.revision,703)", defence_power),
+    ("switching to Both clears the existing Defence frame",
+     "document.querySelector('[data-testid=node-power-mode-defence]').setAttribute('aria-pressed','false');document.querySelector('[data-testid=node-power-mode-both]').setAttribute('aria-pressed','true')", both_switch),
+    ("Both projects both live power colors in the same frame",
+     "const c=document.querySelector('canvas[data-tree-stage=passive]').getContext('2d');c.fillStyle='#ee361e';c.fillRect(548,298,5,5);c.fillStyle='#1eadff';c.fillRect(628,298,5,5);const f=window.powerCapture=window.__overexile.captureTree(640,null,true);window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[{x:540,y:290,width:100,height:23}],nodes:[],paths:[]},f.revision,704)", both_power),
+    ("empty verified power clip cannot draw the effect",
+     "const f=window.powerCapture;window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[],nodes:[],paths:[]},f.revision,705)", power_cleared),
+    ("disabling Node power clears renderer state", "document.querySelector('[data-testid=node-power-toggle]').setAttribute('aria-pressed','false')", power_off),
+    ("initial transparent tree with real panels", "", game),
+    ("popover becomes interactive without blocking the center",
+     "document.querySelector('#popover').hidden=false", popup),
+    ("modal restores full interaction",
+     "document.querySelector('#popover').hidden=true;document.querySelector('#dialoghost').hidden=false", planner),
+    ("closing modal restores game mode",
+     "document.querySelector('#dialoghost').hidden=true", game),
+    ("sidebar resize becomes interactive",
+     "document.querySelector('.desk-side-pane').style.width='230px'", resized),
+    ("planner edit mode", "window.__overexile.setMode('planner')", planner),
+    ("clicking the real Tree tab returns from Full planner to the game", "@tree-tab-click", resized),
+    ("populated Items tab remains fully interactive",
+     "document.querySelector('main').dataset.deskTab='items';document.querySelector('#tabpanel-items').hidden=false;document.querySelector('#tabpanel-items').style.opacity='1'", planner),
+    ("Tree excludes parked Items descendants with zero-opacity ancestor",
+     "document.querySelector('main').dataset.deskTab='tree';document.querySelector('#tabpanel-items').style.opacity='0';document.querySelector('#tabpanel-items').classList.add('se-tab-parked')", parked_items),
+    ("inactive fading Items tab cannot reclaim the transparent center",
+     "document.querySelector('#tabpanel-items').style.opacity='.5'", parked_items),
+    ("zero-opacity popup ancestor does not expose invisible child hit regions",
+     "document.querySelector('#parked-portal').hidden=false", parked_items),
+    ("clear inactive panel fixture", "document.querySelector('#tabpanel-items').hidden=true;document.querySelector('#parked-portal').hidden=true", game),
+    ("non-tree tab falls back to planner mode",
+     "document.querySelector('main').dataset.deskTab='items'", unknown),
+    ("unknown center structure falls back to planner mode",
+     "document.querySelector('main').dataset.deskTab='tree';document.querySelector('canvas').dataset.treeStage='unknown'", unknown),
+])
+
+def heartbeat(state):
+    # No DOM changes between these reads: the native host still needs a
+    # recent snapshot so its input-region freshness timeout does not expire.
+    assert state["messageCount"] > heartbeat.previous, state
+
+def remember_heartbeat(state):
+    heartbeat.previous = state["messageCount"]
+
+def collapsed(state):
+    assert state["s"]["mode"] == "collapsed", state
+    assert state["htmlBg"] == "rgba(0, 0, 0, 0)", state
+    assert state["restoreVisible"] and state["restoreText"] == "Show OverExile", state
+    assert len(state["s"]["rects"]) == 1 and state["s"]["rects"] == state["s"]["panel_rects"], state
+    assert not covers(state["s"]["rects"],550,300), state
+    assert state["controlsVisibility"] == "hidden" and state["toolbarVisibility"] == "hidden", state
+    assert state["inspectorVisibility"] == "hidden" and state["hudVisibility"] == "hidden", state
+    assert state["portalVisibility"] == "hidden" and state["popupVisibility"] == "hidden", state
+    assert not state["planningHit"] and state["legendDisplay"] == "none", state
+    assert state["markerAlpha"] == 0 and not state["hideSent"], state
+    assert state["s"]["build"]["nodes"] == [77], state
+
+def restored_game(state):
+    game(state)
+    assert not state["restoreVisible"] and state["s"]["build"]["nodes"] == [77], state
+
+def close_only(state):
+    assert state["closeSent"] and not state["hideSent"], state
+
+def search_opened(clicks):
+    def expected(state):
+        planner(state)
+        assert state["actionResult"] is True, state
+        assert state["searchOpen"] and state["searchFocused"], state
+        assert not state["planningHit"], state
+        assert state["searchOpens"] == clicks, state
+    return expected
+
+def search_refocused(state):
+    search_opened(1)(state)
+    assert state["searchValue"] == "fixture query", state
+
+def search_closed(expected_mode,clicks):
+    def expected(state):
+        expected_mode(state)
+        assert not state["searchOpen"] and not state["searchFocused"], state
+        assert state["searchOpens"] == clicks, state
+    return expected
+
+def search_unavailable(expected_mode,clicks):
+    def expected(state):
+        search_closed(expected_mode,clicks)(state)
+        assert state["actionResult"] is False, state
+    return expected
+
+ESCAPE_SEARCH = "document.querySelector('[data-testid=desk-palette-input]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}))"
+
+checks.extend([
+    ("Hide collapses all site surfaces, preserving the linked build",
+     "document.querySelector('main').dataset.deskTab='tree';document.querySelector('canvas[data-tree-stage]').dataset.treeStage='passive';window.__overexile.setMode('game');"+OPEN_OPTIONS+";[...document.querySelectorAll('[data-overexile-control] button')].find(b=>b.textContent==='Hide').click()", collapsed),
+    ("Show restores safe actual allocation mode without losing the build",
+     "document.querySelector('[data-overexile-restore]').click()", restored_game),
+    ("collapse hides portals even if a site dialog is open",
+     "document.querySelector('#dialoghost').hidden=false;document.querySelector('#popover').hidden=false;window.__overexile.setMode('collapsed')", collapsed),
+    ("show preserves the open site dialog",
+     "document.querySelector('[data-overexile-restore]').click()", planner),
+    ("closing dialog after show returns to game",
+     "document.querySelector('#dialoghost').hidden=true;document.querySelector('#popover').hidden=true", restored_game),
+    ("native Ctrl+K request opens and focuses the real global search control once even during mount",
+     OPEN_OPTIONS+";window.actionResult=window.__overexile.openSearch();window.__overexile.openSearch()", search_opened(1)),
+    ("search again refocuses rather than toggling or replacing the existing query",
+     "const input=document.querySelector('[data-testid=desk-palette-input]');input.value='fixture query';input.blur();window.actionResult=window.__overexile.openSearch()", search_refocused),
+    ("site Escape restores Actual allocation mode after global search", ESCAPE_SEARCH, search_closed(game,1)),
+    ("native search opens the site palette from Planning mode",
+     "window.__overexile.setMode('planning');window.actionResult=window.__overexile.openSearch()", search_opened(2)),
+    ("site Escape restores Planning input capture after global search", ESCAPE_SEARCH, search_closed(planning,2)),
+    ("native search remains available in Full planner mode",
+     "window.__overexile.setMode('planner');window.actionResult=window.__overexile.openSearch()", search_opened(3)),
+    ("site Escape preserves explicit Full planner preference", ESCAPE_SEARCH, search_closed(planner,3)),
+    ("native search cannot expand a collapsed overlay",
+     "window.__overexile.setMode('collapsed');window.actionResult=window.__overexile.openSearch()", search_unavailable(collapsed,3)),
+    ("unavailable site search control is not activated",
+     "window.__overexile.setMode('game');document.querySelector('[data-testid=desk-search]').disabled=true;window.actionResult=window.__overexile.openSearch()", search_unavailable(restored_game,3)),
+    ("Quit still requests native close",
+     OPEN_OPTIONS+";[...document.querySelectorAll('[data-overexile-control] button')].find(b=>b.textContent==='Quit')?.click()", close_only),
+    ("record stable snapshot count", "", remember_heartbeat),
+    ("idle page refreshes native snapshot", "", heartbeat, 1500),
+])
+if "--toolbar-only" in sys.argv:
+    checks=toolbar_checks
+
+seed_state = {
+    "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
+    "solved_exile_poe2_builds_v1": [{"id":"b_fixture","name":"Fixture build","code":"SEB1:fixture"}],
+    "solved_exile_poe2_model_v1": {"v":1,"game":"poe2","token":"model-fixture","item_view":"item-fixture","savedSource":"code:fixture"},
+    "solved_exile_poe2_display_v1": {"v":1,"token":"model-fixture","item_view":"item-fixture","shown":{"view":{"reply":"view","game":2,"ascend":0,"tree_version":5,"nodes":[11,19],"node_modes":[]}}}
+}
+seed_values = {k:json.dumps(v) for k,v in seed_state.items()}
+seed_values["overexile:initial-build-pending"] = "b_fixture"
+seed_script = ("for(const [key,value] of Object.entries(" + json.dumps(seed_values) +
+               "))localStorage.setItem(key,value);window.__overexileInitialBuild='b_fixture';")
+
+app = Gtk.Window()
+app.set_default_size(1100, 740)
+context = WebKit2.WebContext.new_ephemeral()
+view = WebKit2.WebView.new_with_context(context)
+manager = view.get_user_content_manager()
+manager.add_script(WebKit2.UserScript.new(
+    seed_script + "window.messages=[];window.__overexileChannel='a'.repeat(64);window.ipc={postMessage(s){window.messages.push(JSON.parse(s));}};" +
+    ("window.__overexileStartMode='planner';" if "--planner" in sys.argv else ""),
+    WebKit2.UserContentInjectedFrames.TOP_FRAME,
+    WebKit2.UserScriptInjectionTime.START, None, None,
+))
+manager.add_script(WebKit2.UserScript.new(
+    BRIDGE.read_text(), WebKit2.UserContentInjectedFrames.TOP_FRAME,
+    WebKit2.UserScriptInjectionTime.START, None, None,
+))
+app.add(view)
+app.show_all()
+
+
+def fail(exc):
+    errors.append(exc)
+    Gtk.main_quit()
+    return False
+
+
+def check(index):
+    if index == len(checks):
+        Gtk.main_quit()
+        return False
+    name, action, expected, *delay = checks[index]
+
+    def after_action(v, result):
+        try:
+            v.evaluate_javascript_finish(result)
+        except Exception as exc:
+            return fail(exc)
+
+        def after_wait():
+            def read(v, result):
+                try:
+                    actual = json.loads(v.evaluate_javascript_finish(result).to_string())
+                    expected(actual)
+                    print("PASS", name, flush=True)
+                except Exception as exc:
+                    return fail(AssertionError(f"{name}: {exc}"))
+                GLib.idle_add(check, index + 1)
+            view.evaluate_javascript(capture, -1, None, None, None, read)
+            return False
+
+        GLib.timeout_add(delay[0] if delay else 400, after_wait)
+
+    if action in ("@trusted-click", "@tree-tab-click"):
+        # This click is exclusively into the synthetic WebKit fixture in
+        # the virtual display. Never run it against the real desktop.
+        assert Path(os.environ.get("XAUTHORITY","")).parent.name.startswith("xvfb-run.")
+        # GTK's test API emits an untrusted event that WebKit may ignore.
+        # Use XTest on this explicitly isolated Xvfb server, never :0.
+        assert Gdk.Display.get_default().get_name()==os.environ["DISPLAY"]
+        x11=ctypes.CDLL("libX11.so.6")
+        xtst=ctypes.CDLL("libXtst.so.6")
+        x11.XOpenDisplay.argtypes=[ctypes.c_char_p]
+        x11.XOpenDisplay.restype=ctypes.c_void_p
+        dpy=x11.XOpenDisplay(os.environ["DISPLAY"].encode())
+        assert dpy
+        origin=view.get_window().get_origin()
+        x,y=origin[-2],origin[-1]
+        xtst.XTestFakeMotionEvent.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_ulong]
+        xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
+        x11.XFlush.argtypes=[ctypes.c_void_p]
+        x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
+        px,py=(320,22) if action=="@tree-tab-click" else (550,300)
+        assert xtst.XTestFakeMotionEvent(dpy,-1,x+px,y+py,0)
+        assert xtst.XTestFakeButtonEvent(dpy,1,1,0)
+        assert xtst.XTestFakeButtonEvent(dpy,1,0,0)
+        x11.XFlush(dpy)
+        x11.XCloseDisplay(dpy)
+        view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
+    else:
+        view.evaluate_javascript("(()=>{"+action+";return 'ok';})()", -1, None, None, None, after_action)
+    return False
+
+
+def loaded(v, event):
+    if event == WebKit2.LoadEvent.FINISHED:
+        GLib.timeout_add(600, check, 0)
+
+
+view.connect("load-changed", loaded)
+GLib.timeout_add_seconds(45, lambda: fail(RuntimeError("WebKit fixture timed out")))
+view.load_html(FIXTURE, "https://app.solvedexile.com/poe2")
+Gtk.main()
+if errors:
+    raise errors[0]
