@@ -43,6 +43,8 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 scripts/package-release.py version --requested "$REQUESTED_VERSION" --event "$GITHUB_EVENT_PATH" >> "$GITHUB_OUTPUT"
+      - name: Verify release orchestration
+        run: python3 scripts/test-release.py
       - name: Create or refresh the unpublished progress draft
         id: draft
         env:

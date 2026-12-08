@@ -34,6 +34,9 @@ jobs:
       - run: cargo check --locked --all-targets
       - run: cargo test --locked
       - run: node --test tests/bridge.test.cjs
+      - name: Release orchestration tests
+        if: runner.os == 'Linux'
+        run: python3 scripts/test-release.py
       - name: Linux native helper tests
         if: runner.os == 'Linux'
         run: |
