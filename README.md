@@ -1,5 +1,7 @@
 # OverExile
 
+[☕ Buy me a coffee](https://buymeacoffee.com/yw8bg7mau)
+
 OverExile is a Rust desktop companion for Path of Exile 2. It opens the
 actual [Solved Exile planner](https://app.solvedexile.com/poe2) in an
 isolated browser view. The live website supplies the build selector,
