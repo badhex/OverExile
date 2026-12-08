@@ -184,12 +184,15 @@ impl Drop for Helper {
         // EOF exits the private helper. Kill only our own child if it is
         // still alive; never operate on the game or unrelated processes.
         let mut exited = false;
-        for _ in 0..10 {
+        // A normal shutdown must give WebEngine time to close its profile
+        // and the KWin helper time to restore the fullscreen lease before
+        // an updater can replace the native bundle.
+        for _ in 0..100 {
             if self.child.try_wait().ok().flatten().is_some() {
                 exited = true;
                 break;
             }
-            thread::sleep(Duration::from_millis(8));
+            thread::sleep(Duration::from_millis(20));
         }
         if !exited {
             let _ = self.child.kill();
@@ -208,9 +211,15 @@ pub(super) fn run(
     imported: &BTreeMap<String, String>,
     graph: Option<Arc<TreeGraph>>,
     guide_dir: Option<PathBuf>,
+    updates: &mut UpdateManager,
+    startup_ack: &mut Option<StartupAck>,
+    realm: &mut RealmPreference,
 ) -> Result<()> {
     let (events_send, events) = mpsc::channel();
     let mut helper = Helper::start(&helper_path, events_send)?;
+    let mut tray = create_tray();
+    let mut last_tray_refresh = Instant::now() - Duration::from_secs(1);
+    let mut last_update_offer: Option<Option<UpdateOffer>> = None;
     let profile = dir.join("webview-qt");
     fs::create_dir_all(&profile)?;
     let channel = private_channel()?;
@@ -221,7 +230,7 @@ pub(super) fn run(
         include_str!("../../assets/bridge.js")
     );
     helper.send(json!({"cmd":"init","data_dir":profile,"script":script,
-        "url":PLANNER_URL,"planner_only":false}))?;
+        "url":realm.url(),"planner_only":false}))?;
     let world: Arc<Vec<WorldNode>> = Arc::new(
         graph
             .as_ref()
@@ -262,6 +271,9 @@ pub(super) fn run(
     let mut snapshot = None::<Snapshot>;
     let mut selection = None::<BuildSelection>;
     let mut gate = Visibility::default();
+    if options.start_paused && tray.is_some() {
+        gate.pause();
+    }
     let mut configured = None::<(u64, Viewport)>;
     let mut configured_at = Instant::now();
     let mut geometry_ack = false;
@@ -293,6 +305,7 @@ pub(super) fn run(
         let mut dirty = false;
         while let Ok(event) = events.try_recv() {
             match event.get("kind").and_then(Value::as_str).unwrap_or("") {
+                "initialized" => acknowledge_startup(startup_ack),
                 "closed" | "eof" => {
                     eprintln!(
                         "KDE host reported {}",
@@ -371,6 +384,8 @@ pub(super) fn run(
                     }
                 }
                 "navigation" => {
+                    updates.rotate_toolbar_offer();
+                    last_update_offer = None;
                     site_layout.reset();
                     if let Some(script) =
                         planning.invalidate(snapshot.as_ref().and_then(|s| s.camera_sync))
@@ -467,6 +482,23 @@ pub(super) fn run(
                     };
                     match message {
                         Message::Close => return Ok(()),
+                        Message::InstallUpdate { token } => {
+                            let activity = Activity {
+                                tree_open: frame.tree,
+                                overlay_visible: visible
+                                    && ready
+                                    && snapshot.as_ref().is_some_and(|s| s.mode != Mode::Collapsed),
+                                planner_only: false,
+                                authenticating,
+                                locked: current_target(&target_monitor, &frame).2,
+                                paused: gate.paused(),
+                                unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
+                            };
+                            if updates.restart_from_toolbar(&token, activity) {
+                                let _ = helper.send(json!({"cmd":"show","visible":false}));
+                                return Ok(());
+                            }
+                        }
                         Message::Hide => {
                             gate.hide_until_next_tree();
                             dirty = true;
@@ -492,6 +524,7 @@ pub(super) fn run(
                             dirty = true;
                         }
                         Message::Snapshot(s) => {
+                            realm.observe(s.planner_ptr);
                             site_layout.observe(&s);
                             if snapshot.is_none() {
                                 eprintln!("Live planner bridge connected.");
@@ -572,6 +605,57 @@ pub(super) fn run(
             geometry_ack = false;
         }
         let (present, target_focus, locked) = current_target(&target_monitor, &frame);
+        let mut activity = Activity {
+            tree_open: frame.tree,
+            overlay_visible: visible,
+            planner_only: false,
+            authenticating,
+            locked,
+            paused: gate.paused(),
+            unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
+        };
+        updates.poll();
+        if let Some(tray) = tray.as_mut() {
+            if last_tray_refresh.elapsed() >= Duration::from_millis(100) {
+                tray.refresh(&tray_state(
+                    updates,
+                    activity,
+                    &gate,
+                    snapshot.as_ref().map(|s| s.mode),
+                    ready,
+                ));
+                last_tray_refresh = Instant::now();
+            }
+            while let Some(action) = tray.poll() {
+                last_tray_refresh = Instant::now() - Duration::from_secs(1);
+                match handle_tray_action(action, updates, activity) {
+                    TrayControl::Resume => {
+                        gate.resume();
+                        activity.paused = false;
+                        if !authenticating
+                            && snapshot.as_ref().is_some_and(|s| s.mode == Mode::Collapsed)
+                        {
+                            helper.script("window.__overexile?.setMode('game')".into())?;
+                        }
+                        dirty = true;
+                    }
+                    TrayControl::Pause => {
+                        gate.pause();
+                        activity.paused = true;
+                        dirty = true;
+                    }
+                    TrayControl::Quit => {
+                        let _ = helper.send(json!({"cmd":"show","visible":false}));
+                        return Ok(());
+                    }
+                    TrayControl::None => {}
+                }
+            }
+        }
+        if updates.restart(false, activity) {
+            let _ = helper.send(json!({"cmd":"show","visible":false}));
+            return Ok(());
+        }
         let game_focused = target_focus;
         let target_focus = target_focus || options.preview || !options.focus_only;
         let desired = gate.update(
@@ -652,6 +736,13 @@ pub(super) fn run(
         if visible && !authenticating && last_snapshot.elapsed() > Duration::from_secs(7) {
             guide_sync.update(guide_dir.as_deref(), None, graph.as_deref());
         }
+        if ready && !authenticating && snapshot.is_some() {
+            let offer = updates.toolbar_offer(activity);
+            if last_update_offer.as_ref() != Some(&offer) {
+                helper.script(update_button_script(offer.as_ref()))?;
+                last_update_offer = Some(offer);
+            }
+        }
         let commands = planning.tick(
             snapshot.as_ref(),
             selection.as_ref(),
@@ -701,7 +792,7 @@ pub(super) fn run(
         } else if snapshot.as_ref().is_some_and(|s| s.mode == Mode::Collapsed) {
             "Overlay hidden · Show OverExile to restore"
         } else if selection.is_none() {
-            "Select a saved build"
+            "Waiting for the current planner build"
         } else if snapshot.as_ref().is_some_and(|s| s.mode == Mode::Planner) {
             "Full website planner"
         } else if graph.as_ref().is_none_or(|g| {

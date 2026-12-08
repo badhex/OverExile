@@ -5,10 +5,13 @@
 
   const ORIGIN = 'https://app.solvedexile.com';
   const PREFIX = 'solved_exile_poe2_';
+  const PTR_PREFIX = 'solved_exile_poe2_ptr_';
   const MAX_STORAGE = 2 * 1024 * 1024;
   // Larger than any playable passive allocation; also bounds combined
   // node, highlight, weapon-set and layout JSON below the IPC budget.
   const MAX_NODES = 4096;
+  const MAX_SEARCH_IDS = 6000;
+  const MAX_SEARCH_QUERY_BYTES = 256;
   const MAX_REGIONS = 96;
   const MAX_MESSAGE = 256 * 1024;
   const MAX_MARKERS = 4096;
@@ -19,10 +22,14 @@
   const PENDING_IMPORT = 'overexile:initial-build-pending';
   const SHOW_ALLOCATED_PREF = 'overexile:show-allocated';
   const CORE = 'header.desk-toolbar, aside#desk-side-pane, aside.desk-insp, ' +
-    '[data-testid="ptr-promo-banner"], [data-testid="ad-slot-bottom-banner"], [data-testid="alpha-panel-open"]';
+    '[data-testid="ptr-promo-banner"], [data-testid="ptr-active-banner"], ' +
+    '[data-testid="ad-slot-bottom-banner"], [data-testid="alpha-panel-open"]';
   const SEARCH_BUTTON = 'header.desk-toolbar button[data-testid="desk-search"]';
   const SEARCH_PALETTE = '[data-testid="desk-palette"]';
   const SEARCH_INPUT = SEARCH_PALETTE + ' input[data-testid="desk-palette-input"]';
+  const IMPORT_PANEL = '[data-testid="observatory"]';
+  const IMPORT_TOGGLE = 'button[data-testid="import-paste-toggle"]';
+  const IMPORT_INPUT = 'textarea[data-testid="build-import-textarea"]';
   const COMPARE_BUTTON = 'button#tab-compare[role="tab"][data-desk-view="compare"]';
   const POE1_SWITCH = '[data-testid="header-game-poe1"]';
   const POE1_DISABLED_REASON = 'PoE1 support not available in OverExile yet';
@@ -38,18 +45,41 @@
   const POPUP = '[role="menu"], [role="listbox"], [data-state="open"], [data-popover], ' +
     '[aria-expanded="true"][aria-controls]';
 
-  function readJson(storage, key) {
+  function parseStoredJson(raw) {
     try {
-      const raw = storage.getItem(PREFIX + key);
-      if (!raw || raw.length > MAX_STORAGE) return null;
+      if (typeof raw !== 'string' || !raw || raw.length > MAX_STORAGE) return null;
       return JSON.parse(raw);
     } catch (_) {
       return null;
     }
   }
 
+  function realmPrefix(pathname) {
+    return pathname==='/poe2/ptr'||pathname.startsWith('/poe2/ptr/')?PTR_PREFIX:PREFIX;
+  }
+
+  function readJson(storage, key, prefix = PREFIX) {
+    try { return parseStoredJson(storage.getItem(prefix + key)); }
+    catch (_) { return null; }
+  }
+
   function boundedText(value, limit) {
     return typeof value === 'string' ? value.trim().slice(0, limit) : '';
+  }
+
+  function boundedSearchQuery(value) {
+    if (typeof value!=='string') return '';
+    let query='',bytes=0;
+    for (const character of value.trim()) {
+      const code=character.codePointAt(0);
+      const size=code<0x80?1:code<0x800?2:code<0x10000?3:4;
+      if (bytes+size>MAX_SEARCH_QUERY_BYTES) break;
+      // Preserve whole Unicode code points and avoid an unpaired UTF-16
+      // surrogate which cannot be decoded as a Rust JSON string.
+      query+=code>=0xd800&&code<=0xdfff?'\ufffd':character;
+      bytes+=size;
+    }
+    return query.trim();
   }
 
   function validId(value) {
@@ -60,15 +90,15 @@
     return Number.isSafeInteger(id) && id > 0 && id <= 0xffffffff;
   }
 
-  function ids(values, strict = false) {
-    if (!Array.isArray(values) || values.length > MAX_NODES) return strict ? null : [];
+  function ids(values, strict = false, limit = MAX_NODES) {
+    if (!Array.isArray(values) || values.length > limit) return strict ? null : [];
     if (strict && values.some(value => !validNode(value))) return null;
     return [...new Set(values.filter(validNode))].sort((a, b) => a - b);
   }
 
-  function readLocalLibrary(storage) {
+  function readLocalLibrary(storage, prefix = PREFIX) {
     try {
-      const raw = storage.getItem(PREFIX + 'builds_v1');
+      const raw = storage.getItem(prefix + 'builds_v1');
       // An absent key can result from an account migration. A present but
       // corrupt, oversized, or inaccessible library is not that evidence.
       if (raw === null) return [];
@@ -80,8 +110,8 @@
     }
   }
 
-  function readActive(storage) {
-    const active = readJson(storage, 'active_build');
+  function readActive(storage, libraryStorage = storage, prefix = PREFIX) {
+    const active = readJson(storage, 'active_build',prefix);
     if (!active || !['local','cloud'].includes(active.scope) || !validId(active.id) ||
         typeof active.sourceValue !== 'string' || !active.sourceValue ||
         typeof active.libraryCode !== 'string' || !active.libraryCode.startsWith('SEB1:')) return null;
@@ -91,7 +121,7 @@
     // namespace. readSelection still verifies the current calculation.
     let row = null;
     if (active.scope === 'local') {
-      const library = readLocalLibrary(storage);
+      const library = readLocalLibrary(libraryStorage,prefix);
       if (!library) return null;
       for (const entry of library) {
         if (!entry || entry.id !== active.id) continue;
@@ -102,12 +132,39 @@
     return {active, row};
   }
 
-  function readSelection(storage, ui = {}) {
-    const linked = readActive(storage);
-    if (!linked || ui.loading) return null;
-    const {active, row} = linked;
-    const model = readJson(storage, 'model_v1');
-    const display = readJson(storage, 'display_v1');
+  function readSelection(storage, ui = {}, tabStorage = null, pathname = '/poe2') {
+    if (ui.loading) return null;
+    // Solved Exile keeps Live and PTR model/library data separately,
+    // even when both use tree_version 5. Never reuse the other realm's
+    // stored pair or active ID while the current route is changing.
+    const prefix=realmPrefix(pathname);
+    // A tab can have a newer calculation than persisted localStorage.
+    // Take the model/display/active record from the same store; a partial
+    // tab transition must not fall back to a stale global calculation.
+    // Read/parse each bounded calculation record only once.
+    let current=storage, model, display, rawActive;
+    try {
+      if (tabStorage && tabStorage!==storage) {
+        const m=tabStorage.getItem(prefix+'model_v1');
+        const d=tabStorage.getItem(prefix+'display_v1');
+        if (m!==null || d!==null) {
+          current=tabStorage;
+          model=parseStoredJson(m);
+          display=parseStoredJson(d);
+        }
+      }
+      if (current===storage) {
+        model=readJson(storage,'model_v1',prefix);
+        display=readJson(storage,'display_v1',prefix);
+      }
+      rawActive=current.getItem(prefix+'active_build');
+    } catch (_) { return null; }
+    // The saved library remains global; its row must still match a
+    // tab-local saved selection. An explicit draft has no active record.
+    const hasActive=rawActive!==null && rawActive!=='null';
+    const linked=hasActive?readActive(current,storage,prefix):null;
+    if (hasActive&&!linked) return null;
+    const active=linked?.active,row=linked?.row;
     const view = display?.shown?.view;
 
     // The active ID can be present while the engine is still displaying
@@ -115,59 +172,83 @@
     // Compare opaque calculation state only within this page. Never send
     // its values, URLs, build codes, or unrelated storage through IPC.
     if (!model || model.v !== 1 || model.game !== 'poe2' ||
-        model.savedSource !== active.sourceValue ||
         !display || display.v !== 1 ||
         typeof model.token !== 'string' || !model.token || model.token !== display.token ||
         typeof model.item_view !== 'string' || !model.item_view || model.item_view !== display.item_view ||
         !view || view.reply !== 'view' || view.game !== 2 ||
         !Number.isSafeInteger(view.tree_version) || view.tree_version < 1 || view.tree_version > 255) return null;
 
-    const savedName = boundedText(active.name, 240) || boundedText(row?.name, 240);
+    // A coherent stored pair may still describe the previous build.
+    // Check independent, real visible calculation counters when present.
+    const evidence=[
+      [ui.pointsUsed,view.points_used],
+      [ui.level,view.level],
+      [ui.skillGroup,view.main_group]
+    ];
+    if (evidence.some(([live,stored])=>Number.isSafeInteger(live)&&
+        Number.isSafeInteger(stored)&&live!==stored)) return null;
+    const currentEvidence=evidence.every(([live,stored])=>
+      Number.isSafeInteger(live)&&Number.isSafeInteger(stored)&&live===stored);
+    const sourceLinked=!!active&&model.savedSource===active.sourceValue;
+    const savedName = boundedText(active?.name, 240) || boundedText(row?.name, 240);
     const liveName = boundedText(ui.name, 240);
-    // Without a library row, also require evidence of the live build
-    // title. Do not link a retained active record to a loading draft.
-    if (!row && (!savedName || !liveName)) return null;
-    // A dirty Solved Exile model retains the saved calculation as an
-    // object; the current title may be auto-generated from the newly
-    // selected skill (or edited) without changing the saved library
-    // record. The verified savedSource/current token/item_view above,
-    // not that mutable title, identify this linked dirty calculation.
-    // Keep the clean-title guard for pending switches/default drafts.
-    const baseline = model.saved;
-    const linkedDirty = !!baseline && typeof baseline==='object' && !Array.isArray(baseline) &&
-      typeof baseline.token==='string' && !!baseline.token &&
-      typeof baseline.item_view==='string' && !!baseline.item_view;
-    if (savedName && liveName && savedName!==liveName) {
-      if (!linkedDirty) return null;
-      // On the live site the active-skill combobox group is zero based;
-      // view.main_group is one based. If both are exposed but disagree,
-      // the title/calculation is still catching up with a UI transition.
-      const groupKnown = Number.isSafeInteger(ui.skillGroup) && Number.isSafeInteger(view.main_group);
-      if ((groupKnown && ui.skillGroup!==view.main_group) || (!row && !groupKnown)) return null;
+    if (sourceLinked) {
+      // Without a library row, also require evidence of the live build
+      // title. Do not link a retained active record to a loading draft.
+      if (!row && (!savedName || !liveName)) return null;
+      // A genuinely edited linked model can change its generated title.
+      // A retained but clean baseline object alone is not a dirty edit.
+      const baseline = model.saved;
+      const linkedDirty = !!baseline && typeof baseline==='object' && !Array.isArray(baseline) &&
+        typeof baseline.token==='string' && !!baseline.token &&
+        typeof baseline.item_view==='string' && !!baseline.item_view &&
+        (model.savedClean===false || baseline.token!==model.token || baseline.item_view!==model.item_view);
+      if (savedName && liveName && savedName!==liveName) {
+        if (!linkedDirty) return null;
+        const groupKnown = Number.isSafeInteger(ui.skillGroup) && Number.isSafeInteger(view.main_group);
+        if ((groupKnown && ui.skillGroup!==view.main_group) || (!row && !groupKnown)) return null;
+      }
+    } else {
+      // The live site's unsaved imported/edited drafts use the same
+      // coherent model and display records, with no savedSource. Use
+      // the current visible points, skill group and character level as
+      // independent proof; never reinterpret a mismatched saved source
+      // as a draft. A retained active ID additionally needs an unnamed
+      // title (the site's explicit draft indicator).
+      if ((model.savedSource!==undefined && model.savedSource!==null && model.savedSource!=='') ||
+          !liveName || !currentEvidence || (hasActive && ui.draft!==true)) return null;
     }
     const name = liveName || savedName;
     const nodes = ids(view.nodes, true);
-    if (!nodes || !Array.isArray(view.node_modes) || view.node_modes.length > MAX_NODES) return null;
+    if (!nodes || (!sourceLinked && !nodes.length) ||
+        !Array.isArray(view.node_modes) || view.node_modes.length > MAX_NODES) return null;
 
     const planned = new Set(nodes);
     const weapons = new Map();
     // Observed live v5 view rows are [node, weapon-set, attribute-choice].
-    // A value of 0 in the weapon-set column means shared allocation.
+    // A value of 0 means shared allocation; current views also use 3
+    // for the combined weapon-set mode. Keep it in the consistency check
+    // but not as an exclusive assignment in the native 1/2 guide format.
     for (const mode of view.node_modes) {
       if (!Array.isArray(mode) || mode.length < 2 || !validNode(mode[0]) ||
-          ![0, 1, 2].includes(mode[1])) return null;
+          ![0, 1, 2, 3].includes(mode[1])) return null;
       const [id, set] = mode;
       if (!planned.has(id) || set === 0) continue;
       if (weapons.has(id) && weapons.get(id) !== set) return null;
       weapons.set(id, set);
     }
     const build = {
-      id: active.id, name: name || 'Saved build',
+      id: sourceLinked?active.id:'overexile-current-draft',
+      name: name || 'Saved build',
       tree_version: view.tree_version, nodes,
-      weapon_sets: [...weapons].sort(([a], [b]) => a - b).map(([id, set]) => ({id, set})),
-      search_ids: ids(ui.searchIds), selected_ids: ids(ui.selectedIds)
+      weapon_sets: [...weapons].filter(([,set])=>set!==3)
+        .sort(([a], [b]) => a - b).map(([id, set]) => ({id, set})),
+      // Keep the legacy linked-build fields and their original bound;
+      // the snapshot also carries the independently bounded live search.
+      search_ids: ids(Array.isArray(ui.searchIds)?ui.searchIds.slice(0,MAX_NODES):ui.searchIds),
+      selected_ids: ids(ui.selectedIds)
     };
-    const query = boundedText(ui.searchQuery, 128);
+    const query = boundedSearchQuery(ui.searchQuery);
     if (query) build.search_query = query;
     // The engine's class and ascendancy numbers are internal indexes.
     // Pass the actual current display name; Rust resolves it against the
@@ -201,6 +282,7 @@
           marker.y < 0 || marker.y > viewport[1] ||
           typeof marker.color !== 'string' || !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(marker.color)) return [];
       const result = {x: marker.x, y: marker.y, r: marker.r, color: marker.color};
+      if (marker.kind==='search') result.kind='search';
       const label = boundedText(marker.label, 100);
       if (label) result.label = label;
       return [result];
@@ -399,7 +481,7 @@ html[data-overexile-camera-hold] [data-overexile-plan-piece] { cursor: wait !imp
   font: 12px/1.35 system-ui, sans-serif !important; pointer-events: auto !important;
 }
 html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: block !important; }
-[data-overexile-trigger], [data-overexile-restore], [data-overexile-control] button {
+[data-overexile-trigger], [data-overexile-update-ready], [data-overexile-restore], [data-overexile-control] button {
   box-sizing: border-box !important; margin: 0 !important; white-space: nowrap !important;
   color: var(--se-ink-2, var(--color-ink-secondary, ButtonText)) !important;
   background: var(--se-surface-solid, var(--panel-solid, ButtonFace)) !important;
@@ -409,15 +491,18 @@ html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: blo
   font-size: var(--oe-font-size, 13px) !important; font-weight: 600 !important;
   line-height: var(--oe-line-height, 1.3) !important;
 }
-[data-overexile-trigger] {
+[data-overexile-trigger], [data-overexile-update-ready] {
   display: inline-flex !important; align-items: center !important; justify-content: center !important;
   position: fixed !important; z-index: 54 !important; flex: none !important;
   min-height: var(--oe-trigger-height, 28px) !important; height: auto !important;
   min-width: 0 !important; width: max-content !important; padding: 0 9px !important;
 }
-[data-overexile-trigger][data-overexile-anchor="toolbar"] {
+[data-overexile-trigger][data-overexile-anchor="toolbar"], [data-overexile-update-ready] {
   position: relative !important; inset: auto !important; z-index: 2 !important;
   flex: 0 0 auto !important; align-self: center !important;
+}
+[data-overexile-update-ready] {
+  border-color: var(--accent, var(--se-accent-ink, Highlight)) !important;
 }
 /* Extend the site's own two-row desk toolbar layout only when adding
    our button leaves insufficient space for its real side controls. */
@@ -432,7 +517,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   order: 1 !important; flex: 1 0 100% !important; justify-content: center !important;
   background: transparent !important; border-color: transparent !important;
 }
-[data-overexile-trigger]:hover, [data-overexile-control] button:hover {
+[data-overexile-trigger]:hover, [data-overexile-update-ready]:hover, [data-overexile-control] button:hover {
   background: var(--bg-hover, var(--se-surface-raised, ButtonFace)) !important;
 }
 [data-overexile-trigger][aria-expanded="true"], [data-overexile-control] button[aria-pressed="true"] {
@@ -440,7 +525,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   border-color: var(--accent, var(--se-accent-ink, Highlight)) !important;
   color: var(--se-selected-ink, var(--color-ink, ButtonText)) !important;
 }
-[data-overexile-trigger]:focus-visible, [data-overexile-control] button:focus-visible,
+[data-overexile-trigger]:focus-visible, [data-overexile-update-ready]:focus-visible, [data-overexile-control] button:focus-visible,
 [data-overexile-restore]:focus-visible {
   outline: 2px solid var(--accent, Highlight) !important; outline-offset: 2px !important;
 }
@@ -506,6 +591,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   let preferredMode = ['planner','planning','collapsed'].includes(win.__overexileStartMode) ? win.__overexileStartMode : 'game';
   let effectiveMode = 'planner';
   let controls, controlsTrigger, modeButtons, statusNode, markerCanvas, markerContext, planHitLayer, showControl, cameraProgress, style;
+  let updateButton, readyUpdate = null;
   let controlsOpen = false;
   let toolbarFit = {header:null, width:0, overlapSince:0};
   let inspectorLayout = null;
@@ -522,6 +608,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   let siteSnapshots = [];
   let siteFrameCounter = Date.now() * 1024 + Math.floor(Math.random()*1024);
   let markerBuildKey = '';
+  let markerSearchActive = false;
   let lastMessage = '';
   let lastSentAt = 0;
   let lastStateKey = '';
@@ -532,6 +619,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   let timerStarted = false;
   let restore = null;
   let searchFocusRequest = null;
+  let importFocusRequest = null;
   let cameraSync = null;
   let cameraSyncCounter = Date.now() * 1024 + Math.floor(Math.random()*1024);
   let cameraPointerGuard = null;
@@ -558,6 +646,12 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
 
   function storage() {
     try { return win.localStorage; } catch (_) { return null; }
+  }
+
+  function readCurrentSelection(ui) {
+    let tab = null;
+    try { tab=win.sessionStorage; } catch (_) { /* Storage may be unavailable. */ }
+    return readSelection(storage(),ui,tab,win.location.pathname);
   }
 
   function liveRoute() {
@@ -608,20 +702,33 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     const text = selector => boundedText(doc.querySelector(selector)?.textContent, 240);
     // Only accept node IDs if the real site explicitly exposes a semantic
     // selection or search-result attribute. Do not inspect framework internals.
-    const collect = selector => [...doc.querySelectorAll(selector)].slice(0, MAX_NODES)
+    const collect = (selector,limit=MAX_NODES) => [...doc.querySelectorAll(selector)].slice(0, limit)
       .map(element => {
         const id = element.getAttribute('data-node-id') || element.getAttribute('data-passive-id');
         return /^\d+$/.test(id || '') ? Number(id) : 0;
       });
+    const searchInput=doc.querySelector('#tabpanel-tree [data-tree-hud-tools-col] input[aria-label="Search passive tree nodes"]')||
+      doc.querySelector('#tabpanel-tree input[placeholder*="Search nodes" i]');
+    const searchQuery=boundedSearchQuery(searchInput?.value);
+    // An empty query wins over retained/stale semantic match attributes.
+    const searchIds=searchQuery?ids(collect(
+      '#tabpanel-tree [data-node-id][data-search-match="true"], #tabpanel-tree [data-passive-id][data-search-match="true"]',
+      MAX_SEARCH_IDS),false,MAX_SEARCH_IDS):[];
     const skillValue=doc.querySelector('[data-testid="sidebar-selected-skill-select"]')?.getAttribute('data-value');
     const skillGroup=/^(\d{1,4}):/.exec(skillValue||'');
+    const title=doc.querySelector('header.desk-toolbar .desk-tb-name');
+    const points=doc.querySelector('main.desk-work[data-desk-tab="tree"] #tabpanel-tree [data-testid="tree-points-allocated"]');
+    const pointsText=visible(points,viewport)?boundedText(points.textContent,8):'';
+    const level=/^Lv\s*(\d{1,3})\b/.exec(text('header.desk-toolbar [data-testid="character-readout-name"]'));
     return {
-      name: text('header.desk-toolbar .desk-tb-name'),
+      name: boundedText(title?.textContent,240),
+      draft: title?.hasAttribute('data-unnamed')===true,
+      pointsUsed: /^\d{1,4}$/.test(pointsText)?Number(pointsText):undefined,
+      level: level?Number(level[1]):undefined,
       ascendancy: text('[data-testid="character-readout-ascendancy"]'),
       loading: visible(doc.querySelector('[data-testid="header-loading-bar"]'), viewport),
       skillGroup: skillGroup ? Number(skillGroup[1])+1 : undefined,
-      searchQuery: boundedText(doc.querySelector('input[placeholder*="Search nodes" i]')?.value, 128),
-      searchIds: collect('[data-node-id][data-search-match="true"], [data-passive-id][data-search-match="true"]'),
+      searchQuery, searchIds,
       selectedIds: collect('[data-node-id][aria-selected="true"], [data-passive-id][aria-selected="true"]')
     };
   }
@@ -784,6 +891,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     for (const element of doc.querySelectorAll(CORE)) addRect(result, element, viewport);
     for (const rect of hud) result.push(rect);
     addRect(result, controlsTrigger, viewport);
+    addRect(result, updateButton, viewport);
     addRect(result, controls, viewport);
     addRect(result, cameraProgress, viewport);
     for (const element of doc.querySelectorAll(POPUP)) {
@@ -797,7 +905,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     // Site portal popups can be siblings of the app root rather than
     // standard ARIA widgets. Capture visible, interactive floating hosts.
     for (const element of doc.body?.children || []) {
-      if (element === controls || element === controlsTrigger || element === markerCanvas || element === planHitLayer || element === showControl || element === cameraProgress ||
+      if (element === controls || element === controlsTrigger || element === updateButton || element === markerCanvas || element === planHitLayer || element === showControl || element === cameraProgress ||
           element.hasAttribute('data-build-root')) continue;
       const computed = win.getComputedStyle(element);
       if (computed.position === 'fixed' || computed.position === 'absolute') addRect(result, element, viewport);
@@ -902,6 +1010,34 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       setAttr(header,'data-overexile-toolbar-wrap','true');
   }
 
+  function removeUpdateButton() {
+    if (!updateButton?.parentNode) return;
+    updateButton.remove();
+    // Its normal-flow width may have required an extra toolbar row.
+    // Refit immediately so the native crop does not retain that row.
+    toolbarFit.header?.removeAttribute('data-overexile-toolbar-wrap');
+    toolbarFit={header:null,width:0,overlapSince:0};
+  }
+
+  function setUpdateReady(version,token) {
+    if (version===null&&token===null) {
+      readyUpdate=null;
+      removeUpdateButton();
+    } else {
+      // Match the stable numeric release format accepted by the updater.
+      // The opaque per-ready capability never enters the DOM or storage.
+      if (typeof version!=='string'||version.length>62||typeof token!=='string'||
+          token.length!==64||/[^a-f0-9]/.test(token)) return false;
+      const parts=version.split('.');
+      if (parts.length!==3||parts.some(part=>!part||part.length>20||
+          /[^0-9]/.test(part)||(part.length>1&&part[0]==='0')||
+          (part.length===20&&part>'18446744073709551615'))) return false;
+      readyUpdate={version,token};
+    }
+    update();
+    return true;
+  }
+
   function positionControls(layout, viewport) {
     const header=layout.header;
     const compare=header?.querySelector(COMPARE_BUTTON);
@@ -909,13 +1045,14 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     const reference=compareRect?compare:header?.querySelector('button');
     if (reference) {
       const computed=win.getComputedStyle(reference);
-      for (const element of [controlsTrigger,controls,showControl]) {
+      for (const element of [controlsTrigger,updateButton,controls,showControl]) {
         setCss(element,'--oe-font',computed.fontFamily);
         setCss(element,'--oe-font-size',computed.fontSize);
         setCss(element,'--oe-line-height',computed.lineHeight);
       }
     }
-    if (compareRect) setCss(controlsTrigger,'--oe-trigger-height',Math.max(24,Math.min(44,Math.round(compareRect.height)))+'px');
+    if (compareRect) for (const element of [controlsTrigger,updateButton])
+      setCss(element,'--oe-trigger-height',Math.max(24,Math.min(44,Math.round(compareRect.height)))+'px');
     const headerRect=rawRect(header);
     const tablist=compare?.closest('nav.desk-seg[role="tablist"]');
     // This is an ordinary configuration button in the actual Build
@@ -926,12 +1063,17 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       setAttr(controlsTrigger,'data-overexile-anchor','toolbar');
       if (controlsTrigger.style.left) controlsTrigger.style.removeProperty('left');
       if (controlsTrigger.style.top) controlsTrigger.style.removeProperty('top');
+      if (readyUpdate&&liveRoute()&&visible(header,viewport)) {
+        setAttr(updateButton,'title','OverExile '+readyUpdate.version+' — restart to install update');
+        if (controlsTrigger.nextElementSibling!==updateButton) controlsTrigger.after(updateButton);
+      } else removeUpdateButton();
       fitToolbar(header,tablist);
     } else {
       // Mobile/unknown layouts have no usable Compare tab. Keep only a
       // small reachable trigger below the real header, never an opaque
       // floating settings panel over the game.
       if (controlsTrigger.parentElement!==doc.body) doc.body.appendChild(controlsTrigger);
+      removeUpdateButton();
       fitToolbar(header,null);
       setAttr(controlsTrigger,'data-overexile-anchor','fallback');
       const size=rawRect(controlsTrigger);
@@ -1289,7 +1431,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       const current=siteTreeContext();
       return !!current&&current.stage===tree.stage&&sameRect(current.rect,tree.rect)&&
         sameRect(current.stage_rect,tree.stage_rect)&&cameraPathClear(current,x,y,dx,dy)&&
-        JSON.stringify(readSelection(storage(),readUi(current.viewport)))===cameraSync.buildKey;
+        JSON.stringify(readCurrentSelection(readUi(current.viewport)))===cameraSync.buildKey;
     };
     try {
       for (let i=0;i<count;i++) {
@@ -1355,6 +1497,13 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     ctx.beginPath();ctx.arc(marker.x,marker.y,marker.r,0,Math.PI*2);ctx.fill();
   }
 
+  function searchRing(ctx,marker) {
+    // Match the real site's coral search outline. r is the OUTER extent,
+    // so subtract half the two-pixel stroke from the circle's radius.
+    ctx.strokeStyle='#ff6767';ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(marker.x,marker.y,Math.max(0,marker.r-1),0,Math.PI*2);ctx.stroke();
+  }
+
   function normalizeProjection(projection,viewport) {
     if (!projection || typeof projection!=='object') return null;
     const color = v => typeof v==='string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v) ? v : '#ffd36c';
@@ -1366,6 +1515,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     });
     const paths=(Array.isArray(projection.paths)?projection.paths:[]).slice(0,MAX_MARKERS).flatMap(p=>{
       if (!p||!Array.isArray(p.points)||p.points.length<2||p.points.length>64||
+          kind(p.kind)==='search'||
           !Number.isFinite(p.width)||p.width<=0||p.width>64||
           p.points.some(v=>!Array.isArray(v)||v.length!==2||!v.every(Number.isFinite)||
             v[0]<-viewport[0]||v[0]>viewport[0]*2||v[1]<-viewport[1]||v[1]>viewport[1]*2)) return [];
@@ -1384,7 +1534,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   }
 
   function paintProjection(ctx,dpr,width,height,projection) {
-    const fallbackKind = k => ['extra','fallback','mismatch','offscreen','missing','incorrect','completed'].includes(k);
+    const fallbackKind = k => ['extra','fallback','mismatch','offscreen','missing','incorrect','completed','search'].includes(k);
     const source=siteSnapshots.find(f=>f.frame_id===projection.frame_id&&f.revision===revision);
     const m=projection.matrix;
     const frame=source&&m&&sameRect(source.rect,projection.source_rect)?source:null;
@@ -1423,7 +1573,8 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     for (const p of otherPaths) {
       ctx.strokeStyle=p.color.slice(0,7)+(p.kind==='missing'||p.kind==='incorrect'?'c8':'65');paintPath(ctx,p);
     }
-    for (const n of otherNodes) glow(ctx,n);
+    for (const n of otherNodes) if (n.kind!=='search') glow(ctx,n);
+    for (const n of otherNodes) if (n.kind==='search') searchRing(ctx,n);
     if(projection.power_layer&&frame?.powerSource&&projection.power_clip.length) {
       // Draw the actual extracted labels/dots after comparison paths so
       // their original pixels remain readable. The native host supplies
@@ -1450,7 +1601,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     if (markerCanvas.height !== h) markerCanvas.height = h;
     markerContext.setTransform(dpr, 0, 0, dpr, 0, 0);
     markerContext.clearRect(0, 0, width, height);
-    if (!transparentMode(effectiveMode) || !mainRect || !markerBuildKey) return;
+    if (!transparentMode(effectiveMode) || !mainRect || (!markerBuildKey&&!markerSearchActive)) return;
     const c = markerContext;
     c.save();
     c.beginPath();
@@ -1461,7 +1612,10 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
         const r=projectionData.clip;
         if(r){c.beginPath();c.rect(r.x,r.y,r.width,r.height);c.clip();}
         paintProjection(c,dpr,width,height,projectionData);
-      } else for (const marker of markerData) glow(c,marker);
+      } else {
+        for (const marker of markerData) if (marker.kind!=='search') glow(c,marker);
+        for (const marker of markerData) if (marker.kind==='search') searchRing(c,marker);
+      }
     } catch (_) {
       // Failed or lost paint resources must never preserve old pixels.
       c.clearRect(0,0,width,height);
@@ -1566,7 +1720,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       if (win.__overexileCameraSyncEnabled===true&&liveRoute()&&
           ((previous==='game'&&mode==='planner')||(previous==='planner'&&mode==='game'))) {
         const viewport=[win.innerWidth,win.innerHeight],layout=websiteLayout(viewport);
-        const build=readSelection(storage(),readUi(viewport));
+        const build=readCurrentSelection(readUi(viewport));
         const ready=!!siteTreeGeometry(layout,viewport);
         const tab=layout.main?.getAttribute('data-desk-tab');
         const awaitingTree=mode==='game'&&!layout.tree&&!!tab&&tab!=='tree';
@@ -1576,6 +1730,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     }
     if (mode==='collapsed'||preferredMode==='collapsed') {
       searchFocusRequest=null;
+      importFocusRequest=null;
       try {doc.activeElement?.blur();} catch (_) {}
     }
     preferredMode = mode;
@@ -1661,14 +1816,54 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     return true;
   }
 
+  function focusBuildImport(event) {
+    const toggle=event.target instanceof win.Element?event.target.closest(IMPORT_TOGGLE):null;
+    if (!toggle) return;
+    importFocusRequest=null;
+    if (!event.isTrusted||preferredMode==='collapsed'||!liveRoute()||toggle.disabled) return;
+    const panel=toggle.closest(IMPORT_PANEL);
+    const viewport=[win.innerWidth,win.innerHeight];
+    if (!visible(panel,viewport)||!visible(toggle,viewport,true)||
+        visible(panel.querySelector(IMPORT_INPUT),viewport)) return;
+    // The site's Paste a build button only opens a disclosure. It does not
+    // read the clipboard, and its own focus remains on the button. Focus
+    // the real textarea once it mounts so the user's ordinary Ctrl/Cmd+V
+    // reaches it. Never read clipboard data or synthesize a paste here.
+    const request={panel,toggle,priorFocus:doc.activeElement,path:win.location.pathname,deadline:Date.now()+650};
+    importFocusRequest=request;
+    const check=()=>{
+      if (importFocusRequest!==request) return;
+      const viewport=[win.innerWidth,win.innerHeight];
+      if (!liveRoute()||win.location.pathname!==request.path||preferredMode==='collapsed'||
+          Date.now()>request.deadline||!panel.isConnected||!visible(panel,viewport)) {
+        importFocusRequest=null;return;
+      }
+      const input=panel.querySelector(IMPORT_INPUT);
+      if (visible(input,viewport,true)&&!input.disabled&&!input.readOnly) {
+        const active=doc.activeElement;
+        const currentToggle=panel.querySelector(IMPORT_TOGGLE);
+        if (active===input) {importFocusRequest=null;return;}
+        if (active&&![toggle,currentToggle,request.priorFocus,panel,doc.body,doc.documentElement].includes(active)) {
+          importFocusRequest=null;return; // the website/user chose another control
+        }
+        try {input.focus();} catch (_) {importFocusRequest=null;return;}
+        if (doc.activeElement===input) {importFocusRequest=null;return;}
+      }
+      win.setTimeout(check,30);
+    };
+    // Let the site's own disclosure handler run and mount its input first.
+    // A subsequent real input action cancels this short focus request.
+    win.setTimeout(check,0);
+  }
+
   function setMarkers(markers, sourceRevision) {
     if (!Array.isArray(markers)) return false;
     if (markers.length) update();
-    if (markers.length && (sourceRevision !== revision || !markerBuildKey || !transparentMode(effectiveMode))) {
-      return false;
-    }
+    const normalized=normalizeMarkers(markers,[win.innerWidth,win.innerHeight]);
+    if (markers.length&&(sourceRevision!==revision||!transparentMode(effectiveMode)||
+        (!markerBuildKey&&(!markerSearchActive||normalized.some(n=>n.kind!=='search'))))) return false;
     projectionData = null;
-    markerData = normalizeMarkers(markers, [win.innerWidth, win.innerHeight]);
+    markerData = normalized.filter(n=>markerSearchActive||n.kind!=='search');
     drawMarkers();
     return true;
   }
@@ -1678,10 +1873,16 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       projectionData=null;markerData=[];drawMarkers();return true;
     }
     update();
-    if (!transparentMode(effectiveMode)||!markerBuildKey||sourceRevision!==revision||
+    if (!transparentMode(effectiveMode)||sourceRevision!==revision||
         !Number.isSafeInteger(frame_generation)||frame_generation<0||frame_generation<projectionGeneration) return false;
     const data=normalizeProjection(projection,[win.innerWidth,win.innerHeight]);
     if (!data) return false;
+    // No linked calculation means that only active, current search rings
+    // may be painted. Site captures, planning targets, and ordinary
+    // allocation or power projections still require linked evidence.
+    if (!markerBuildKey&&(!markerSearchActive||data.paths.length||data.power_layer||
+        data.nodes.some(n=>n.kind!=='search'))) return false;
+    if (!markerSearchActive) data.nodes=data.nodes.filter(n=>n.kind!=='search');
     projectionGeneration=frame_generation;
     markerData=[];
     projectionData=data;
@@ -1763,6 +1964,23 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       });
       doc.body.appendChild(controlsTrigger);
     }
+    if (!updateButton) {
+      updateButton=doc.createElement('button');
+      updateButton.type='button';
+      updateButton.setAttribute('data-overexile-update-ready','');
+      updateButton.textContent='OverExile update ready · restart';
+      updateButton.addEventListener('click',event=>{
+        event.stopPropagation();
+        if (event.isTrusted&&readyUpdate&&preferredMode!=='collapsed'&&liveRoute()&&
+            updateButton.isConnected&&updateButton.previousElementSibling===controlsTrigger&&
+            visible(updateButton,[win.innerWidth,win.innerHeight],true))
+          post({type:'install-update',token:readyUpdate.token});
+      });
+      updateButton.addEventListener('keydown',event=>{
+        if (['Enter',' ','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key))
+          event.stopPropagation();
+      });
+    }
     if (!controls) {
       controls = doc.createElement('div');
       controls.setAttribute('data-overexile-control', '');
@@ -1823,7 +2041,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
         ['#d3bf86','Live planner','Mapped pixels from the actual Solved Exile plan'],
         ['#f4a55f','Set I','Planned weapon set I fallback tint'],
         ['#b994ff','Set II','Planned weapon set II fallback tint'],
-        ['#55eaff','Search','Planner search if exposed']
+        ['#ff6767','Search','Passive-tree search match']
       ]);
       controls.append(brand,...modeButtons.values(),allocatedToggle,hide,quit,statusNode,actualLegend,planningLegend);
       doc.body.appendChild(controls);
@@ -1858,7 +2076,9 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       finishRestore(true);
       return;
     }
-    if (Date.now() > restore.deadline || !liveRoute()) {
+    // The browser import's pending saved ID belongs to the Live library.
+    // Never open that build while the planner is displaying its PTR copy.
+    if (Date.now() > restore.deadline || !liveRoute() || realmPrefix(win.location.pathname)!==PREFIX) {
       finishRestore(false);
       return;
     }
@@ -1912,12 +2132,14 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     if (preferredMode!=='collapsed'&&doc.documentElement.getAttribute('data-overexile-mode')==='collapsed')
       doc.documentElement.setAttribute('data-overexile-mode','planner');
     const layout = websiteLayout(viewport);
+    const ui=liveRoute()?readUi(viewport):null;
+    const build=ui?readCurrentSelection(ui):null;
     const full = [{x: 0, y: 0, width: viewport[0], height: viewport[1]}];
     const cameraTree=cameraSync?siteTreeGeometry(layout,viewport):null;
     if (cameraSync && (win.__overexileCameraSyncEnabled!==true||cameraSync.mode!==preferredMode||
         Date.now()>=cameraSync.deadline||!liveRoute()||layout.dialog||
         (!cameraTree&&!cameraSync.awaitingTree)||
-        JSON.stringify(readSelection(storage(),readUi(viewport)))!==cameraSync.buildKey)) clearCameraSync();
+        JSON.stringify(build)!==cameraSync.buildKey)) clearCameraSync();
     const holdingCamera=cameraSync?.mode==='planner';
     // Non-tree tabs and dialogs temporarily need the full website. This
     // does not change what the user selected in OverExile settings.
@@ -1968,7 +2190,6 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       doc.documentElement.setAttribute('data-overexile-mode', mode);
     }
     for (const [value,button] of modeButtons) setAttr(button,'aria-pressed',String(preferredMode===value));
-    const build = liveRoute() ? readSelection(storage(), readUi(viewport)) : null;
     updateRestore(viewport, build);
     if (cameraSync) {
       if (JSON.stringify(build)!==cameraSync.buildKey) {
@@ -1977,8 +2198,12 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       } else if (mode==='game'&&cameraTree) cameraSync.awaitingTree=false;
     }
 
+    const search_query=mode!=='collapsed'&&layout.tree?ui?.searchQuery||'':'';
+    const search_ids=search_query?ui.searchIds:[];
+    const planner_dirty=!!ui&&!!doc.querySelector('header.desk-toolbar [data-testid="desk-save"] .desk-tb-save-dot');
+    const planner_ptr=ui?realmPrefix(win.location.pathname)===PTR_PREFIX:undefined;
     const state = {mode, tree: mode==='collapsed'?false:layout.tree, interactive:mode!=='collapsed'&&layout.interactive, show_allocated:showAllocated,
-      ...readNodePower(viewport),rects,panel_rects:inputPanels,build,viewport};
+      ...readNodePower(viewport),search_query,search_ids,planner_dirty,planner_ptr,rects,panel_rects:inputPanels,build,viewport};
     const stateKey = JSON.stringify(state);
     if (stateKey !== lastStateKey) {
       // Never carry old marker positions forward after a selection or a
@@ -1993,6 +2218,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       }
       siteSnapshots=[];
       markerBuildKey = build ? JSON.stringify(build) : '';
+      markerSearchActive=!!search_query&&transparentMode(mode);
       revision += 1;
       lastStateKey = stateKey;
       effectiveMode = mode;
@@ -2028,7 +2254,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   }
 
   Object.defineProperty(win, '__overexile', {
-    value: Object.freeze({setMode,setMarkers,setStatus,setProjection,setPlanTargets,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch}),
+    value: Object.freeze({setMode,setMarkers,setStatus,setUpdateReady,setProjection,setPlanTargets,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch}),
     configurable: false, enumerable: false
   });
 
@@ -2057,6 +2283,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       if (records.some(record =>
         record.target !== controls && !controls.contains(record.target) &&
         record.target !== controlsTrigger && !controlsTrigger.contains(record.target) &&
+        record.target !== updateButton && !updateButton.contains(record.target) &&
         record.target !== markerCanvas && record.target !== planHitLayer && record.target !== showControl && record.target !== cameraProgress &&
         !planHitLayer.contains(record.target) && record.target !== style &&
         !['data-overexile-mode','data-overexile-camera-hold'].includes(record.attributeName))) schedule();
@@ -2089,13 +2316,16 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       win.addEventListener(type,guardCameraPointer,{capture:true,passive:false});
     for (const type of ['pointerdown','click','auxclick','contextmenu','keydown','keyup'])
       doc.addEventListener(type,blockPoe1,{capture:true,passive:false});
+    doc.addEventListener('click',focusBuildImport,{capture:true,passive:true});
     doc.addEventListener('pointerdown',event=>{
+      if (event.isTrusted) importFocusRequest=null;
       if (controlsOpen&&!controls.contains(event.target)&&!controlsTrigger.contains(event.target)) {
         setControlsOpen(false);
         schedule();
       }
     },{capture:true,passive:true});
     doc.addEventListener('keydown',event=>{
+      if (event.isTrusted) importFocusRequest=null;
       if (controlsOpen&&event.key==='Escape') {
         event.preventDefault();
         event.stopPropagation();

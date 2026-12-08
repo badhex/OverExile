@@ -53,6 +53,9 @@ class HostProtocolTest(unittest.TestCase):
             ])
             self.assertEqual(proc.returncode, 0, proc.stderr)
             events = self.events(proc)
+            # The release worker must not count a merely spawned helper as
+            # ready. Only a successfully initialized native browser reports it.
+            self.assertEqual(events.count({"kind": "initialized"}), 1, events)
             self.assertTrue(any(e.get("kind") == "geometry"
                                 and e.get("width") == 900
                                 and e.get("height") == 600

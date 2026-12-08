@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 pub const SITE: &str = "https://app.solvedexile.com";
 pub const MAX_MESSAGE: usize = 256 * 1024;
 const MAX_REGIONS: usize = 96;
+const MAX_SEARCH_QUERY_BYTES: usize = 256;
+const MAX_SEARCH_IDS: usize = 6000;
 pub const FRAME_TTL: Duration = Duration::from_millis(1800);
 const VISIBILITY_TTL: Duration = Duration::from_millis(3200);
 
@@ -71,6 +73,12 @@ pub struct Snapshot {
     /// loading skeleton. It can establish a fresh browser surface.
     #[serde(default)]
     pub interactive: bool,
+    /// The website's own Save indicator reports unsaved planner changes.
+    #[serde(default)]
+    pub planner_dirty: bool,
+    /// Only the site's public Live/PTR route, not a build or account ID.
+    #[serde(default)]
+    pub planner_ptr: Option<bool>,
     #[serde(default)]
     pub show_allocated: bool,
     #[serde(default)]
@@ -79,6 +87,12 @@ pub struct Snapshot {
     pub node_power_loading: bool,
     #[serde(default)]
     pub node_power_key: Option<String>,
+    /// Search belongs to the visible tree, not to a linked saved build.
+    /// Some("") explicitly clears the query from older selection fields.
+    #[serde(default)]
+    pub search_query: Option<String>,
+    #[serde(default)]
+    pub search_ids: Vec<u32>,
     /// One explicit mode-switch camera alignment request. It does not
     /// change the renderer revision or authorize any game input.
     #[serde(default)]
@@ -154,6 +168,10 @@ pub enum Message {
     Snapshot(Snapshot),
     Hide,
     Close,
+    #[serde(rename = "install-update")]
+    InstallUpdate {
+        token: String,
+    },
     #[serde(rename = "plan-node")]
     PlanNode {
         id: u32,
@@ -162,6 +180,12 @@ pub enum Message {
         revision: u64,
         frame_generation: u64,
     },
+}
+
+pub fn valid_node_search(query: Option<&str>, ids: &[u32]) -> bool {
+    query.is_none_or(|q| q.len() <= MAX_SEARCH_QUERY_BYTES)
+        && ids.len() <= MAX_SEARCH_IDS
+        && !ids.contains(&0)
 }
 
 pub fn parse_message(url: &str, body: &str) -> Option<Message> {
@@ -183,6 +207,9 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         if s.node_power_key.as_ref().is_some_and(|key| key.len() > 512) {
             return None;
         }
+        if !valid_node_search(s.search_query.as_deref(), &s.search_ids) {
+            return None;
+        }
         if s.rects.len() > MAX_REGIONS || s.panel_rects.len() > MAX_REGIONS {
             return None;
         }
@@ -190,6 +217,15 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
             .iter()
             .chain(s.panel_rects.iter())
             .any(|r| ![r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite()))
+        {
+            return None;
+        }
+    }
+    if let Message::InstallUpdate { token } = &message {
+        if token.len() != 64
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
             return None;
         }
@@ -256,11 +292,24 @@ pub struct Viewport {
 #[derive(Default, Debug)]
 pub struct Visibility {
     hidden_for_tree: bool,
+    paused: bool,
 }
 
 impl Visibility {
     pub fn hide_until_next_tree(&mut self) {
         self.hidden_for_tree = true;
+    }
+    /// A tray pause is independent of the site's temporary Hide control.
+    /// Closing and reopening the tree cannot silently resume it.
+    pub fn pause(&mut self) {
+        self.paused = true;
+    }
+    pub fn resume(&mut self) {
+        self.paused = false;
+        self.hidden_for_tree = false;
+    }
+    pub fn paused(&self) -> bool {
+        self.paused
     }
     pub fn update(
         &mut self,
@@ -279,6 +328,7 @@ impl Visibility {
             && tree_visible
             && (target_focused || overlay_focused)
             && !self.hidden_for_tree
+            && !self.paused
             && !locked
     }
     pub fn hidden_for_tree(&self) -> bool {
@@ -299,6 +349,66 @@ pub struct Marker {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn snapshot_search_input_is_bounded_before_projection() {
+        let snapshot = |query: String, ids: Vec<u32>| {
+            serde_json::json!({
+                "type":"snapshot", "mode":"game", "tree":true,
+                "search_query":query, "search_ids":ids
+            })
+            .to_string()
+        };
+        assert!(parse_message(SITE, &snapshot("life".into(), vec![1, 2])).is_some());
+        assert!(parse_message(SITE, &snapshot(String::new(), vec![])).is_some());
+        assert!(parse_message(SITE, &snapshot("x".repeat(257), vec![])).is_none());
+        assert!(parse_message(SITE, &snapshot("life".into(), vec![1; 6001])).is_none());
+        assert!(parse_message(SITE, &snapshot("life".into(), vec![0])).is_none());
+    }
+
+    #[test]
+    fn toolbar_install_request_requires_private_channel_and_bounded_capability() {
+        let channel = "a".repeat(64);
+        let token = "b".repeat(64);
+        let body = serde_json::json!({"type":"install-update","channel":channel,"token":token});
+        assert!(
+            matches!(parse_authenticated_message(SITE, &body.to_string(), &channel),
+            Some(Message::InstallUpdate { token: actual }) if actual == token)
+        );
+        assert!(parse_authenticated_message(SITE, &body.to_string(), &"c".repeat(64)).is_none());
+        for invalid in ["", "abc", &"B".repeat(64), &"b".repeat(65)] {
+            let wrong =
+                serde_json::json!({"type":"install-update","channel":channel,"token":invalid});
+            assert!(parse_authenticated_message(SITE, &wrong.to_string(), &channel).is_none());
+        }
+    }
+
+    #[test]
+    fn tray_pause_survives_closing_and_reopening_the_tree() {
+        let mut gate = Visibility::default();
+        let now = Instant::now();
+        assert!(gate.update(now, true, true, true, false, false));
+        gate.pause();
+        assert!(gate.paused());
+        assert!(!gate.update(now, true, true, true, false, false));
+        assert!(!gate.update(now, true, false, true, false, false));
+        assert!(!gate.update(now, true, true, true, false, false));
+        gate.resume();
+        assert!(!gate.paused());
+        assert!(gate.update(now, true, true, true, false, false));
+    }
+
+    #[test]
+    fn tray_resume_clears_temporary_hide_but_respects_game_visibility() {
+        let mut gate = Visibility::default();
+        let now = Instant::now();
+        gate.hide_until_next_tree();
+        assert!(!gate.update(now, true, true, true, false, false));
+        gate.resume();
+        assert!(gate.update(now, true, true, true, false, false));
+        assert!(!gate.update(now, true, false, true, false, false));
+        assert!(!gate.update(now, true, true, true, false, true));
+    }
 
     #[test]
     fn camera_sync_requests_are_bounded_and_require_a_transparent_tree() {
@@ -418,10 +528,14 @@ mod tests {
             mode,
             tree,
             interactive: false,
+            planner_dirty: false,
+            planner_ptr: None,
             show_allocated: false,
             node_power: false,
             node_power_loading: false,
             node_power_key: None,
+            search_query: None,
+            search_ids: vec![],
             camera_sync: None,
             rects: vec![],
             panel_rects: vec![],

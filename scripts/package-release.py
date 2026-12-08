@@ -23,6 +23,8 @@ PLATFORMS = ("linux-x86_64", "windows-x86_64", "macos-arm64", "macos-x86_64")
 VERSION = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 WEBVIEW2_LOADER_SHA256 = "86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5"
 MARKER = re.compile(r"\[release (v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\]")
+RELEASE_MANIFEST = "overexile-release.json"
+MAC_SIGNATURE = "Contents/_CodeSignature/CodeResources"
 
 
 def release_version(requested: str) -> tuple[str, str]:
@@ -95,8 +97,9 @@ sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 libgtk-layer-shell0 \\
   curl libglib2.0-bin xdg-utils
 ```
 
-Keep `overexile` and `overexile-kde-host` next to each other. From the extracted
-folder, run:
+Keep the extracted folder intact, including `overexile-updater`,
+`overexile-kde-host` and `overexile-release.json`. From the extracted folder,
+run:
 
 ```sh
 ./overexile
@@ -111,6 +114,7 @@ WINDOWS_RUNTIME = """# Run OverExile on Windows
 This is the portable x86-64 Windows build. Extract the entire ZIP, then run
 `overexile.exe` from the extracted folder. No Rust compiler is required.
 
+- Keep the extracted folder intact, including `overexile-updater.exe` and `overexile-release.json`.
 - Keep the included `WebView2Loader.dll` next to `overexile.exe`. The loader is from Microsoft's WebView2 SDK 1.0.3800.47; its redistribution license and notices are included.
 - Install the official Microsoft Edge [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if it is missing.
 - If a Microsoft C++ runtime DLL is missing, install the official [x64 Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
@@ -134,6 +138,9 @@ The app uses the system WKWebView and screen-recording APIs. Grant OverExile
 Screen & System Audio Recording permission in System Settings > Privacy &
 Security when macOS requests it; restart the application if macOS asks. Use
 a windowed or borderless PoE2 window.
+
+Do not modify files inside the app bundle. It contains the signed updater
+helper and release inventory used for whole-bundle updates.
 
 The application is ad hoc signed, **not notarized** and not signed with an
 Apple Developer ID certificate. macOS may block a quarantined download. Verify
@@ -167,7 +174,49 @@ def copy_browser_companion(stage: Path) -> None:
         (folder / name).chmod(0o644)
 
 
-def write_app(stage: Path, binary: Path, version: str, arch: str) -> Path:
+def manifest_path(platform: str) -> str:
+    return f"Contents/Resources/{RELEASE_MANIFEST}" if platform.startswith("macos-") else RELEASE_MANIFEST
+
+
+def file_inventory(root: Path, platform: str) -> list[str]:
+    files = []
+    marker = manifest_path(platform)
+    for path in root.rglob("*"):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError(f"Non-regular entry in release inventory: {path}")
+        relative = path.relative_to(root).as_posix()
+        if path.is_file() and relative != marker:
+            files.append(relative)
+    return sorted(files)
+
+
+def write_release_manifest(root: Path, version: str, platform: str) -> dict:
+    files = file_inventory(root, platform)
+    if platform.startswith("macos-"):
+        # The bundle's resource seal includes this manifest. Describe the
+        # expected signature file now, then verify the final inventory after
+        # signing, without making any changes to signed resources.
+        files.append(MAC_SIGNATURE)
+    manifest = {
+        "schema": 1, "version": version, "platform": platform, "files": sorted(files),
+    }
+    destination = root / manifest_path(platform)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    destination.chmod(0o644)
+    return manifest
+
+
+def verify_release_manifest(root: Path, manifest: dict) -> None:
+    platform = manifest["platform"]
+    marker = root / manifest_path(platform)
+    if (file_inventory(root, platform) != manifest["files"]
+            or not marker.is_file()
+            or json.loads(marker.read_text(encoding="utf-8")) != manifest):
+        raise ValueError(f"Final release inventory does not match {marker}")
+
+
+def write_app(stage: Path, binary: Path, updater: Path, version: str, arch: str) -> Path:
     if sys.platform != "darwin":
         raise ValueError("macOS bundles must be packaged and signed on a native macOS runner.")
     app = stage / "OverExile.app"
@@ -176,6 +225,9 @@ def write_app(stage: Path, binary: Path, version: str, arch: str) -> Path:
     executable.parent.mkdir(parents=True)
     shutil.copyfile(binary, executable)
     executable.chmod(0o755)
+    worker = executable.with_name("overexile-updater")
+    shutil.copyfile(updater, worker)
+    worker.chmod(0o755)
     plist = {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleDisplayName": "OverExile",
@@ -192,12 +244,17 @@ def write_app(stage: Path, binary: Path, version: str, arch: str) -> Path:
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(plist, stream, sort_keys=True)
     subprocess.run(["plutil", "-lint", str(contents / "Info.plist")], check=True)
-    architectures = subprocess.check_output(["lipo", "-archs", str(executable)], text=True).split()
-    if architectures != [arch]:
-        raise ValueError(f"Unexpected Mach-O architectures: {architectures}")
-    subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(app)], check=True)
-    subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)], check=True)
+    for native in (executable, worker):
+        architectures = subprocess.check_output(["lipo", "-archs", str(native)], text=True).split()
+        if architectures != [arch]:
+            raise ValueError(f"Unexpected Mach-O architectures for {native.name}: {architectures}")
     return executable
+
+
+def verify_version(executable: Path, name: str, version: str, cwd: Path) -> None:
+    actual = subprocess.check_output([str(executable), "--version"], cwd=cwd, text=True, timeout=30).strip()
+    if actual != f"{name} {version}":
+        raise ValueError(f"Unexpected {name} version: {actual!r}; expected {name} {version}")
 
 
 def package(args: argparse.Namespace) -> None:
@@ -205,6 +262,9 @@ def package(args: argparse.Namespace) -> None:
     platform = args.platform
     binary = args.binary.resolve(strict=True)
     expect_binary(binary, platform)
+    updater_name = "overexile-updater.exe" if platform.startswith("windows-") else "overexile-updater"
+    updater = (args.updater or binary.with_name(updater_name)).resolve()
+    expect_binary(updater, platform)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     destination = output / archive_name(tag, platform)
@@ -248,23 +308,38 @@ def package(args: argparse.Namespace) -> None:
             runtime = WINDOWS_RUNTIME
         else:
             architecture = platform.removeprefix("macos-")
-            executable = write_app(stage, binary, version, architecture)
+            executable = write_app(stage, binary, updater, version, architecture)
             runtime = MAC_RUNTIME.format(architecture="Apple Silicon (arm64)" if architecture == "arm64" else "Intel (x86-64)")
+        worker = executable.with_name(updater_name)
+        managed_root = stage / "OverExile.app" if platform.startswith("macos-") else stage
+        if not platform.startswith("macos-"):
+            shutil.copyfile(updater, worker)
+            worker.chmod(0o755)
         if args.skip_smoke_test:
             if not platform.startswith("windows-") or sys.platform == "win32":
                 raise ValueError("Skipping the smoke test is allowed only for an explicitly packaged Windows cross-build.")
             runtime += "\nThis fallback was cross-built and has not been run on a native Windows runner.\n"
         (stage / "RUNTIME.md").write_text(runtime, encoding="utf-8")
+        manifest = write_release_manifest(managed_root, version, platform)
+        if platform.startswith("macos-"):
+            for signing_target in (worker, managed_root):
+                subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(signing_target)], check=True)
         # This only exercises the early command-line parser; it does not
         # open the game, load the website, import profiles, or read captures.
         if not args.skip_smoke_test:
             subprocess.run([str(executable), "--help"], cwd=stage, check=True, timeout=30)
+            verify_version(executable, "OverExile", version, stage)
+            verify_version(worker, "OverExile updater", version, stage)
+        verify_release_manifest(managed_root, manifest)
+        if platform.startswith("macos-"):
+            subprocess.run(["codesign", "--verify", "--strict", "--verbose=2", str(worker)], check=True)
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(managed_root)], check=True)
         # Write into a temporary path beside the intended archive so a
         # failed archiving operation cannot leave a partial release asset.
         with tempfile.TemporaryDirectory(prefix=".package-", dir=output) as archive_tmp:
             temporary_archive = Path(archive_tmp) / destination.name
             if platform.startswith("linux-"):
-                with tarfile.open(temporary_archive, "w:gz") as archive:
+                with tarfile.open(temporary_archive, "w:gz", format=tarfile.USTAR_FORMAT) as archive:
                     archive.add(stage, arcname=stage.name)
             elif platform.startswith("macos-"):
                 subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(stage), str(temporary_archive)], check=True)
@@ -309,6 +384,7 @@ def main() -> int:
     pack.add_argument("--version", required=True)
     pack.add_argument("--platform", choices=PLATFORMS, required=True)
     pack.add_argument("--binary", type=Path, required=True)
+    pack.add_argument("--updater", type=Path, help="Built updater executable; defaults to the sibling of --binary.")
     pack.add_argument("--kde-helper", type=Path)
     pack.add_argument("--linux-baseline", choices=("26.04", "26.10"), default="26.04", help="Use 26.10 for a local fallback built on Ubuntu 26.10.")
     pack.add_argument("--webview2-loader", type=Path)

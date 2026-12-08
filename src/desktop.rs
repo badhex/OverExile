@@ -3,6 +3,7 @@ use anyhow::{bail, Context, Result};
 use overexile::{
     build::{self, BuildSelection, TreeGraph},
     overlay::{self, Message, Mode, Rect, Snapshot, Viewport, Visibility},
+    update::StartupAck,
     vision::{self, Allocation, Registration, TreeSurface, VisibleNode, WorldEdge, WorldNode},
 };
 use serde_json::Value;
@@ -16,7 +17,7 @@ use std::{
 };
 use tao::{
     dpi::PhysicalSize,
-    event::{Event, WindowEvent},
+    event::{Event, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
     window::{Window, WindowBuilder},
 };
@@ -28,10 +29,15 @@ mod motion;
 mod planning;
 #[cfg(target_os = "linux")]
 mod qt_backend;
+mod realm;
 mod search_hotkey;
+mod tray;
+mod update_manager;
 use planning::{HostCommand, PlanningState};
+use realm::{Realm, RealmPreference};
+use tray::{Tray, TrayAction, TrayState};
+use update_manager::{update_button_script, Activity, UpdateManager, UpdateOffer, RELEASES_URL};
 
-const PLANNER_URL: &str = "https://app.solvedexile.com/poe2";
 const TREE_URL: &str = "https://raw.githubusercontent.com/grindinggear/poe2-skilltree-export/bd87e6512c92b868542eddfb1ba4ea8b6dc2da36/data.json";
 const TREE_FILE: &str = "poe2-0.5.5.json";
 
@@ -49,6 +55,9 @@ struct Options {
     planner_only: bool,
     capture: Option<PathBuf>,
     inspect: bool,
+    no_auto_update: bool,
+    start_paused: bool,
+    planner_realm: Option<Realm>,
     backend: Option<String>,
 }
 impl Options {
@@ -77,6 +86,12 @@ impl Options {
                 "--focus-only" => o.focus_only = true,
                 "--planner-only" => o.planner_only = true,
                 "--inspect" => o.inspect = true,
+                "--no-auto-update" => o.no_auto_update = true,
+                "--start-paused" => o.start_paused = true,
+                "--planner-realm" => {
+                    let realm = args.next().context("--planner-realm needs live or ptr")?;
+                    o.planner_realm = Some(Realm::parse(&realm).context("unknown planner realm")?);
+                }
                 "--backend" => {
                     let b = args.next().context("--backend needs auto, qt or gtk")?;
                     if !matches!(b.as_str(), "auto" | "qt" | "gtk") {
@@ -96,6 +111,10 @@ impl Options {
                         --planner-only            Open the complete planner in a normal window\n\
                         --capture PATH            Save a game-window diagnostic screenshot\n\
                         --inspect                 Report import/target status and exit\n\
+                        --version                 Print the installed app version\n\
+                        --no-auto-update          Disable automatic checks/restarts for this run\n\
+                        --start-paused            Start hidden until resumed from the tray\n\
+                        --planner-realm live|ptr  Override the last opened planner realm\n\
                         --backend auto|qt|gtk     Linux native overlay backend\n\
                         --focus-only              Hide when game and overlay lose focus\n\
                         --preview                 Compatibility alias for focus-independent overlay");
@@ -438,12 +457,99 @@ fn open_external(url: &str) {
         .spawn();
 }
 
+fn create_tray() -> Option<Tray> {
+    match Tray::new() {
+        Ok(tray) => {
+            eprintln!("OverExile tray icon ready.");
+            Some(tray)
+        }
+        Err(error) => {
+            eprintln!("Native tray unavailable: {error:#}. The overlay will continue normally.");
+            None
+        }
+    }
+}
+
+fn tray_state(
+    updates: &UpdateManager,
+    activity: Activity,
+    gate: &Visibility,
+    mode: Option<Mode>,
+    ready: bool,
+) -> TrayState {
+    let overlay_status = if gate.paused() {
+        "Paused"
+    } else if activity.authenticating {
+        "Sign-in window open"
+    } else if activity.planner_only {
+        "Standalone planner"
+    } else if activity.overlay_visible && mode == Some(Mode::Collapsed) {
+        "Collapsed · Show / resume to restore"
+    } else if activity.overlay_visible && ready {
+        "Active"
+    } else if activity.overlay_visible {
+        "Loading planner"
+    } else {
+        "Waiting for passive tree"
+    };
+    TrayState {
+        paused: gate.paused(),
+        overlay_status: overlay_status.into(),
+        update_status: updates.status().into(),
+        update_ready: updates.is_ready(),
+        auto_update: updates.automatic(),
+        auto_supported: updates.automatic_supported(),
+        can_check: updates.can_check(),
+        can_install: updates.can_install(activity),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrayControl {
+    None,
+    Resume,
+    Pause,
+    Quit,
+}
+
+fn handle_tray_action(
+    action: TrayAction,
+    updates: &mut UpdateManager,
+    activity: Activity,
+) -> TrayControl {
+    match action {
+        TrayAction::Resume => TrayControl::Resume,
+        TrayAction::Pause => TrayControl::Pause,
+        TrayAction::Quit => TrayControl::Quit,
+        TrayAction::CheckUpdates => {
+            updates.check_now();
+            TrayControl::None
+        }
+        TrayAction::ToggleAutoUpdate => {
+            updates.toggle_automatic();
+            TrayControl::None
+        }
+        TrayAction::InstallUpdate => {
+            if updates.restart(true, activity) {
+                TrayControl::Quit
+            } else {
+                TrayControl::None
+            }
+        }
+        TrayAction::OpenReleases => {
+            open_external(RELEASES_URL);
+            TrayControl::None
+        }
+    }
+}
+
 fn webview(
     window: &Window,
     context: &mut WebContext,
     proxy: EventLoopProxy<UserEvent>,
     import: String,
     planner_only: bool,
+    planner_url: &str,
 ) -> Result<WebView> {
     let planner_init = if planner_only {
         "window.__overexileStartMode='planner';"
@@ -460,7 +566,7 @@ fn webview(
     let auth_proxy = proxy.clone();
     let auth_popup_proxy = proxy.clone();
     let builder = WebViewBuilder::new_with_web_context(context)
-        .with_url(PLANNER_URL)
+        .with_url(planner_url)
         .with_transparent(!planner_only)
         .with_background_color(if planner_only {
             (12, 15, 21, 255)
@@ -837,7 +943,18 @@ fn invalidate_planning(view: &WebView, planning: &mut PlanningState, snapshot: O
     clear_projection(view);
 }
 
+fn acknowledge_startup(ack: &mut Option<StartupAck>) {
+    if let Some(ack) = ack.take() {
+        if let Err(error) = ack.acknowledge() {
+            eprintln!("Cannot acknowledge update startup: {error:#}");
+        }
+    }
+}
+
 pub fn run() -> Result<()> {
+    // Consume the worker's private capability before starting browser,
+    // native helper, or network child processes.
+    let mut startup_ack = StartupAck::from_env();
     let options = Options::parse()?;
     if let Some(output) = options.capture.as_ref() {
         let capture = Capture::new()?;
@@ -853,6 +970,23 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let dir = data_dir(&options)?;
+    // Hold both the profile and managed-install locks before any slow
+    // import/graph work. A release worker must not swap a bundle while a
+    // new controller is still initializing from its old executable.
+    let runtime = if options.inspect {
+        None
+    } else {
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.join("session.lock"))?;
+        fs2::FileExt::try_lock_exclusive(&lock)
+            .context("OverExile is already running for this profile")?;
+        let updates = UpdateManager::new(&dir, options.no_auto_update)?;
+        Some((lock, updates))
+    };
     let (source, imported) = if let Some(file) = options.browser_bundle.as_ref() {
         ("Browser build file", build::import_browser_bundle(file))
     } else {
@@ -914,16 +1048,13 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
 
-    // Protect the persistent browser profile and owned guide from a second
-    // concurrently running OverExile controller.
-    let instance_lock = fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(dir.join("session.lock"))?;
-    fs2::FileExt::try_lock_exclusive(&instance_lock)
-        .context("OverExile is already running for this profile")?;
+    let (instance_lock, mut updates) = runtime.context("missing desktop session")?;
+    let mut realm = RealmPreference::new(
+        &dir,
+        options.planner_realm.or_else(|| {
+            (options.browser_bundle.is_some() || options.reimport).then_some(Realm::Live)
+        }),
+    );
 
     #[cfg(target_os = "linux")]
     if !options.planner_only
@@ -935,7 +1066,23 @@ pub fn run() -> Result<()> {
                     .contains("KDE")))
     {
         if let Some(helper) = qt_backend::find_helper() {
-            return qt_backend::run(&options, &dir, helper, &import, graph, guide_dir);
+            let result = qt_backend::run(
+                &options,
+                &dir,
+                helper,
+                &import,
+                graph,
+                guide_dir,
+                &mut updates,
+                &mut startup_ack,
+                &mut realm,
+            );
+            // The Qt helper and tray have shut down when run() returns.
+            // Let the next controller acquire the profile only after that,
+            // then release the managed installation to the update worker.
+            drop(instance_lock);
+            drop(updates);
+            return result;
         }
         if options.backend.as_deref() == Some("qt") {
             bail!("KDE host not built; run scripts/build-kde-overlay.sh");
@@ -953,14 +1100,14 @@ pub fn run() -> Result<()> {
         use tao::platform::unix::EventLoopBuilderExtUnix;
         event_builder.with_app_id("com.overexile.desktop");
     }
-    let event_loop = event_builder.build();
+    let mut event_loop = event_builder.build();
     // Tao initializes GTK before WebKit creates its persistent context.
     let mut context = WebContext::new(Some(dir.join("webview")));
     let mut builder = WindowBuilder::new()
         .with_title("OverExile")
         .with_inner_size(PhysicalSize::new(1600, 900))
         .with_decorations(options.planner_only)
-        .with_visible(options.planner_only)
+        .with_visible(options.planner_only && !options.start_paused)
         .with_transparent(!options.planner_only)
         .with_always_on_top(!options.planner_only)
         .with_focused(false)
@@ -987,6 +1134,7 @@ pub fn run() -> Result<()> {
         event_loop.create_proxy(),
         import_script(&import, options.reimport, options.browser_bundle.is_some())?,
         options.planner_only,
+        realm.url(),
     )?;
     let world: Arc<Vec<WorldNode>> = Arc::new(
         graph
@@ -1036,9 +1184,12 @@ pub fn run() -> Result<()> {
     let mut snapshot = None::<Snapshot>;
     let mut selection = None::<BuildSelection>;
     let mut visibility = Visibility::default();
+    if options.start_paused {
+        visibility.pause();
+    }
     let mut configured = None::<(u64, Viewport)>;
     let mut configured_at = Instant::now();
-    let mut visible = options.planner_only;
+    let mut visible = options.planner_only && !options.start_paused;
     let mut last_regions = Vec::<Rect>::new();
     let mut guide_sync = GuideSync::new();
     let mut last_status = String::new();
@@ -1049,12 +1200,31 @@ pub fn run() -> Result<()> {
     let mut page_ready = false;
     let mut site_layout = overlay::SiteLayoutGate::default();
     let mut authentication = None::<auth_window::AuthWindow>;
+    let mut tray: Option<Tray> = None;
+    let mut last_tray_refresh = Instant::now() - Duration::from_secs(1);
+    let mut last_update_offer: Option<Option<UpdateOffer>> = None;
     eprintln!("OverExile running. Open the passive tree to show the overlay.");
-    event_loop.run(move |event, target, flow| {
-        // Keep the persistent WebContext alive for the WebView.
-        let _ = (&context, &instance_lock);
+    // Return once on shutdown so the browser/profile/native menu objects
+    // are destroyed before the update worker acquires the install lock.
+    use tao::platform::run_return::EventLoopExtRunReturn;
+    let exit_code = event_loop.run_return(|event, target, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(10));
         match event {
+            Event::NewEvents(StartCause::Init) => {
+                // AppKit requires the native main loop to have started
+                // before creating a menu-bar status item.
+                tray = create_tray();
+                // Without a tray, starting paused would leave no way to
+                // resume. Let the usual overlay controls remain available.
+                if visibility.paused() && tray.is_none() {
+                    visibility.resume();
+                    if options.planner_only {
+                        visible = true;
+                        window.set_visible(true);
+                    }
+                }
+                acknowledge_startup(&mut startup_ack);
+            }
             Event::WindowEvent {
                 window_id,
                 event: WindowEvent::CloseRequested,
@@ -1063,8 +1233,11 @@ pub fn run() -> Result<()> {
                 if authentication.as_ref().is_some_and(|auth| auth.window.id() == window_id) {
                     authentication = None;
                     site_layout.reset();snapshot=None;page_ready=false;frame_dirty=true;
-                    let _ = view.load_url(PLANNER_URL);
-                    if options.planner_only { window.set_visible(true); }
+                    let _ = view.load_url(realm.url());
+                    if options.planner_only {
+                        visible = !visibility.paused();
+                        window.set_visible(visible);
+                    }
                 } else if window_id == window.id() {
                     search_hotkey.set_active(false);
                     *flow = ControlFlow::Exit;
@@ -1107,6 +1280,8 @@ pub fn run() -> Result<()> {
             }
             Event::UserEvent(UserEvent::PageReset) => {
                 search_hotkey.set_active(false);
+                updates.rotate_toolbar_offer();
+                last_update_offer = None;
                 site_layout.reset();
                 invalidate_planning(&view,&mut planning,snapshot.as_ref());
                 snapshot = None;
@@ -1129,6 +1304,28 @@ pub fn run() -> Result<()> {
                 planning.queue_click(id,x,y,revision,frame_generation,snapshot.as_ref(),&frame,dims,selection.as_ref());
                 frame_dirty=true;
             }
+            Event::UserEvent(UserEvent::Website(Message::InstallUpdate { token })) => {
+                let activity = Activity {
+                    tree_open: frame.tree,
+                    overlay_visible: visible && (page_ready || options.planner_only)
+                        && snapshot.as_ref().is_some_and(|s| s.mode != Mode::Collapsed),
+                    planner_only: options.planner_only,
+                    authenticating: authentication.is_some(),
+                    locked: target_monitor.as_ref().is_some_and(|m| current_target(m, &frame).2),
+                    paused: visibility.paused(),
+                    unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
+                };
+                if updates.restart_from_toolbar(&token, activity) {
+                    search_hotkey.set_active(false);
+                    if let Some(native) = surface.as_ref() {
+                        native.apply_input(&window, &[]);
+                        native.set_ready(&window, false);
+                        native.show(&window, false);
+                    } else { window.set_visible(false); }
+                    invalidate_planning(&view, &mut planning, snapshot.as_ref());
+                    *flow = ControlFlow::Exit;
+                }
+            }
             Event::UserEvent(UserEvent::Website(Message::Close)) => {
                 *flow = ControlFlow::Exit;
             }
@@ -1141,6 +1338,7 @@ pub fn run() -> Result<()> {
                 frame_dirty = true;
             }
             Event::UserEvent(UserEvent::Website(Message::Snapshot(message))) => {
+                realm.observe(message.planner_ptr);
                 site_layout.observe(&message);
                 if snapshot.is_none() {
                     eprintln!("Live planner bridge connected.");
@@ -1175,19 +1373,85 @@ pub fn run() -> Result<()> {
                     if auth.returned() {
                         authentication=None;
                         site_layout.reset();snapshot=None;page_ready=false;frame_dirty=true;
-                        let _=view.load_url(PLANNER_URL);
-                        if options.planner_only {window.set_visible(true);}
+                        let _=view.load_url(realm.url());
+                        if options.planner_only {
+                            visible = !visibility.paused();
+                            window.set_visible(visible);
+                        }
                         eprintln!("Sign-in window returned to the Solved Exile planner.");
-                    } else {
-                        // The normal provider window owns input while it is
-                        // open; never map the game overlay above it.
-                        return;
                     }
                 }
                 if let Some(update) = take_frame(&frames) {
                     frame = update;
                     frame_dirty = true;
                 }
+                let mut activity = Activity {
+                    tree_open: frame.tree,
+                    overlay_visible: visible,
+                    planner_only: options.planner_only,
+                    authenticating: authentication.is_some(),
+                    locked: target_monitor.as_ref().is_some_and(|m| current_target(m, &frame).2),
+                    paused: visibility.paused(),
+                    unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
+                };
+                updates.poll();
+                let mut quit = false;
+                if let Some(tray) = tray.as_mut() {
+                    if last_tray_refresh.elapsed() >= Duration::from_millis(100) {
+                        tray.refresh(&tray_state(&updates, activity, &visibility,
+                            snapshot.as_ref().map(|s| s.mode), page_ready));
+                        last_tray_refresh = Instant::now();
+                    }
+                    while let Some(action) = tray.poll() {
+                        last_tray_refresh = Instant::now() - Duration::from_secs(1);
+                        match handle_tray_action(action, &mut updates, activity) {
+                            TrayControl::Resume => {
+                                visibility.resume();
+                                activity.paused = false;
+                                if authentication.is_none() {
+                                    if options.planner_only {
+                                        visible = true;
+                                        window.set_visible(true);
+                                        window.set_focus();
+                                    }
+                                    if snapshot.as_ref().is_some_and(|s| s.mode == Mode::Collapsed) {
+                                        let mode = if options.planner_only { "planner" } else { "game" };
+                                        let _ = view.evaluate_script(&format!("window.__overexile?.setMode('{mode}')"));
+                                    }
+                                }
+                                frame_dirty = true;
+                            }
+                            TrayControl::Pause => {
+                                visibility.pause();
+                                activity.paused = true;
+                                search_hotkey.set_active(false);
+                                if options.planner_only {
+                                    visible = false;
+                                    window.set_visible(false);
+                                }
+                                frame_dirty = true;
+                            }
+                            TrayControl::Quit => { quit = true; break; }
+                            TrayControl::None => {}
+                        }
+                    }
+                }
+                if quit || updates.restart(false, activity) {
+                    search_hotkey.set_active(false);
+                    if let Some(native) = surface.as_ref() {
+                        native.apply_input(&window, &[]);
+                        native.set_ready(&window, false);
+                        native.show(&window, false);
+                    } else {
+                        window.set_visible(false);
+                    }
+                    invalidate_planning(&view, &mut planning, snapshot.as_ref());
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
+                // Keep tray controls live during sign-in but never remap
+                // the game overlay or automatically restart that window.
+                if authentication.is_some() { return; }
                 let (width, height) = platform::logical_size(&window);
                 let dims = snapshot
                     .as_ref()
@@ -1301,6 +1565,14 @@ pub fn run() -> Result<()> {
                 {
                     guide_sync.update(guide_dir.as_deref(), None, graph.as_deref());
                 }
+                if snapshot.is_some() && (options.planner_only || page_ready) {
+                    let offer = updates.toolbar_offer(activity);
+                    if last_update_offer.as_ref() != Some(&offer) {
+                        if view.evaluate_script(&update_button_script(offer.as_ref())).is_ok() {
+                            last_update_offer = Some(offer);
+                        }
+                    }
+                }
                 let commands=planning.tick(snapshot.as_ref(),selection.as_ref(),graph.as_deref(),
                     &frame,dims,visible&&page_ready&&!options.planner_only,frame_dirty);
                 for command in commands {
@@ -1324,7 +1596,7 @@ pub fn run() -> Result<()> {
                 let status=if let Some(text)=planning.status(){text}
                     else if !frame.tree&&!options.planner_only{"Waiting for passive tree"}
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Collapsed){"Overlay hidden · Show OverExile to restore"}
-                    else if selection.is_none(){"Select a saved build"}
+                    else if selection.is_none(){"Waiting for the current planner build"}
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Planner){"Full website planner"}
                     else if graph.as_ref().is_none_or(|g|selection.as_ref().is_some_and(|s|s.tree_version!=g.tree_version)){"Tree version not supported"}
                     else if frame.registration.is_none(){"Aligning visible tree…"}
@@ -1340,6 +1612,31 @@ pub fn run() -> Result<()> {
             _ => {}
         }
     });
+    // Keep the install and profile locks until all native browser/window
+    // resources have been closed on their owning thread. Capture order in a
+    // moved event-loop closure is not a reliable destruction order.
+    search_hotkey.set_active(false);
+    if let Some(native) = surface.as_ref() {
+        native.apply_input(&window, &[]);
+        native.set_ready(&window, false);
+        native.show(&window, false);
+    } else {
+        window.set_visible(false);
+    }
+    drop(authentication);
+    drop(view);
+    drop(surface);
+    drop(window);
+    drop(context);
+    drop(tray);
+    drop(search_hotkey);
+    drop(event_loop);
+    drop(instance_lock);
+    drop(updates);
+    if exit_code != 0 {
+        bail!("Desktop event loop exited with status {exit_code}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

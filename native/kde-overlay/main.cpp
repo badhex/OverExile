@@ -746,6 +746,9 @@ private:
         applyVisibility();
         invokeBrowser("nativeLoad", QVariant(url));
         publishFocus();
+        // A spawned process alone does not prove the Qt browser initialized.
+        // A release relaunch is acknowledged only after this event.
+        report({{"kind", "initialized"}});
     }
 
     void command(const QJsonObject &object)

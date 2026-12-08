@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Offline tests for release targeting, completeness and safe draft retries."""
+"""Offline tests for release packaging, completeness and safe draft retries."""
 from __future__ import annotations
 import copy
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import struct
+import subprocess
+import sys
+import tarfile
 from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest.mock import patch
 import urllib.parse
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 
@@ -113,5 +119,306 @@ class ReleaseTests(unittest.TestCase):
             manifest=json.loads((folder/'manifest.json').read_text())
             self.assertEqual(set(manifest['permissions']),{'activeTab','scripting'})
             self.assertNotIn('host_permissions',manifest)
+
+
+class PackageTests(unittest.TestCase):
+    # Hand-enumerated package contents, independent of the packager's list.
+    PORTABLE_FILES = {
+        "README.md", "LICENSE", "RUNTIME.md",
+        "browser-import/README.md", "browser-import/manifest.json",
+        "browser-import/collect.js", "browser-import/popup.html",
+        "browser-import/popup.css", "browser-import/popup.js",
+    }
+    APP_FILES = {
+        "Contents/Info.plist", "Contents/MacOS/overexile",
+        "Contents/MacOS/overexile-updater",
+        "Contents/_CodeSignature/CodeResources",
+    }
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        source = self.directory / "source"
+        source.mkdir()
+        (source / "Cargo.toml").write_text(f'[package]\nversion = "{TAG[1:]}"\n')
+        (source / "README.md").write_text("Public README")
+        (source / "LICENSE").write_text("Public license")
+        companion = source / "browser-import"
+        companion.mkdir()
+        for name in ("manifest.json", "collect.js", "popup.html", "popup.css", "popup.js", "README.md"):
+            (companion / name).write_text(f"Public companion file {name}")
+        (companion / "private-export.json").write_text("Private build export")
+        (source / "profile.json").write_text("Private planner profile")
+        licenses = source / "scripts" / "licenses"
+        licenses.mkdir(parents=True)
+        for name in ("WebView2-LICENSE.txt", "WebView2-NOTICE.txt"):
+            (licenses / name).write_text(f"Public license document {name}")
+        source_patch = patch.object(pack, "ROOT", source)
+        source_patch.start()
+        self.addCleanup(source_patch.stop)
+        self.build = self.directory / "build"
+        self.build.mkdir()
+        (self.build / "user-profile.json").write_text("Private user data")
+
+    def binary(self, path, platform):
+        # Minimal headers exercise the real executable architecture check.
+        # The separate native smoke test is replaced with an offline response.
+        header = bytearray(72)
+        if platform == "linux-x86_64":
+            header[:6] = b"\x7fELF\x02\x01"
+            struct.pack_into("<H", header, 18, 62)
+        elif platform == "windows-x86_64":
+            header[:2] = b"MZ"
+            struct.pack_into("<I", header, 60, 64)
+            header[64:68] = b"PE\0\0"
+            struct.pack_into("<H", header, 68, 0x8664)
+        else:
+            header[:4] = b"\xcf\xfa\xed\xfe"
+            struct.pack_into("<I", header, 4,
+                             0x0100000C if platform == "macos-arm64" else 0x01000007)
+        path.write_bytes(header + path.name.encode())
+        return path
+
+    def package_args(self, platform, missing_updater=False):
+        suffix = ".exe" if platform.startswith("windows-") else ""
+        main = self.binary(self.build / f"overexile{suffix}", platform)
+        if not missing_updater:
+            self.binary(self.build / f"overexile-updater{suffix}", platform)
+        helper = loader = None
+        if platform.startswith("linux-"):
+            helper = self.binary(self.build / "overexile-kde-host", platform)
+        elif platform.startswith("windows-"):
+            loader = self.binary(self.build / "WebView2Loader.dll", platform)
+            loader_patch = patch.object(pack, "WEBVIEW2_LOADER_SHA256",
+                                        hashlib.sha256(loader.read_bytes()).hexdigest())
+            loader_patch.start()
+            self.addCleanup(loader_patch.stop)
+        return SimpleNamespace(version=TAG, platform=platform, binary=main,
+                               updater=None, kde_helper=helper, linux_baseline="26.04",
+                               webview2_loader=loader, skip_smoke_test=False,
+                               output=self.directory / "dist")
+
+    def archive_path(self, args):
+        extension = ".tar.gz" if args.platform.startswith("linux-") else ".zip"
+        return args.output / f"overexile-{TAG}-{args.platform}{extension}"
+
+    def archive_files(self, args):
+        root = f"overexile-{TAG}-{args.platform}/"
+        files = {}
+        if args.platform.startswith("linux-"):
+            with tarfile.open(self.archive_path(args)) as archive:
+                for member in archive:
+                    self.assertTrue(member.isfile() or member.isdir())
+                    if member.isfile():
+                        self.assertTrue(member.name.startswith(root))
+                        files[member.name.removeprefix(root)] = archive.extractfile(member).read()
+                        if member.name.removeprefix(root) in {
+                            "overexile", "overexile-kde-host", "overexile-updater",
+                        }:
+                            self.assertTrue(member.mode & 0o111)
+        else:
+            with zipfile.ZipFile(self.archive_path(args)) as archive:
+                for member in archive.infolist():
+                    if not member.is_dir():
+                        self.assertTrue(member.filename.startswith(root))
+                        files[member.filename.removeprefix(root)] = archive.read(member)
+        return files
+
+    def assert_manifest(self, files, marker, platform, expected):
+        self.assertIn(marker, files)
+        self.assertEqual(set(files), expected | {marker})
+        self.assertEqual(json.loads(files[marker]), {
+            "schema": 1, "version": TAG[1:], "platform": platform,
+            "files": sorted(expected),
+        })
+
+    def native_smoke(self, command, **kwargs):
+        executable = Path(command[0])
+        self.assertTrue(executable.is_file())
+        if command[1:] == ["--help"]:
+            return subprocess.CompletedProcess(command, 0, stdout="")
+        self.assertEqual(command[1:], ["--version"])
+        name = "OverExile updater" if executable.stem == "overexile-updater" else "OverExile"
+        return subprocess.CompletedProcess(command, 0, stdout=f"{name} {TAG[1:]}\n")
+
+    def test_linux_managed_archive(self):
+        args = self.package_args("linux-x86_64")
+        with patch.object(pack.subprocess, "run", side_effect=self.native_smoke):
+            pack.package(args)
+        files = self.archive_files(args)
+        self.assert_manifest(files, "overexile-release.json", args.platform,
+                             self.PORTABLE_FILES | {
+                                 "overexile", "overexile-updater", "overexile-kde-host",
+                             })
+        self.assertEqual(files["overexile-updater"],
+                         (self.build / "overexile-updater").read_bytes())
+
+    def test_linux_tar_has_no_extended_headers(self):
+        args = self.package_args("linux-x86_64")
+        with patch.object(pack.subprocess, "run", side_effect=self.native_smoke):
+            pack.package(args)
+        with tarfile.open(self.archive_path(args)) as archive:
+            for member in archive:
+                # The updater accepts standard ustar entries, not extension
+                # records used for fractional mtimes or long paths.
+                self.assertEqual(member.pax_headers, {})
+
+    def test_windows_managed_archive(self):
+        args = self.package_args("windows-x86_64")
+        with patch.object(pack.subprocess, "run", side_effect=self.native_smoke):
+            pack.package(args)
+        files = self.archive_files(args)
+        self.assert_manifest(files, "overexile-release.json", args.platform,
+                             self.PORTABLE_FILES | {
+                                 "overexile.exe", "overexile-updater.exe", "WebView2Loader.dll",
+                                 "WebView2-LICENSE.txt", "WebView2-NOTICE.txt",
+                             })
+        self.assertEqual(files["overexile-updater.exe"],
+                         (self.build / "overexile-updater.exe").read_bytes())
+
+    def test_missing_updater_rejected(self):
+        args = self.package_args("linux-x86_64", missing_updater=True)
+        with patch.object(pack.subprocess, "run", side_effect=self.native_smoke):
+            with self.assertRaisesRegex(ValueError, "overexile-updater"):
+                pack.package(args)
+        self.assertFalse(self.archive_path(args).exists())
+
+    def test_wrong_architecture_updater_rejected(self):
+        args = self.package_args("linux-x86_64")
+        self.binary(self.build / "overexile-updater", "windows-x86_64")
+        with patch.object(pack.subprocess, "run", side_effect=self.native_smoke):
+            with self.assertRaisesRegex(ValueError, "not a native linux-x86_64"):
+                pack.package(args)
+        self.assertFalse(self.archive_path(args).exists())
+
+    def test_explicit_updater_path(self):
+        args = self.package_args("linux-x86_64", missing_updater=True)
+        args.updater = self.binary(self.directory / "custom-built-updater", args.platform)
+        with patch.object(pack.subprocess, "run", side_effect=self.native_smoke):
+            pack.package(args)
+        files = self.archive_files(args)
+        self.assertEqual(files.get("overexile-updater"), args.updater.read_bytes())
+
+    def test_wrong_version_rejected_in_native_smoke(self):
+        for name in ("overexile", "overexile-updater"):
+            with self.subTest(executable=name):
+                args = self.package_args("linux-x86_64")
+                args.output = self.directory / name
+
+                def wrong_version(command, **kwargs):
+                    if Path(command[0]).name == name and command[1:] == ["--version"]:
+                        return subprocess.CompletedProcess(command, 0, stdout="Unexpected version")
+                    return self.native_smoke(command, **kwargs)
+
+                with patch.object(pack.subprocess, "run", side_effect=wrong_version):
+                    with self.assertRaisesRegex(ValueError, "version"):
+                        pack.package(args)
+                self.assertFalse(self.archive_path(args).exists())
+
+    def test_native_smoke_cannot_add_unmanaged_file(self):
+        args = self.package_args("linux-x86_64")
+
+        def writes_private_data(command, **kwargs):
+            (kwargs["cwd"] / "unexpected-profile.json").write_text("Private runtime data")
+            return self.native_smoke(command, **kwargs)
+
+        with patch.object(pack.subprocess, "run", side_effect=writes_private_data):
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                pack.package(args)
+        self.assertFalse(self.archive_path(args).exists())
+
+    @unittest.skipIf(sys.platform == "win32", "Windows native packaging must smoke-test")
+    def test_windows_cross_build_smoke_skip_keeps_inventory(self):
+        args = self.package_args("windows-x86_64")
+        args.skip_smoke_test = True
+        with patch.object(pack.subprocess, "run", side_effect=AssertionError("Cross-built executable ran")):
+            pack.package(args)
+        files = self.archive_files(args)
+        self.assertIn(b"cross-built", files["RUNTIME.md"])
+        self.assert_manifest(files, "overexile-release.json", args.platform,
+                             self.PORTABLE_FILES | {
+                                 "overexile.exe", "overexile-updater.exe", "WebView2Loader.dll",
+                                 "WebView2-LICENSE.txt", "WebView2-NOTICE.txt",
+                             })
+
+    def mac_tools(self, arch, extra_signature_file=False, invalid_worker_signature=False):
+        # Native signing/ditto/lipo are available only on Mac. Keep all real
+        # bundle assembly and inventory validation; simulate their file effects.
+        def run(command, **kwargs):
+            tool = command[0]
+            if tool == "plutil":
+                return subprocess.CompletedProcess(command, 0, stdout="")
+            if tool == "lipo":
+                return subprocess.CompletedProcess(command, 0, stdout=arch)
+            if tool == "codesign":
+                signed = Path(command[-1])
+                if "--sign" in command:
+                    if signed.is_dir():
+                        marker = signed / "Contents/Resources/overexile-release.json"
+                        worker = signed / "Contents/MacOS/overexile-updater"
+                        signature = signed / "Contents/_CodeSignature/CodeResources"
+                        signature.parent.mkdir()
+                        signature.write_text(json.dumps({
+                            "marker_hash": hashlib.sha256(marker.read_bytes()).hexdigest()
+                            if marker.is_file() else None,
+                            "worker_signed": worker.is_file() and
+                            worker.read_bytes().endswith(b"signed-worker"),
+                        }))
+                        if extra_signature_file:
+                            (signature.parent / "unexpected").write_bytes(b"extra signature file")
+                    else:
+                        with signed.open("ab") as stream:
+                            stream.write(b"signed-worker")
+                elif "--verify" in command and signed.name == "overexile-updater":
+                    if invalid_worker_signature:
+                        raise subprocess.CalledProcessError(1, command)
+                return subprocess.CompletedProcess(command, 0, stdout="")
+            if tool == "ditto":
+                stage, archive = map(Path, command[-2:])
+                with zipfile.ZipFile(archive, "w") as output:
+                    for file in stage.rglob("*"):
+                        if file.is_file():
+                            output.write(file, file.relative_to(stage.parent).as_posix())
+                return subprocess.CompletedProcess(command, 0, stdout="")
+            return self.native_smoke(command, **kwargs)
+        return run
+
+    def test_mac_managed_bundle_and_marker_signed(self):
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(architecture=arch):
+                args = self.package_args(f"macos-{arch}")
+                with patch.object(pack.sys, "platform", "darwin"), \
+                        patch.object(pack.subprocess, "run", side_effect=self.mac_tools(arch)):
+                    pack.package(args)
+                files = self.archive_files(args)
+                prefix = "OverExile.app/"
+                app_files = {name.removeprefix(prefix): content for name, content in files.items()
+                             if name.startswith(prefix)}
+                marker = "Contents/Resources/overexile-release.json"
+                self.assert_manifest(app_files, marker, args.platform, self.APP_FILES)
+                self.assertEqual(set(files) - {prefix + name for name in app_files}, self.PORTABLE_FILES)
+                signature = json.loads(app_files["Contents/_CodeSignature/CodeResources"])
+                self.assertEqual(signature, {
+                    "marker_hash": hashlib.sha256(app_files[marker]).hexdigest(),
+                    "worker_signed": True,
+                })
+
+    def test_mac_unexpected_final_signature_inventory_rejected(self):
+        args = self.package_args("macos-arm64")
+        with patch.object(pack.sys, "platform", "darwin"), \
+                patch.object(pack.subprocess, "run", side_effect=self.mac_tools("arm64", extra_signature_file=True)):
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                pack.package(args)
+        self.assertFalse(self.archive_path(args).exists())
+
+    def test_mac_invalid_worker_signature_rejected(self):
+        args = self.package_args("macos-arm64")
+        with patch.object(pack.sys, "platform", "darwin"), \
+                patch.object(pack.subprocess, "run", side_effect=self.mac_tools("arm64", invalid_worker_signature=True)):
+            with self.assertRaises(subprocess.CalledProcessError):
+                pack.package(args)
+        self.assertFalse(self.archive_path(args).exists())
+
 
 if __name__=='__main__':unittest.main()

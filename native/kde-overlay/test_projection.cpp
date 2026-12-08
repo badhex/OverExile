@@ -191,6 +191,45 @@ int main(int argc, char **argv)
     require(raster.image().pixelColor(50,30).alpha() == 0,
             "matching nodes/background must remain untouched");
 
+    // Search is a separate site-like hollow coral ring, not a colored
+    // allocation glow or a mask into the captured planner bitmap.
+    {
+        const QSize searchSize(160,100);
+        const auto baseline=object(R"JSON({
+          "matrix":[1,0,0,1,0,0],
+          "source_rect":{"x":0,"y":0,"width":160,"height":100},
+          "nodes":[{"x":45,"y":35,"r":9,"kind":"missing","color":"#00e5ff"},
+                   {"x":115,"y":35,"r":9,"kind":"incorrect","color":"#ff3545"}],
+          "paths":[]
+        })JSON");
+        require(raster.render(searchSize,1,baseline,&source),"search baseline render failed");
+        const QImage comparison=raster.image().copy();
+        auto searched=baseline;
+        auto searchNodes=baseline.value("nodes").toArray();
+        searchNodes.append(object(R"JSON({"x":45,"y":35,"r":15,"kind":"search","color":"#ff6767"})JSON"));
+        searchNodes.append(object(R"JSON({"x":115,"y":35,"r":15,"kind":"search","color":"#ff6767"})JSON"));
+        searchNodes.append(object(R"JSON({"x":80,"y":75,"r":15,"kind":"search","color":"#ff6767"})JSON"));
+        searched["nodes"]=searchNodes;
+        require(raster.render(searchSize,1,searched,&source),"search render failed");
+        verifyDamage(raster);
+        require(raster.image().pixelColor(80,75).alpha()==0,
+                "search must leave the underlying ordinary node untouched");
+        require(raster.image().pixelColor(45,35)==comparison.pixelColor(45,35)
+                && raster.image().pixelColor(115,35)==comparison.pixelColor(115,35),
+                "search obscured a comparison glyph");
+        for(const QPoint &p:{QPoint(59,35),QPoint(129,35),QPoint(94,75)}) {
+            const auto ring=raster.image().pixelColor(p);
+            require(ring.red()>=250 && std::abs(ring.green()-103)<=2
+                    && std::abs(ring.blue()-103)<=2 && ring.alpha()>=200,
+                    "search does not render a clear coral ring");
+        }
+        require(raster.image().pixelColor(90,75).alpha()==0
+                && raster.image().pixelColor(96,75).alpha()==0,
+                "search ring has a filled interior or leaking exterior");
+        require(raster.render(searchSize,1,baseline,&source),"search clear failed");
+        require(raster.image()==comparison,"clearing search changed comparison pixels");
+    }
+
     QImage power(100,60,QImage::Format_ARGB32_Premultiplied);
     power.fill(Qt::transparent);
     power.setPixelColor(30,20,QColor(40,255,80));

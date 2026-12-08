@@ -3,12 +3,13 @@
 use super::tree_area;
 use image::RgbImage;
 
-/// Horizontal limits of the currently unobscured game tree, expressed as
-/// fractions of the capture width so every sampled/pyramid level agrees.
+/// Visible region of the game tree. Limits and transient tooltip occlusion
+/// are normalized so every sampled/pyramid level uses the same mask.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TreeSurface {
     left: f64,
     right: f64,
+    tooltip: Option<[f64; 4]>,
 }
 
 impl Default for TreeSurface {
@@ -16,6 +17,7 @@ impl Default for TreeSurface {
         Self {
             left: 0.0,
             right: 1.0,
+            tooltip: None,
         }
     }
 }
@@ -24,7 +26,69 @@ impl TreeSurface {
     /// Construct a visible horizontal strip in normalized capture coordinates.
     pub fn from_width_fractions(left: f64, right: f64) -> Option<Self> {
         (left.is_finite() && right.is_finite() && left >= 0.0 && right <= 1.0 && left < right)
-            .then_some(Self { left, right })
+            .then_some(Self {
+                left,
+                right,
+                tooltip: None,
+            })
+    }
+
+    /// Add a normalized [left, top, right, bottom] tooltip mask.
+    pub fn with_tooltip_fractions(self, rect: [f64; 4]) -> Option<Self> {
+        let [left, top, right, bottom] = rect;
+        (rect.iter().all(|v| (0.0..=1.0).contains(v)) && left < right && top < bottom).then_some(
+            Self {
+                tooltip: Some(rect),
+                ..self
+            },
+        )
+    }
+
+    pub fn tooltip_bounds(self, width: f64, height: f64) -> Option<[f64; 4]> {
+        self.tooltip
+            .map(|[l, t, r, b]| [l * width, t * height, r * width, b * height])
+    }
+
+    pub fn tooltip_occludes(self, x: f64, y: f64, width: f64, height: f64, pad: f64) -> bool {
+        self.tooltip_bounds(width, height)
+            .is_some_and(|[l, t, r, b]| {
+                x >= l - pad && x <= r + pad && y >= t - pad && y <= b + pad
+            })
+    }
+
+    /// Test a stroked segment against the tooltip rectangle, including
+    /// partial crossings where neither endpoint lies within the mask.
+    pub fn tooltip_intersects_segment(
+        self,
+        a: (f64, f64),
+        b: (f64, f64),
+        width: f64,
+        height: f64,
+        pad: f64,
+    ) -> bool {
+        let Some([l, t, r, bottom]) = self.tooltip_bounds(width, height) else {
+            return false;
+        };
+        let (mut enter, mut exit) = (0.0f64, 1.0f64);
+        for (start, delta, low, high) in [
+            (a.0, b.0 - a.0, l - pad, r + pad),
+            (a.1, b.1 - a.1, t - pad, bottom + pad),
+        ] {
+            if delta == 0.0 {
+                if start < low || start > high {
+                    return false;
+                }
+            } else {
+                let p = (low - start) / delta;
+                let q = (high - start) / delta;
+                enter = enter.max(p.min(q));
+                exit = exit.min(p.max(q));
+                if enter > exit {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     pub fn bounds(self, width: f64) -> (f64, f64) {
@@ -37,7 +101,10 @@ impl TreeSurface {
 
     pub fn contains(self, x: f64, y: f64, width: f64, height: f64, pad: f64) -> bool {
         let (left, right) = self.bounds(width);
-        x >= left + pad && x < right - pad && tree_area(x, y, width, height, pad)
+        x >= left + pad
+            && x < right - pad
+            && tree_area(x, y, width, height, pad)
+            && !self.tooltip_occludes(x, y, width, height, pad)
     }
 
     pub fn content_position(self, x: f64, y: f64, width: u32, height: u32) -> bool {
@@ -74,6 +141,236 @@ fn fraction(image: &RgbImage, rect: [f64; 4], step: u32, classify: fn(&[u8; 3]) 
         }
     }
     f64::from(matched) / f64::from(total.max(1))
+}
+
+#[derive(Clone, Copy)]
+struct HeaderRun {
+    left: u32,
+    right: u32,
+    y: u32,
+}
+
+// The tooltip plaque has thin, possibly almost neutral gold rims at its
+// top and bottom. Sample rows sparsely along X but keep thin horizontal
+// features along Y. Neither a bright allocated link nor one gold rim is
+// enough to identify a tooltip.
+fn tooltip_rim(p: &[u8; 3]) -> bool {
+    let [r, g, b] = p.map(i16::from);
+    r >= 35 && r >= g - 4 && g >= b + 5 && r >= b + 10
+}
+
+fn header_runs(image: &RgbImage, x_step: u32, y_step: u32) -> Vec<HeaderRun> {
+    let (w, h) = image.dimensions();
+    let mut runs = Vec::new();
+    let minimum = (f64::from(h) * 0.10).round() as u32;
+    let raw = image.as_raw();
+    let stride = w as usize * 3;
+    for y in (h * 6 / 100..h * 96 / 100).step_by(y_step as usize) {
+        let row = &raw[y as usize * stride..(y as usize + 1) * stride];
+        let mut first = None;
+        let mut last = 0;
+        let mut hits = 0;
+        let mut finish = |first: Option<u32>, last: u32, hits: u32| {
+            if let Some(left) = first {
+                let length = last + 1 - left;
+                if length >= minimum && hits * x_step * 100 >= length * 72 {
+                    runs.push(HeaderRun {
+                        left,
+                        right: last + 1,
+                        y,
+                    });
+                }
+            }
+        };
+        for (i, p) in row.chunks_exact(3).step_by(x_step as usize).enumerate() {
+            let x = i as u32 * x_step;
+            if tooltip_rim(&[p[0], p[1], p[2]]) {
+                if first.is_none() {
+                    first = Some(x);
+                }
+                last = x;
+                hits += 1;
+            } else if first.is_some() && x - last >= 2 * x_step {
+                // Tolerate a one-sample interruption in the ornate rim.
+                finish(first.take(), last, hits);
+                hits = 0;
+            }
+        }
+        finish(first, last, hits);
+    }
+    runs
+}
+
+fn max_channel(p: &[u8; 3]) -> u8 {
+    p[0].max(p[1]).max(p[2])
+}
+
+/// The translucent black tooltip body reduces the brightness of the
+/// tree abruptly at its vertical edges. Verify that opacity transition
+/// at the candidate's approximate X coordinates and refine to pixel bounds.
+fn tooltip_body_edge(image: &RgbImage, x: u32, y: u32, left: bool, step: u32) -> bool {
+    let outside = if left {
+        x.checked_sub(step)
+    } else {
+        x.checked_add(step).filter(|&x| x < image.width())
+    };
+    let Some(outside) = outside else {
+        return false;
+    };
+    let inside = max_channel(&image.get_pixel(x, y).0);
+    inside <= 12 && max_channel(&image.get_pixel(outside, y).0) >= inside + 6
+}
+
+fn refine_tooltip_edge(
+    image: &RgbImage,
+    x: u32,
+    header_bottom: u32,
+    left: bool,
+    x_step: u32,
+    unit: f64,
+) -> (f64, u32) {
+    let y_step = (unit as u32).max(1);
+    let start = header_bottom + (2.0 * unit).round().max(2.0) as u32;
+    let end = (header_bottom + (16.0 * unit).round() as u32).min(image.height());
+    let mut best = (0.0f64, x);
+    for x in x.saturating_sub(2 * x_step)..=(x + 2 * x_step).min(image.width() - 1) {
+        let (mut support, mut total) = (0, 0);
+        for y in (start..end).step_by(y_step as usize) {
+            support += tooltip_body_edge(image, x, y, left, y_step) as u32;
+            total += 1;
+        }
+        let ratio = f64::from(support) / f64::from(total.max(1));
+        if ratio > best.0 {
+            best = (ratio, x);
+        }
+    }
+    best
+}
+
+fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
+    let (w, h) = image.dimensions();
+    let (wf, hf) = (f64::from(w), f64::from(h));
+    let unit = hf / 720.0;
+    let x_step = (h / 120).max(2);
+    let y_step = (h / 720).max(1);
+    let runs = header_runs(image, x_step, y_step);
+    let edge_tolerance = (0.027 * hf) as u32 + x_step;
+    let min_header = (0.028 * hf) as u32;
+    let max_header = (0.095 * hf) as u32;
+    let mut result = None;
+    // The outer bottom rim is also a reliable edge of the black body.
+    // Try lower candidates first so inner rims do not shorten the mask.
+    for bottom in runs.iter().rev() {
+        if bottom.y + (0.035 * hf) as u32 >= h {
+            continue;
+        }
+        let first = runs.partition_point(|r| r.y < bottom.y.saturating_sub(max_header));
+        let last = runs.partition_point(|r| r.y <= bottom.y.saturating_sub(min_header));
+        for top in &runs[first..last] {
+            if top.left.abs_diff(bottom.left) > edge_tolerance
+                || top.right.abs_diff(bottom.right) > edge_tolerance
+            {
+                continue;
+            }
+            let left = top.left.min(bottom.left);
+            let right = top.right.max(bottom.right);
+            // Expect a dark title plaque between two aligned horizontal
+            // rims, and a much darker (near-black) body beneath the rim.
+            // Real tree edges may be adjacent, but lack this opacity step.
+            let title_h = bottom.y - top.y;
+            let inset = (f64::from(right - left) * 0.05).round() as u32;
+            if fraction(
+                image,
+                [
+                    f64::from(left + inset),
+                    f64::from(top.y + title_h * 3 / 10),
+                    f64::from(right - inset),
+                    f64::from(bottom.y - title_h / 5),
+                ],
+                (h / 240).max(1),
+                |p| max_channel(p) < 55,
+            ) < 0.70
+            {
+                continue;
+            }
+            if fraction(
+                image,
+                [
+                    f64::from(left + x_step),
+                    f64::from(bottom.y) + (3.0 * unit).max(2.0),
+                    f64::from(right.saturating_sub(x_step)),
+                    f64::from(bottom.y) + (12.0 * unit).max(4.0),
+                ],
+                y_step,
+                |p| max_channel(p) <= 14,
+            ) < 0.66
+            {
+                continue;
+            }
+            let (ls, mut l) = refine_tooltip_edge(image, bottom.left, bottom.y, true, x_step, unit);
+            let (rs, mut r) =
+                refine_tooltip_edge(image, bottom.right - 1, bottom.y, false, x_step, unit);
+            // Either edge can meet a dark side window/screen boundary,
+            // but then the other edge must show a sustained transition.
+            if !((ls.min(rs) >= 0.22 && ls.max(rs) >= 0.55) || ls.max(rs) >= 0.82) {
+                continue;
+            }
+            if ls < 0.22 {
+                l = left.saturating_sub(x_step);
+            }
+            if rs < 0.22 {
+                r = (right + x_step).min(w - 1);
+            }
+            if r.saturating_sub(l) < (0.10 * hf) as u32 {
+                continue;
+            }
+            let scan_step = (2.0 * unit).round().max(1.0) as u32;
+            let permitted_gap = (12.0 * unit).round().max(5.0) as u32;
+            let mut last_edge = bottom.y;
+            for y in (bottom.y + scan_step..h).step_by(scan_step as usize) {
+                if tooltip_body_edge(image, l, y, true, y_step)
+                    || tooltip_body_edge(image, r, y, false, y_step)
+                {
+                    last_edge = y;
+                }
+                if y - last_edge > permitted_gap {
+                    break;
+                }
+            }
+            let b = (last_edge + scan_step).min(h);
+            if b - bottom.y < (0.024 * hf) as u32 {
+                continue;
+            }
+            // Do not confuse the fixed native controls or side panels
+            // with a tooltip. The rectangle must cover some tree content.
+            let overlaps_tree = [l, (l + r) / 2, r].into_iter().any(|x| {
+                [top.y, (top.y + b) / 2, b.saturating_sub(1)]
+                    .into_iter()
+                    .any(|y| surface.contains(f64::from(x), f64::from(y), wf, hf, 0.0))
+            });
+            if !overlaps_tree {
+                continue;
+            }
+            let margin = (hf * 0.0042).ceil();
+            result = Some([
+                (f64::from(l) - margin).max(0.0) / wf,
+                (f64::from(top.y) - margin).max(0.0) / hf,
+                (f64::from(r + 1) + margin).min(wf) / wf,
+                (f64::from(b) + margin).min(hf) / hf,
+            ]);
+            break;
+        }
+        if result.is_some() {
+            break;
+        }
+    }
+    result
+}
+
+fn mask_tooltip(image: &RgbImage, surface: TreeSurface) -> TreeSurface {
+    tooltip_bounds(image, surface)
+        .and_then(|rect| surface.with_tooltip_fractions(rect))
+        .unwrap_or(surface)
 }
 
 /// The Character and Inventory windows share a gold heading lower than
@@ -209,7 +506,7 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
             let [r, g, b] = p.map(i32::from);
             g > 100 && b > 110 && g > r + 25 && b > r + 35
         });
-        return (left_panel.is_some() || cyan >= 0.02).then_some(surface);
+        return (left_panel.is_some() || cyan >= 0.02).then(|| mask_tooltip(image, surface));
     }
     // With no right-side occlusion, keep requiring both point bars and the
     // darker weapon-set rows. This rejects unrelated dark game menus.
@@ -231,5 +528,5 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
         let valley = (brown(0.057, 0.078) + brown(0.097, 0.118)) * 0.5;
         first > 0.25 && second > 0.25 && first > valley * 1.65 && second > valley * 1.65
     });
-    counters.then_some(surface)
+    counters.then(|| mask_tooltip(image, surface))
 }

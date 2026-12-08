@@ -205,6 +205,139 @@ test('the imported active ID paired with a default draft cannot become a guide',
   assert.equal(readSelection(f.storage, f.ui), null);
 });
 
+// These are the live fields seen after importing a nonempty PoB code in
+// an isolated Solved Exile planner (no save/library row is necessary).
+function unsavedImport() {
+  const f = fixture();
+  delete f.values.active_build;
+  delete f.values.model_v1.savedSource;
+  f.values.model_v1.savedClean = false;
+  Object.assign(f.values.display_v1.shown.view, {
+    nodes: [11,19,42], points_used: 3, main_group: 6, level: 69
+  });
+  Object.assign(f.ui, {name:'Imported build',draft:true,pointsUsed:3,level:69,skillGroup:6});
+  return f;
+}
+
+test('a current nonempty unsaved import projects without saving a library build', () => {
+  const {readSelection} = load();
+  const f=unsavedImport();
+  const guide=readSelection(f.storage,f.ui);
+  assert.equal(guide.id,'overexile-current-draft');
+  assert.equal(guide.name,'Imported build');
+  assert.deepEqual(guide.nodes,[11,19,42]);
+  assert.deepEqual(Object.keys(guide).sort(), [
+    'ascendancy','id','name','nodes','search_ids','selected_ids','tree_version','weapon_sets'
+  ]);
+  // A fresh edited draft reports savedClean=true; it is still the
+  // real nonempty current plan when its visible calculation agrees.
+  f.values.model_v1.savedClean=true;
+  assert.deepEqual(readSelection(f.storage,f.ui),guide);
+});
+
+test('a proven new unnamed draft is not blocked by an older retained active record', () => {
+  const {readSelection} = load();
+  const old=fixture(),f=unsavedImport();
+  f.values.active_build=old.values.active_build;
+  const guide=readSelection(f.storage,f.ui);
+  assert.equal(guide.id,'overexile-current-draft');
+  assert.deepEqual(guide.nodes,[11,19,42]);
+  f.ui.draft=false;
+  assert.equal(readSelection(f.storage,f.ui),null);
+});
+
+test('unlinked drafts require all live calculation evidence, not merely a coherent stored pair', () => {
+  const {readSelection} = load();
+  for (const corrupt of [
+    f=>{f.ui.pointsUsed=2;}, f=>{delete f.ui.pointsUsed;},
+    f=>{f.ui.level=70;}, f=>{delete f.ui.level;},
+    f=>{f.ui.skillGroup=5;}, f=>{delete f.ui.skillGroup;},
+    f=>{f.ui.name='';}, f=>{f.ui.loading=true;},
+    f=>{f.values.display_v1.shown.view.nodes=[];},
+    f=>{f.values.display_v1.token='stale';},
+    f=>{f.values.display_v1.item_view='stale';},
+    f=>{f.values.model_v1.savedSource='code:old';},
+    f=>{f.values.active_build={};}
+  ]) {
+    const f=unsavedImport();corrupt(f);
+    assert.equal(readSelection(f.storage,f.ui),null);
+  }
+});
+
+test('coherent but older saved model must not project against another live point count', () => {
+  const {readSelection} = load();
+  const f=fixture();
+  Object.assign(f.values.display_v1.shown.view,{points_used:100,main_group:6,level:69});
+  Object.assign(f.ui,{pointsUsed:52,level:69,skillGroup:6});
+  assert.equal(readSelection(f.storage,f.ui),null);
+});
+
+test('a current tab calculation takes precedence over a persisted old local model', () => {
+  const {readSelection} = load();
+  const old=fixture(),current=unsavedImport();
+  assert.equal(readSelection(old.storage,current.ui,current.storage).id,'overexile-current-draft');
+  // A partial tab transition must not fall back to the old global
+  // model, even when it happens to share the visible title.
+  delete current.values.display_v1;
+  assert.equal(readSelection(old.storage,old.ui,current.storage),null);
+  // Legacy profiles without tab-local calculation state still work.
+  assert.deepEqual(readSelection(old.storage,old.ui,{getItem:()=>null}),
+                   readSelection(old.storage,old.ui));
+});
+
+function realmStorage(live,ptr) {
+  return {getItem(key) {
+    const prefix=key.startsWith(KEY+'ptr_')?KEY+'ptr_':KEY;
+    if (!key.startsWith(prefix)) throw Error('Unexpected storage access');
+    const values=prefix===KEY?live:ptr;
+    const value=values?.[key.slice(prefix.length)];
+    return value===undefined?null:JSON.stringify(value);
+  }};
+}
+
+test('PTR uses only its current realm model and display, not the older Live build', () => {
+  const {readSelection}=load();
+  const live=fixture(),ptr=unsavedImport();
+  Object.assign(live.values.display_v1.shown.view,{
+    points_used:100,main_group:6,level:69,nodes:Array.from({length:109},(_,i)=>i+1)
+  });
+  Object.assign(ptr.values.display_v1.shown.view,{
+    points_used:52,main_group:3,level:69,nodes:Array.from({length:56},(_,i)=>200+i)
+  });
+  // Current PTR views can contain combined weapon-set mode 3 alongside
+  // shared/attribute-choice rows. None of these nodes may disappear.
+  ptr.values.display_v1.shown.view.node_modes=Array.from({length:24},(_,i)=>[200+i,i<17?0:3,i%3]);
+  Object.assign(ptr.ui,{name:'Current PTR draft',pointsUsed:52,skillGroup:3,level:69});
+  const store=realmStorage(live.values,ptr.values);
+  const tab=realmStorage(null,ptr.values);
+  const guide=readSelection(store,ptr.ui,tab,'/poe2/ptr');
+  assert.equal(guide.id,'overexile-current-draft');
+  assert.equal(guide.nodes.length,56);
+  assert.deepEqual(guide.weapon_sets,[]);
+  assert.equal(guide.tree_version,5);
+  assert.equal(readSelection(store,ptr.ui,tab,'/poe2'),null);
+  assert.equal(readSelection(realmStorage(live.values,null),live.ui,null,'/poe2/ptr'),null);
+  assert.equal(readSelection(store,live.ui,null,'/poe2').nodes.length,109);
+});
+
+test('saved PTR selection checks the PTR library rather than a same-ID Live row', () => {
+  const {readSelection}=load();
+  const live=fixture(),ptr=fixture();
+  ptr.values.active_build.sourceValue='code:ptr';
+  ptr.values.active_build.libraryCode='SEB1:ptr';
+  ptr.values.model_v1.savedSource='code:ptr';
+  ptr.values.builds_v1[0].code='SEB1:ptr';
+  ptr.values.display_v1.shown.view.nodes=[88];
+  ptr.values.display_v1.shown.view.node_modes=[];
+  const local=realmStorage(live.values,ptr.values);
+  const tab=realmStorage(null,{
+    active_build:ptr.values.active_build,model_v1:ptr.values.model_v1,display_v1:ptr.values.display_v1
+  });
+  assert.deepEqual(readSelection(local,ptr.ui,tab,'/poe2/ptr').nodes,[88]);
+  ptr.values.builds_v1[0].code='SEB1:unrelated';
+  assert.equal(readSelection(local,ptr.ui,tab,'/poe2/ptr'),null);
+});
+
 test('no snapshot is sent when the item/calculation pair, library identity or game is incompatible', () => {
   const {readSelection} = load();
   for (const corrupt of [
@@ -241,6 +374,21 @@ test('only valid planned node IDs and bounded explicitly exposed highlights reac
     ['ascendancy','id','name','nodes','search_ids','selected_ids','tree_version','weapon_sets']);
   assert.equal(readSelection({getItem: () => '{malformed'},{name:'Fixture build'}), null);
   assert.equal(readSelection({getItem: () => 'x'.repeat(2 * 1024 * 1024 + 1)},{}), null);
+});
+
+test('combined weapon-set mode keeps planned nodes without an exclusive native assignment', () => {
+  const {readSelection}=load();
+  const f=fixture(),view=f.values.display_v1.shown.view;
+  view.nodes.push(88);
+  view.node_modes.push([88,3,0],[88,3,1],[88,0,3]);
+  const guide=readSelection(f.storage,f.ui);
+  assert.deepEqual(guide.nodes,[11,19,42,88]);
+  assert.deepEqual(guide.weapon_sets,[{id:11,set:1},{id:42,set:2}]);
+  view.node_modes.push([88,2,0]);
+  assert.equal(readSelection(f.storage,f.ui),null); // conflicting nonzero modes
+  view.node_modes.pop();
+  view.node_modes.push([88,4,0]);
+  assert.equal(readSelection(f.storage,f.ui),null); // unknown mode
 });
 
 test('an implausibly large plan fails closed rather than overrunning the native IPC budget', () => {

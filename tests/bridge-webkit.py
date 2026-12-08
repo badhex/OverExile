@@ -230,6 +230,10 @@ capture = """(() => {
  const hit=document.querySelector('[data-overexile-plan-hit]');
  const show=document.querySelector('[data-overexile-restore]');
  const trigger=document.querySelector('[data-overexile-trigger]');
+ const updateButton=document.querySelector('[data-overexile-update-ready]');
+ const header=document.querySelector('header.desk-toolbar');
+ const importInput=document.querySelector('[data-testid="build-import-textarea"]');
+ const importOther=document.querySelector('#fixture-import-other');
  const options=document.querySelector('[data-overexile-control]');
  const status=document.querySelector('[data-overexile-status]');
  const cameraProgress=document.querySelector('[data-overexile-camera-progress]');
@@ -270,6 +274,8 @@ capture = """(() => {
    movedPixel:at(630,300),
    pathPixel:at(600,300),
    outsidePixel:at(590,400),
+   searchRingPixel:at(563,300),
+   searchRingOutside:at(568,300),
    siteClicks:window.siteClicks,
    siteTrustedClicks:window.siteTrustedClicks,
    treeTabClicks:window.treeTabClicks,
@@ -323,6 +329,19 @@ capture = """(() => {
    triggerPosition:trigger&&getComputedStyle(trigger).position,
    triggerRole:trigger?.getAttribute('role'),triggerDeskView:trigger?.getAttribute('data-desk-view'),
    triggerCount:document.querySelectorAll('[data-overexile-trigger]').length,
+   updateVisible:realVisible(updateButton),updateHit:realHit(updateButton),updateRect:r(updateButton),
+   updateCount:document.querySelectorAll('[data-overexile-update-ready]').length,
+   updateAdjacent:!!updateButton&&updateButton.parentElement===trigger.parentElement&&updateButton.previousElementSibling===trigger,
+   updateText:updateButton?.textContent,updateTitle:updateButton?.title,
+   updateType:updateButton?.type,updateRole:updateButton?.getAttribute('role'),updateDeskView:updateButton?.getAttribute('data-desk-view'),
+   updatePosition:updateButton&&getComputedStyle(updateButton).position,
+   updateRequests:window.messages.filter(m=>m.type==='install-update'),
+   updateLeaks:['b'.repeat(64),'c'.repeat(64)].some(token=>
+     (document.documentElement.outerHTML+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)).includes(token)),
+   headerRect:r(header),headerWrap:header?.getAttribute('data-overexile-toolbar-wrap'),
+   importFocus:{exists:!!importInput,focused:!!importInput&&document.activeElement===importInput,
+     otherFocused:!!importOther&&document.activeElement===importOther,value:importInput?.value??null,
+     evidence:window.importFixture??null},
    navConfigClicks:window.navConfigClicks,
    triggerExpanded:trigger?.getAttribute('aria-expanded'),menuBg:getComputedStyle(options).backgroundColor,
    statusText:status?.textContent,statusTitle:status?.title,statusVisible:realVisible(status),triggerTitle:trigger?.title,
@@ -1340,7 +1359,329 @@ def assert_tip_removed(state):
     tooltip_base(state)
     assert not state["hintShown"] and state["s"]["panel_rects"]==state["layoutTest"]["tipPanels"],state
 
-if "--tooltip-only" in sys.argv:
+UPDATE_TOKEN = "b"*64
+UPDATE_SET = "window.actionResult=window.__overexile.setUpdateReady?.('0.2.0','b'.repeat(64))??false"
+UPDATE_CLEAR = "window.actionResult=window.__overexile.setUpdateReady?.(null,null)??false"
+UPDATE_SELECTOR = '[data-overexile-update-ready]'
+UPDATE_BUTTON = "document.querySelector(" + json.dumps(UPDATE_SELECTOR) + ")"
+UPDATE_REQUEST = {"type":"install-update","token":UPDATE_TOKEN,"channel":"a"*64}
+
+def update_absent(state, requests=()):
+    assert not state["updateVisible"] and state["updateCount"]==0,state
+    assert state["updateRequests"]==list(requests) and not state["updateLeaks"],state
+
+def update_ready(state, requests=()):
+    assert state["updateCount"]==1 and state["updateVisible"] and state["updateHit"],state
+    assert state["updateAdjacent"] and state["updatePosition"] in ("static","relative"),state
+    assert state["updateType"]=="button" and state["updateRole"] is None and state["updateDeskView"] is None,state
+    assert "OverExile" in state["updateText"] and "update ready" in state["updateText"].lower(),state
+    assert "0.2.0" in state["updateTitle"],state
+    assert state["updateRequests"]==list(requests) and not state["updateLeaks"],state
+    x,y,w,h=state["updateRect"];hx,hy,hw,hh=state["headerRect"]
+    assert hx<=x and hy<=y and x+w<=hx+hw+1 and y+h<=hy+hh+1,state
+    for px,py in [(x+.5,y+.5),(x+w-.5,y+h-.5)]:
+        assert covers(state["s"]["rects"],px,py) and covers(state["s"]["panel_rects"],px,py),state
+
+def update_invalid(state):
+    update_absent(state)
+    assert state["actionResult"] is True,state
+
+def update_accepted(state):
+    assert state["actionResult"] is True,state
+    update_ready(state)
+
+def update_clicked(state):
+    update_ready(state,[UPDATE_REQUEST])
+    assert any(e[0]=="click" and e[1] is True for e in state["inputEvents"]),state
+
+def update_collapsed(state):
+    assert_layout_collapsed(state)
+    assert not state["updateVisible"] and not state["updateLeaks"],state
+    assert state["updateRequests"]==[UPDATE_REQUEST],state
+
+def update_narrow(state, ready):
+    game(state)
+    assert state["s"]["viewport"][0]==900,state
+    if ready:
+        update_ready(state,[UPDATE_REQUEST])
+        assert state["headerWrap"]=="true",state
+        assert state["headerRect"][3]>state["layoutTest"]["updateBaseHeight"]+10,state
+    else:
+        update_absent(state,[UPDATE_REQUEST])
+        assert state["headerWrap"] is None,state
+
+def update_cleared(state):
+    update_narrow(state,False)
+    assert state["actionResult"] is True,state
+    assert state["layoutTest"]["immediateClear"],state
+    assert state["s"]["rects"]==state["layoutTest"]["updateBaseInput"],state
+    assert state["s"]["panel_rects"]==state["layoutTest"]["updateBasePanels"],state
+
+def update_dirty(state, expected):
+    update_absent(state)
+    assert state["s"]["planner_dirty"] is expected,state
+
+def ptr_banner(state, height):
+    update_absent(state)
+    viewport = state["s"]["viewport"]
+    for x, y in [(15, 5), (viewport[0]-15, height-3)]:
+        assert covers(state["s"]["rects"], x, y),state
+        assert covers(state["s"]["panel_rects"], x, y),state
+    assert not covers(state["s"]["rects"], viewport[0]/2, 300),state
+
+update_checks=[
+    ("no update indicator without native readiness", "window.__overexile.setMode('game')",update_absent),
+    ("active PTR revision banner and What's new control are both drawn",
+     """
+     const banner=document.createElement('div');
+     banner.setAttribute('data-testid','ptr-active-banner');
+     banner.style.cssText='height:37px;width:100%;background:#263038;display:flex;align-items:center;';
+     banner.innerHTML='<span>1.0 PTR Rev 4 Conquerors of Wraeclast Updated</span><button data-testid="ptr-changelog-button">What&#39;s new (Rev 4)</button>';
+     const shell=document.querySelector('.desk-shell');shell.before(banner);
+     """,lambda s:ptr_banner(s,37)),
+    ("collapsed active PTR banner retains its actual top crop",
+     "const old=document.querySelector('[data-testid=ptr-active-banner]');const b=document.createElement('button');b.setAttribute('data-testid','ptr-active-banner');b.style.cssText='height:24px;width:100%;display:block';b.textContent='1.0 PTR';old.replaceWith(b)",
+     lambda s:ptr_banner(s,24)),
+    ("removing the active PTR banner restores the normal toolbar layout",
+     "document.querySelector('[data-testid=ptr-active-banner]').remove()",update_absent),
+    ("the site's own Save dot reports unsaved planner work", """
+     const save=document.createElement('button');
+     save.setAttribute('data-testid','desk-save');
+     save.innerHTML='<span class="desk-tb-save-dot"></span><span>Save</span>';
+     document.querySelector('header.desk-toolbar').append(save);
+    """,lambda s:update_dirty(s,True)),
+    ("saving removes the unsaved-work state",
+     "document.querySelector('[data-testid=desk-save] .desk-tb-save-dot').remove()",lambda s:update_dirty(s,False)),
+    ("remove the fixture Save button",
+     "document.querySelector('[data-testid=desk-save]').remove()",update_absent),
+    ("malformed release versions and capabilities never create a ready indicator", r"""
+     const api=window.__overexile;
+     const token='b'.repeat(64);
+     window.actionResult=[
+       ['v0.2.0',token],['0.2.0-beta',token],['01.2.0',token],['0.2.0\n',token],['18446744073709551616.2.0',token],
+       ['0.2.0','b'.repeat(63)],['0.2.0','B'.repeat(64)],['0.2.0',token+'\n'],
+       ['0.2.0',null],[null,token],[null,123]
+     ].every(([version,value])=>(api.setUpdateReady?.(version,value)??false)===false);
+    """,update_invalid),
+    ("verified native update appears as a normal-flow toolbar button with no stored capability",UPDATE_SET,update_accepted),
+    ("synthetic events cannot install an update",
+     UPDATE_BUTTON+".click();"+UPDATE_BUTTON+".dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));",update_ready),
+    ("repeated native readiness refreshes the existing button",UPDATE_SET,update_accepted),
+    ("header remount preserves one usable ready update next to OverExile", """
+     const header=document.querySelector('header.desk-toolbar');
+     const rebuilt=header.cloneNode(true);
+     rebuilt.querySelectorAll('[data-overexile-trigger],[data-overexile-update-ready]').forEach(e=>e.remove());
+     header.replaceWith(rebuilt);
+    """,update_ready),
+    ("real pointer click posts only the ready capability", "@update-ready-click",update_clicked),
+    ("collapse hides the ready indicator and leaves only the restore crop","window.__overexile.setMode('collapsed')",update_collapsed),
+    ("hidden update cannot be activated by synthetic events",UPDATE_BUTTON+"?.click()",update_collapsed),
+    ("restoring shows the same ready update","window.__overexile.setMode('game')",lambda s:update_ready(s,[UPDATE_REQUEST])),
+    ("full planner remains opaque, with its usual controls and ready indicator","window.__overexile.setMode('planner')",lambda s:(toolbar_planning(s),update_ready(s,[UPDATE_REQUEST]))),
+    ("measure the narrow toolbar without an update", """
+     window.__overexile.setMode('game');window.__overexile.setUpdateReady(null,null);
+     const header=document.querySelector('header.desk-toolbar');header.setAttribute('data-testid','desk-toolbar');
+     header.querySelector('nav.desk-seg').style.flex='none';header.querySelector('.desk-tb-r').style.flex='none';
+    """,lambda s:update_absent(s,[UPDATE_REQUEST])),
+    ("narrow viewport fits its ordinary controls", "@layout-narrow",lambda s:update_narrow(s,False),600),
+    ("an update at narrow width uses the real toolbar's measured extra row", """
+     const s=window.messages.filter(m=>m.type==='snapshot').at(-1);
+     window.layoutTest={updateBaseInput:s.rects,updateBasePanels:s.panel_rects,
+       updateBaseHeight:document.querySelector('header.desk-toolbar').getBoundingClientRect().height};
+    """+UPDATE_SET,lambda s:update_narrow(s,True),800),
+    ("native clear removes the update and old extended crop in the same call",UPDATE_CLEAR+"""
+     const s=window.messages.filter(m=>m.type==='snapshot').at(-1);
+     window.layoutTest.immediateClear=!document.querySelector('[data-overexile-update-ready]')&&
+       JSON.stringify(s.rects)===JSON.stringify(window.layoutTest.updateBaseInput)&&
+       JSON.stringify(s.panel_rects)===JSON.stringify(window.layoutTest.updateBasePanels);
+    """,update_cleared),
+]
+
+NODE_QUERY = "document.querySelector('#fixture-node-query')"
+SEARCH_SNAPSHOT = "window.messages.filter(m=>m.type==='snapshot').at(-1)"
+SEARCH_MARKER = "{x:550,y:300,r:15,color:'#ff6767',kind:'search'}"
+SEARCH_PROJECTION = "{nodes:["+SEARCH_MARKER+"],paths:[]}"
+SEARCH_API = "window.__overexile"
+SEARCH_RING = "window.actionResult="+SEARCH_API+".setProjection("+SEARCH_PROJECTION+","+SEARCH_SNAPSHOT+".revision,1)"
+
+def node_query(state, query, matches=(), linked=True):
+    assert state["s"]["search_query"]==query,state
+    assert state["s"]["search_ids"]==list(matches),state
+    if linked:
+        assert state["s"]["build"] is not None,state
+        assert state["s"]["build"].get("search_query","")==query,state
+        assert state["s"]["build"]["search_ids"]==list(matches),state
+    else:
+        assert state["s"]["build"] is None,state
+
+def linked_node_query(state):
+    game(state)
+    node_query(state,"life",[7,42,4294967295])
+
+def coral_ring(state):
+    r,g,b,a=state["searchRingPixel"]
+    assert r>=250 and 100<=g<=106 and 100<=b<=106 and a>=200,state
+    assert state["searchRingOutside"][3]==0 and state["outsidePixel"][3]==0,state
+
+def hollow_search_ring(state):
+    coral_ring(state)
+    assert state["markerPixel"][3]==0,state
+    assert state["pathPixel"][3]==0,state
+
+def linked_search_ring(state):
+    linked_node_query(state)
+    assert state["actionResult"] is True,state
+    hollow_search_ring(state)
+
+def comparison_search_ring(state):
+    linked_node_query(state)
+    assert state["actionResult"] is True,state
+    coral_ring(state)
+    r,g,b,a=state["markerPixel"]
+    assert r<=2 and g>=220 and b>=250 and a>0,state
+
+def node_search_cleared(state,linked=True):
+    node_query(state,"",linked=linked)
+    assert state["searchRingPixel"][3]==0,state
+    assert state["s"]["revision"]!=state["oldRevision"] and state["actionResult"] is False,state
+
+def only_node_search(state, result=True):
+    game(state)
+    node_query(state,"damage",linked=False)
+    assert state["actionResult"] is result,state
+    hollow_search_ring(state)
+
+def bounded_node_search(state):
+    node_query(state,"é"*128,range(1,6001),linked=False)
+
+node_search_checks=[
+    ("the active node search exports trimmed query and unique valid semantic match IDs alongside the linked build", """
+     window.__overexile.setMode('game');
+     const input=document.createElement('input');
+     input.id='fixture-node-query';input.placeholder='Search nodes...';input.setAttribute('aria-label','Search passive tree nodes');
+     input.style.width='120px';input.value='  life  ';
+     document.querySelector('[data-tree-hud-tools-col] > div').append(input);
+     const results=document.createElement('div');results.id='fixture-node-results';results.hidden=true;
+     for(const id of ['42','7','42','0','4294967296','invalid']){
+       const node=document.createElement('span');node.setAttribute('data-node-id',id);
+       node.setAttribute('data-search-match','true');results.append(node);
+     }
+     const maximum=document.createElement('span');maximum.setAttribute('data-passive-id','4294967295');maximum.setAttribute('data-search-match','true');results.append(maximum);
+     document.querySelector('#tabpanel-tree').append(results);
+    """,linked_node_query),
+    ("search overlays are hollow coral rings even when a matching site bitmap is available; search paths are ignored", """
+     const api=window.__overexile,f=api.captureTree(640);
+     window.actionResult=!!f&&api.setProjection({frame_id:f.frame_id,matrix:[1,0,0,1,0,0],source_rect:f.rect,
+       nodes:[{x:550,y:300,r:15,color:'#ff6767',kind:'search'}],
+       paths:[{points:[[580,300],[620,300]],width:6,color:'#ff6767',kind:'search'}]},f.revision,1);
+    """,linked_search_ring),
+    ("a search ring and ordinary comparison mark coexist without filling the search extent", """
+     const api=window.__overexile,s=window.messages.filter(m=>m.type==='snapshot').at(-1);
+     window.actionResult=api.setProjection({nodes:[{x:550,y:300,r:8,kind:'missing',color:'#00e5ff'},
+       {x:550,y:300,r:15,kind:'search',color:'#ff6767'}],paths:[]},s.revision,2);
+    """,comparison_search_ring),
+    ("clearing node search discards retained semantic IDs and rejects late old-revision rings",
+     "window.oldRevision="+SEARCH_SNAPSHOT+".revision;"+NODE_QUERY+".value='';window.actionResult="+SEARCH_API+".setProjection("+SEARCH_PROJECTION+",window.oldRevision,3)",node_search_cleared),
+    ("a draft without a linked build still exports its real node-search query",
+     "localStorage.removeItem('solved_exile_poe2_active_build');document.querySelector('#fixture-node-results').replaceChildren();"+NODE_QUERY+".value='damage'",
+     lambda s:node_query(s,"damage",linked=False)),
+    ("search-only projection can paint on an unlinked game tree without a site capture",SEARCH_RING,only_node_search),
+    ("search-only state cannot paint ordinary allocation-comparison projections",
+     "window.actionResult="+SEARCH_API+".setProjection({nodes:[{x:550,y:300,r:10,kind:'missing',color:'#00e5ff'}],paths:[]},"+SEARCH_SNAPSHOT+".revision,2)",
+     lambda s:only_node_search(s,False)),
+    ("portable marker normalization preserves search ring kind without a linked build",
+     "window.actionResult="+SEARCH_API+".setMarkers(["+SEARCH_MARKER+"],"+SEARCH_SNAPSHOT+".revision)",only_node_search),
+    ("unlinked search-only state cannot use the legacy painter for ordinary allocation marks",
+     "window.actionResult="+SEARCH_API+".setMarkers([{x:550,y:300,r:10,color:'#00e5ff'}],"+SEARCH_SNAPSHOT+".revision)",lambda s:only_node_search(s,False)),
+    ("node-search IPC bounds UTF-8 query bytes and semantic match IDs independently of build size", """
+     const results=document.querySelector('#fixture-node-results'),fragment=document.createDocumentFragment();
+     for(let id=1;id<=6003;id++) {const e=document.createElement('span');e.setAttribute('data-node-id',String(id));e.setAttribute('data-search-match','true');fragment.append(e);}
+     results.replaceChildren(fragment);
+    """+NODE_QUERY+".value='  '+'é'.repeat(200)+'  '",bounded_node_search),
+    ("explicit clear exports empty query and IDs even with stale retained semantic match attributes",
+     "window.oldRevision="+SEARCH_SNAPSHOT+".revision;"+NODE_QUERY+".value=' ';window.actionResult="+SEARCH_API+".setProjection("+SEARCH_PROJECTION+",window.oldRevision,4)",
+     lambda s:node_search_cleared(s,False)),
+    ("full planner keeps its real search and suppresses native rings",
+     "document.querySelector('#fixture-node-results').replaceChildren();"+NODE_QUERY+".value='life';"+SEARCH_API+".setMode('planner');"+SEARCH_RING,
+     lambda s:assert_full_node_search(s)),
+    ("collapsed overlay sends explicit inactive search state and no game projection",
+     SEARCH_API+".setMode('collapsed')",lambda s:(assert_layout_collapsed(s),node_query(s,"",linked=False))),
+    ("restored transparent tree publishes the retained search query",
+     SEARCH_API+".setMode('game')",lambda s:(game(s),node_query(s,"life",linked=False))),
+]
+
+def assert_full_node_search(state):
+    planner(state)
+    node_query(state,"life",linked=False)
+    assert state["actionResult"] is False and state["searchRingPixel"][3]==0,state
+
+IMPORT_TOGGLE='button[data-testid="import-paste-toggle"]'
+IMPORT_BUTTON="document.querySelector("+json.dumps(IMPORT_TOGGLE)+")"
+PRIVATE_PASTE_TEXT="SEB1:OVEREXILE-private-paste-fixture"
+IMPORT_FIXTURE=r"""
+ const modal=document.createElement('div');modal.setAttribute('data-testid','observatory');
+ modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');
+ modal.style.cssText='position:fixed;left:220px;top:120px;width:500px;height:300px;background:#283747;z-index:50;padding:12px';
+ const toggle=document.createElement('button');toggle.type='button';toggle.setAttribute('data-testid','import-paste-toggle');toggle.textContent='Paste a build';
+ const fieldHost=document.createElement('div');fieldHost.style.cssText='height:100px;margin-top:12px';
+ const other=document.createElement('input');other.id='fixture-import-other';other.setAttribute('aria-label','Another import control');
+ modal.append(toggle,fieldHost,other);document.body.append(modal);
+ const t=window.importFixture={open:false,serial:0,mountDelay:60,pastes:[],inputs:[],lastClick:null};
+ toggle.addEventListener('click',event=>{
+   t.lastClick=event.isTrusted;t.open=!t.open;const serial=++t.serial;
+   if(!t.open){fieldHost.replaceChildren();return;}
+   // Deliberately mount asynchronously, without autofocus, like a
+   // disclosure whose real textarea is installed after its click.
+   setTimeout(()=>{
+     if(!t.open||serial!==t.serial||!modal.isConnected)return;
+     const area=document.createElement('textarea');area.setAttribute('data-testid','build-import-textarea');
+     area.setAttribute('aria-label','PoB import code');area.placeholder='A link, a code, XML or a .build file.';
+     area.addEventListener('paste',e=>t.pastes.push({trusted:e.isTrusted,match:e.clipboardData?.getData('text/plain')==='SEB1:OVEREXILE-private-paste-fixture'}));
+     area.addEventListener('input',e=>t.inputs.push({trusted:e.isTrusted,match:area.value==='SEB1:OVEREXILE-private-paste-fixture'}));
+     fieldHost.append(area);
+   },t.mountDelay);
+ });
+"""
+
+def import_disclosed(state,trusted,focused):
+    planner(state)
+    f=state["importFocus"]
+    assert f["exists"] and f["focused"] is focused,state
+    assert f["evidence"]["lastClick"] is trusted,state
+
+def import_paste_success(state):
+    import_disclosed(state,True,True)
+    f=state["importFocus"]
+    assert f["value"]==PRIVATE_PASTE_TEXT,state
+    assert f["evidence"]["pastes"]==[{"trusted":True,"match":True}],state
+    assert f["evidence"]["inputs"]==[{"trusted":True,"match":True}],state
+
+def import_closed(state):
+    planner(state)
+    assert not state["importFocus"]["exists"] and not state["importFocus"]["focused"],state
+
+def import_other_focus(state):
+    import_disclosed(state,True,False)
+    assert state["importFocus"]["otherFocused"],state
+
+paste_checks=[
+    ("an import disclosure begins with its real textarea closed",IMPORT_FIXTURE,import_closed),
+    ("a synthetic disclosure click cannot steal keyboard focus",IMPORT_BUTTON+".click()",lambda s:import_disclosed(s,False,False)),
+    ("close the synthetic disclosure",IMPORT_BUTTON+".click()",import_closed),
+    ("a trusted Paste a build click focuses the asynchronously mounted real import textarea","@import-toggle-click",lambda s:import_disclosed(s,True,True)),
+    ("Ctrl+V immediately reaches the real import field using the private clipboard","@import-paste-key",import_paste_success),
+    ("closing the disclosure does not refocus a removed textarea","@import-toggle-click",import_closed),
+    ("delay opening to exercise cancellation by a later real input action","window.importFixture.mountDelay=300",import_closed),
+    ("a real click on another control cancels pending import autofocus","@import-open-then-other",import_other_focus,600),
+]
+
+if "--paste-only" in sys.argv:
+    checks=paste_checks
+elif "--node-search-only" in sys.argv:
+    checks=node_search_checks
+elif "--update-only" in sys.argv:
+    checks=update_checks
+elif "--tooltip-only" in sys.argv:
     checks=tooltip_checks
 elif "--layout-only" in sys.argv:
     checks=layout_checks+tooltip_checks
@@ -1349,7 +1690,7 @@ elif "--camera-sync-only" in sys.argv:
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+node_search_checks+paste_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
@@ -1405,14 +1746,24 @@ def trusted_input(action,point=None):
     xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
     x11.XFlush.argtypes=[ctypes.c_void_p]
     x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
-    if action=="@trusted-key":
-        view.grab_focus()
+    if action in ("@trusted-key","@import-paste-key"):
         x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
         x11.XKeysymToKeycode.restype=ctypes.c_uint
         xtst.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
-        key=x11.XKeysymToKeycode(dpy,0xFFC5) # F8, unused by the fixture
-        assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
-        assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
+        if action=="@import-paste-key":
+            # The selection owner and all key events live solely in the
+            # verified Xvfb display. Never access an external clipboard.
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(PRIVATE_PASTE_TEXT,-1)
+            ctrl=x11.XKeysymToKeycode(dpy,0xffe3)
+            key=x11.XKeysymToKeycode(dpy,ord('v'))
+            assert ctrl and key
+            for code,pressed in ((ctrl,1),(key,1),(key,0),(ctrl,0)):
+                assert xtst.XTestFakeKeyEvent(dpy,code,pressed,0)
+        else:
+            view.grab_focus()
+            key=x11.XKeysymToKeycode(dpy,0xFFC5) # F8, unused by the fixture
+            assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
+            assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
     else:
         px,py=point or {"@tree-tab-click":(320,22),"@trusted-header-click":(50,22),"@trusted-wheel":(50,300)}.get(action,(550,300))
         assert xtst.XTestFakeMotionEvent(dpy,-1,x+round(px),y+round(py),0)
@@ -1453,8 +1804,8 @@ def check(index):
     if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow"):
         app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@hud-search-click","@hud-power-click","@hover-toolbar-tooltip"):
-        selector={"@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare"}[action]
+    elif action in ("@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click"):
+        selector={"@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE}[action]
         def located(v,result):
             try:
                 point=json.loads(v.evaluate_javascript_finish(result).to_string())
@@ -1463,7 +1814,20 @@ def check(index):
                 return fail(exc)
             view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
         view.evaluate_javascript("(()=>{const r=document.querySelector("+json.dumps(selector)+").getBoundingClientRect();return JSON.stringify([r.x+r.width/2,r.y+r.height/2]);})()",-1,None,None,None,located)
-    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip"):
+    elif action=="@import-open-then-other":
+        def located(v,result):
+            try:
+                toggle,other=json.loads(v.evaluate_javascript_finish(result).to_string())
+                trusted_input("@import-toggle-click",toggle)
+                def later():
+                    trusted_input("@import-other-click",other)
+                    view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
+                    return False
+                GLib.timeout_add(60,later)
+            except Exception as exc:
+                return fail(exc)
+        view.evaluate_javascript("(()=>{const p=e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]};return JSON.stringify([p(document.querySelector("+json.dumps(IMPORT_TOGGLE)+")),p(document.querySelector('#fixture-import-other'))]);})()",-1,None,None,None,located)
+    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key"):
         trusted_input(action)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
     else:
@@ -1477,7 +1841,7 @@ def loaded(v, event):
 
 
 view.connect("load-changed", loaded)
-GLib.timeout_add_seconds(90, lambda: fail(RuntimeError("WebKit fixture timed out")))
+GLib.timeout_add_seconds(120, lambda: fail(RuntimeError("WebKit fixture timed out")))
 view.load_html(FIXTURE, "https://app.solvedexile.com/poe2")
 Gtk.main()
 if errors:

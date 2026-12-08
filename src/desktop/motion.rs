@@ -293,12 +293,71 @@ struct NodeEvidence {
 struct AllocationCache {
     epoch: u64,
     nodes: BTreeMap<u32, NodeEvidence>,
+    tooltip: Option<[f64; 4]>,
 }
 
 impl AllocationCache {
     fn reset(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.nodes.clear();
+        self.tooltip = None;
+    }
+
+    /// Discard evidence potentially established by a newly recognized
+    /// tooltip, but keep unrelated allocations through this UI transition.
+    /// Older scans must not repopulate the cache after the tooltip closes.
+    fn update_tooltip(
+        &mut self,
+        surface: TreeSurface,
+        positions: &HashMap<u32, (f64, f64)>,
+        edges: &[WorldEdge],
+        reg: &Registration,
+        size: (u32, u32),
+    ) -> bool {
+        let current = surface.tooltip_bounds(1.0, 1.0);
+        let unit = (f64::from(size.1) / 720.0).clamp(0.75, 3.0);
+        let changed = match (self.tooltip, current) {
+            (None, None) => false,
+            (Some(a), Some(b)) => a.into_iter().zip(b).enumerate().any(|(i, (a, b))| {
+                let extent = if i % 2 == 0 { size.0 } else { size.1 };
+                (a - b).abs() * f64::from(extent) > 2.0 * unit
+            }),
+            _ => true,
+        };
+        if !changed {
+            return false;
+        }
+        self.tooltip = current;
+        self.epoch = self.epoch.wrapping_add(1);
+        if current.is_none() {
+            return true;
+        }
+        let (w, h) = (f64::from(size.0), f64::from(size.1));
+        let pad = vision::allocation_icon_sample_extent(reg.scale, size.1);
+        let pixel = |id: &u32| positions.get(id).map(|&(x, y)| reg.position(x, y));
+        let mut affected: HashSet<u32> = self
+            .nodes
+            .keys()
+            .copied()
+            .filter(|id| pixel(id).is_some_and(|(x, y)| surface.tooltip_occludes(x, y, w, h, pad)))
+            .collect();
+        // A tooltip edge can also mimic a link between two otherwise
+        // visible icons. Invalidate those endpoints using public arcs/lines.
+        for edge in edges {
+            if !self.nodes.contains_key(&edge.from) && !self.nodes.contains_key(&edge.to) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (pixel(&edge.from), pixel(&edge.to)) else {
+                continue;
+            };
+            let center = edge.center.map(|(x, y)| reg.position(x, y));
+            if vision::edge_touches_tooltip(surface, a, b, center, size, 5.0 * unit) {
+                affected.insert(edge.from);
+                affected.insert(edge.to);
+            }
+        }
+        self.nodes.retain(|id, _| !affected.contains(id));
+        true
     }
 
     fn accept(
@@ -384,8 +443,22 @@ impl AllocationCache {
         surface: TreeSurface,
         now: Instant,
     ) -> Vec<VisibleNode> {
-        self.nodes
-            .retain(|_, e| now.saturating_duration_since(e.seen_at) <= EVIDENCE_TTL);
+        let tooltip = surface.tooltip_bounds(f64::from(size.0), f64::from(size.1));
+        let unit = (f64::from(size.1) / 720.0).clamp(0.75, 3.0);
+        self.nodes.retain(|id, e| {
+            now.saturating_duration_since(e.seen_at) <= EVIDENCE_TTL
+                && (tooltip.is_none()
+                    || !positions.get(id).is_some_and(|&(wx, wy)| {
+                        let (x, y) = reg.position(wx, wy);
+                        surface.tooltip_occludes(
+                            x,
+                            y,
+                            f64::from(size.0),
+                            f64::from(size.1),
+                            3.0 * unit,
+                        )
+                    }))
+        });
         self.nodes
             .iter()
             .filter_map(|(&id, e)| {
@@ -422,6 +495,7 @@ pub(super) struct ComparisonWorker {
     sender: mpsc::SyncSender<ComparisonJob>,
     receiver: mpsc::Receiver<ComparisonResult>,
     cache: AllocationCache,
+    edges: Arc<Vec<WorldEdge>>,
     pending: bool,
     last_request: Option<Instant>,
     pub(super) last_elapsed: Duration,
@@ -431,11 +505,17 @@ impl ComparisonWorker {
     pub(super) fn new(world: Arc<Vec<WorldNode>>, edges: Arc<Vec<WorldEdge>>) -> Self {
         let (sender, jobs) = mpsc::sync_channel::<ComparisonJob>(1);
         let (results, receiver) = mpsc::channel();
+        let scan_edges = edges.clone();
         thread::spawn(move || {
             while let Ok(job) = jobs.recv() {
                 let start = Instant::now();
-                let observations =
-                    vision::observe_nodes_with_edges(&job.image, &world, &edges, &job.registration);
+                let observations = vision::observe_nodes_with_edges_in(
+                    &job.image,
+                    &world,
+                    &scan_edges,
+                    &job.registration,
+                    job.surface,
+                );
                 let partial_dim = observations
                     .iter()
                     .filter(|n| n.partial_dim)
@@ -463,6 +543,7 @@ impl ComparisonWorker {
             sender,
             receiver,
             cache: AllocationCache::default(),
+            edges,
             pending: false,
             last_request: None,
             last_elapsed: Duration::ZERO,
@@ -486,6 +567,12 @@ impl ComparisonWorker {
         acquired: bool,
     ) -> Vec<VisibleNode> {
         let now = Instant::now();
+        if self
+            .cache
+            .update_tooltip(surface, positions, &self.edges, reg, image.dimensions())
+        {
+            self.last_request = None;
+        }
         while let Ok(result) = self.receiver.try_recv() {
             self.pending = false;
             self.last_elapsed = result.elapsed;
@@ -837,6 +924,175 @@ mod tests {
         let covered = TreeSurface::from_width_fractions(0.35, 0.65).unwrap();
         let projected = cache.project_in(&positions, &reg, (1280, 720), covered, now);
         assert_eq!(projected.iter().map(|n| n.id).collect::<Vec<_>>(), vec![2]);
+    }
+
+    #[test]
+    fn closed_tooltip_does_not_republish_its_old_cached_allocation() {
+        let now = Instant::now();
+        let positions = HashMap::from([(1, (400., 310.)), (2, (850., 310.))]);
+        let mut cache = AllocationCache::default();
+        let reg = registration(0., 0.);
+        let size = (1280, 720);
+        assert!(cache.accept(
+            ComparisonResult {
+                epoch: cache.epoch,
+                captured_at: now,
+                size,
+                surface: TreeSurface::default(),
+                registration: reg,
+                nodes: positions
+                    .iter()
+                    .map(|(&id, &(x, y))| VisibleNode {
+                        id,
+                        x,
+                        y,
+                        allocation: Allocation::Allocated
+                    })
+                    .collect(),
+                partial_dim: HashSet::new(),
+                elapsed: Duration::ZERO,
+            },
+            &positions,
+            now
+        ));
+        let covered = TreeSurface::default()
+            .with_tooltip_fractions([0.25, 0.33, 0.50, 0.6])
+            .unwrap();
+        let hidden = cache.project_in(&positions, &reg, size, covered, now);
+        assert_eq!(hidden.iter().map(|n| n.id).collect::<Vec<_>>(), vec![2]);
+        // No new comparison scan has completed yet. A cached allocation
+        // potentially read from the tooltip must not reappear upon closing.
+        let reopened = cache.project(&positions, &reg, size, now + Duration::from_millis(20));
+        assert_eq!(reopened.iter().map(|n| n.id).collect::<Vec<_>>(), vec![2]);
+    }
+
+    #[test]
+    fn tooltip_transition_rejects_old_jobs_and_invalidates_crossing_line_and_arc_only() {
+        let now = Instant::now();
+        let positions = HashMap::from([
+            (1, (350., 300.)),
+            (2, (800., 300.)),
+            (3, (350., 220.)),
+            (4, (800., 220.)),
+            (5, (970., 390.)),
+        ]);
+        let edges = [
+            WorldEdge {
+                from: 1,
+                to: 2,
+                center: None,
+            },
+            WorldEdge {
+                from: 3,
+                to: 4,
+                center: Some((575., 20.)),
+            },
+        ];
+        let reg = registration(0., 0.);
+        let size = (1280, 720);
+        let mut cache = AllocationCache::default();
+        let response = |epoch| ComparisonResult {
+            epoch,
+            captured_at: now,
+            size,
+            surface: TreeSurface::default(),
+            registration: reg,
+            nodes: positions
+                .iter()
+                .map(|(&id, &(x, y))| VisibleNode {
+                    id,
+                    x,
+                    y,
+                    allocation: Allocation::Allocated,
+                })
+                .collect(),
+            partial_dim: HashSet::new(),
+            elapsed: Duration::ZERO,
+        };
+        assert!(cache.accept(response(cache.epoch), &positions, now));
+        let old_epoch = cache.epoch;
+        let mask = TreeSurface::default()
+            .with_tooltip_fractions([0.35, 0.35, 0.55, 0.55])
+            .unwrap();
+        assert!(cache.update_tooltip(mask, &positions, &edges, &reg, size));
+        // Both ends of the line and arc are outside the padded rectangle.
+        // The arc bows into the tooltip even though its chord never crosses.
+        assert_eq!(cache.nodes.keys().copied().collect::<Vec<_>>(), vec![5]);
+        assert!(!cache.accept(response(old_epoch), &positions, now));
+        assert!(
+            !cache.update_tooltip(mask, &positions, &edges, &reg, size),
+            "stationary hover does not churn evidence"
+        );
+        let slight = TreeSurface::default()
+            .with_tooltip_fractions([0.35 + 1. / 1280., 0.35, 0.55, 0.55])
+            .unwrap();
+        assert!(
+            !cache.update_tooltip(slight, &positions, &edges, &reg, size),
+            "one-pixel edge jitter is harmless"
+        );
+        assert!(cache.update_tooltip(TreeSurface::default(), &positions, &edges, &reg, size));
+        assert_eq!(
+            cache
+                .project(&positions, &reg, size, now)
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            vec![5]
+        );
+        // Only a newly captured post-tooltip scan can reestablish allocation.
+        assert!(cache.accept(response(cache.epoch), &positions, now));
+        assert_eq!(cache.project(&positions, &reg, size, now).len(), 5);
+    }
+
+    #[test]
+    fn tooltip_transition_invalidates_evidence_from_largest_neutral_rim() {
+        let now = Instant::now();
+        // At this zoom the fixed core detector can still measure a 40px
+        // icon. Its neutral-rim proof reaches 60px, even though the
+        // scale-based outer-radius guess is substantially smaller.
+        let positions = HashMap::from([(1, (1000., 1000.)), (2, (2000., 1000.))]);
+        let reg = Registration {
+            scale: 0.2,
+            tx: 320.,
+            ty: 100.,
+            confidence: 1.,
+        };
+        let size = (1280, 720);
+        let mut cache = AllocationCache::default();
+        assert!(cache.accept(
+            ComparisonResult {
+                epoch: cache.epoch,
+                captured_at: now,
+                size,
+                surface: TreeSurface::default(),
+                registration: reg,
+                nodes: vec![
+                    VisibleNode {
+                        id: 1,
+                        x: 520.,
+                        y: 300.,
+                        allocation: Allocation::Unallocated
+                    },
+                    VisibleNode {
+                        id: 2,
+                        x: 720.,
+                        y: 300.,
+                        allocation: Allocation::Allocated
+                    },
+                ],
+                partial_dim: HashSet::new(),
+                elapsed: Duration::ZERO,
+            },
+            &positions,
+            now
+        ));
+        let mask = TreeSurface::default()
+            .with_tooltip_fractions([300. / 1280., 240. / 720., 465. / 1280., 380. / 720.])
+            .unwrap();
+        assert!(cache.update_tooltip(mask, &positions, &[], &reg, size));
+        assert!(cache.update_tooltip(TreeSurface::default(), &positions, &[], &reg, size));
+        let reopened = cache.project(&positions, &reg, size, now);
+        assert_eq!(reopened.iter().map(|n| n.id).collect::<Vec<_>>(), vec![2]);
     }
 
     #[test]

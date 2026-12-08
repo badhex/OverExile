@@ -94,6 +94,7 @@ jobs:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_PLATFORM: ${{ matrix.platform }}
       BINARY: target/${{ matrix.target }}/release/overexile${{ matrix.extension }}
+      UPDATER: target/${{ matrix.target }}/release/overexile-updater${{ matrix.extension }}
       MACOSX_DEPLOYMENT_TARGET: '15.0'
       CARGO_TERM_COLOR: always
     steps:
@@ -114,8 +115,8 @@ jobs:
       - name: Linux system development and runtime packages
         if: runner.os == 'Linux'
         run: ./scripts/ci-linux-deps.sh
-      - name: Build locked native executable
-        run: cargo build --locked --release --target "$RUST_TARGET"
+      - name: Build locked native executables
+        run: cargo build --locked --release --bins --target "$RUST_TARGET"
       - name: Make WebView2 loader available to Windows test binaries
         if: runner.os == 'Windows'
         run: |
@@ -135,7 +136,7 @@ jobs:
           ./scripts/build-kde-overlay.sh
           ctest --test-dir target/kde-overlay --output-on-failure
           python3 native/kde-overlay/test_protocol.py
-          for binary in "$BINARY" target/kde-overlay/overexile-kde-host; do
+          for binary in "$BINARY" "$UPDATER" target/kde-overlay/overexile-kde-host; do
             ldd "$binary" | tee /tmp/overexile-ldd.txt
             ! grep -q 'not found' /tmp/overexile-ldd.txt
             ! readelf -d "$binary" | grep -E '(RPATH|RUNPATH).*\.deps/'
@@ -147,7 +148,23 @@ jobs:
             extra+=(--kde-helper target/kde-overlay/overexile-kde-host)
           fi
           python scripts/package-release.py package --version "$RELEASE_TAG" \
-            --platform "$RELEASE_PLATFORM" --binary "$BINARY" --output dist "${extra[@]}"
+            --platform "$RELEASE_PLATFORM" --binary "$BINARY" --updater "$UPDATER" --output dist "${extra[@]}"
+      - name: Verify the actual archive with the updater
+        run: |
+          archive="dist/overexile-$RELEASE_TAG-$RELEASE_PLATFORM"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            archive="$archive.tar.gz"
+          else
+            archive="$archive.zip"
+          fi
+          OVEREXILE_RELEASE_ARCHIVE="$archive" cargo test --locked --release --no-default-features --lib \
+            --target "$RUST_TARGET" update::managed::tests::packaged_release_archive_is_valid_for_updater -- --ignored --exact
+      - name: Verify native Linux startup acknowledgment and tray lifecycle
+        if: runner.os == 'Linux'
+        run: |
+          archive="dist/overexile-$RELEASE_TAG-$RELEASE_PLATFORM.tar.gz"
+          ./scripts/test-tray-controller.sh "$archive"
+          ./scripts/test-tray-controller.sh "$archive" --qt
       - name: Upload native release asset
         uses: actions/upload-artifact@v6.0.0
         with:

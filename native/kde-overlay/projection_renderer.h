@@ -43,7 +43,7 @@ inline bool fallbackKind(const QString &kind)
     return kind == QStringLiteral("extra") || kind == QStringLiteral("fallback")
         || kind == QStringLiteral("mismatch") || kind == QStringLiteral("offscreen")
         || kind == QStringLiteral("missing") || kind == QStringLiteral("incorrect")
-        || kind == QStringLiteral("completed");
+        || kind == QStringLiteral("completed") || kind == QStringLiteral("search");
 }
 
 inline bool differenceKind(const QString &kind)
@@ -313,7 +313,7 @@ public:
                 && s.y() >= sourceRect->top() && s.y() < sourceRect->bottom();
         };
 
-        struct Node { QPointF position; double radius; QColor color; bool fromSource; bool difference; };
+        struct Node { QPointF position; double radius; QColor color; bool fromSource; bool difference; bool search; };
         struct Path { QPainterPath geometry; double width; QColor color; bool fromSource; bool difference; };
         std::vector<Node> nodes;
         std::vector<Path> paths;
@@ -335,7 +335,8 @@ public:
                 continue;
             const QString kind = n["kind"].toString();
             const bool fromSource = !powerLayer && covered(p) && !fallbackKind(kind);
-            nodes.push_back({p, r, projectionColor(n["color"]), fromSource, differenceKind(kind)});
+            nodes.push_back({p, r, projectionColor(n["color"]), fromSource, differenceKind(kind),
+                             kind == QStringLiteral("search")});
             needSource |= fromSource;
         }
 
@@ -372,6 +373,8 @@ public:
             if (!valid)
                 continue;
             const QString kind = p["kind"].toString();
+            if (kind == QStringLiteral("search"))
+                continue;
             const bool fromSource = !powerLayer && allCovered && !fallbackKind(kind);
             paths.push_back({geometry, width, projectionColor(p["color"]), fromSource, differenceKind(kind)});
             needSource |= fromSource;
@@ -420,7 +423,7 @@ public:
         }
 
         // Nodes absent from the actual source (or allocation mismatches)
-        // receive subtle filled color, never synthetic outlined rings.
+        // receive filled color. Search uses its own hollow outline below.
         QPainter fallback(&image_);
         fallback.setRenderHint(QPainter::Antialiasing);
         fallback.scale(scale, scale);
@@ -438,7 +441,7 @@ public:
         }
         fallback.setPen(Qt::NoPen);
         for (const auto &node : nodes) {
-            if (node.fromSource)
+            if (node.fromSource || node.search)
                 continue;
             QRadialGradient glow(node.position, node.radius);
             QColor color(node.color);
@@ -447,6 +450,18 @@ public:
             color.setAlpha(0); glow.setColorAt(1, color);
             fallback.setBrush(glow);
             fallback.drawEllipse(node.position, node.radius, node.radius);
+            damage_.markLogical(QRectF(node.position.x()-node.radius,node.position.y()-node.radius,
+                                     node.radius*2,node.radius*2),scale);
+        }
+        // The site's search effect is a clean, two-logical-pixel coral
+        // outline outside the icon, never a filled allocation tint.
+        fallback.setBrush(Qt::NoBrush);
+        fallback.setPen(QPen(QColor(QStringLiteral("#ff6767")),2));
+        for (const auto &node : nodes) {
+            if (!node.search)
+                continue;
+            const double radius=std::max(0.,node.radius-1.);
+            fallback.drawEllipse(node.position,radius,radius);
             damage_.markLogical(QRectF(node.position.x()-node.radius,node.position.y()-node.radius,
                                      node.radius*2,node.radius*2),scale);
         }

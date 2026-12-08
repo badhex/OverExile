@@ -1329,6 +1329,24 @@ struct IconRadii {
     outer: f64,
 }
 
+const NEUTRAL_RIM_MULTIPLIER: f64 = 1.5;
+
+fn max_scale_aware_icon_radius(scale: f64, unit: f64) -> f64 {
+    (scale * 110.0).clamp(3.0 * unit, 45.0 * unit)
+}
+
+/// Conservative extent of any pixel used for an icon's allocation proof.
+/// The fixed core search may choose a larger radius than the scale-based
+/// outer-rim search. The neutral-glyph fallback has the widest footprint.
+/// Cached allocations near a newly recognized tooltip must be discarded
+/// using the same bound, not merely their centers or their rendered glow.
+pub fn allocation_icon_sample_extent(scale: f64, height: u32) -> f64 {
+    let unit = (f64::from(height) / 720.0).clamp(0.75, 3.0);
+    let core = (f64::from(RADII[RADII.len() - 1]) * unit).round().max(2.0);
+    let outer = max_scale_aware_icon_radius(scale, unit).max(core);
+    outer * NEUTRAL_RIM_MULTIPLIER
+}
+
 /// Locate the icon's outer rim rather than only its strongest inner glyph.
 /// Require broad circular support at scale-aware radii. A crossing link
 /// or nearby icon must not enlarge the node's exclusion zone.
@@ -1372,8 +1390,7 @@ fn icon_outer_radius(
         ),
         (0.9238795325, -0.3826834324),
     ];
-    let limit = (scale * 110.0)
-        .clamp(3.0 * unit, 45.0 * unit)
+    let limit = max_scale_aware_icon_radius(scale, unit)
         .min(if known_core {
             core * 3.5 + unit
         } else {
@@ -1453,7 +1470,19 @@ fn icon_radii(
 // A bright isolated icon (for example a jewel-enabled allocation or a
 // planner/search highlight) is not proven unallocated merely because its
 // links look dim. Require a muted rendered icon as additional evidence.
-fn icon_is_muted(image: &RgbImage, p: Point, radius: f64) -> bool {
+fn icon_is_muted(image: &RgbImage, p: Point, radius: f64, surface: TreeSurface) -> bool {
+    let occluded = |reach| {
+        surface.tooltip_occludes(
+            p.x,
+            p.y,
+            f64::from(image.width()),
+            f64::from(image.height()),
+            reach,
+        )
+    };
+    if occluded(radius) {
+        return false;
+    }
     let r = radius.ceil().max(2.0);
     let stride = (r / 8.0).ceil().max(1.0) as usize;
     // Test actual integer pixel centers against the continuous registered
@@ -1499,7 +1528,12 @@ fn icon_is_muted(image: &RgbImage, p: Point, radius: f64) -> bool {
     // half-resolution capture). Admit only neutral brightness confined to
     // that core, with independent dark-rim evidence. A bright colored core,
     // gold/white rim, or large neutral glow remains ambiguous.
-    let outer = radius * 1.5;
+    let outer = radius * NEUTRAL_RIM_MULTIPLIER;
+    // The enlarged neutral-rim proof extends beyond the independently
+    // verified ring samples. A dark tooltip body cannot supply that proof.
+    if occluded(outer) {
+        return false;
+    }
     let stride = (outer / 8.0).ceil().max(1.0) as usize;
     let (xs, ys) = bounds(outer);
     let (mut total, mut bright, mut intensity, mut rim_count, mut rim_sum) =
@@ -1629,6 +1663,59 @@ impl LinkPath {
             }
         }
     }
+
+    fn touches_tooltip(self, surface: TreeSurface, width: f64, height: f64, pad: f64) -> bool {
+        if surface.tooltip_bounds(width, height).is_none() {
+            return false;
+        }
+        // Check each arc chord with a conservative bound on its sagitta.
+        // Straight links need one segment; arcs need only enough samples
+        // to bound their deviation from a chord to about one pixel.
+        let (count, margin) = match self {
+            Self::Line { .. } => (1, pad),
+            Self::Arc { radius, length, .. } => {
+                let tolerance = (height / 720.0).max(0.75);
+                let count = (length / (8.0 * radius * tolerance).sqrt())
+                    .ceil()
+                    .clamp(1.0, 128.0) as usize;
+                let sagitta_bound = (length / count as f64).powi(2) / (8.0 * radius);
+                (count, pad + sagitta_bound)
+            }
+        };
+        let (mut prev, _) = self.sample(0.0);
+        for i in 1..=count {
+            let (next, _) = self.sample(self.length() * i as f64 / count as f64);
+            if surface.tooltip_intersects_segment(
+                (prev.x, prev.y),
+                (next.x, next.y),
+                width,
+                height,
+                margin,
+            ) {
+                return true;
+            }
+            prev = next;
+        }
+        false
+    }
+}
+
+/// Test the exact public edge geometry against transient tooltip occlusion.
+/// The allocation cache uses this on mask transitions, including edges
+/// whose endpoint icons are both outside the visible tooltip.
+pub fn edge_touches_tooltip(
+    surface: TreeSurface,
+    a: (f64, f64),
+    b: (f64, f64),
+    center: Option<(f64, f64)>,
+    size: (u32, u32),
+    pad: f64,
+) -> bool {
+    let point = |(x, y)| Point { x, y };
+    LinkPath::new(point(a), point(b), center.map(point)).is_some_and(|path| {
+        path.length() <= 0.8 * f64::from(size.1)
+            && path.touches_tooltip(surface, f64::from(size.0), f64::from(size.1), pad)
+    })
 }
 
 fn possible_active_pixel(rgb: [u8; 3]) -> bool {
@@ -1658,6 +1745,15 @@ fn cropped_prefix_clear(
     let end = (d + 14.0 * unit).min(path.length());
     while d < end {
         let (point, normal) = path.sample(d);
+        if surface.tooltip_occludes(
+            point.x,
+            point.y,
+            image.width() as f64,
+            image.height() as f64,
+            3.5 * unit,
+        ) {
+            return false;
+        }
         if !surface.contains(
             point.x,
             point.y,
@@ -1783,6 +1879,12 @@ fn link_evidence(
     if !length.is_finite()
         || end - start < (3.2 * unit).max(3.5)
         || length > 0.8 * image.height() as f64
+        || path.touches_tooltip(
+            surface,
+            image.width() as f64,
+            image.height() as f64,
+            5.0 * unit,
+        )
     {
         return LinkEvidence::Unknown;
     }
@@ -1876,6 +1978,20 @@ pub fn observe_nodes_with_edges(
     edges: &[WorldEdge],
     registration: &Registration,
 ) -> Vec<AllocationObservation> {
+    let Some(surface) = passive_tree_surface(image) else {
+        return Vec::new();
+    };
+    observe_nodes_with_edges_in(image, nodes, edges, registration, surface)
+}
+
+/// Reuse the surface identified by the capture thread for this exact frame.
+pub fn observe_nodes_with_edges_in(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    edges: &[WorldEdge],
+    registration: &Registration,
+    surface: TreeSurface,
+) -> Vec<AllocationObservation> {
     use std::collections::{HashMap, HashSet};
     if !registration.scale.is_finite()
         || registration.scale <= 0.0
@@ -1884,9 +2000,6 @@ pub fn observe_nodes_with_edges(
     {
         return Vec::new();
     }
-    let Some(surface) = passive_tree_surface(image) else {
-        return Vec::new();
-    };
     let unit = (image.height() as f64 / 720.0).clamp(0.75, 3.0);
     let (width, height) = (image.width() as f64, image.height() as f64);
     let positions: HashMap<_, _> = nodes
@@ -1997,6 +2110,7 @@ pub fn observe_nodes_with_edges(
                 if !ambiguous_edges.contains(&k)
                     && positions.get(&id).is_some_and(|q| {
                         !surface.contains(q.x, q.y, width, height, 0.0)
+                            && !surface.tooltip_occludes(q.x, q.y, width, height, 0.0)
                             && cropped_prefix_clear(
                                 image,
                                 p,
@@ -2026,8 +2140,9 @@ pub fn observe_nodes_with_edges(
             all_dim &= evidence == LinkEvidence::Dim;
         }
         let partial_candidate = cropped > 0 && visible_dim > 0 && !unresolved && !any_bright;
-        let muted =
-            !any_bright && (all_dim || partial_candidate) && icon_is_muted(image, p, r.outer);
+        let muted = !any_bright
+            && (all_dim || partial_candidate)
+            && icon_is_muted(image, p, r.outer, surface);
         let allocation = if any_bright {
             Allocation::Allocated
         } else if observed_edge && all_dim && muted {
@@ -2208,6 +2323,195 @@ mod tests {
     #[test]
     fn recognizes_passive_header_with_dark_tree_backdrop() {
         assert!(is_passive_tree(&scene(1280, 720)));
+    }
+
+    // Abstract tooltip geometry, based on rendered header/body boundaries.
+    // No native game textures are needed to exercise allocation occlusion.
+    fn paint_native_tooltip(im: &mut RgbImage, left: u32, top: u32, w: u32, h: u32) {
+        let unit = f64::from(im.height()) / 720.0;
+        let header = (38.0 * unit).round() as u32;
+        let scale = |n: f64| (n * unit).round() as u32;
+        for y in top..top + h {
+            for x in left..left + w {
+                let dy = y - top;
+                let dx = x - left;
+                let color = if dy == 0
+                    || dy == header
+                    || dx == 0 && dy < header
+                    || dx == w - 1 && dy < header
+                {
+                    [86, 81, 59]
+                } else if dy == scale(4.0) {
+                    [206, 194, 161]
+                } else if dy < header {
+                    [20, 19, 15]
+                } else if (scale(18.0)..header + scale(55.0)).contains(&dy)
+                    && dy > header
+                    && dy % scale(13.0).max(1) < scale(5.0)
+                    && x % scale(9.0).max(1) < scale(3.0)
+                    && dx > scale(4.0)
+                    && dx < w - scale(4.0)
+                {
+                    [125, 125, 246]
+                } else {
+                    [1, 1, 2]
+                };
+                im.put_pixel(x, y, Rgb(color));
+            }
+        }
+    }
+
+    #[test]
+    fn tooltip_frame_cannot_supply_allocated_link_or_icon_evidence() {
+        let mut im = scene(1280, 720);
+        paint_native_tooltip(&mut im, 330, 245, 350, 126);
+        // Two circular ornaments lying on the bright horizontal plaque rim
+        // mimic a projected pair of small icons with an allocated link.
+        paint_circle(&mut im, 470.0, 249.0, 4.0, [180, 158, 114]);
+        paint_circle(&mut im, 515.0, 249.0, 4.0, [180, 158, 114]);
+        // An unrelated pair of actual allocated nodes remains visible.
+        paint_link(&mut im, (735., 380.), (795., 380.), [220, 184, 124]);
+        paint_circle(&mut im, 735., 380., 4., [85, 72, 60]);
+        paint_circle(&mut im, 795., 380., 4., [85, 72, 60]);
+        let nodes = [
+            WorldNode {
+                id: 1,
+                x: 470.,
+                y: 249.,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 515.,
+                y: 249.,
+                neighbors: vec![1],
+            },
+            WorldNode {
+                id: 3,
+                x: 735.,
+                y: 380.,
+                neighbors: vec![4],
+            },
+            WorldNode {
+                id: 4,
+                x: 795.,
+                y: 380.,
+                neighbors: vec![3],
+            },
+        ];
+        let reg = Registration {
+            scale: 1.0,
+            tx: 0.,
+            ty: 0.,
+            confidence: 1.0,
+        };
+        let visible = visible_nodes(&im, &nodes, &reg);
+        assert_eq!(
+            visible
+                .iter()
+                .map(|n| (n.id, n.allocation))
+                .collect::<Vec<_>>(),
+            vec![(3, Allocation::Allocated), (4, Allocation::Allocated)]
+        );
+    }
+
+    #[test]
+    fn tooltip_mask_tracks_rendered_ui_scale_and_exposed_side_windows() {
+        for (width, height) in [(960, 540), (1280, 720), (2560, 1440)] {
+            let mut im = scene(width, height);
+            let scale = |p: f64| (p * f64::from(height) / 720.0).round() as u32;
+            let (left, top, w, h) = (scale(500.), scale(220.), scale(280.), scale(159.));
+            paint_native_tooltip(&mut im, left, top, w, h);
+            let surface = passive_tree_surface(&im).expect("passive tree remains open");
+            let bounds = surface
+                .tooltip_bounds(f64::from(width), f64::from(height))
+                .expect("both tooltip borders and dark body are visible");
+            for (actual, expected) in bounds.into_iter().zip([left, top, left + w, top + h]) {
+                assert!(
+                    (actual - f64::from(expected)).abs() <= f64::from(scale(7.)),
+                    "unexpected tooltip bounds: {bounds:?}"
+                );
+            }
+            assert!(!surface.content_position(
+                f64::from(left + w / 2),
+                f64::from(top + h / 2),
+                width,
+                height
+            ));
+            assert!(surface.content_position(
+                f64::from(left + w + scale(45.)),
+                f64::from(top + h / 2),
+                width,
+                height
+            ));
+        }
+        let mut im = scene(1280, 720);
+        paint_side_window(&mut im, true);
+        paint_side_window(&mut im, false);
+        paint_native_tooltip(&mut im, 490, 245, 285, 126);
+        let surface = passive_tree_surface(&im).unwrap();
+        assert!(surface.tooltip_bounds(1280., 720.).is_some());
+        assert!(surface.bounds(1280.).0 > 440. && surface.bounds(1280.).1 < 840.);
+    }
+
+    #[test]
+    fn tooltip_hidden_neighbor_cannot_corroborate_old_inactive_allocation() {
+        let mut im = scene(1280, 720);
+        // The tooltip conceals one endpoint; another dim edge is completely
+        // visible. Hover occlusion is not a cropped offscreen endpoint.
+        paint_link(&mut im, (300., 330.), (350., 330.), [55, 48, 37]);
+        paint_link(&mut im, (350., 330.), (500., 330.), [55, 48, 37]);
+        paint_circle(&mut im, 300., 330., 5., [75, 65, 53]);
+        paint_circle(&mut im, 350., 330., 5., [75, 65, 53]);
+        paint_native_tooltip(&mut im, 430, 245, 300, 126);
+        let nodes = [
+            WorldNode {
+                id: 1,
+                x: 350.,
+                y: 330.,
+                neighbors: vec![2, 3],
+            },
+            WorldNode {
+                id: 2,
+                x: 300.,
+                y: 330.,
+                neighbors: vec![1],
+            },
+            WorldNode {
+                id: 3,
+                x: 500.,
+                y: 330.,
+                neighbors: vec![1],
+            },
+        ];
+        let reg = Registration {
+            scale: 1.,
+            tx: 0.,
+            ty: 0.,
+            confidence: 1.,
+        };
+        let observed = observe_nodes_with_edges(&im, &nodes, &[], &reg);
+        let n = observed.iter().find(|n| n.node.id == 1).unwrap();
+        assert_eq!(n.node.allocation, Allocation::Unknown);
+        assert!(
+            !n.partial_dim,
+            "a tooltip is not proof of a cropped dim neighbor"
+        );
+    }
+
+    #[test]
+    fn long_parallel_allocated_paths_do_not_mask_the_tree() {
+        let mut im = scene(1280, 720);
+        for y in [245., 283.] {
+            // The same geometric separation and gold lines as a tooltip,
+            // without its dark plaque body and vertical opacity edges.
+            paint_link(&mut im, (330., y), (680., y), [220, 184, 124]);
+            paint_circle(&mut im, 330., y, 4., [85, 72, 60]);
+            paint_circle(&mut im, 680., y, 4., [85, 72, 60]);
+        }
+        let surface = passive_tree_surface(&im).unwrap();
+        assert!(surface.tooltip_bounds(1280., 720.).is_none());
+        assert!(surface.content_position(500., 270., 1280, 720));
     }
 
     // Synthetic framed side windows: the native passive heading stays at
@@ -3216,12 +3520,85 @@ mod tests {
         // to move part of this normal glyph into the alleged bright rim.
         for y in [15.45, 15.65] {
             assert!(
-                icon_is_muted(&image, Point { x: 15., y }, 2.),
+                icon_is_muted(&image, Point { x: 15., y }, 2., TreeSurface::default()),
                 "muted glyph changed state at y={y}"
             );
         }
         image.put_pixel(15, 17, Rgb([200, 80, 30]));
-        assert!(!icon_is_muted(&image, Point { x: 15., y: 15.45 }, 2.));
+        assert!(!icon_is_muted(
+            &image,
+            Point { x: 15., y: 15.45 },
+            2.,
+            TreeSurface::default()
+        ));
+    }
+
+    #[test]
+    fn neutral_glyph_fallback_cannot_read_tooltip_just_beyond_icon_rim() {
+        let mut im = scene(1280, 720);
+        let p = (600., 300.);
+        let q = (740., 300.);
+        paint_link(&mut im, p, q, [55, 48, 37]);
+        paint_circle(&mut im, p.0, p.1, 14., [90, 80, 68]);
+        // Broad dim circular frame and a neutral plus glyph. The glyph is
+        // too bright for ordinary mute proof, but a clear exterior rim
+        // can distinguish it from a real allocation at this larger zoom.
+        for y in -10i32..=10 {
+            for x in -10i32..=10 {
+                if x.abs() <= 2 || y.abs() <= 2 {
+                    im.put_pixel((600 + x) as u32, (300 + y) as u32, Rgb([180, 174, 168]));
+                }
+            }
+        }
+        paint_circle(&mut im, q.0, q.1, 14., [85, 75, 63]);
+        let nodes = [
+            WorldNode {
+                id: 1,
+                x: p.0,
+                y: p.1,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: q.0,
+                y: q.1,
+                neighbors: vec![1],
+            },
+        ];
+        let reg = Registration {
+            scale: 1.,
+            tx: 0.,
+            ty: 0.,
+            confidence: 1.,
+        };
+        let state = |image: &RgbImage, surface: TreeSurface, id| {
+            observe_nodes_with_edges_in(image, &nodes, &[], &reg, surface)
+                .into_iter()
+                .find(|n| n.node.id == id)
+                .map(|n| n.node.allocation)
+        };
+        assert_eq!(
+            state(&im, TreeSurface::default(), 1),
+            Some(Allocation::Unallocated)
+        );
+        // The tooltip body stops 20.5 px away from the icon: ordinary
+        // 14px ring measurements and the outgoing link do not intersect
+        // it, but the larger 21px neutral-rim disk does.
+        let surface = TreeSurface::default()
+            .with_tooltip_fractions([420. / 1280., 220. / 720., 579.5 / 1280., 380. / 720.])
+            .unwrap();
+        for y in 220..380 {
+            for x in 420..580 {
+                im.put_pixel(x, y, Rgb([1, 1, 2]));
+            }
+        }
+        assert_eq!(state(&im, surface, 1), Some(Allocation::Unknown));
+        assert_eq!(state(&im, surface, 2), Some(Allocation::Unallocated));
+        // Ordinary muted artwork needs only the smaller, exposed disk.
+        // Do not lose proven missing nodes merely because neutral-glyph
+        // evidence would need a larger footprint at this zoom.
+        paint_circle(&mut im, p.0, p.1, 14., [90, 80, 68]);
+        assert_eq!(state(&im, surface, 1), Some(Allocation::Unallocated));
     }
 
     #[test]
@@ -3453,6 +3830,132 @@ mod tests {
             .all(|n| n.allocation == Allocation::Unknown));
     }
 
+    // Replay a private captured tooltip frame at the same direct 2x
+    // sampling as the desktop loop. No game artwork or account data in git.
+    #[test]
+    #[ignore = "requires OVEREXILE_TOOLTIP_IMAGE and OVEREXILE_VISION_GRAPH"]
+    fn tooltip_border_is_not_allocated_in_captured_game_frame() {
+        let image = image::open(std::env::var("OVEREXILE_TOOLTIP_IMAGE").unwrap())
+            .unwrap()
+            .into_rgb8();
+        let data = crate::build::TreeGraph::from_json(
+            &std::fs::read_to_string(std::env::var("OVEREXILE_VISION_GRAPH").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let world: Vec<_> = data
+            .nodes
+            .values()
+            .filter(|n| n.ascendancy.is_none() && n.is_playable())
+            .map(|n| WorldNode {
+                id: n.id,
+                x: n.x,
+                y: n.y,
+                neighbors: n.neighbors.clone(),
+            })
+            .collect();
+        let edges: Vec<_> = data
+            .edges
+            .iter()
+            .map(|e| WorldEdge {
+                from: e.from,
+                to: e.to,
+                center: e.center,
+            })
+            .collect();
+        let sample = if image.width() >= 1920 && image.height() >= 1000 {
+            2
+        } else {
+            1
+        };
+        let sampled = |dx, dy| {
+            RgbImage::from_fn(image.width() / sample, image.height() / sample, |x, y| {
+                *image.get_pixel(x * sample + dx, y * sample + dy)
+            })
+        };
+        let reg = register(&sampled(0, 0), &world, None).expect("actual frame registration");
+        eprintln!("Tooltip frame registration: {reg:?}");
+        // Cover each direct-sampling phase. The rim is only one to two
+        // pixels thick at the sampled resolution.
+        for dy in 0..sample {
+            for dx in 0..sample {
+                let sampled = sampled(dx, dy);
+                let surface = passive_tree_surface(&sampled).unwrap();
+                let (w, h) = (f64::from(sampled.width()), f64::from(sampled.height()));
+                let bounds = surface.tooltip_bounds(w, h).expect("tooltip detected");
+                let expected = [
+                    506. * w / 1280.,
+                    245. * h / 720.,
+                    856. * w / 1280.,
+                    372. * h / 720.,
+                ];
+                for (actual, expected) in bounds.into_iter().zip(expected) {
+                    assert!(
+                        (actual - expected).abs() <= 10. * h / 720.,
+                        "unexpected captured bounds {bounds:?}"
+                    );
+                }
+                let corrected = Registration {
+                    tx: reg.tx - f64::from(dx) / f64::from(sample),
+                    ty: reg.ty - f64::from(dy) / f64::from(sample),
+                    ..reg
+                };
+                let visible = visible_nodes_with_edges(&sampled, &world, &edges, &corrected);
+                let false_allocations: Vec<_> = visible
+                    .iter()
+                    .filter(|n| {
+                        n.allocation == Allocation::Allocated
+                            && (expected[0]..expected[2]).contains(&n.x)
+                            && (expected[1]..expected[3]).contains(&n.y)
+                    })
+                    .collect();
+                let allocated = visible
+                    .iter()
+                    .filter(|n| n.allocation == Allocation::Allocated)
+                    .count();
+                assert!(allocated >= 25, "unrelated true allocations remain visible");
+                eprintln!(
+                    "Sample phase ({dx},{dy}): {bounds:?}, {allocated} allocated outside tooltip"
+                );
+                assert!(
+                    false_allocations.is_empty(),
+                    "tooltip frame cannot establish allocated paths: {false_allocations:?}"
+                );
+                if dx == 0 && dy == 0 {
+                    let started = std::time::Instant::now();
+                    for _ in 0..100 {
+                        std::hint::black_box(passive_tree_surface(std::hint::black_box(&sampled)));
+                    }
+                    eprintln!(
+                        "Tooltip-present full surface detection: {:.3} ms/frame",
+                        started.elapsed().as_secs_f64() * 10.
+                    );
+                }
+            }
+        }
+        // Optional private no-tooltip captures protect actual passive
+        // controls and side-window frames from false masks.
+        if let Ok(files) = std::env::var("OVEREXILE_TOOLTIP_NEGATIVES") {
+            for file in files.split(':') {
+                let image = image::open(file).unwrap().into_rgb8();
+                let started = std::time::Instant::now();
+                for _ in 0..100 {
+                    let surface = passive_tree_surface(std::hint::black_box(&image))
+                        .expect("visible tree without tooltip");
+                    assert!(
+                        surface
+                            .tooltip_bounds(f64::from(image.width()), f64::from(image.height()))
+                            .is_none(),
+                        "false tooltip mask in {file}"
+                    );
+                }
+                eprintln!(
+                    "Tooltip-free full surface detection: {:.3} ms/frame",
+                    started.elapsed().as_secs_f64() * 10.
+                );
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires OVEREXILE_VISION_IMAGE, OVEREXILE_VISION_GRAPH and OVEREXILE_VISION_NODE"]
     fn inspect_real_allocation_node() {
@@ -3568,7 +4071,7 @@ mod tests {
                     p.y,
                     radius.core,
                     radius.outer,
-                    icon_is_muted(&image, p, radius.outer)
+                    icon_is_muted(&image, p, radius.outer, TreeSurface::default())
                 );
             }
         }

@@ -44,6 +44,73 @@ use the normal OS security approval process only for a trusted download.
 Windows and macOS native builds and automated tests do not establish live
 game compatibility; both runtime adapters remain experimental.
 
+## Tray controls and automatic updates
+
+OverExile has a native system tray icon on Linux and Windows. On macOS,
+the icon is in the menu bar. The icon remains available when the game or
+passive tree is closed. Open its menu for these controls:
+
+- **Show / resume:** restore a collapsed or paused overlay. The normal
+  passive-tree visibility checks still apply.
+- **Pause overlay:** hide the site panels and highlights for this run.
+  Closing and reopening the tree does not cancel the pause. An update
+  restart preserves the pause so only Show / resume restores the overlay.
+- **Check for updates:** check the public GitHub release for your platform.
+- **Automatic updates:** enable or disable automatic checks and restarts.
+  OverExile saves this preference in its application data directory.
+- **Install update and restart:** apply a verified, downloaded release now.
+  This control is unavailable during sign-in.
+- **Open release page:** open the OverExile GitHub Releases page.
+- **Quit OverExile:** close the companion without closing the game.
+
+Linux uses the StatusNotifierItem desktop tray protocol. KDE Plasma includes
+this tray. Other desktops need a compatible tray host. If a tray is not
+available, the existing overlay controls still work.
+
+### How automatic updates work
+
+New release archives include the updater executable and a release inventory.
+Extract the complete archive into its own writable folder. On macOS, keep
+the complete `OverExile.app` bundle intact in a writable Applications folder.
+Do not put personal files inside these managed installations.
+On Windows, automatic installation requires a filesystem that preserves
+Windows access-control lists (DACLs). Wine does not preserve the required
+private workspace protection, so use manual release downloads and installs
+when running OverExile under Wine.
+
+For managed installations, automatic updates are on by default. OverExile
+checks at startup and every six hours in the background. It accepts only a
+newer stable release for the current platform. It verifies the archive
+against the release's `SHA256SUMS` and GitHub's asset digest when available.
+
+The updater waits until the game overlay is idle before an automatic
+restart. It does not restart during passive-tree editing, sign-in, or
+while Solved Exile indicates unsaved changes.
+When a release is ready, the planner toolbar shows an **OverExile update
+ready · restart** button. The tray icon also shows the ready state and a
+restart action. These controls install the same verified release.
+Save your current planner changes before requesting a manual restart.
+The standalone planner requires an explicit **Install update and restart**.
+The update worker replaces the complete release, including its native
+helper or dependent libraries, after the running app exits. It waits for
+the new native controller to confirm startup. If the replacement fails
+to start, the worker restores and restarts the previous release. If startup
+cannot be confirmed while the new process is still running, the worker
+keeps both releases and reports the unconfirmed result instead of
+interrupting that process. Saved builds and browser profiles remain
+outside the release folder.
+
+Development builds and incomplete or modified release folders do not update
+themselves. Use **Open release page** to download an archive manually.
+The first published archives without an updater require a manual upgrade
+to an updater-enabled release. An unavailable or private GitHub repository
+does not prevent OverExile from starting. Public release checks do not use
+a GitHub access token.
+
+These checks verify integrity against the published GitHub release. They
+do not replace publisher signing or macOS notarization. The updater never
+requests administrator access or disables operating-system security checks.
+
 ## Start on Ubuntu/KDE
 
 Use a normal borderless or windowed game on X11 or KDE Wayland. Proton's
@@ -86,7 +153,14 @@ overlay. Tree highlights stay within the exposed passive-tree area.
   can import the saved Firefox library and open its active build.
   For Chrome, Chromium, Edge, Opera, or a different Firefox profile,
   use the [browser export companion](browser-import/README.md).
-  If necessary, select your saved build once.
+  If necessary, select your saved build once. Imported or edited unsaved
+  builds also work once their current calculation matches the visible
+  planner. OverExile does not reuse an older saved build during a switch.
+  Live and PTR builds use their own planner state. OverExile remembers
+  the last opened realm and keeps its announcement banner and controls.
+- **Paste a build:** open the site's Import section and choose
+  **Paste a build**. The input field receives focus, so you can use
+  Ctrl+V or Command+V immediately. OverExile does not read the clipboard.
 - **Sign in:** open Solved Exile's Settings and choose Sign in. The real
   provider page opens in a separate native browser window. The game overlay
   releases input until you return or close the sign-in window. Both views
@@ -98,11 +172,17 @@ overlay. Tree highlights stay within the exposed passive-tree area.
   Pan, zoom, or allocate with PoE2's usual controls. Cyan marks missing
   planned nodes and paths. Red marks incorrect allocations and paths.
   Matching or unverified nodes have no highlight by default.
+  Native game tooltips are excluded from allocation evidence and drawing
+  so their borders cannot count as allocated passive paths.
 - **Allocated: Off/On:** also shows correctly allocated nodes and paths
   in soft cyan when On. OverExile remembers this preference.
 - **Node power:** use the site's real Node power button and metric controls.
   OverExile projects the site's dots, percentage labels, and marker rings
   onto PoE2's tree. The game tree remains visible and click-through.
+- **Search nodes:** type into the site's tree search field. Actual
+  allocation draws hollow coral rings around matching visible passives,
+  independent of build-comparison colors and Node power. Clear the
+  search to remove the rings immediately.
 - When the inspector is collapsed, Actual allocation keeps the search
   and Node power controls away from the right edge of the game.
   Toolbar tooltips can extend beyond the toolbar without blocking clicks
@@ -166,6 +246,8 @@ OverExile merges the file with its existing saved library.
 ./scripts/run.sh --firefox-profile /path/to/firefox/profile
 ./scripts/run.sh --build-planner "/path/to/My Games/Path of Exile 2/BuildPlanner"
 ./scripts/run.sh --planner-only
+./scripts/run.sh --version
+./scripts/run.sh --no-auto-update
 ```
 
 - `--inspect` reports the window, import availability, public graph, and
@@ -177,6 +259,12 @@ OverExile merges the file with its existing saved library.
 - `--focus-only` optionally hides the overlay when neither the game nor its panels own focus. The default does not require game focus.
 - `--backend qt` selects the KDE native helper; `--backend gtk` selects
   the GTK/Wry backend explicitly.
+- `--version` prints the application version without opening the overlay.
+- `--no-auto-update` disables automatic checks and restarts for that run.
+- `--start-paused` starts with the overlay hidden until you resume it
+  from the native tray.
+- `--planner-realm live|ptr` overrides the last opened planner realm.
+  Manual checks remain available in the tray menu.
 
 ## Windows and macOS (build from source)
 
@@ -265,9 +353,10 @@ pinned SHA-256 digest. No game artwork is bundled.
   and Both. OverExile does not calculate its own node-power scores.
   If the site changes the effect renderer or the geometry is uncertain,
   OverExile omits the effect instead of showing a misaligned result.
-- In Actual allocation, projected search effects depend on exposed site
-  data and verified game geometry. Planning shows the site's complete
-  visual effects and tools directly.
+- In Actual allocation, search uses the site's visible result IDs when
+  available. Otherwise, it matches the active query against public node
+  names and stats. Counts can differ from the site's own search engine.
+  Planning shows the site's complete visual effects and tools directly.
 - Linux currently captures Proton/XWayland game windows. Native Wayland
   games and compositors without layer-shell need a separate authorized
   screen-capture/overlay adapter.

@@ -11,6 +11,81 @@ const MAX_TARGETS: usize = 1800;
 const MAX_EDIT_TIME: Duration = Duration::from_secs(12);
 const MAX_CAMERA_SYNC_TIME: Duration = Duration::from_millis(4700);
 const MAX_CAMERA_MOVES: u8 = 3;
+const MAX_PROJECTION_SHAPES: usize = 4096;
+
+#[derive(Default)]
+struct SearchMatches {
+    key: Option<SearchKey>,
+    ids: HashSet<u32>,
+}
+
+struct SearchKey {
+    // Both desktop hosts hold the immutable pinned graph for their entire
+    // session. A different graph instance requires a fresh lookup.
+    graph: usize,
+    query: String,
+    explicit_ids: Vec<u32>,
+}
+
+impl SearchMatches {
+    fn update(
+        &mut self,
+        snapshot: &Snapshot,
+        selection: Option<&BuildSelection>,
+        graph: &TreeGraph,
+    ) -> bool {
+        let top_level = snapshot.search_query.is_some() || !snapshot.search_ids.is_empty();
+        let (query, ids) = if top_level {
+            (
+                snapshot.search_query.as_deref(),
+                snapshot.search_ids.as_slice(),
+            )
+        } else if let Some(selection) = selection {
+            (
+                selection.search_query.as_deref(),
+                selection.search_ids.as_slice(),
+            )
+        } else {
+            (None, &[][..])
+        };
+        // Older Planning snapshots exposed IDs without search text. Keep
+        // recognizing those site highlights, but never introduce Actual
+        // mode rings without an active query.
+        let active = query.is_some_and(|q| !q.trim().is_empty())
+            || (!top_level
+                && snapshot.mode == Mode::Planning
+                && query.is_none()
+                && !ids.is_empty());
+        if !active || !overlay::valid_node_search(query, ids) {
+            self.ids.clear();
+            return self.key.take().is_some();
+        }
+        let query = query.unwrap_or_default().trim();
+        let identity = graph as *const TreeGraph as usize;
+        if self.key.as_ref().is_some_and(|key| {
+            key.graph == identity && key.query == query && key.explicit_ids == ids
+        }) {
+            return false;
+        }
+        self.ids = if ids.is_empty() {
+            // The real site may not expose result IDs. Scan its public
+            // stat/name data only when the search itself changes, not for
+            // every frame while the user moves the game camera.
+            graph.search_nodes(query).into_iter().collect()
+        } else {
+            ids.iter()
+                .copied()
+                .filter(|id| graph.nodes.get(id).is_some_and(|n| n.is_playable()))
+                .collect()
+        };
+        self.key = Some(SearchKey {
+            graph: identity,
+            query: query.to_owned(),
+            explicit_ids: ids.to_vec(),
+        });
+        true
+    }
+}
 
 #[derive(Clone, Debug, Deserialize)]
 struct CanvasCapture {
@@ -154,8 +229,12 @@ pub(super) struct PlanningState {
     last_capture: Instant,
     next_capture: Instant,
     last_render: Instant,
+    // A discarded render key does not mean the native raster is gone.
+    // Keep this state until sending a replacement or an explicit clear.
+    projection_published: bool,
     rendered_signature: Option<(u64, u64, i64, i64, i64, u64, i64, i64)>,
     rendered_panels: Vec<Rect>,
+    search: SearchMatches,
     status: Option<(String, Instant)>,
     awaiting: Option<(u32, bool, Instant)>,
     outbox: Vec<HostCommand>,
@@ -183,8 +262,10 @@ impl PlanningState {
             last_capture: now - Duration::from_secs(5),
             next_capture: now,
             last_render: now - Duration::from_secs(5),
+            projection_published: false,
             rendered_signature: None,
             rendered_panels: Vec::new(),
+            search: SearchMatches::default(),
             status: None,
             awaiting: None,
             outbox: Vec::new(),
@@ -224,7 +305,8 @@ impl PlanningState {
     }
     fn reset_presentation(&mut self) {
         // A mode/metric/layout revision invalidates image ownership and
-        // all pending IPC. Keep only a camera search seed in this document.
+        // all pending IPC. Keep the camera search seed and remember that
+        // the previously published native raster still needs replacement.
         let prior = self.site_prior;
         let warmed = self.warm_capture_attempted;
         let sync = self.camera_sync.take();
@@ -462,7 +544,11 @@ impl PlanningState {
             current.x * dims.0 / f64::from(frame.size.0),
             current.y * dims.1 / f64::from(frame.size.1),
         );
-        if (x - p.0).hypot(y - p.1) > t.r + 4. {
+        if (x - p.0).hypot(y - p.1) > t.r + 4.
+            || frame
+                .surface
+                .tooltip_occludes(p.0, p.1, dims.0, dims.1, t.r + 4.)
+        {
             return;
         }
         let Some(build) = selection else {
@@ -754,8 +840,9 @@ impl PlanningState {
             }
         }
         let Some(s) = snapshot.filter(|s| s.transparent() && s.revision.is_some() && ready) else {
-            if self.revision.is_some() || self.rendered_signature.is_some() {
+            if self.revision.is_some() || self.projection_published {
                 self.reset_presentation();
+                self.projection_published = false;
                 commands.push(HostCommand::Projection {
                     projection: Value::Null,
                     revision: 0,
@@ -866,13 +953,12 @@ impl PlanningState {
         // Ordinary Actual allocation needs no planner bitmap. Only the
         // site's real Node power visualization and Planning need a mapped
         // canvas. Do not use an in-progress scoring frame.
+        let selection =
+            selection.filter(|sel| graph.is_some_and(|g| build::native_guide(sel, g).is_ok()));
         let capture_needed = !s.node_power_loading
             && (s.mode == Mode::Planning || (s.mode == Mode::Game && s.node_power));
         if s.camera_sync.is_some() {
-            let guide_valid = selection
-                .zip(graph)
-                .is_some_and(|(sel, g)| build::native_guide(sel, g).is_ok());
-            self.tick_camera_sync(s, guide_valid, frame, dims, now, &mut commands);
+            self.tick_camera_sync(s, selection.is_some(), frame, dims, now, &mut commands);
         } else if capture_needed && self.request.is_none() && self.register.is_none() {
             if self.map.is_none()
                 && self.zoom_attempts < 4
@@ -940,9 +1026,7 @@ impl PlanningState {
             && !self.warm_capture_attempted
             && self.site_prior.is_none()
             && self.world.len() >= 15
-            && selection
-                .zip(graph)
-                .is_some_and(|(sel, g)| build::native_guide(sel, g).is_ok())
+            && selection.is_some()
             && frame.tree
             && frame.registration.is_some()
             && self.request.is_none()
@@ -955,9 +1039,9 @@ impl PlanningState {
         }
 
         let generation = self.generation.wrapping_add(1).max(1);
-        let (Some(sel), Some(graph), Some(reg)) = (selection, graph, frame.registration.as_ref())
-        else {
-            if self.rendered_signature.is_some() {
+        let (Some(graph), Some(reg)) = (graph, frame.registration.as_ref()) else {
+            if self.projection_published {
+                self.projection_published = false;
                 self.rendered_signature = None;
                 self.last_targets.clear();
                 commands.push(HostCommand::Projection {
@@ -972,13 +1056,16 @@ impl PlanningState {
             }
             return commands;
         };
+        let search_changed = self.search.update(s, selection, graph);
         if !frame.tree
             || frame.captured_at.elapsed() > overlay::FRAME_TTL
             || frame.size.0 == 0
             || frame.size.1 == 0
-            || build::native_guide(sel, graph).is_err()
+            || graph.tree_version != build::TREE_VERSION
+            || (selection.is_none() && !(s.mode == Mode::Game && !self.search.ids.is_empty()))
         {
-            if self.rendered_signature.is_some() {
+            if self.projection_published {
+                self.projection_published = false;
                 self.rendered_signature = None;
                 self.last_targets.clear();
                 self.generation = generation;
@@ -1016,16 +1103,35 @@ impl PlanningState {
             (clip_left * 2.).round() as i64,
             (clip_right * 2.).round() as i64,
         );
-        // A visual-only crop (such as a website tooltip) can change
-        // without a new site renderer revision or game camera. Reclip
-        // the registered projection immediately, not at the next refresh.
-        let panels = s.panel_regions(dims.0, dims.1);
-        let changed = self.rendered_signature != Some(signature) || self.rendered_panels != panels;
+        // Either site's or game's tooltip can change without a new site
+        // renderer revision, camera, or completed allocation scan. Reclip
+        // immediately so stale marks never paint over that tooltip.
+        let mut panels = s.panel_regions(dims.0, dims.1);
+        if let Some([l, t, r, b]) = frame.surface.tooltip_bounds(dims.0, dims.1) {
+            panels.push(Rect {
+                x: l,
+                y: t,
+                width: r - l,
+                height: b - t,
+            });
+        }
+        let changed = self.rendered_signature != Some(signature)
+            || self.rendered_panels != panels
+            || search_changed;
         if (frame_dirty || changed || self.last_render.elapsed() > Duration::from_millis(350))
             && (changed || self.last_render.elapsed() > Duration::from_millis(350))
         {
             self.generation = generation;
-            let projection = make_projection(frame, sel, graph, s, dims, self.map.as_ref());
+            let projection = make_projection(
+                frame,
+                selection,
+                graph,
+                s,
+                dims,
+                self.map.as_ref(),
+                &self.search.ids,
+            );
+            self.projection_published = !projection.is_null();
             commands.push(HostCommand::Projection {
                 projection,
                 revision,
@@ -1075,7 +1181,14 @@ fn make_targets(
             continue;
         }
         let (x, y) = (node.x * sx, node.y * sy);
-        if x < 0. || y < 0. || x >= dims.0 || y >= dims.1 || panels.iter().any(|r| r.contains(x, y))
+        if x < 0.
+            || y < 0.
+            || x >= dims.0
+            || y >= dims.1
+            || panels.iter().any(|r| r.contains(x, y))
+            || frame
+                .surface
+                .tooltip_occludes(x, y, dims.0, dims.1, radius + 1.)
         {
             continue;
         }
@@ -1151,6 +1264,28 @@ fn edge_points(
     vec![[a.0, a.1], [b.0, b.1]]
 }
 
+fn path_occluded_by_tooltip(
+    surface: TreeSurface,
+    dims: (f64, f64),
+    points: &[[f64; 2]],
+    width: f64,
+) -> bool {
+    // Check the full stroked polyline (including curved public edges),
+    // not just its two visible endpoints.
+    if surface.tooltip_bounds(dims.0, dims.1).is_none() {
+        return false;
+    }
+    points.windows(2).any(|p| {
+        surface.tooltip_intersects_segment(
+            (p[0][0], p[0][1]),
+            (p[1][0], p[1][1]),
+            dims.0,
+            dims.1,
+            width / 2. + 1.,
+        )
+    })
+}
+
 /// Actual allocation is a comparison, not a second painted copy of the
 /// build. Retain matching nodes only as endpoints of differing connections.
 /// Unknown, occluded and ambiguous allocations never assert a difference.
@@ -1176,6 +1311,12 @@ fn make_difference_projection(
             continue;
         };
         let (x, y) = (visible.x * sx, visible.y * sy);
+        let r = radius
+            * if node.is_notable || node.is_keystone {
+                1.5
+            } else {
+                1.
+            };
         if !x.is_finite()
             || !y.is_finite()
             || x < 0.
@@ -1183,6 +1324,7 @@ fn make_difference_projection(
             || x >= dims.0
             || y >= dims.1
             || panels.iter().any(|r| r.contains(x, y))
+            || frame.surface.tooltip_occludes(x, y, dims.0, dims.1, r + 1.)
         {
             continue;
         }
@@ -1190,12 +1332,7 @@ fn make_difference_projection(
             id: visible.id,
             x,
             y,
-            r: radius
-                * if node.is_notable || node.is_keystone {
-                    1.5
-                } else {
-                    1.
-                },
+            r,
             planned: planned.contains(&visible.id),
             allocation: visible.allocation,
         };
@@ -1255,14 +1392,93 @@ fn make_difference_projection(
             } else {
                 return None;
             };
-            Some(
-                json!({"points":edge_points(edge,graph,reg,sx,sy,(a.x,a.y),(b.x,b.y)),
-            "width":(reg.scale*sx*24.).clamp(4.,14.),"kind":kind,"color":color}),
-            )
+            let points = edge_points(edge, graph, reg, sx, sy, (a.x, a.y), (b.x, b.y));
+            let width = (reg.scale * sx * 24.).clamp(4., 14.);
+            if path_occluded_by_tooltip(frame.surface, dims, &points, width) {
+                return None;
+            }
+            Some(json!({"points":points,"width":width,"kind":kind,"color":color}))
         })
         .collect();
     json!({"matrix":[1.,0.,0.,1.,0.,0.],"source_rect":Rect{x:0.,y:0.,width:dims.0,height:dims.1},
         "frame_id":null,"nodes":nodes,"paths":paths})
+}
+
+fn make_search_nodes(
+    frame: &FrameUpdate,
+    graph: &TreeGraph,
+    snapshot: &Snapshot,
+    dims: (f64, f64),
+    reg: &Registration,
+    matches: &HashSet<u32>,
+) -> Vec<Value> {
+    if matches.is_empty() || frame.size.0 == 0 || frame.size.1 == 0 {
+        return Vec::new();
+    }
+    let (sx, sy) = (
+        dims.0 / f64::from(frame.size.0),
+        dims.1 / f64::from(frame.size.1),
+    );
+    let panels = snapshot.panel_regions(dims.0, dims.1);
+    let base_radius = (reg.scale * sx * 53.).clamp(7., 28.);
+    let mut unique = BTreeMap::<(i64, i64), Option<&VisibleNode>>::new();
+    for node in &frame.nodes {
+        // Frame nodes have current pixel evidence. Ambiguity is resolved
+        // before checking matches: an unmatched coincident node is just
+        // as ambiguous as a second matching node.
+        if !graph.nodes.get(&node.id).is_some_and(|n| n.is_playable())
+            || !frame
+                .surface
+                .content_position(node.x, node.y, frame.size.0, frame.size.1)
+        {
+            continue;
+        }
+        let key = (
+            (node.x * sx * 2.).round() as i64,
+            (node.y * sy * 2.).round() as i64,
+        );
+        unique
+            .entry(key)
+            .and_modify(|existing| {
+                if existing.is_some_and(|other| other.id != node.id) {
+                    *existing = None;
+                }
+            })
+            .or_insert(Some(node));
+    }
+    unique
+        .into_values()
+        .flatten()
+        .filter(|n| matches.contains(&n.id))
+        .filter_map(|n| {
+            let node = graph.nodes.get(&n.id)?;
+            let r = 1.65
+                * base_radius
+                * if node.is_notable || node.is_keystone {
+                    1.5
+                } else {
+                    1.
+                };
+            let (x, y) = (n.x * sx, n.y * sy);
+            // Leave a complete outer ring clear of native game controls
+            // and site-owned UI. Allocation color stays untouched in the
+            // ring's hollow center, even for an Unknown allocation.
+            if !frame.surface.contains(
+                n.x,
+                n.y,
+                f64::from(frame.size.0),
+                f64::from(frame.size.1),
+                (r + 1.) / sx.min(sy),
+            ) || panels.iter().any(|panel| {
+                let px = x.clamp(panel.x, panel.x + panel.width);
+                let py = y.clamp(panel.y, panel.y + panel.height);
+                (x - px).hypot(y - py) <= r + 1.
+            }) {
+                return None;
+            }
+            Some(json!({"x":x,"y":y,"r":r,"kind":"search","color":"#ff6767"}))
+        })
+        .collect()
 }
 
 fn site_matrix(map: &SiteMap, game: &Registration, sx: f64, sy: f64) -> [f64; 6] {
@@ -1312,6 +1528,7 @@ fn attach_power_layer(
     let half_width = (36. * pixel_x).clamp(12., 180.);
     let above = (28. * pixel_y).clamp(10., 120.);
     let below = (12. * pixel_y).clamp(6., 60.);
+    let tooltip = frame.surface.tooltip_bounds(dims.0, dims.1);
     let clips: Vec<_> = frame
         .nodes
         .iter()
@@ -1327,13 +1544,22 @@ fn attach_power_layer(
             if panels.iter().any(|r| r.contains(x, y)) {
                 return None;
             }
-            Rect {
+            let region = Rect {
                 x: x - half_width,
                 y: y - above,
                 width: 2. * half_width,
                 height: above + below,
             }
-            .clipped(dims.0, dims.1)
+            .clipped(dims.0, dims.1)?;
+            if tooltip.is_some_and(|[l, t, r, b]| {
+                region.x <= r
+                    && region.x + region.width >= l
+                    && region.y <= b
+                    && region.y + region.height >= t
+            }) {
+                return None;
+            }
+            Some(region)
         })
         .take(4096)
         .collect();
@@ -1349,11 +1575,12 @@ fn attach_power_layer(
 
 fn make_projection(
     frame: &FrameUpdate,
-    selection: &BuildSelection,
+    selection: Option<&BuildSelection>,
     graph: &TreeGraph,
     snapshot: &Snapshot,
     dims: (f64, f64),
     site: Option<&SiteMap>,
+    search: &HashSet<u32>,
 ) -> Value {
     let Some(reg) = frame.registration.as_ref() else {
         return Value::Null;
@@ -1366,25 +1593,32 @@ fn make_projection(
         height: dims.1,
     };
     if snapshot.mode == Mode::Game {
-        let mut comparison =
-            make_difference_projection(frame, selection, graph, snapshot, dims, reg);
-        if let Some(site) = site {
+        let mut comparison = if let Some(selection) = selection {
+            make_difference_projection(frame, selection, graph, snapshot, dims, reg)
+        } else {
+            json!({"matrix":[1.,0.,0.,1.,0.,0.],
+                "source_rect":Rect{x:0.,y:0.,width:dims.0,height:dims.1},
+                "frame_id":null,"nodes":[],"paths":[]})
+        };
+        if let Some(nodes) = comparison["nodes"].as_array_mut() {
+            // Never reject a full comparison due to extra search rings
+            // exceeding the native or portable renderer's shape budget.
+            let remaining = MAX_PROJECTION_SHAPES.saturating_sub(nodes.len());
+            nodes.extend(
+                make_search_nodes(frame, graph, snapshot, dims, reg, search)
+                    .into_iter()
+                    .take(remaining),
+            );
+        }
+        if let Some(site) = site.filter(|_| selection.is_some()) {
             attach_power_layer(&mut comparison, frame, graph, snapshot, dims, site, reg);
         }
         return comparison;
     }
-    let plan: HashSet<_> = selection.nodes.iter().copied().collect();
-    let search: HashSet<_> = if selection.search_ids.is_empty() {
-        selection
-            .search_query
-            .as_deref()
-            .map(|q| graph.search_nodes(q))
-            .unwrap_or_default()
-            .into_iter()
-            .collect()
-    } else {
-        selection.search_ids.iter().copied().collect()
+    let Some(selection) = selection else {
+        return Value::Null;
     };
+    let plan: HashSet<_> = selection.nodes.iter().copied().collect();
     let selected: HashSet<_> = selection.selected_ids.iter().copied().collect();
     let sets: HashMap<_, _> = selection
         .weapon_sets
@@ -1404,7 +1638,7 @@ fn make_projection(
         let desired = plan.contains(&n.id);
         // Planning reflects the desired site build, regardless of which
         // points the live character has already allocated. Actual mode
-        // has its own exclusive, two-color difference renderer.
+        // keeps allocation comparisons and search rings separate.
         let (kind, mut color) = if desired {
             ("site", "#d3bf86")
         } else if search.contains(&n.id) || selected.contains(&n.id) {
@@ -1420,18 +1654,20 @@ fn make_projection(
             }
         }
         let (x, y) = (n.x * sx, n.y * sy);
-        if panels.iter().any(|r| r.contains(x, y)) {
-            continue;
-        }
-        if !seen.insert(((x * 2.).round() as i64, (y * 2.).round() as i64)) {
-            continue;
-        }
         let r = radius
             * if node.is_notable || node.is_keystone {
                 1.5
             } else {
                 1.
             };
+        if panels.iter().any(|r| r.contains(x, y))
+            || frame.surface.tooltip_occludes(x, y, dims.0, dims.1, r + 1.)
+        {
+            continue;
+        }
+        if !seen.insert(((x * 2.).round() as i64, (y * 2.).round() as i64)) {
+            continue;
+        }
         nodes.push(ProjectionNode {
             id: n.id,
             x,
@@ -1454,7 +1690,11 @@ fn make_projection(
         let kind = "site";
         let color = a.color;
         let points = edge_points(edge, graph, reg, sx, sy, (a.x, a.y), (b.x, b.y));
-        paths.push(json!({"points":points,"width":(reg.scale*sx*24.).clamp(4.,14.),"kind":kind,"color":color}));
+        let width = (reg.scale * sx * 24.).clamp(4., 14.);
+        if path_occluded_by_tooltip(frame.surface, dims, &points, width) {
+            continue;
+        }
+        paths.push(json!({"points":points,"width":width,"kind":kind,"color":color}));
     }
     let (matrix, rect, frame_id) = if let Some(m) = site {
         (site_matrix(m, reg, sx, sy), m.rect, Some(m.frame_id))
@@ -1480,6 +1720,451 @@ fn make_projection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture_projection(
+        frame: &FrameUpdate,
+        selection: &BuildSelection,
+        graph: &TreeGraph,
+        snapshot: &Snapshot,
+        dims: (f64, f64),
+        site: Option<&SiteMap>,
+    ) -> Value {
+        let mut search = SearchMatches::default();
+        search.update(snapshot, Some(selection), graph);
+        super::make_projection(
+            frame,
+            Some(selection),
+            graph,
+            snapshot,
+            dims,
+            site,
+            &search.ids,
+        )
+    }
+
+    fn search_fixture() -> (TreeGraph, FrameUpdate, BuildSelection, Snapshot) {
+        let graph = TreeGraph::from_json(
+            r#"{
+            "tree":"Default","nodes":{
+              "1":{"id":"one","name":"One","x":250,"y":300,"out":[2]},
+              "2":{"id":"two","name":"Life","x":400,"y":300},
+              "3":{"id":"three","name":"Small passive","stats":["Increased maximum life"],"x":550,"y":300},
+              "4":{"id":"four","name":"Life notable","isNotable":true,"x":700,"y":300},
+              "5":{"id":"five","name":"Life","x":860,"y":300},
+              "6":{"id":"six","name":"Life","x":40,"y":300},
+              "7":{"id":"seven","name":"Life","x":550,"y":450},
+              "8":{"id":"eight","name":"Mana","x":550,"y":450},
+              "9":{"id":"nine","name":"Life","x":970,"y":450},
+              "10":{"id":"ten","name":"Life","x":400,"y":450},
+              "11":{"id":"eleven","name":"Life","isMastery":true,"x":700,"y":450}
+            }}"#,
+        )
+        .unwrap();
+        let selection = serde_json::from_value(json!({
+            "id":"fixture","name":"Fixture","tree_version":5,"nodes":[1,2]
+        }))
+        .unwrap();
+        let mut nodes: Vec<_> = graph
+            .nodes
+            .values()
+            .filter(|n| n.id != 9)
+            .map(|n| VisibleNode {
+                id: n.id,
+                x: n.x,
+                y: n.y,
+                allocation: match n.id {
+                    1 => Allocation::Allocated,
+                    4 => Allocation::Unknown,
+                    _ => Allocation::Unallocated,
+                },
+            })
+            .collect();
+        // Repeated matching IDs are not repeated rings.
+        nodes.push(*nodes.iter().find(|n| n.id == 10).unwrap());
+        let frame = FrameUpdate {
+            target: None,
+            tree: true,
+            captured_at: Instant::now(),
+            size: (1200, 800),
+            surface: TreeSurface::from_width_fractions(0.10, 0.90).unwrap(),
+            registration: Some(Registration {
+                scale: 1.,
+                tx: 0.,
+                ty: 0.,
+                confidence: 1.,
+            }),
+            nodes,
+            locked: false,
+        };
+        let snapshot = serde_json::from_value(json!({
+            "mode":"game","tree":true,"revision":1,"viewport":[1200,800],
+            "panel_rects":[{"x":820,"y":250,"width":90,"height":100}]
+        }))
+        .unwrap();
+        (graph, frame, selection, snapshot)
+    }
+
+    fn projected_search_positions(projection: &Value) -> Vec<(u64, u64)> {
+        let mut positions: Vec<_> = projection["nodes"]
+            .as_array()
+            .expect("registered node projection")
+            .iter()
+            .filter(|n| n["kind"] == "search")
+            .map(|n| {
+                (
+                    n["x"].as_f64().unwrap() as u64,
+                    n["y"].as_f64().unwrap() as u64,
+                )
+            })
+            .collect();
+        positions.sort_unstable();
+        positions
+    }
+
+    #[test]
+    fn actual_search_retains_comparison_and_power_and_clears_immediately() {
+        let (graph, frame, mut selection, mut snapshot) = search_fixture();
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        snapshot.node_power = true;
+        snapshot.node_power_key = Some("damage:fixture".into());
+        state.revision = snapshot.revision;
+        state.last_capture = Instant::now();
+        let area = Rect {
+            x: 0.,
+            y: 0.,
+            width: 1200.,
+            height: 800.,
+        };
+        state.map = Some(SiteMap {
+            revision: 1,
+            frame_id: 88,
+            rect: area,
+            stage: area,
+            blocked: vec![],
+            image: Arc::new(image::RgbImage::new(1200, 800)),
+            registration: frame.registration.unwrap(),
+            power_layer: true,
+        });
+        let mut render = |selection: &BuildSelection, snapshot: &Snapshot| {
+            let commands = state.tick(
+                Some(snapshot),
+                Some(selection),
+                Some(&graph),
+                &frame,
+                (1200., 800.),
+                true,
+                false,
+            );
+            assert!(
+                !commands.iter().any(|c| matches!(c, HostCommand::Eval(..))),
+                "A node search does not need a new site capture"
+            );
+            commands.into_iter().find_map(|c| match c {
+                HostCommand::Projection { projection, .. } => Some(projection),
+                _ => None,
+            })
+        };
+
+        let ordinary = render(&selection, &snapshot).unwrap();
+        assert_eq!(ordinary["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(ordinary["paths"].as_array().unwrap().len(), 1);
+        assert!(projected_search_positions(&ordinary).is_empty());
+        assert_eq!(ordinary["frame_id"], 88);
+        assert_eq!(ordinary["power_layer"], true);
+
+        // The legacy selection field still supplies the public-text search.
+        selection.search_query = Some("life".into());
+        let mut searched = render(&selection, &snapshot).expect("immediate search projection");
+        assert_eq!(
+            projected_search_positions(&searched),
+            vec![(400, 300), (400, 450), (550, 300), (700, 300)],
+            "highlight only verified, unambiguous, unobscured playable nodes"
+        );
+        searched["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|n| n["kind"] != "search");
+        assert_eq!(
+            searched, ordinary,
+            "search must not alter comparisons or Node power"
+        );
+        assert!(
+            render(&selection, &snapshot).is_none(),
+            "stationary search frames coalesce"
+        );
+        selection.search_query = None;
+        assert_eq!(render(&selection, &snapshot).unwrap(), ordinary);
+    }
+
+    #[test]
+    fn actual_search_without_a_linked_build_uses_top_level_query_and_ids() {
+        let (graph, frame, _, _) = search_fixture();
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let mut revision = 0;
+        let mut render = |query: &str, ids: &[u32]| {
+            // Every actual input change advances the bridge revision.
+            revision += 1;
+            let snapshot = serde_json::from_value(json!({
+                "mode":"game","tree":true,"revision":revision,"viewport":[1200,800],
+                "panel_rects":[{"x":820,"y":250,"width":90,"height":100}],
+                "search_query":query,"search_ids":ids
+            }))
+            .unwrap();
+            let commands = state.tick(
+                Some(&snapshot),
+                None,
+                Some(&graph),
+                &frame,
+                (1200., 800.),
+                true,
+                false,
+            );
+            assert!(
+                !commands.iter().any(|c| matches!(c, HostCommand::Eval(..))),
+                "a search-only projection is independent of the site bitmap"
+            );
+            commands.into_iter().find_map(|c| match c {
+                HostCommand::Projection { projection, .. } => Some(projection),
+                _ => None,
+            })
+        };
+        let found = render("life", &[]).expect("search-only projection");
+        assert_eq!(
+            projected_search_positions(&found),
+            vec![(400, 300), (400, 450), (550, 300), (700, 300)]
+        );
+        assert!(found["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["kind"] == "search"));
+        assert!(found["paths"].as_array().unwrap().is_empty());
+        assert!(found["frame_id"].is_null());
+        let explicit = render("not a public stat", &[3, 3, 999]).unwrap();
+        assert_eq!(
+            projected_search_positions(&explicit),
+            vec![(550, 300)],
+            "a bounded explicit set is preferred over fallback text matches"
+        );
+        assert!(
+            render("", &[]).unwrap().is_null(),
+            "clearing restores search-free passthrough"
+        );
+        assert!(render("life", &[]).is_some());
+        assert!(
+            render("not a matching stat", &[]).unwrap().is_null(),
+            "a new no-match query clears the previous native raster"
+        );
+    }
+
+    #[test]
+    fn search_revision_without_registration_clears_previous_native_projection() {
+        let (graph, mut frame, _, mut snapshot) = search_fixture();
+        snapshot.search_query = Some("life".into());
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let initial = state.tick(
+            Some(&snapshot),
+            None,
+            Some(&graph),
+            &frame,
+            (1200., 800.),
+            true,
+            false,
+        );
+        assert!(initial.iter().any(|cmd| matches!(cmd,
+            HostCommand::Projection { projection, .. } if !projection.is_null()
+        )));
+        snapshot.revision = Some(2);
+        snapshot.search_query = Some("mana".into());
+        frame.registration = None;
+        let changed = state.tick(
+            Some(&snapshot),
+            None,
+            Some(&graph),
+            &frame,
+            (1200., 800.),
+            true,
+            false,
+        );
+        // The independently painted native raster does not see the site's
+        // internal revision reset. It needs an explicit clear if the
+        // replacement frame cannot be registered yet.
+        assert!(changed.iter().any(|cmd| matches!(cmd,
+            HostCommand::Projection { projection, revision: 2, .. } if projection.is_null()
+        )));
+        assert!(changed.iter().any(|cmd| matches!(cmd,
+            HostCommand::Script(script) if script.starts_with("window.__overexile?.setPlanTargets([],")
+        )));
+    }
+
+    #[test]
+    fn top_level_search_clear_overrides_stale_legacy_highlights() {
+        let (graph, frame, mut selection, _) = search_fixture();
+        selection.search_query = Some("life".into());
+        selection.search_ids = vec![2, 3];
+        let snapshot = serde_json::from_value(json!({
+            "mode":"game","tree":true,"revision":1,"viewport":[1200,800],
+            "search_query":"","search_ids":[2,3]
+        }))
+        .unwrap();
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let p = state
+            .tick(
+                Some(&snapshot),
+                Some(&selection),
+                Some(&graph),
+                &frame,
+                (1200., 800.),
+                true,
+                true,
+            )
+            .into_iter()
+            .find_map(|c| match c {
+                HostCommand::Projection { projection, .. } => Some(projection),
+                _ => None,
+            })
+            .unwrap();
+        assert!(projected_search_positions(&p).is_empty());
+        assert_eq!(p["nodes"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn native_tooltip_reclips_paths_node_search_and_power_without_camera_movement() {
+        let graph = TreeGraph::from_json(
+            r#"{"tree":"Default","nodes":{
+              "1":{"id":"one","name":"One","x":250,"y":300,"out":[2,3]},
+              "2":{"id":"two","name":"Life","x":800,"y":300},
+              "3":{"id":"three","name":"Life","x":400,"y":500},
+              "4":{"id":"four","name":"Life","x":580,"y":350},
+              "5":{"id":"five","name":"Life","x":605,"y":350}
+            }}"#,
+        )
+        .unwrap();
+        let selection = serde_json::from_value(json!({
+            "id":"fixture","name":"Fixture","tree_version":5,"nodes":[1,2,3,4,5]
+        }))
+        .unwrap();
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "mode":"game","tree":true,"revision":1,"viewport":[1200,800],
+            "node_power":true,"search_query":"life"
+        }))
+        .unwrap();
+        let reg = Registration {
+            scale: 1.,
+            tx: 0.,
+            ty: 0.,
+            confidence: 1.,
+        };
+        let mut frame = FrameUpdate {
+            target: None,
+            tree: true,
+            captured_at: Instant::now(),
+            size: (1200, 800),
+            surface: TreeSurface::default(),
+            registration: Some(reg),
+            nodes: graph
+                .nodes
+                .values()
+                .map(|n| VisibleNode {
+                    id: n.id,
+                    x: n.x,
+                    y: n.y,
+                    allocation: if n.id == 1 {
+                        Allocation::Allocated
+                    } else {
+                        Allocation::Unallocated
+                    },
+                })
+                .collect(),
+            locked: false,
+        };
+        let area = Rect {
+            x: 0.,
+            y: 0.,
+            width: 1200.,
+            height: 800.,
+        };
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = snapshot.revision;
+        state.last_capture = Instant::now();
+        state.map = Some(SiteMap {
+            revision: 1,
+            frame_id: 88,
+            rect: area,
+            stage: area,
+            blocked: vec![],
+            image: Arc::new(image::RgbImage::new(1200, 800)),
+            registration: reg,
+            power_layer: true,
+        });
+        let mut render = |frame: &FrameUpdate| {
+            let commands = state.tick(
+                Some(&snapshot),
+                Some(&selection),
+                Some(&graph),
+                frame,
+                (1200., 800.),
+                true,
+                false,
+            );
+            assert!(
+                !commands.iter().any(|c| matches!(c, HostCommand::Eval(..))),
+                "a game tooltip must not recapture the site renderer"
+            );
+            commands.into_iter().find_map(|c| match c {
+                HostCommand::Projection { projection, .. } => Some(projection),
+                _ => None,
+            })
+        };
+        let exposed = render(&frame).unwrap();
+        assert_eq!(exposed["paths"].as_array().unwrap().len(), 2);
+        assert_eq!(projected_search_positions(&exposed).len(), 4);
+        assert_eq!(exposed["power_clip"].as_array().unwrap().len(), 5);
+        // The tooltip covers the middle of 1→2, intersects node 4's
+        // glow, and crosses only the larger search ring/label on node 5.
+        // Keep the camera and cached node evidence identical to exercise
+        // immediate clipping even before the next allocation scan.
+        frame.surface = frame
+            .surface
+            .with_tooltip_fractions([450. / 1200., 250. / 800., 570. / 1200., 400. / 800.])
+            .unwrap();
+        let occluded = render(&frame).expect("immediate native tooltip reclip");
+        let paths = occluded["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0]["points"], json!([[250., 300.], [400., 500.]]));
+        let missing: Vec<_> = occluded["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["kind"] == "missing")
+            .map(|n| n["x"].as_f64().unwrap() as u64)
+            .collect();
+        assert_eq!(missing, vec![800, 400, 605]);
+        assert_eq!(
+            projected_search_positions(&occluded),
+            vec![(400, 500), (800, 300)]
+        );
+        assert_eq!(occluded["frame_id"], 88);
+        assert_eq!(occluded["power_clip"].as_array().unwrap().len(), 3);
+        assert_eq!(occluded["power_layer"], true);
+        frame.surface = frame
+            .surface
+            .with_tooltip_fractions([760. / 1200., 260. / 800., 840. / 1200., 340. / 800.])
+            .unwrap();
+        let moved = render(&frame).expect("moving the native tooltip immediately reclips");
+        assert_eq!(
+            projected_search_positions(&moved),
+            vec![(400, 500), (580, 350), (605, 350)]
+        );
+        assert_eq!(moved["paths"], occluded["paths"]);
+        assert_eq!(moved["power_clip"].as_array().unwrap().len(), 4);
+        frame.surface = TreeSurface::default();
+        assert_eq!(
+            render(&frame).unwrap(),
+            exposed,
+            "tooltip closure restores the registered projection"
+        );
+    }
 
     #[test]
     #[ignore = "requires a private local game capture, matching public graph, and owned guide"]
@@ -1567,10 +2252,14 @@ mod tests {
             mode: Mode::Game,
             tree: true,
             interactive: false,
+            planner_dirty: false,
+            planner_ptr: None,
             show_allocated: false,
             node_power: false,
             node_power_loading: false,
             node_power_key: None,
+            search_query: None,
+            search_ids: vec![],
             camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
@@ -1578,7 +2267,7 @@ mod tests {
             viewport: Some([dims.0, dims.1]),
             revision: Some(1),
         };
-        let projection = make_projection(&frame, &selection, &graph, &snapshot, dims, None);
+        let projection = fixture_projection(&frame, &selection, &graph, &snapshot, dims, None);
         let point = [node.x * f64::from(sample), node.y * f64::from(sample)];
         let is_target = |v: &Value| {
             v["x"].as_f64().is_some_and(|x| (x - point[0]).abs() < 0.1)
@@ -1659,10 +2348,14 @@ mod tests {
             mode: Mode::Game,
             tree: true,
             interactive: false,
+            planner_dirty: false,
+            planner_ptr: None,
             show_allocated: false,
             node_power: false,
             node_power_loading: false,
             node_power_key: None,
+            search_query: None,
+            search_ids: vec![],
             camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
@@ -1670,7 +2363,7 @@ mod tests {
             viewport: Some([800., 600.]),
             revision: Some(1),
         };
-        let p = make_projection(&frame, &selection, &graph, &snapshot, (800., 600.), None);
+        let p = fixture_projection(&frame, &selection, &graph, &snapshot, (800., 600.), None);
         let nodes = p["nodes"].as_array().unwrap();
         let paths = p["paths"].as_array().unwrap();
         assert_eq!(
@@ -1721,12 +2414,12 @@ mod tests {
                 };
             }
         }
-        let matched = make_projection(&exact, &selection, &graph, &snapshot, (800., 600.), None);
+        let matched = fixture_projection(&exact, &selection, &graph, &snapshot, (800., 600.), None);
         assert!(matched["nodes"].as_array().unwrap().is_empty());
         assert!(matched["paths"].as_array().unwrap().is_empty());
         let mut show_allocated = snapshot.clone();
         show_allocated.show_allocated = true;
-        let shown = make_projection(
+        let shown = fixture_projection(
             &frame,
             &selection,
             &graph,
@@ -1764,7 +2457,7 @@ mod tests {
         ));
         show_allocated.show_allocated = false;
         assert_eq!(
-            make_projection(
+            fixture_projection(
                 &frame,
                 &selection,
                 &graph,
@@ -1776,7 +2469,7 @@ mod tests {
         );
         let mut planner_snapshot = snapshot.clone();
         planner_snapshot.mode = Mode::Planning;
-        let planner = make_projection(
+        let planner = fixture_projection(
             &frame,
             &selection,
             &graph,
@@ -1823,7 +2516,7 @@ mod tests {
         let mut powered = snapshot.clone();
         powered.node_power = true;
         powered.node_power_key = Some("dps:fixture".into());
-        let power = make_projection(
+        let power = fixture_projection(
             &frame,
             &selection,
             &graph,
@@ -1851,7 +2544,7 @@ mod tests {
         switched.node_power_key = Some("defence:fixture".into());
         switched.revision = Some(2);
         assert_eq!(
-            make_projection(
+            fixture_projection(
                 &frame,
                 &selection,
                 &graph,
@@ -1864,7 +2557,7 @@ mod tests {
         );
         powered.node_power_loading = true;
         assert_eq!(
-            make_projection(
+            fixture_projection(
                 &frame,
                 &selection,
                 &graph,
@@ -1877,7 +2570,7 @@ mod tests {
         powered.node_power_loading = false;
         powered.node_power = false;
         assert_eq!(
-            make_projection(
+            fixture_projection(
                 &frame,
                 &selection,
                 &graph,
@@ -2037,10 +2730,14 @@ mod tests {
             mode: Mode::Collapsed,
             tree: false,
             interactive: false,
+            planner_dirty: false,
+            planner_ptr: None,
             show_allocated: false,
             node_power: false,
             node_power_loading: false,
             node_power_key: None,
+            search_query: None,
+            search_ids: vec![],
             camera_sync: None,
             rects: vec![],
             panel_rects: vec![],

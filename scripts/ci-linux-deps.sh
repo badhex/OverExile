@@ -13,4 +13,4 @@ sudo apt-get install -y --no-install-recommends \
   qt6-webchannel-dev qt6-positioning-dev liblayershellqtinterface-dev \
   libkf6globalaccel-dev layer-shell-qt qt6-wayland qt6-qpa-plugins \
   qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtqml-workerscript \
-  qml6-module-qtwebengine qml6-module-qtwebchannel xvfb xauth
+  qml6-module-qtwebengine qml6-module-qtwebchannel xvfb xauth +  dbus-x11 python3-dbus python3-gi x11-utils

@@ -32,6 +32,13 @@ jobs:
         run: ./scripts/ci-linux-deps.sh
       - run: cargo test --locked --no-default-features --lib
       - run: cargo check --locked --all-targets
+      - name: Make WebView2 loader available to Windows test binaries
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          loader=$(find target/debug/build -path '*/out/x64/WebView2Loader.dll' -print -quit)
+          test -n "$loader"
+          cygpath -wa "$(dirname "$loader")" >> "$GITHUB_PATH"
       - run: cargo test --locked
       - run: node --test tests/bridge.test.cjs tests/browser-import.test.cjs
       - name: Release orchestration tests
