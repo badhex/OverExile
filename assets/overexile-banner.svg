@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="238" viewBox="0 0 1080 238" role="img" aria-labelledby="title desc">
+  <title id="title">OverExile</title>
+  <desc id="desc">The original white and mint OE tray monogram on a dark teal tile, with live build guidance for Path of Exile 2.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#10272E"/>
+      <stop offset=".68" stop-color="#0E2027"/>
+      <stop offset="1" stop-color="#0A181E"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop offset="0" stop-color="#6AE5C9" stop-opacity=".13"/>
+      <stop offset="1" stop-color="#6AE5C9" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="panel"><rect x="1" y="1" width="1078" height="236" rx="19"/></clipPath>
+  </defs>
+  <rect x="1" y="1" width="1078" height="236" rx="19" fill="url(#background)" stroke="#35535A" stroke-width="2"/>
+  <g clip-path="url(#panel)">
+    <circle cx="935" cy="104" r="225" fill="url(#glow)"/>
+    <g fill="none" stroke="#416267" stroke-width="1.5" opacity=".62">
+      <path d="M780 22 845 48 898 22 944 62 1009 37 1062 76 1038 130 1085 172M845 48 835 103 892 126 944 62 979 110 1038 130M892 126 864 189 923 215 977 175 1038 130M944 62 979 110 977 175M780 22 751 81 835 103 791 159 864 189M1009 37 1028 -5M923 215 917 245"/>
+      <path d="M835 103Q860 61 892 126" stroke-dasharray="3 7" opacity=".6"/>
+    </g>
+    <g fill="#132F36" stroke="#668C87" stroke-width="1.7">
+      <circle cx="780" cy="22" r="4"/><circle cx="845" cy="48" r="5"/>
+      <circle cx="898" cy="22" r="4"/><circle cx="944" cy="62" r="7"/>
+      <circle cx="1009" cy="37" r="5"/><circle cx="1062" cy="76" r="5"/>
+      <circle cx="1038" cy="130" r="7"/><circle cx="835" cy="103" r="5"/>
+      <circle cx="892" cy="126" r="7"/><circle cx="979" cy="110" r="5"/>
+      <circle cx="864" cy="189" r="5"/><circle cx="923" cy="215" r="5"/>
+      <circle cx="977" cy="175" r="5"/><circle cx="751" cy="81" r="4"/>
+      <circle cx="791" cy="159" r="4"/>
+    </g>
+    <path d="M835 103 892 126 944 62 979 110 1038 130 977 175" fill="none" stroke="#6AE5C9" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" opacity=".9"/>
+    <g fill="#6AE5C9" stroke="#17383D" stroke-width="2">
+      <circle cx="835" cy="103" r="5"/><circle cx="892" cy="126" r="8"/>
+      <circle cx="944" cy="62" r="8"/><circle cx="979" cy="110" r="5"/>
+      <circle cx="1038" cy="130" r="7"/><circle cx="977" cy="175" r="5"/>
+    </g>
+  </g>
+  <g transform="translate(45 35) scale(5.25)" shape-rendering="crispEdges">
+    <path fill="#163239" d="M4 1H28V2H29V3H30V4H31V28H30V29H29V30H28V31H4V30H3V29H2V28H1V4H2V3H3V2H4Z"/>
+    <path fill="#F4F8F6" d="M7 9H13V11H7Z M5 11H7V21H5Z M13 11H15V21H13Z M7 21H13V23H7Z"/>
+    <path fill="#6AE5C9" d="M17 9H27V11H17Z M17 11H19V21H17Z M19 15H25V17H19Z M17 21H27V23H17Z"/>
+  </g>
+  <g font-family="Inter, system-ui, -apple-system, 'Segoe UI', Arial, sans-serif">
+    <text x="242" y="102" font-size="62" font-weight="730" letter-spacing="-2" fill="#F4F8F6">Over<tspan fill="#6AE5C9">Exile</tspan></text>
+    <text x="246" y="142" font-size="23" font-weight="450" fill="#B4CDCC">Live build guidance for Path of Exile 2</text>
+    <path d="M246 170h31" stroke="#6AE5C9" stroke-width="2.5" stroke-linecap="round"/>
+    <text x="291" y="176" font-size="14" font-weight="600" letter-spacing="1.25" fill="#89B8B3">SOLVED EXILE · CLICK-THROUGH OVERLAY</text>
+  </g>
+</svg>

@@ -1,6 +1,12 @@
-# OverExile
+<h1 align="center">
+  <img src="assets/overexile-banner.svg" alt="OverExile — Live build guidance for Path of Exile 2" width="1000">
+</h1>
 
-[☕ Buy me a coffee](https://buymeacoffee.com/yw8bg7mau)
+<p align="center">
+  <a href="https://buymeacoffee.com/yw8bg7mau">
+    <img src="assets/buy-me-a-coffee.png" alt="Buy me a coffee" width="200">
+  </a>
+</p>
 
 OverExile is a Rust desktop companion for Path of Exile 2. It opens the
 actual [Solved Exile planner](https://app.solvedexile.com/poe2) in an
@@ -11,6 +17,13 @@ In Actual allocation mode, the center stays transparent and click-through.
 PoE2 draws the tree and receives mouse input. OverExile matches visible
 nodes to the public passive graph. It draws allocation differences and
 the site's Node power highlights without accessing game memory.
+
+## OverExile in action
+
+![Live PoE2 passive tree with OverExile's build paths, calculations, and DPS Node power highlights](assets/overexile-live-node-power.png)
+
+*Actual allocation mode: cyan paths guide the build on the live game tree.
+Solved Exile's DPS Node power markers and percentages show the potential gains.*
 
 ## Release downloads
 
@@ -28,9 +41,9 @@ how a repository maintainer can enable the pipeline:
 
 Check the assets actually listed on the release, verify them against
 `SHA256SUMS`, and read the included `RUNTIME.md` for installation details.
-The archive build script includes this README, the MIT license, and the
-`browser-import` companion. The archives do not include
-user profiles, private build libraries, game artwork, or game executables.
+The archive build script includes this README, its illustrations, the MIT
+license, and the `browser-import` companion. The archives do not include
+user profiles, private build libraries, extracted game assets, or game executables.
 No Rust compiler is needed to run a prebuilt archive. Local Linux builds
 can target Ubuntu 26.10, rather than the native pipeline's Ubuntu 26.04
 baseline. Windows archives can contain a cross-build. See `RUNTIME.md`

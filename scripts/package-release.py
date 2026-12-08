@@ -159,6 +159,17 @@ def copy_public_documents(stage: Path) -> None:
             raise ValueError(f"Missing public release document: {source}")
         shutil.copyfile(source, stage / name)
         (stage / name).chmod(0o644)
+    # Keep README images available offline without copying other app assets
+    # or private screenshots from the working tree.
+    branding = stage / "assets"
+    branding.mkdir()
+    for name in ("README.md", "overexile-icon.svg", "overexile-banner.svg",
+                 "buy-me-a-coffee.png", "overexile-live-node-power.png"):
+        source = ROOT / "assets" / name
+        if not source.is_file() or source.is_symlink():
+            raise ValueError(f"Missing public branding asset: {name}")
+        shutil.copyfile(source, branding / name)
+        (branding / name).chmod(0o644)
 
 
 def copy_browser_companion(stage: Path) -> None:

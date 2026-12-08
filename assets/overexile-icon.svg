@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-labelledby="title">
+  <title id="title">OverExile OE monogram</title>
+  <g shape-rendering="crispEdges">
+    <path fill="#163239" d="M4 1H28V2H29V3H30V4H31V28H30V29H29V30H28V31H4V30H3V29H2V28H1V4H2V3H3V2H4Z"/>
+    <path fill="#F4F8F6" d="M7 9H13V11H7Z M5 11H7V21H5Z M13 11H15V21H13Z M7 21H13V23H7Z"/>
+    <path fill="#6AE5C9" d="M17 9H27V11H17Z M17 11H19V21H17Z M19 15H25V17H19Z M17 21H27V23H17Z"/>
+  </g>
+</svg>

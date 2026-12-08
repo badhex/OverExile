@@ -125,6 +125,9 @@ class PackageTests(unittest.TestCase):
     # Hand-enumerated package contents, independent of the packager's list.
     PORTABLE_FILES = {
         "README.md", "LICENSE", "RUNTIME.md",
+        "assets/README.md", "assets/overexile-icon.svg",
+        "assets/overexile-banner.svg", "assets/buy-me-a-coffee.png",
+        "assets/overexile-live-node-power.png",
         "browser-import/README.md", "browser-import/manifest.json",
         "browser-import/collect.js", "browser-import/popup.html",
         "browser-import/popup.css", "browser-import/popup.js",
@@ -144,6 +147,12 @@ class PackageTests(unittest.TestCase):
         (source / "Cargo.toml").write_text(f'[package]\nversion = "{TAG[1:]}"\n')
         (source / "README.md").write_text("Public README")
         (source / "LICENSE").write_text("Public license")
+        branding = source / "assets"
+        branding.mkdir()
+        for name in ("README.md", "overexile-icon.svg", "overexile-banner.svg",
+                     "buy-me-a-coffee.png", "overexile-live-node-power.png"):
+            (branding / name).write_bytes(f"Public branding asset {name}".encode())
+        (branding / "private-preview.png").write_bytes(b"Private screenshot")
         companion = source / "browser-import"
         companion.mkdir()
         for name in ("manifest.json", "collect.js", "popup.html", "popup.css", "popup.js", "README.md"):
