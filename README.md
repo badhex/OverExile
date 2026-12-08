@@ -70,6 +70,8 @@ Open PoE2's passive skill tree with the in-game control. You can also
 start OverExile before the game opens. The overlay appears when it
 detects a fresh passive-tree frame. It stays visible when focus moves
 to another monitor. Closing the tree or minimizing the game hides it.
+Opening the native Character or Inventory window does not close the
+overlay. Tree highlights stay within the exposed passive-tree area.
 
 ### Controls
 

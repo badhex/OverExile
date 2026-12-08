@@ -103,7 +103,7 @@ pub(super) struct PlanningState {
     last_capture: Instant,
     next_capture: Instant,
     last_render: Instant,
-    rendered_signature: Option<(u64, u64, i64, i64, i64, u64)>,
+    rendered_signature: Option<(u64, u64, i64, i64, i64, u64, i64, i64)>,
     status: Option<(String, Instant)>,
     awaiting: Option<(u32, bool, Instant)>,
     outbox: Vec<HostCommand>,
@@ -612,6 +612,7 @@ impl PlanningState {
                 Allocation::Unknown => 7,
             }))
         });
+        let (clip_left, clip_right) = frame.surface.bounds(dims.0);
         let signature = (
             revision,
             frame_id,
@@ -619,6 +620,8 @@ impl PlanningState {
             (reg.tx * sx * 2.).round() as i64,
             (reg.ty * sy * 2.).round() as i64,
             evidence,
+            (clip_left * 2.).round() as i64,
+            (clip_right * 2.).round() as i64,
         );
         if (frame_dirty
             || self.rendered_signature != Some(signature)
@@ -918,7 +921,10 @@ fn attach_power_layer(
         .iter()
         .filter(|n| graph.nodes.get(&n.id).is_some_and(|n| n.is_playable()))
         .filter_map(|n| {
-            if !vision::game_tree_content_position(n.x, n.y, frame.size.0, frame.size.1) {
+            if !frame
+                .surface
+                .content_position(n.x, n.y, frame.size.0, frame.size.1)
+            {
                 return None;
             }
             let (x, y) = (n.x * sx, n.y * sy);
@@ -955,6 +961,13 @@ fn make_projection(
 ) -> Value {
     let Some(reg) = frame.registration.as_ref() else {
         return Value::Null;
+    };
+    let (left, right) = frame.surface.bounds(dims.0);
+    let clip = Rect {
+        x: left,
+        y: 0.,
+        width: right - left,
+        height: dims.1,
     };
     if snapshot.mode == Mode::Game {
         let mut comparison =
@@ -1062,7 +1075,7 @@ fn make_projection(
         )
     };
     json!({
-        "matrix":matrix,"source_rect":rect,"frame_id":frame_id,
+        "matrix":matrix,"source_rect":rect,"frame_id":frame_id,"clip":clip,
         "nodes":nodes.iter().map(|n|json!({"x":n.x,"y":n.y,"r":n.r,"kind":n.kind,"color":n.color})).collect::<Vec<_>>(),
         "paths":paths
     })
@@ -1149,6 +1162,7 @@ mod tests {
             tree: true,
             captured_at: Instant::now(),
             size: image.dimensions(),
+            surface: TreeSurface::default(),
             registration: Some(reg),
             nodes,
             locked: false,
@@ -1220,6 +1234,7 @@ mod tests {
             tree: true,
             captured_at: Instant::now(),
             size: (800, 600),
+            surface: TreeSurface::default(),
             registration: Some(Registration {
                 scale: 1.,
                 tx: 0.,
@@ -1507,7 +1522,7 @@ mod tests {
             y: 50.,
             r: 10.,
         });
-        state.rendered_signature = Some((1, 0, 1, 1, 1, 1));
+        state.rendered_signature = Some((1, 0, 1, 1, 1, 1, 0, 0));
         let snapshot = Snapshot {
             mode: Mode::Collapsed,
             tree: false,

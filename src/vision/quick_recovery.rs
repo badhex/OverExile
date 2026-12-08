@@ -57,8 +57,11 @@ fn centers(gray: &Gray, spacing: f64, dense: bool) -> Vec<Point> {
     if w < 8 || h < 8 {
         return Vec::new();
     }
+    let (left, right) = gray.surface.bounds(w as f64);
+    let first_x = (left.ceil() as usize + 3).min(w);
+    let last_x = (right.floor() as usize).saturating_sub(3).min(w - 3);
     for y in 3..h - 3 {
-        for x in 3..w - 3 {
+        for x in first_x..last_x {
             let i = y * w + x;
             let pixels = &gray.pixels;
             // The surrounding passive canvas is almost entirely dark. A
@@ -131,7 +134,9 @@ fn centers(gray: &Gray, spacing: f64, dense: bool) -> Vec<Point> {
         for x in 1..w - 1 {
             let i = y * w + x;
             if u32::from(scores[i]) >= threshold as u32
-                && tree_area(x as f64, y as f64, w as f64, h as f64, 3.0)
+                && gray
+                    .surface
+                    .contains(x as f64, y as f64, w as f64, h as f64, 3.0)
                 && [i - 1, i + 1, i - w, i + w]
                     .into_iter()
                     .all(|j| scores[j] <= scores[i])
@@ -390,7 +395,7 @@ pub(super) fn recover_geometry(
         if points.len() < 30 {
             return None;
         }
-        let grid = PixelGrid::new(&points, gray.width, gray.height);
+        let grid = PixelGrid::new(&points, gray.width, gray.height).with_surface(gray.surface);
         let mut direct: Vec<Verified> = Vec::new();
         for seed in [prediction, prior] {
             if let Some(v) = strong(world, &grid, seed, w, h) {
@@ -463,7 +468,7 @@ pub(super) fn wheel_geometry(
     if points.len() < 30 {
         return None;
     }
-    let grid = PixelGrid::new(&points, gray.width, gray.height);
+    let grid = PixelGrid::new(&points, gray.width, gray.height).with_surface(gray.surface);
     let (cx, cy) = (w * 0.5, h * 0.5);
     let nearby: Vec<_> = world
         .iter()
@@ -532,7 +537,10 @@ pub(super) fn wheel_geometry(
         let mut valid = true;
         for tolerance in [8.0, 4.5, 2.8] {
             let m = match_points(world, &grid, candidate, w, h, tolerance * unit, true);
-            if m.count < 30 || m.span_x < w * 0.2 || m.span_y < h * 0.2 {
+            if m.count < 30
+                || m.span_x < w * gray.surface.width_fraction() * 0.2
+                || m.span_y < h * 0.2
+            {
                 valid = false;
                 break;
             }
@@ -579,7 +587,7 @@ pub(super) fn debug_quality(
         typical_spacing(world).unwrap() * prior.scale / step,
         false,
     );
-    let grid = PixelGrid::new(&points, gray.width, gray.height);
+    let grid = PixelGrid::new(&points, gray.width, gray.height).with_surface(gray.surface);
     let r = Registration {
         scale: reference.scale / step,
         tx: (reference.tx - offset) / step,

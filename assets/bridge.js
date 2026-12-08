@@ -1119,8 +1119,10 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       Math.abs(m[4])<1000000&&Math.abs(m[5])<1000000 ? m : null;
     const power_clip=(Array.isArray(projection.power_clip)?projection.power_clip:[])
       .slice(0,4096).map(r=>clipRect(r,viewport)).filter(Boolean);
+    const clip=projection.clip==null?null:clipRect(projection.clip,viewport);
+    if(projection.clip!=null&&!clip)return null;
     return {nodes,paths,matrix,frame_id:projection.frame_id,source_rect:projection.source_rect,
-      power_layer:projection.power_layer===true,power_clip};
+      power_layer:projection.power_layer===true,power_clip,clip};
   }
 
   function paintProjection(ctx,dpr,width,height,projection) {
@@ -1197,8 +1199,11 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     c.rect(mainRect.x, mainRect.y, mainRect.width, mainRect.height);
     c.clip();
     try {
-      if (projectionData) paintProjection(c,dpr,width,height,projectionData);
-      else for (const marker of markerData) glow(c,marker);
+      if (projectionData) {
+        const r=projectionData.clip;
+        if(r){c.beginPath();c.rect(r.x,r.y,r.width,r.height);c.clip();}
+        paintProjection(c,dpr,width,height,projectionData);
+      } else for (const marker of markerData) glow(c,marker);
     } catch (_) {
       // Failed or lost paint resources must never preserve old pixels.
       c.clearRect(0,0,width,height);

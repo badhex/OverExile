@@ -266,6 +266,7 @@ struct ComparisonJob {
     epoch: u64,
     captured_at: Instant,
     registration: Registration,
+    surface: TreeSurface,
     image: RgbImage,
 }
 
@@ -273,6 +274,7 @@ struct ComparisonResult {
     epoch: u64,
     captured_at: Instant,
     size: (u32, u32),
+    surface: TreeSurface,
     registration: Registration,
     nodes: Vec<VisibleNode>,
     partial_dim: HashSet<u32>,
@@ -320,7 +322,9 @@ impl AllocationCache {
             // expires much faster and is not treated as newly verified.
             let visible = positions.get(id).is_some_and(|&(wx, wy)| {
                 let (x, y) = result.registration.position(wx, wy);
-                vision::game_tree_content_position(x, y, result.size.0, result.size.1)
+                result
+                    .surface
+                    .content_position(x, y, result.size.0, result.size.1)
             });
             !visible
                 || observed.contains(id)
@@ -361,11 +365,23 @@ impl AllocationCache {
         true
     }
 
+    #[cfg(test)]
     fn project(
         &mut self,
         positions: &HashMap<u32, (f64, f64)>,
         reg: &Registration,
         size: (u32, u32),
+        now: Instant,
+    ) -> Vec<VisibleNode> {
+        self.project_in(positions, reg, size, TreeSurface::default(), now)
+    }
+
+    fn project_in(
+        &mut self,
+        positions: &HashMap<u32, (f64, f64)>,
+        reg: &Registration,
+        size: (u32, u32),
+        surface: TreeSurface,
         now: Instant,
     ) -> Vec<VisibleNode> {
         self.nodes
@@ -375,7 +391,7 @@ impl AllocationCache {
             .filter_map(|(&id, e)| {
                 let &(wx, wy) = positions.get(&id)?;
                 let (x, y) = reg.position(wx, wy);
-                if !vision::game_tree_content_position(x, y, size.0, size.1) {
+                if !surface.content_position(x, y, size.0, size.1) {
                     return None;
                 }
                 let allocation = if e.confirmed_at.is_some_and(|at| {
@@ -431,6 +447,7 @@ impl ComparisonWorker {
                         epoch: job.epoch,
                         captured_at: job.captured_at,
                         size: job.image.dimensions(),
+                        surface: job.surface,
                         registration: job.registration,
                         nodes,
                         partial_dim,
@@ -463,6 +480,7 @@ impl ComparisonWorker {
         &mut self,
         image: &RgbImage,
         reg: &Registration,
+        surface: TreeSurface,
         captured_at: Instant,
         positions: &HashMap<u32, (f64, f64)>,
         acquired: bool,
@@ -482,6 +500,7 @@ impl ComparisonWorker {
                 epoch: self.cache.epoch,
                 captured_at,
                 registration: *reg,
+                surface,
                 image: image.clone(),
             };
             if self.sender.try_send(job).is_ok() {
@@ -489,7 +508,8 @@ impl ComparisonWorker {
                 self.last_request = Some(now);
             }
         }
-        self.cache.project(positions, reg, image.dimensions(), now)
+        self.cache
+            .project_in(positions, reg, image.dimensions(), surface, now)
     }
 }
 
@@ -710,6 +730,7 @@ mod tests {
                             epoch: cache.epoch,
                             captured_at: at,
                             size: image.dimensions(),
+                            surface: TreeSurface::default(),
                             registration: prior,
                             nodes: visible,
                             partial_dim,
@@ -748,6 +769,7 @@ mod tests {
             epoch: cache.epoch,
             captured_at: now,
             size: (800, 600),
+            surface: TreeSurface::default(),
             registration: registration(100., 100.),
             nodes: vec![
                 VisibleNode {
@@ -785,6 +807,39 @@ mod tests {
     }
 
     #[test]
+    fn newly_opened_native_panels_clip_cached_nodes_before_the_next_scan() {
+        let now = Instant::now();
+        let positions = HashMap::from([(1, (200., 310.)), (2, (640., 310.)), (3, (1090., 310.))]);
+        let mut cache = AllocationCache::default();
+        let reg = registration(0., 0.);
+        assert!(cache.accept(
+            ComparisonResult {
+                epoch: cache.epoch,
+                captured_at: now,
+                size: (1280, 720),
+                surface: TreeSurface::default(),
+                registration: reg,
+                nodes: positions
+                    .iter()
+                    .map(|(&id, &(x, y))| VisibleNode {
+                        id,
+                        x,
+                        y,
+                        allocation: Allocation::Unallocated,
+                    })
+                    .collect(),
+                partial_dim: HashSet::new(),
+                elapsed: Duration::ZERO,
+            },
+            &positions,
+            now
+        ));
+        let covered = TreeSurface::from_width_fractions(0.35, 0.65).unwrap();
+        let projected = cache.project_in(&positions, &reg, (1280, 720), covered, now);
+        assert_eq!(projected.iter().map(|n| n.id).collect::<Vec<_>>(), vec![2]);
+    }
+
+    #[test]
     fn closed_tree_and_stale_jobs_cannot_restore_old_allocation_evidence() {
         let now = Instant::now();
         let positions = HashMap::from([(1, (100., 100.))]);
@@ -793,6 +848,7 @@ mod tests {
             epoch: cache.epoch,
             captured_at: now,
             size: (800, 600),
+            surface: TreeSurface::default(),
             registration: registration(100., 100.),
             nodes: vec![VisibleNode {
                 id: 1,
@@ -812,6 +868,7 @@ mod tests {
             epoch: cache.epoch,
             captured_at: now - Duration::from_secs(2),
             size: (800, 600),
+            surface: TreeSurface::default(),
             registration: registration(100., 100.),
             nodes: vec![VisibleNode {
                 id: 1,
@@ -834,6 +891,7 @@ mod tests {
             epoch,
             captured_at: at,
             size: (800, 600),
+            surface: TreeSurface::default(),
             registration: registration(100., 100.),
             nodes: vec![VisibleNode {
                 id: 1,
@@ -904,6 +962,7 @@ mod tests {
             epoch: 0,
             captured_at: at,
             size: (800, 600),
+            surface: TreeSurface::default(),
             registration: registration(100., 100.),
             nodes: vec![VisibleNode {
                 id: 1,
@@ -996,6 +1055,7 @@ mod tests {
             epoch: 0,
             captured_at: at,
             size: (800, 600),
+            surface: TreeSurface::default(),
             registration: registration(tx, 100.),
             nodes,
             partial_dim: HashSet::new(),

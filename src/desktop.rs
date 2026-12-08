@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use overexile::{
     build::{self, BuildSelection, TreeGraph},
     overlay::{self, Message, Mode, Rect, Snapshot, Viewport, Visibility},
-    vision::{self, Allocation, Registration, VisibleNode, WorldEdge, WorldNode},
+    vision::{self, Allocation, Registration, TreeSurface, VisibleNode, WorldEdge, WorldNode},
 };
 use serde_json::Value;
 use std::{
@@ -106,6 +106,7 @@ struct FrameUpdate {
     tree: bool,
     captured_at: Instant,
     size: (u32, u32),
+    surface: TreeSurface,
     registration: Option<Registration>,
     nodes: Vec<VisibleNode>,
     locked: bool,
@@ -117,6 +118,7 @@ impl FrameUpdate {
             tree: false,
             captured_at: Instant::now(),
             size: (0, 0),
+            surface: TreeSurface::default(),
             registration: None,
             nodes: Vec::new(),
             locked,
@@ -530,10 +532,15 @@ fn start_capture(
                 capture_cost = capture_started.elapsed();
                 let now = Instant::now();
                 let tracking_started = Instant::now();
-                let (tree, fast) = if let Some(tracker) = tracker.as_mut() {
-                    tracker.track_with_detection(&frame.image)
+                let detected = vision::passive_tree_surface(&frame.image);
+                let tree = detected.is_some();
+                let surface = detected.unwrap_or_default();
+                let fast = if tree {
+                    tracker
+                        .as_mut()
+                        .and_then(|tracker| tracker.track_in(&frame.image, surface))
                 } else {
-                    (vision::is_passive_tree(&frame.image), None)
+                    None
                 };
                 tracking_cost = tracking_started.elapsed();
                 fast_frame = fast.is_some();
@@ -543,6 +550,7 @@ fn start_capture(
                     tree,
                     captured_at: now,
                     size,
+                    surface,
                     registration: None,
                     nodes: Vec::new(),
                     locked: false,
@@ -586,7 +594,7 @@ fn start_capture(
                     }
                 }
                 let nodes = if let Some(reg) = registration.as_ref() {
-                    comparison.project(&frame.image, reg, now, &positions, acquired)
+                    comparison.project(&frame.image, reg, surface, now, &positions, acquired)
                 } else {
                     Vec::new()
                 };
@@ -601,6 +609,7 @@ fn start_capture(
                     tree,
                     captured_at: now,
                     size,
+                    surface,
                     registration,
                     nodes,
                     locked: false,

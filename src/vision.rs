@@ -42,95 +42,8 @@ pub struct VisibleNode {
     pub allocation: Allocation,
 }
 
-// Registration works exclusively in image coordinates. All thresholds below
-// describe rendered pixels; no game memory or input events are involved.
-fn warm_gold(p: &[u8; 3]) -> bool {
-    let [r, g, b] = p.map(i32::from);
-    r > 110 && r > g && g > b + 13 && r > b + 25
-}
-
-pub fn is_passive_tree(image: &RgbImage) -> bool {
-    let (w, h) = image.dimensions();
-    if w < 320 || h < 220 || w < h / 2 {
-        return false;
-    }
-
-    // The passive tree has a distinctive warm, centered plaque at the top
-    // of a predominantly dark, neutral-blue canvas. Compare it with both
-    // sides of the plaque, so a gold gameplay object does not trigger this.
-    let step = (h / 400).max(1);
-    let frac = |left: f64, top: f64, right: f64, bottom: f64, classify: fn(&[u8; 3]) -> bool| {
-        let x0 = left.clamp(0.0, w as f64) as u32;
-        let x1 = right.clamp(0.0, w as f64) as u32;
-        let y0 = top.clamp(0.0, h as f64) as u32;
-        let y1 = bottom.clamp(0.0, h as f64) as u32;
-        let (mut total, mut matched) = (0u32, 0u32);
-        for y in (y0..y1).step_by(step as usize) {
-            for x in (x0..x1).step_by(step as usize) {
-                total += 1;
-                matched += classify(&image.get_pixel(x, y).0) as u32;
-            }
-        }
-        f64::from(matched) / f64::from(total.max(1))
-    };
-    let (wf, hf) = (w as f64, h as f64);
-    let middle = wf * 0.5;
-    let gold = frac(
-        middle - 0.12 * hf,
-        0.006 * hf,
-        middle + 0.12 * hf,
-        0.045 * hf,
-        warm_gold,
-    );
-    let left = frac(
-        middle - 0.32 * hf,
-        0.0,
-        middle - 0.18 * hf,
-        0.05 * hf,
-        warm_gold,
-    );
-    let right = frac(
-        middle + 0.18 * hf,
-        0.0,
-        middle + 0.32 * hf,
-        0.05 * hf,
-        warm_gold,
-    );
-    if gold < 0.24 || left > gold * 0.45 || right > gold * 0.45 {
-        return false;
-    }
-    let navy = frac(0.05 * wf, 0.07 * hf, 0.85 * wf, 0.72 * hf, |p| {
-        let [r, g, b] = p.map(i32::from);
-        r < 39 && g < 39 && b < 45 && b >= r - 2 && b >= g - 1
-    });
-    if navy <= 0.50 {
-        return false;
-    }
-
-    // The two bronze passive/ascendancy point bars have darker weapon-set
-    // rows between them. Match that layout as well as the gold title; other
-    // dark game menus can have a similar title plaque. Try nearby UI scales
-    // rather than requiring one game resolution or exact font/language.
-    [0.8, 0.9, 1.0, 1.1, 1.2, 1.3].into_iter().any(|ui_scale| {
-        let unit = hf * ui_scale;
-        let brown = |top: f64, bottom: f64| {
-            frac(
-                wf - 0.225 * unit,
-                top * unit,
-                wf - 0.01 * unit,
-                bottom * unit,
-                |p| {
-                    let [r, g, b] = p.map(i32::from);
-                    r >= 30 && r > g + 3 && g > b + 3
-                },
-            )
-        };
-        let first = brown(0.017, 0.041);
-        let second = brown(0.130, 0.165);
-        let valley = (brown(0.057, 0.078) + brown(0.097, 0.118)) * 0.5;
-        first > 0.25 && second > 0.25 && first > valley * 1.65 && second > valley * 1.65
-    })
-}
+mod screen;
+pub use screen::{is_passive_tree, passive_tree_surface, TreeSurface};
 
 #[derive(Clone, Copy, Debug)]
 struct Point {
@@ -230,6 +143,7 @@ struct FeatureImage {
     height: usize,
     step: u32,
     luma: Vec<u8>,
+    surface: TreeSurface,
 }
 
 impl FeatureImage {
@@ -265,7 +179,13 @@ impl FeatureImage {
             height,
             step,
             luma,
+            surface: TreeSurface::default(),
         }
+    }
+
+    fn with_surface(mut self, surface: TreeSurface) -> Self {
+        self.surface = surface;
+        self
     }
 
     fn points(&self) -> Vec<Point> {
@@ -292,10 +212,17 @@ impl FeatureImage {
             if pad * 2 >= w || pad * 2 >= h {
                 continue;
             }
+            let (left, right) = if game_ui {
+                self.surface.bounds(w as f64)
+            } else {
+                (0.0, w as f64)
+            };
+            let first_x = (left.ceil() as usize + pad).min(w);
+            let last_x = (right.floor() as usize).saturating_sub(pad).min(w - pad);
             let inner = offsets(rad as f64);
             let outer = offsets(outer_radius);
             for y in pad..h - pad {
-                for x in pad..w - pad {
+                for x in first_x..last_x {
                     let index = y * w + x;
                     // A radial ring may have a dark center, but the area
                     // near it should have some rendered foreground.
@@ -353,7 +280,12 @@ impl FeatureImage {
             for x in 1..w.saturating_sub(1) {
                 let i = y * w + x;
                 if scores[i] >= 8.0
-                    && registration_area(x as f64, y as f64, w as f64, h as f64, 3.0, game_ui)
+                    && if game_ui {
+                        self.surface
+                            .contains(x as f64, y as f64, w as f64, h as f64, 3.0)
+                    } else {
+                        registration_area(x as f64, y as f64, w as f64, h as f64, 3.0, false)
+                    }
                     && [i - 1, i + 1, i - w, i + w]
                         .iter()
                         .all(|&j| scores[j] <= scores[i])
@@ -696,6 +628,7 @@ struct PixelGrid<'a> {
     cells: Vec<Vec<usize>>,
     width: usize,
     height: usize,
+    surface: TreeSurface,
 }
 
 impl<'a> PixelGrid<'a> {
@@ -713,7 +646,13 @@ impl<'a> PixelGrid<'a> {
             cells,
             width: w,
             height: h,
+            surface: TreeSurface::default(),
         }
+    }
+
+    fn with_surface(mut self, surface: TreeSurface) -> Self {
+        self.surface = surface;
+        self
     }
 
     fn nearest(&self, point: Point, radius: f64) -> Option<(usize, f64)> {
@@ -761,7 +700,11 @@ fn match_points(
     let mut expected = 0usize;
     for (i, &w) in world.iter().enumerate() {
         let (x, y) = reg.position(w.x, w.y);
-        if !registration_area(x, y, width, height, radius + 1.0, game_ui) {
+        if !(if game_ui {
+            grid.surface.contains(x, y, width, height, radius + 1.0)
+        } else {
+            registration_area(x, y, width, height, radius + 1.0, false)
+        }) {
             continue;
         }
         expected += 1;
@@ -851,7 +794,14 @@ fn verify_in(
     let precision = m.count as f64 / grid.points.len().max(1) as f64;
     if m.count < 15
         || m.cells < 4
-        || m.span_x < width * 0.17
+        || m.span_x
+            < width
+                * 0.17
+                * if game_ui {
+                    grid.surface.width_fraction()
+                } else {
+                    1.0
+                }
         || m.span_y < height * 0.16
         || recall < 0.38
         || precision < 0.23
@@ -1187,18 +1137,24 @@ fn register_geometry(
     game_ui: bool,
     on_lost: impl FnOnce(),
 ) -> Option<Registration> {
-    if nodes.len() < 15
-        || nodes.len() > 20_000
-        || image.width() < 320
-        || image.height() < 220
-        || (game_ui && !is_passive_tree(image))
-    {
+    if nodes.len() < 15 || nodes.len() > 20_000 || image.width() < 320 || image.height() < 220 {
         if previous.is_some() {
             on_lost();
         }
         return None;
     }
-    let features = FeatureImage::new_in(image, game_ui);
+    let surface = if game_ui {
+        let Some(surface) = passive_tree_surface(image) else {
+            if previous.is_some() {
+                on_lost();
+            }
+            return None;
+        };
+        surface
+    } else {
+        TreeSurface::default()
+    };
+    let features = FeatureImage::new_in(image, game_ui).with_surface(surface);
     let points = features.points_in(game_ui);
     if points.len() < 15 {
         if previous.is_some() {
@@ -1208,7 +1164,7 @@ fn register_geometry(
     }
     let world = unique_world(nodes);
     let (width, height) = (features.width as f64, features.height as f64);
-    let grid = PixelGrid::new(&points, features.width, features.height);
+    let grid = PixelGrid::new(&points, features.width, features.height).with_surface(surface);
     let prior = previous.map(|r| features.to_feature_registration(*r));
     let prior_match = prior.and_then(|r| verify_in(&world, &grid, r, width, height, game_ui));
     // An already verified, essentially stationary view can be checked
@@ -1327,14 +1283,14 @@ pub fn tree_image_node_visible(image: &RgbImage, reg: &Registration, node: &Worl
     false
 }
 
-fn icon_radius(image: &RgbImage, p: Point, unit: f64) -> Option<f64> {
+fn icon_radius(image: &RgbImage, p: Point, unit: f64, surface: TreeSurface) -> Option<f64> {
     let mut best = 0.0;
     let mut chosen = None;
     let (w, h) = (image.width() as f64, image.height() as f64);
     for rad in RADII {
         let radius = (rad as f64 * unit).round().max(2.0);
         let outside = radius + (radius * 0.30).max(1.5 * unit);
-        if !tree_area(p.x, p.y, w, h, outside + 2.0) {
+        if !surface.contains(p.x, p.y, w, h, outside + 2.0) {
             continue;
         }
         let inner = offsets(radius);
@@ -1384,6 +1340,7 @@ fn icon_outer_radius(
     scale: f64,
     separation: f64,
     known_core: bool,
+    surface: TreeSurface,
 ) -> f64 {
     const RING: [(f64, f64); 16] = [
         (1.0, 0.0),
@@ -1429,7 +1386,7 @@ fn icon_outer_radius(
     let mut radius = core + step;
     while radius <= limit {
         let outside = radius + (radius * 0.30).max(1.5 * unit);
-        if !tree_area(p.x, p.y, w, h, outside + 2.0 * unit) {
+        if !surface.contains(p.x, p.y, w, h, outside + 2.0 * unit) {
             break;
         }
         // Fractional centering errors are possible after sampled capture.
@@ -1474,18 +1431,19 @@ fn icon_radii(
     unit: f64,
     scale: f64,
     separation: f64,
+    surface: TreeSurface,
 ) -> Option<IconRadii> {
-    if let Some(core) = icon_radius(image, p, unit) {
+    if let Some(core) = icon_radius(image, p, unit, surface) {
         Some(IconRadii {
             core,
-            outer: icon_outer_radius(image, p, core, unit, scale, separation, true),
+            outer: icon_outer_radius(image, p, core, unit, scale, separation, true, surface),
         })
     } else if scale / unit >= 0.095 {
         // At close zoom a narrow rendered outer rim can lie between the
         // fixed fast core radii. Recover visibility only with the same
         // stronger, sixteen-direction bounded outer-rim proof.
         let minimum = 1.5 * unit;
-        let outer = icon_outer_radius(image, p, minimum, unit, scale, separation, false);
+        let outer = icon_outer_radius(image, p, minimum, unit, scale, separation, false, surface);
         (outer > minimum).then_some(IconRadii { core: outer, outer })
     } else {
         None
@@ -1691,6 +1649,7 @@ fn cropped_prefix_clear(
     center: Option<Point>,
     outer: f64,
     unit: f64,
+    surface: TreeSurface,
 ) -> bool {
     let Some(path) = LinkPath::new(p, q, center) else {
         return false;
@@ -1699,7 +1658,7 @@ fn cropped_prefix_clear(
     let end = (d + 14.0 * unit).min(path.length());
     while d < end {
         let (point, normal) = path.sample(d);
-        if !tree_area(
+        if !surface.contains(
             point.x,
             point.y,
             image.width() as f64,
@@ -1730,6 +1689,7 @@ fn interior_dim_link(
     radius_p: f64,
     radius_q: f64,
     unit: f64,
+    surface: TreeSurface,
 ) -> bool {
     // The radial detector may lock onto an icon's bright inner artwork
     // rather than its actual outer edge. For *dim* proof, exclude a larger
@@ -1748,7 +1708,7 @@ fn interior_dim_link(
     for i in 0..count {
         let distance = start + (end - start) * i as f64 / (count - 1) as f64;
         let (point, normal) = path.sample(distance);
-        if !tree_area(
+        if !surface.contains(
             point.x,
             point.y,
             image.width() as f64,
@@ -1811,6 +1771,7 @@ fn link_evidence(
     radius_p: IconRadii,
     radius_q: IconRadii,
     unit: f64,
+    surface: TreeSurface,
 ) -> LinkEvidence {
     let Some(path) = LinkPath::new(p, q, center) else {
         return LinkEvidence::Unknown;
@@ -1832,7 +1793,7 @@ fn link_evidence(
     for i in 0..count {
         let distance = start + (end - start) * i as f64 / (count - 1) as f64;
         let (point, normal) = path.sample(distance);
-        if !tree_area(
+        if !surface.contains(
             point.x,
             point.y,
             image.width() as f64,
@@ -1875,13 +1836,13 @@ fn link_evidence(
     if bright * 5 >= count * 4 {
         LinkEvidence::Bright
     } else if (dim * 5 >= count * 4 && possible_bright == 0)
-        || interior_dim_link(image, path, radius_p.core, radius_q.core, unit)
+        || interior_dim_link(image, path, radius_p.core, radius_q.core, unit, surface)
         || ((radius_p.outer > radius_p.core || radius_q.outer > radius_q.core)
             // Do not trim away most of a short link to evade a colored
             // segment. The long middle corridor must remain visible.
             && length - (radius_p.outer+radius_q.outer)*1.65-3.0*unit >=
                 (length*0.40).max(8.0*unit)
-            && interior_dim_link(image,path,radius_p.outer,radius_q.outer,unit))
+            && interior_dim_link(image,path,radius_p.outer,radius_q.outer,unit,surface))
     {
         LinkEvidence::Dim
     } else {
@@ -1920,10 +1881,12 @@ pub fn observe_nodes_with_edges(
         || registration.scale <= 0.0
         || !registration.tx.is_finite()
         || !registration.ty.is_finite()
-        || !is_passive_tree(image)
     {
         return Vec::new();
     }
+    let Some(surface) = passive_tree_surface(image) else {
+        return Vec::new();
+    };
     let unit = (image.height() as f64 / 720.0).clamp(0.75, 3.0);
     let (width, height) = (image.width() as f64, image.height() as f64);
     let positions: HashMap<_, _> = nodes
@@ -1935,7 +1898,11 @@ pub fn observe_nodes_with_edges(
         .collect();
     let mut projected: Vec<_> = positions
         .iter()
-        .filter_map(|(&id, &p)| tree_area(p.x, p.y, width, height, 3.0 * unit).then_some((id, p)))
+        .filter_map(|(&id, &p)| {
+            surface
+                .contains(p.x, p.y, width, height, 3.0 * unit)
+                .then_some((id, p))
+        })
         .collect();
     projected.sort_unstable_by(|a, b| a.1.x.total_cmp(&b.1.x));
     let mut ambiguous = HashSet::new();
@@ -1958,7 +1925,7 @@ pub fn observe_nodes_with_edges(
         let Some(&p) = positions.get(&node.id) else {
             continue;
         };
-        if tree_area(p.x, p.y, width, height, 3.0 * unit) {
+        if surface.contains(p.x, p.y, width, height, 3.0 * unit) {
             // Restrict any outer-rim candidate to this node's local
             // projected neighborhood, including unrelated nearby nodes.
             let reach = (registration.scale * 110.0).clamp(3.0 * unit, 45.0 * unit) * 2.2;
@@ -1971,7 +1938,9 @@ pub fn observe_nodes_with_edges(
                 .min_by(f64::total_cmp)
                 .unwrap_or(f64::INFINITY)
                 .sqrt();
-            if let Some(radius) = icon_radii(image, p, unit, registration.scale, separation) {
+            if let Some(radius) =
+                icon_radii(image, p, unit, registration.scale, separation, surface)
+            {
                 icons.insert(node.id, (p, radius));
             }
         }
@@ -2019,7 +1988,7 @@ pub fn observe_nodes_with_edges(
                     let center = geometry.get(&k).copied().flatten();
                     *links
                         .entry(k)
-                        .or_insert_with(|| link_evidence(image, p, q, center, r, s, unit))
+                        .or_insert_with(|| link_evidence(image, p, q, center, r, s, unit, surface))
                 }
             } else {
                 // Missing evidence in the playable canvas is not a
@@ -2027,7 +1996,7 @@ pub fn observe_nodes_with_edges(
                 // outside the unpadded content/HUD mask qualifies.
                 if !ambiguous_edges.contains(&k)
                     && positions.get(&id).is_some_and(|q| {
-                        !tree_area(q.x, q.y, width, height, 0.0)
+                        !surface.contains(q.x, q.y, width, height, 0.0)
                             && cropped_prefix_clear(
                                 image,
                                 p,
@@ -2035,6 +2004,7 @@ pub fn observe_nodes_with_edges(
                                 geometry.get(&k).copied().flatten(),
                                 r.outer,
                                 unit,
+                                surface,
                             )
                     })
                 {
@@ -2238,6 +2208,155 @@ mod tests {
     #[test]
     fn recognizes_passive_header_with_dark_tree_backdrop() {
         assert!(is_passive_tree(&scene(1280, 720)));
+    }
+
+    // Synthetic framed side windows: the native passive heading stays at
+    // the screen center, but the inventory covers the two point counters.
+    // These rectangles describe the observed layout, not game artwork.
+    fn paint_side_window(im: &mut RgbImage, left: bool) {
+        let (w, h) = im.dimensions();
+        let extent = (f64::from(h) * 0.615).round() as u32;
+        let start = if left { 0 } else { w - extent };
+        let end = start + extent;
+        for y in 0..h {
+            for x in start..end {
+                im.put_pixel(x, y, Rgb([21, 17, 13]));
+            }
+        }
+        let center = start + extent / 2;
+        let half = (f64::from(h) * 0.108).round() as u32;
+        for y in (h as f64 * 0.05) as u32..(h as f64 * 0.08) as u32 {
+            for x in center - half..center + half {
+                im.put_pixel(x, y, Rgb([222, 188, 125]));
+            }
+        }
+        let border = if left { end - 5 } else { start };
+        for y in 0..h {
+            im.put_pixel(border, y, Rgb([65, 50, 32]));
+        }
+    }
+
+    #[test]
+    fn passive_tree_remains_visible_with_inventory_character_or_both() {
+        for (left, right) in [(false, true), (true, false), (true, true)] {
+            let mut im = scene(1280, 720);
+            // Native tree shortcut icon, visible unless Character covers it.
+            for y in 10..23 {
+                for x in 10..23 {
+                    im.put_pixel(x, y, Rgb([64, 172, 201]));
+                }
+            }
+            if left {
+                paint_side_window(&mut im, true);
+            }
+            if right {
+                paint_side_window(&mut im, false);
+            }
+            assert!(is_passive_tree(&im), "left={left}, right={right}");
+            // Opening the same windows during gameplay must not show the
+            // overlay when the centered passive heading is absent.
+            for y in 0..35 {
+                for x in 520..760 {
+                    im.put_pixel(x, y, Rgb([10, 12, 16]));
+                }
+            }
+            assert!(!is_passive_tree(&im), "side windows without passive title");
+        }
+    }
+
+    #[test]
+    fn native_side_windows_are_not_tree_node_evidence() {
+        let mut im = scene(1280, 720);
+        paint_side_window(&mut im, true);
+        paint_side_window(&mut im, false);
+        // Round item artwork at projected graph locations is not a
+        // rendered passive node. Only the center icon is on the tree.
+        for (x, y) in [(200.0, 310.0), (640.0, 310.0), (1090.0, 310.0)] {
+            paint_circle(&mut im, x, y, 5.0, [150, 119, 80]);
+        }
+        let nodes = [
+            WorldNode {
+                id: 1,
+                x: 200.0,
+                y: 310.0,
+                neighbors: vec![],
+            },
+            WorldNode {
+                id: 2,
+                x: 640.0,
+                y: 310.0,
+                neighbors: vec![],
+            },
+            WorldNode {
+                id: 3,
+                x: 1090.0,
+                y: 310.0,
+                neighbors: vec![],
+            },
+        ];
+        let reg = Registration {
+            scale: 1.0,
+            tx: 0.0,
+            ty: 0.0,
+            confidence: 1.0,
+        };
+        let visible = visible_nodes(&im, &nodes, &reg);
+        assert_eq!(visible.iter().map(|n| n.id).collect::<Vec<_>>(), vec![2]);
+    }
+
+    #[test]
+    fn tracking_uses_the_exposed_tree_when_both_native_windows_are_open() {
+        let nodes = graph();
+        let render_frame = |tx: f64, ty: f64, panels: bool| {
+            let mut im = scene(1280, 720);
+            for node in &nodes {
+                paint_circle(
+                    &mut im,
+                    node.x * 0.32 + tx,
+                    node.y * 0.32 + ty,
+                    4.0 + f64::from(node.id % 3),
+                    [140, 112, 76],
+                );
+            }
+            if panels {
+                paint_side_window(&mut im, true);
+                paint_side_window(&mut im, false);
+            }
+            im
+        };
+        let full = render_frame(150.0, 20.0, false);
+        let initial = Registration {
+            scale: 0.32,
+            tx: 150.0,
+            ty: 20.0,
+            confidence: 1.0,
+        };
+        let mut tracker = QuickTracker::new(&full, &nodes, initial).expect("initial tree");
+        for (tx, ty, panels) in [
+            (150., 20., true),
+            (156., 24., true),
+            (161., 28., true),
+            (161., 28., false),
+        ] {
+            let frame = render_frame(tx, ty, panels);
+            let (tree, tracked) = tracker.track_with_detection(&frame);
+            assert!(tree, "native side windows must not close the tree");
+            let r = tracked.expect("current exposed geometry");
+            assert!(
+                (r.scale - 0.32).abs() < 0.004
+                    && (r.tx - tx).abs() < 3.0
+                    && (r.ty - ty).abs() < 3.0,
+                "{r:?}"
+            );
+            if panels {
+                let surface = passive_tree_surface(&frame).unwrap();
+                let (a, b) = surface.bounds(1280.0);
+                assert!(
+                    a >= 440.0 && a < 460.0 && b > 820.0 && b <= 838.0,
+                    "{a}..{b}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3160,7 +3279,7 @@ mod tests {
                 };
                 let path = LinkPath::new(shifted(p), shifted(q), Some(shifted(c))).unwrap();
                 assert!(
-                    interior_dim_link(&im, path, 2., 2., 1.),
+                    interior_dim_link(&im, path, 2., 2., 1., TreeSurface::default()),
                     "thin connection lost at ({dx}, {dy})"
                 );
             }
@@ -3173,7 +3292,14 @@ mod tests {
             mid.y.round() as u32,
             Rgb([165, 40, 30]),
         );
-        assert!(!interior_dim_link(&im, path, 2., 2., 1.));
+        assert!(!interior_dim_link(
+            &im,
+            path,
+            2.,
+            2.,
+            1.,
+            TreeSurface::default()
+        ));
     }
 
     #[test]
@@ -3384,12 +3510,26 @@ mod tests {
                         .unwrap_or(f64::INFINITY)
                         .sqrt()
                 };
-                let radius = icon_radii(&image, p, unit, r.scale, separation(p, id)).unwrap();
+                let radius = icon_radii(
+                    &image,
+                    p,
+                    unit,
+                    r.scale,
+                    separation(p, id),
+                    TreeSurface::default(),
+                )
+                .unwrap();
                 let mut values = Vec::new();
                 for neighbor in &node.neighbors {
                     let q = point(r, nodes.iter().find(|n| n.id == *neighbor).unwrap());
-                    let Some(rr) = icon_radii(&image, q, unit, r.scale, separation(q, *neighbor))
-                    else {
+                    let Some(rr) = icon_radii(
+                        &image,
+                        q,
+                        unit,
+                        r.scale,
+                        separation(q, *neighbor),
+                        TreeSurface::default(),
+                    ) else {
                         eprintln!(
                             "neighbor {neighbor}: ({:.2},{:.2}) outside/obscured",
                             q.x, q.y
@@ -3410,7 +3550,16 @@ mod tests {
                     values.push((
                         *neighbor,
                         (rr.core, rr.outer),
-                        link_evidence(&image, p, q, center, radius, rr, unit),
+                        link_evidence(
+                            &image,
+                            p,
+                            q,
+                            center,
+                            radius,
+                            rr,
+                            unit,
+                            TreeSurface::default(),
+                        ),
                     ));
                 }
                 eprintln!(

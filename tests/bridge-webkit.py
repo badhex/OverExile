@@ -456,6 +456,11 @@ def late_projection_rejected(state):
     projection_moved(state)
     assert state["actionResult"] is False, state
 
+def native_panel_clip(state):
+    planning(state)
+    assert state["actionResult"] is True, state
+    assert state["markerPixel"][3] == 0 and state["movedPixel"][3] > 0, state
+
 def site_clicked(state):
     planning(state)
     assert state["actionResult"] is True and state["siteClicks"] == [[550,300]], state
@@ -554,6 +559,8 @@ checks.extend([
      "const f=window.storedCapture;window.actionResult=window.__overexile.setProjection({frame_id:f.frame_id,matrix:[1,0,0,1,80,0],source_rect:f.rect,nodes:[{x:630,y:300,r:13}],paths:[]},f.revision,402)", projection_moved),
     ("late previous-generation projection cannot repaint old coordinates",
      "const f=window.storedCapture;window.actionResult=window.__overexile.setProjection({frame_id:f.frame_id,matrix:[1,0,0,1,0,0],source_rect:f.rect,nodes:[{x:550,y:300,r:13}],paths:[]},f.revision,400)", late_projection_rejected),
+    ("native game-panel clip clears covered node marks without clearing the tree",
+     "const f=window.storedCapture;window.actionResult=window.__overexile.setProjection({frame_id:f.frame_id,matrix:[1,0,0,1,0,0],source_rect:f.rect,nodes:[{x:550,y:300,r:13,kind:'missing',color:'#00e5ff'},{x:630,y:300,r:13,kind:'missing',color:'#00e5ff'}],paths:[],clip:{x:600,y:0,width:100,height:600}},f.revision,403)", native_panel_clip),
     ("one verified native point dispatches the actual hidden site click",
      "const f=window.storedCapture=window.__overexile.captureTree(640);window.actionResult=window.__overexile.planAt(550,300,f.revision,f.frame_id)", site_clicked),
     ("replaying a consumed camera frame cannot click twice",

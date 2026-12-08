@@ -21,10 +21,11 @@ struct Gray {
     width: usize,
     height: usize,
     pixels: Vec<u8>,
+    surface: TreeSurface,
 }
 
 impl Gray {
-    fn from_rgb(image: &RgbImage) -> Self {
+    fn from_rgb(image: &RgbImage, surface: TreeSurface) -> Self {
         Self {
             width: image.width() as usize,
             height: image.height() as usize,
@@ -33,6 +34,7 @@ impl Gray {
                 .chunks_exact(3)
                 .map(|p| p[0].max(p[1]).max(p[2]))
                 .collect(),
+            surface,
         }
     }
 
@@ -53,10 +55,12 @@ impl Gray {
             width,
             height,
             pixels,
+            surface: self.surface,
         }
     }
 
-    fn overwrite_rgb(&mut self, image: &RgbImage) {
+    fn overwrite_rgb(&mut self, image: &RgbImage, surface: TreeSurface) {
+        self.surface = surface;
         debug_assert_eq!(
             (self.width, self.height),
             (image.width() as usize, image.height() as usize)
@@ -67,6 +71,7 @@ impl Gray {
     }
 
     fn overwrite_half(&mut self, source: &Gray) {
+        self.surface = source.surface;
         debug_assert_eq!(
             (self.width, self.height),
             (source.width / 2, source.height / 2)
@@ -189,16 +194,26 @@ struct Pyramid {
 }
 
 impl Pyramid {
+    #[cfg(test)]
     fn new(image: &RgbImage) -> Self {
-        let mut levels = vec![Gray::from_rgb(image)];
+        Self::new_in(image, TreeSurface::default())
+    }
+
+    fn new_in(image: &RgbImage, surface: TreeSurface) -> Self {
+        let mut levels = vec![Gray::from_rgb(image, surface)];
         for _ in 1..LEVELS {
             levels.push(levels.last().unwrap().half());
         }
         Self { levels }
     }
 
+    #[cfg(test)]
     fn overwrite(&mut self, image: &RgbImage) {
-        self.levels[0].overwrite_rgb(image);
+        self.overwrite_in(image, TreeSurface::default());
+    }
+
+    fn overwrite_in(&mut self, image: &RgbImage, surface: TreeSurface) {
+        self.levels[0].overwrite_rgb(image, surface);
         for i in 1..self.levels.len() {
             let (before, after) = self.levels.split_at_mut(i);
             after[0].overwrite_half(&before[i - 1]);
@@ -326,7 +341,7 @@ fn anchors(world: &[Point], pyramid: &Pyramid, registration: Registration) -> Ve
             x: x.round(),
             y: y.round(),
         };
-        if !tree_area(pixel.x, pixel.y, width, height, 26.0) {
+        if !full.surface.contains(pixel.x, pixel.y, width, height, 26.0) {
             continue;
         }
         let (cx, cy) = level_center(pixel, NORMAL_TOP);
@@ -402,7 +417,7 @@ fn finish_match(
         return None;
     }
     let point = template.subpixel(current, x, y, score);
-    if !tree_area(
+    if !current.surface.contains(
         point.x,
         point.y,
         current.width as f64,
@@ -527,6 +542,7 @@ fn motion_fit(
     width: f64,
     height: f64,
     strict: bool,
+    surface: TreeSurface,
 ) -> Option<Registration> {
     let unit = (height / 1440.0).clamp(0.70, 1.75);
     let minimum = if strict {
@@ -635,7 +651,7 @@ fn motion_fit(
         }
     }
     if inliers < minimum
-        || hx - lx < width * 0.18
+        || hx - lx < width * surface.width_fraction() * 0.18
         || hy - ly < height * 0.18
         || cells.into_iter().filter(|b| *b).count() < 5
         || (error / inliers as f64).sqrt() > 1.6 * unit
@@ -690,7 +706,9 @@ fn graph_check_with(
                 x: (x - offset) / step,
                 y: (y - offset) / step,
             };
-            tree_area(p.x, p.y, width, height, 5.0).then_some((w, p))
+            gray.surface
+                .contains(p.x, p.y, width, height, 5.0)
+                .then_some((w, p))
         })
         .collect();
     let stride = predicted.len().div_ceil(180).max(1);
@@ -736,7 +754,13 @@ fn graph_check_with(
                 for (radius, pad, inner, outer) in &rings {
                     // Padding increases monotonically with radius.
                     if !gray.supports(x, y, *pad)
-                        || !tree_area(candidate.x, candidate.y, width, height, *pad as f64 + 1.0)
+                        || !gray.surface.contains(
+                            candidate.x,
+                            candidate.y,
+                            width,
+                            height,
+                            *pad as f64 + 1.0,
+                        )
                     {
                         break;
                     }
@@ -787,7 +811,7 @@ fn graph_check_with(
         return None;
     }
     if strict
-        && (max_x - min_x < width * 0.18
+        && (max_x - min_x < width * gray.surface.width_fraction() * 0.18
             || max_y - min_y < height * 0.18
             || (residual_sum / f64::from(fit.count)).sqrt() > gate * 0.83)
     {
@@ -866,7 +890,8 @@ fn full_graph_check(
     let points = features.points();
     let width = features.width as f64;
     let height = features.height as f64;
-    let grid = PixelGrid::new(&points, features.width, features.height);
+    let grid =
+        PixelGrid::new(&points, features.width, features.height).with_surface(features.surface);
     let prior = features.to_feature_registration(registration);
     // A blurred/occluded historical frame may simply lack enough detected
     // nodes. Distinguish it from strong geometry that contradicts tracking.
@@ -891,7 +916,7 @@ fn full_graph_check(
         .iter()
         .filter(|p| {
             let (x, y) = prior.position(p.x, p.y);
-            tree_area(x, y, width, height, 5.0)
+            features.surface.contains(x, y, width, height, 5.0)
         })
         .count();
     let separated = geometry_recovery::typical_spacing(world)
@@ -902,6 +927,7 @@ fn full_graph_check(
                 width: features.width,
                 height: features.height,
                 pixels: features.luma.clone(),
+                surface: features.surface,
             }],
         };
         if let Some(verified) = strict_seed_geometry(world, &work, prior) {
@@ -924,10 +950,11 @@ fn validation_features(image: &RgbImage, pyramid: &Pyramid) -> FeatureImage {
                 height: gray.height,
                 step,
                 luma: gray.pixels.clone(),
+                surface: gray.surface,
             };
         }
     }
-    FeatureImage::new(image)
+    FeatureImage::new(image).with_surface(pyramid.levels[0].surface)
 }
 
 struct PendingGraphCheck {
@@ -998,8 +1025,8 @@ pub fn recover_tree_registration(
     nodes: &[WorldNode],
     prior: &Registration,
 ) -> Option<Registration> {
-    if !is_passive_tree(image)
-        || nodes.len() < 30
+    let surface = passive_tree_surface(image)?;
+    if nodes.len() < 30
         || nodes.len() > 20_000
         || !prior.scale.is_finite()
         || prior.scale <= 0.0
@@ -1010,7 +1037,7 @@ pub fn recover_tree_registration(
         return None;
     }
     let world = unique_world(nodes);
-    let current = Pyramid::new(image);
+    let current = Pyramid::new_in(image, surface);
     strict_seed_geometry(&world, &current, *prior)
         .or_else(|| geometry_recovery::recover_geometry(&world, &current, *prior, *prior))
 }
@@ -1042,17 +1069,17 @@ pub struct QuickTracker {
 
 impl QuickTracker {
     pub fn new(image: &RgbImage, nodes: &[WorldNode], registration: Registration) -> Option<Self> {
+        let surface = passive_tree_surface(image)?;
         if !registration.scale.is_finite()
             || registration.scale <= 0.0
             || !registration.tx.is_finite()
             || !registration.ty.is_finite()
-            || !is_passive_tree(image)
             || nodes.len() < 15
             || nodes.len() > 20_000
         {
             return None;
         }
-        let previous = Pyramid::new(image);
+        let previous = Pyramid::new_in(image, surface);
         let world = unique_world(nodes);
         if anchors(&world, &previous, registration).len() < 16 {
             return None;
@@ -1102,12 +1129,16 @@ impl QuickTracker {
     /// Detect the passive screen and track its current projection in one
     /// call. Hosts can use both results without scanning pixels twice.
     pub fn track_with_detection(&mut self, image: &RgbImage) -> (bool, Option<Registration>) {
-        let tree = is_passive_tree(image);
-        if !tree {
+        let Some(surface) = passive_tree_surface(image) else {
             self.clear_prior();
             return (false, None);
-        }
-        let result = self.track_passive(image);
+        };
+        (true, self.track_in(image, surface))
+    }
+
+    /// Follow a frame using its already detected, current visible surface.
+    pub fn track_in(&mut self, image: &RgbImage, surface: TreeSurface) -> Option<Registration> {
+        let result = self.track_passive(image, surface);
         if let Some(r) = result {
             self.last_verified = Some(r);
             self.missed_frames = 0;
@@ -1118,10 +1149,10 @@ impl QuickTracker {
                 self.clear_prior();
             }
         }
-        (true, result)
+        result
     }
 
-    fn track_passive(&mut self, image: &RgbImage) -> Option<Registration> {
+    fn track_passive(&mut self, image: &RgbImage, surface: TreeSurface) -> Option<Registration> {
         // Take the displayed projection up front. A failed transition
         // leaves no public/current registration, but a bounded retry may
         // still use the last verified image as a private search prior.
@@ -1152,15 +1183,15 @@ impl QuickTracker {
             return None;
         }
         let current = if let Some(mut recycled) = self.scratch.take() {
-            recycled.overwrite(image);
+            recycled.overwrite_in(image, surface);
             recycled
         } else {
-            Pyramid::new(image)
+            Pyramid::new_in(image, surface)
         };
         let anchors = anchors(&self.world, &self.previous, previous_registration);
         let (width, height) = (image.width() as f64, image.height() as f64);
         let solve = |observations: Vec<Observation>| {
-            let motion = motion_fit(&observations, anchors.len(), width, height, true)?;
+            let motion = motion_fit(&observations, anchors.len(), width, height, true, surface)?;
             let candidate = apply_motion(previous_registration, motion);
             let validated = graph_check(&self.world, &current, candidate)?;
             Some((motion, validated))
@@ -1186,7 +1217,7 @@ impl QuickTracker {
             // Coarse correspondences only propose a transform. Every
             // recovery still re-tracks all anchors and uses the strict
             // motion fit plus independent current-frame graph evidence.
-            let hypothesis = motion_fit(&pyramid, anchors.len(), width, height, false)?;
+            let hypothesis = motion_fit(&pyramid, anchors.len(), width, height, false, surface)?;
             geometry_seeds
                 .borrow_mut()
                 .push(apply_motion(previous_registration, hypothesis));

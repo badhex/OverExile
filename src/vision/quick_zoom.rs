@@ -15,7 +15,10 @@ fn samples(gray: &Gray, spacing: usize) -> Vec<Sample> {
     let mut result = Vec::new();
     for y in (2..h.saturating_sub(2)).step_by(spacing.max(1)) {
         for x in (2..w.saturating_sub(2)).step_by(spacing.max(1)) {
-            if tree_area(x as f64, y as f64, w as f64, h as f64, 1.0) {
+            if gray
+                .surface
+                .contains(x as f64, y as f64, w as f64, h as f64, 1.0)
+            {
                 result.push(Sample {
                     x: x as i32,
                     y: y as i32,
@@ -31,7 +34,7 @@ fn mask(gray: &Gray) -> Vec<bool> {
     (0..gray.height)
         .flat_map(|y| {
             (0..gray.width).map(move |x| {
-                tree_area(
+                gray.surface.contains(
                     x as f64,
                     y as f64,
                     gray.width as f64,
@@ -283,7 +286,7 @@ pub(super) fn has_landmark(previous: &Pyramid, current: &Pyramid) -> bool {
         let mut bright = 0usize;
         for y in 0..gray.height {
             for x in 0..gray.width {
-                if tree_area(
+                if gray.surface.contains(
                     x as f64,
                     y as f64,
                     gray.width as f64,
