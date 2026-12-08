@@ -1,5 +1,6 @@
 //! Direct planning and live site-pixel projection. All edits are routed
 //! through the embedded site's own visible tree interaction, never the game.
+use super::camera::{self, Camera};
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
@@ -8,6 +9,8 @@ use serde_json::json;
 const MAX_SITE_IMAGE: usize = 6 * 1024 * 1024;
 const MAX_TARGETS: usize = 1800;
 const MAX_EDIT_TIME: Duration = Duration::from_secs(12);
+const MAX_CAMERA_SYNC_TIME: Duration = Duration::from_millis(4700);
+const MAX_CAMERA_MOVES: u8 = 3;
 
 #[derive(Clone, Debug, Deserialize)]
 struct CanvasCapture {
@@ -38,6 +41,9 @@ struct SiteMap {
     power_layer: bool,
 }
 impl SiteMap {
+    fn camera(&self) -> Option<Camera> {
+        Camera::from_registration(self.registration, self.rect, self.image.dimensions())
+    }
     fn site_point(&self, node: &WorldNode) -> (f64, f64) {
         let p = self.registration.position(node.x, node.y);
         (
@@ -72,10 +78,49 @@ struct PendingEdit {
     was_allocated: bool,
 }
 enum Request {
-    Capture { power: bool, effect_only: bool },
+    Capture {
+        power: bool,
+        effect_only: bool,
+        camera_only: bool,
+        sync_id: Option<u64>,
+    },
+    AlignCamera {
+        id: u64,
+        predicted: Camera,
+    },
+    ConfirmCamera {
+        id: u64,
+        zoom_error: f64,
+        pan_error: f64,
+    },
     Pan,
     Zoom,
-    Edit { node: u32, was_allocated: bool },
+    Edit {
+        node: u32,
+        was_allocated: bool,
+    },
+}
+impl Request {
+    fn sync_id(&self) -> Option<u64> {
+        match self {
+            Self::Capture { sync_id, .. } => *sync_id,
+            Self::AlignCamera { id, .. } | Self::ConfirmCamera { id, .. } => Some(*id),
+            _ => None,
+        }
+    }
+}
+struct CameraSync {
+    id: u64,
+    started: Instant,
+    moves: u8,
+    finished: bool,
+}
+struct RegistrationJob {
+    receiver: mpsc::Receiver<(u64, u64, Option<SiteMap>)>,
+    camera_only: bool,
+    sync_id: Option<u64>,
+    discard: bool,
+    keep_seed: bool,
 }
 pub(super) enum HostCommand {
     Eval(u64, String),
@@ -91,7 +136,13 @@ pub(super) struct PlanningState {
     revision: Option<u64>,
     world: Arc<Vec<WorldNode>>,
     map: Option<SiteMap>,
-    register: Option<mpsc::Receiver<(u64, u64, Option<SiteMap>)>>,
+    // A geometry-only prior survives mode changes. It is never painted
+    // or trusted until the current site bitmap registers against it.
+    site_prior: Option<Camera>,
+    warm_capture_attempted: bool,
+    camera_sync: Option<CameraSync>,
+    rejected_camera_sync: Option<u64>,
+    register: Option<RegistrationJob>,
     failed_capture: Option<(u64, u64)>,
     zoom_attempts: u8,
     pending: Option<PendingEdit>,
@@ -115,6 +166,10 @@ impl PlanningState {
             revision: None,
             world,
             map: None,
+            site_prior: None,
+            warm_capture_attempted: false,
+            camera_sync: None,
+            rejected_camera_sync: None,
             register: None,
             failed_capture: None,
             zoom_attempts: 0,
@@ -134,9 +189,25 @@ impl PlanningState {
         }
     }
     pub(super) fn reset(&mut self) {
+        self.reset_state(false);
+    }
+    fn reset_state(&mut self, keep_seed: bool) {
         self.revision = None;
         self.map = None;
-        self.register = None;
+        self.site_prior = None;
+        self.warm_capture_attempted = false;
+        self.camera_sync = None;
+        // A detached registration can take several seconds. Keep one
+        // worker slot until it finishes, even after its image is obsolete.
+        // A resize/navigation never retains that old registration seed.
+        if let Some(job) = self.register.as_mut() {
+            if !job.discard {
+                job.keep_seed = keep_seed;
+            } else if !keep_seed {
+                job.keep_seed = false;
+            }
+            job.discard = true;
+        }
         self.failed_capture = None;
         self.zoom_attempts = 0;
         self.pending = None;
@@ -147,6 +218,61 @@ impl PlanningState {
         self.outbox.clear();
         self.last_capture = Instant::now() - Duration::from_secs(5);
         self.next_capture = Instant::now();
+    }
+    fn reset_presentation(&mut self) {
+        // A mode/metric/layout revision invalidates image ownership and
+        // all pending IPC. Keep only a camera search seed in this document.
+        let prior = self.site_prior;
+        let warmed = self.warm_capture_attempted;
+        let sync = self.camera_sync.take();
+        self.reset_state(true);
+        self.site_prior = prior;
+        self.warm_capture_attempted = warmed;
+        self.camera_sync = sync;
+    }
+    fn drop_stale_camera_work(&mut self) {
+        let active = self
+            .camera_sync
+            .as_ref()
+            .filter(|s| !s.finished)
+            .map(|s| s.id);
+        if self
+            .request
+            .as_ref()
+            .and_then(|(_, kind, _)| kind.sync_id())
+            .is_some_and(|id| Some(id) != active)
+        {
+            self.request = None;
+            self.next_capture = Instant::now();
+        }
+        if let Some(job) = self
+            .register
+            .as_mut()
+            .filter(|job| job.sync_id.is_some_and(|id| Some(id) != active))
+        {
+            if !job.discard {
+                job.keep_seed = true;
+            }
+            job.discard = true;
+        }
+    }
+    fn cancel_camera_request(&mut self, reported: Option<u64>) -> Option<String> {
+        let id = reported.or_else(|| self.camera_sync.as_ref().map(|s| s.id))?;
+        self.camera_sync = None;
+        self.drop_stale_camera_work();
+        if self.rejected_camera_sync == Some(id) {
+            return None;
+        }
+        self.rejected_camera_sync = Some(id);
+        Some(format!("window.__overexile?.finishCameraSync({id})"))
+    }
+    /// Native invalidations are also browser request cancellations. The
+    /// same snapshot may arrive again before the release script executes;
+    /// never re-adopt its canceled ID.
+    pub(super) fn invalidate(&mut self, reported: Option<u64>) -> Option<String> {
+        let cancel = self.cancel_camera_request(reported);
+        self.reset();
+        cancel
     }
     fn inform(&mut self, text: &str) {
         self.status = Some((text.to_owned(), Instant::now() + Duration::from_secs(3)));
@@ -164,6 +290,132 @@ impl PlanningState {
         self.sequence = self.sequence.wrapping_add(1).max(1);
         self.request = Some((self.sequence, kind, Instant::now()));
         HostCommand::Eval(self.sequence, script)
+    }
+    fn capture_camera(&mut self, power: bool, now: Instant, sync_id: Option<u64>) -> HostCommand {
+        // One geometry capture uses a smaller image and does not upload a
+        // second full renderer frame to the native projection surface.
+        self.warm_capture_attempted = true;
+        self.next_capture = now + Duration::from_millis(500);
+        self.evaluation(
+            Request::Capture {
+                power,
+                effect_only: false,
+                camera_only: true,
+                sync_id,
+            },
+            "window.__overexile?.captureTree(1600,0,false) ?? null".into(),
+        )
+    }
+    fn finish_camera_fallback(&mut self, commands: &mut Vec<HostCommand>, reason: &str) {
+        if let Some(sync) = self.camera_sync.as_mut().filter(|s| !s.finished) {
+            sync.finished = true;
+            commands.push(HostCommand::Script(format!(
+                "window.__overexile?.finishCameraSync({})",
+                sync.id
+            )));
+            if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
+                eprintln!("Mode camera handoff ended without a verified match: {reason}");
+            }
+        }
+        self.drop_stale_camera_work();
+    }
+    fn tick_camera_sync(
+        &mut self,
+        snapshot: &Snapshot,
+        guide_valid: bool,
+        frame: &FrameUpdate,
+        dims: (f64, f64),
+        now: Instant,
+        commands: &mut Vec<HostCommand>,
+    ) {
+        let Some(sync) = self.camera_sync.as_ref().filter(|s| !s.finished) else {
+            return;
+        };
+        let id = sync.id;
+        let elapsed = sync.started.elapsed();
+        let moves = sync.moves;
+        if elapsed >= MAX_CAMERA_SYNC_TIME {
+            self.finish_camera_fallback(commands, "time limit");
+            return;
+        }
+        let target = frame
+            .registration
+            .filter(|_| {
+                frame.tree
+                    && !frame.locked
+                    && frame.captured_at.elapsed() <= Duration::from_millis(500)
+            })
+            .and_then(|r| {
+                Camera::from_registration(
+                    r,
+                    Rect {
+                        x: 0.,
+                        y: 0.,
+                        width: dims.0,
+                        height: dims.1,
+                    },
+                    frame.size,
+                )
+            });
+        if !guide_valid || target.is_none() || snapshot.node_power_loading {
+            if elapsed >= Duration::from_millis(450) {
+                self.finish_camera_fallback(commands, "no current camera or calculation");
+            }
+            return;
+        }
+        let target = target.unwrap();
+        if self.request.is_some() || self.register.is_some() {
+            return;
+        }
+        let revision = snapshot.revision.unwrap_or(0);
+        if let Some(map) = self.map.as_ref().filter(|m| m.revision == revision) {
+            if let Some(current) = map.camera() {
+                let frame_id = map.frame_id;
+                let (zoom_error, pan_error) = current.error(target, map.stage);
+                if current.matches(target, map.stage) {
+                    // The bridge must confirm the current canvas fingerprint
+                    // before releasing a held planner. A stale image is a seed
+                    // only, even when its measured camera equals the game.
+                    commands.push(self.evaluation(Request::ConfirmCamera{id,zoom_error,pan_error},
+                        format!("window.__overexile?.finishCameraSync({id},{revision},{frame_id}) ?? false")));
+                    return;
+                }
+                if moves >= MAX_CAMERA_MOVES {
+                    self.finish_camera_fallback(commands, "nearest supported site camera");
+                    return;
+                }
+                if let Some(plan) = camera::alignment_move(current, target, map.stage, &map.blocked)
+                {
+                    let anchor = serde_json::to_string(&plan.anchor).unwrap_or_default();
+                    let pan = serde_json::to_string(&plan.pan).unwrap_or_default();
+                    if let Some(sync) = self.camera_sync.as_mut() {
+                        sync.moves += 1;
+                    }
+                    let delta = plan.delta;
+                    if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
+                        eprintln!(
+                            "Aligning planner camera: zoom error {:.2}% · offset {:.1}px · move {}",
+                            zoom_error * 100.,
+                            pan_error,
+                            moves + 1
+                        );
+                    }
+                    commands.push(self.evaluation(Request::AlignCamera{id,predicted:plan.predicted},
+                        format!("window.__overexile?.alignCamera({delta},{anchor},{pan},{revision},{frame_id},{id}) ?? false")));
+                    // Comparison remains tied to the current game frame.
+                    // A source image may not survive an unverified page move.
+                    self.map = None;
+                    self.rendered_signature = None;
+                    return;
+                }
+                self.finish_camera_fallback(commands, "site tree controls unavailable");
+                return;
+            }
+        }
+        self.map = None;
+        if now >= self.next_capture {
+            commands.push(self.capture_camera(snapshot.node_power, now, Some(id)));
+        }
     }
     pub(super) fn queue_click(
         &mut self,
@@ -236,7 +488,20 @@ impl PlanningState {
             value
         };
         match kind {
-            Request::Capture { power, effect_only } => {
+            Request::Capture {
+                power,
+                effect_only,
+                camera_only,
+                sync_id,
+            } => {
+                if sync_id.is_some_and(|id| {
+                    !self
+                        .camera_sync
+                        .as_ref()
+                        .is_some_and(|s| s.id == id && !s.finished)
+                }) {
+                    return;
+                }
                 self.last_capture = Instant::now();
                 let capture = match serde_json::from_value::<CanvasCapture>(value) {
                     Ok(capture) => capture,
@@ -297,7 +562,9 @@ impl PlanningState {
                 if bytes.len() > MAX_SITE_IMAGE {
                     return;
                 }
-                let source_url = if effect_only {
+                let source_url = if camera_only {
+                    None
+                } else if effect_only {
                     let Some(effect) = capture
                         .power_data_url
                         .as_ref()
@@ -308,9 +575,9 @@ impl PlanningState {
                         self.next_capture = Instant::now() + Duration::from_millis(650);
                         return;
                     };
-                    effect.clone()
+                    Some(effect.clone())
                 } else {
-                    capture.data_url.clone()
+                    Some(capture.data_url.clone())
                 };
                 if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
                     eprintln!(
@@ -320,16 +587,28 @@ impl PlanningState {
                         bytes.len()
                     );
                 }
-                self.outbox
-                    .push(HostCommand::SiteImage(capture.frame_id, source_url));
+                if let Some(source_url) = source_url {
+                    self.outbox
+                        .push(HostCommand::SiteImage(capture.frame_id, source_url));
+                }
                 let world = self.world.clone();
                 let prior = self
-                    .map
-                    .as_ref()
-                    .filter(|m| m.image.dimensions() == (capture.width, capture.height))
-                    .map(|m| m.registration);
+                    .site_prior
+                    .and_then(|c| c.registration_for(capture.rect, (capture.width, capture.height)))
+                    .or_else(|| {
+                        self.map
+                            .as_ref()
+                            .filter(|m| m.image.dimensions() == (capture.width, capture.height))
+                            .map(|m| m.registration)
+                    });
                 let (tx, rx) = mpsc::channel();
-                self.register = Some(rx);
+                self.register = Some(RegistrationJob {
+                    receiver: rx,
+                    camera_only,
+                    sync_id,
+                    discard: false,
+                    keep_seed: false,
+                });
                 thread::spawn(move || {
                     let map = (|| {
                         let mut reader = image::ImageReader::with_format(
@@ -378,6 +657,49 @@ impl PlanningState {
                     let _ = tx.send((capture.revision, capture.frame_id, map));
                 });
             }
+            Request::AlignCamera { id, predicted } => {
+                if self
+                    .camera_sync
+                    .as_ref()
+                    .is_some_and(|c| c.id == id && !c.finished)
+                {
+                    if value.as_bool() == Some(true) {
+                        self.site_prior = Some(predicted);
+                    }
+                    // Never treat the prediction as a completed registration.
+                    // Even a rejected gesture may mean the site camera moved.
+                    self.map = None;
+                    self.rendered_signature = None;
+                    self.next_capture = Instant::now() + Duration::from_millis(120);
+                }
+            }
+            Request::ConfirmCamera {
+                id,
+                zoom_error,
+                pan_error,
+            } => {
+                if let Some(sync) = self
+                    .camera_sync
+                    .as_mut()
+                    .filter(|s| s.id == id && !s.finished)
+                {
+                    if value.as_bool() == Some(true) {
+                        sync.finished = true;
+                        if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
+                            eprintln!(
+                                "Mode camera aligned: zoom error {:.2}% · offset {:.1}px · {:.0}ms",
+                                zoom_error * 100.,
+                                pan_error,
+                                sync.started.elapsed().as_secs_f64() * 1000.
+                            );
+                        }
+                    } else {
+                        self.map = None;
+                        self.rendered_signature = None;
+                        self.next_capture = Instant::now();
+                    }
+                }
+            }
             Request::Zoom => {
                 self.failed_capture = None;
                 self.map = None;
@@ -423,9 +745,14 @@ impl PlanningState {
     ) -> Vec<HostCommand> {
         let mut commands = std::mem::take(&mut self.outbox);
         let now = Instant::now();
+        if !ready || !frame.tree || frame.locked {
+            if let Some(script) = self.cancel_camera_request(snapshot.and_then(|s| s.camera_sync)) {
+                commands.push(HostCommand::Script(script));
+            }
+        }
         let Some(s) = snapshot.filter(|s| s.transparent() && s.revision.is_some() && ready) else {
             if self.revision.is_some() || self.rendered_signature.is_some() {
-                self.reset();
+                self.reset_presentation();
                 commands.push(HostCommand::Projection {
                     projection: Value::Null,
                     revision: 0,
@@ -440,13 +767,30 @@ impl PlanningState {
         let revision = s.revision.unwrap();
         if self.revision != Some(revision) {
             let awaited = self.awaiting.take();
-            self.reset();
+            self.reset_presentation();
             self.awaiting = awaited;
             self.revision = Some(revision);
             // The first frame of a new mode/metric can request its source
             // immediately; reset's clock sample is slightly later than now.
             self.next_capture = now;
         }
+        match s.camera_sync {
+            Some(id) if self.rejected_camera_sync == Some(id) => {
+                self.camera_sync = None;
+            }
+            Some(id) if self.camera_sync.as_ref().is_none_or(|sync| sync.id != id) => {
+                self.camera_sync = Some(CameraSync {
+                    id,
+                    started: now,
+                    moves: 0,
+                    finished: false,
+                });
+                self.failed_capture = None;
+            }
+            None => self.camera_sync = None,
+            _ => {}
+        }
+        self.drop_stale_camera_work();
         if let Some((id, was, until)) = self.awaiting {
             if selection.is_some_and(|b| b.nodes.contains(&id) != was) {
                 self.awaiting = None;
@@ -456,14 +800,22 @@ impl PlanningState {
                 self.inform("Node unavailable under current planner rules");
             }
         }
-        if let Some(rx) = self.register.as_ref() {
-            match rx.try_recv() {
+        if let Some(job) = self.register.as_ref() {
+            match job.receiver.try_recv() {
                 Ok((capture_revision, frame_id, map)) => {
-                    self.register = None;
-                    if capture_revision != revision {
-                        return commands;
-                    }
-                    if let Some(m) = map.filter(|m| m.revision == revision) {
+                    let job = self.register.take().unwrap();
+                    if job.discard || capture_revision != revision {
+                        // An obsolete frame is never painted or used to
+                        // recover a camera. A same-document registration
+                        // may still provide a checked search seed.
+                        if job.keep_seed {
+                            if let Some(seed) = map.as_ref().and_then(SiteMap::camera) {
+                                self.site_prior = Some(seed);
+                                self.warm_capture_attempted = true;
+                            }
+                        }
+                        self.next_capture = now;
+                    } else if let Some(m) = map.filter(|m| m.revision == revision) {
                         self.failed_capture = None;
                         self.zoom_attempts = 0;
                         if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
@@ -473,9 +825,15 @@ impl PlanningState {
                             );
                         }
                         self.map = Some(m);
+                        self.site_prior = self.map.as_ref().and_then(SiteMap::camera);
+                        self.warm_capture_attempted = true;
                         self.rendered_signature = None;
                     } else {
-                        self.failed_capture = Some((capture_revision, frame_id));
+                        // Camera-only work must not trigger ordinary Node
+                        // power auto-zoom, especially after cancellation.
+                        if !job.camera_only {
+                            self.failed_capture = Some((capture_revision, frame_id));
+                        }
                         self.next_capture = Instant::now() + Duration::from_millis(500);
                     }
                 }
@@ -507,7 +865,12 @@ impl PlanningState {
         // canvas. Do not use an in-progress scoring frame.
         let capture_needed = !s.node_power_loading
             && (s.mode == Mode::Planning || (s.mode == Mode::Game && s.node_power));
-        if capture_needed && self.request.is_none() && self.register.is_none() {
+        if s.camera_sync.is_some() {
+            let guide_valid = selection
+                .zip(graph)
+                .is_some_and(|(sel, g)| build::native_guide(sel, g).is_ok());
+            self.tick_camera_sync(s, guide_valid, frame, dims, now, &mut commands);
+        } else if capture_needed && self.request.is_none() && self.register.is_none() {
             if self.map.is_none()
                 && self.zoom_attempts < 4
                 && self.failed_capture.is_some_and(|(rev, _)| rev == revision)
@@ -545,7 +908,11 @@ impl PlanningState {
                     self.pending = None;
                 }
             } else if now >= self.next_capture
-                && (self.map.is_none() || self.last_capture.elapsed() > Duration::from_secs(3))
+                && (self.map.is_none()
+                    || self.last_capture.elapsed() > Duration::from_secs(3)
+                    || (s.mode == Mode::Game
+                        && s.node_power
+                        && self.map.as_ref().is_some_and(|m| !m.power_layer)))
             {
                 // The capture is the actual site's rendered canvas and the
                 // bitmap is kept by the JS adapter for aligned projection.
@@ -553,12 +920,35 @@ impl PlanningState {
                 let power = s.node_power;
                 let effect_only = s.mode == Mode::Game && power;
                 commands.push(self.evaluation(
-                    Request::Capture { power, effect_only },
+                    Request::Capture {
+                        power,
+                        effect_only,
+                        camera_only: false,
+                        sync_id: None,
+                    },
                     format!("window.__overexile?.captureTree(1920,{known},{power}) ?? null"),
                 ));
                 self.next_capture =
                     now + Duration::from_millis(if self.zoom_attempts >= 4 { 2200 } else { 500 });
             }
+        } else if !capture_needed
+            && s.mode == Mode::Game
+            && !s.node_power_loading
+            && !self.warm_capture_attempted
+            && self.site_prior.is_none()
+            && self.world.len() >= 15
+            && selection
+                .zip(graph)
+                .is_some_and(|(sel, g)| build::native_guide(sel, g).is_ok())
+            && frame.tree
+            && frame.registration.is_some()
+            && self.request.is_none()
+            && self.register.is_none()
+            && now >= self.next_capture
+        {
+            // Pre-register the hidden site once so the first Planning
+            // switch can use a verified camera instead of a global search.
+            commands.push(self.capture_camera(false, now, None));
         }
 
         let generation = self.generation.wrapping_add(1).max(1);
@@ -1175,6 +1565,7 @@ mod tests {
             node_power: false,
             node_power_loading: false,
             node_power_key: None,
+            camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
             build: None,
@@ -1266,6 +1657,7 @@ mod tests {
             node_power: false,
             node_power_loading: false,
             node_power_key: None,
+            camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
             build: None,
@@ -1533,6 +1925,7 @@ mod tests {
             node_power: false,
             node_power_loading: false,
             node_power_key: None,
+            camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
             build: None,
@@ -1557,6 +1950,328 @@ mod tests {
         )));
         assert!(state.revision.is_none() && state.last_targets.is_empty());
     }
+
+    #[test]
+    fn explicit_mode_switch_aligns_site_camera_without_delaying_game_differences() {
+        let graph = TreeGraph::from_json(
+            r#"{"tree":"Default","nodes":{"1":{"id":"one","name":"One","x":100,"y":100}}}"#,
+        )
+        .unwrap();
+        let selection: BuildSelection = serde_json::from_value(
+            json!({"id":"fixture","name":"Fixture","tree_version":5,"nodes":[1]}),
+        )
+        .unwrap();
+        let game = Registration {
+            scale: 0.2,
+            tx: 300.,
+            ty: 200.,
+            confidence: 1.,
+        };
+        let frame = FrameUpdate {
+            target: None,
+            tree: true,
+            captured_at: Instant::now(),
+            size: (800, 600),
+            surface: TreeSurface::default(),
+            registration: Some(game),
+            nodes: vec![VisibleNode {
+                id: 1,
+                x: 320.,
+                y: 220.,
+                allocation: Allocation::Unallocated,
+            }],
+            locked: false,
+        };
+        let snapshot: Snapshot =
+            serde_json::from_value(json!({"mode":"game","tree":true,"revision":1,
+            "viewport":[800,600],"camera_sync":91}))
+            .unwrap();
+        let area = Rect {
+            x: 0.,
+            y: 0.,
+            width: 800.,
+            height: 600.,
+        };
+        let map = SiteMap {
+            revision: 1,
+            frame_id: 7,
+            rect: area,
+            stage: area,
+            blocked: vec![],
+            image: Arc::new(image::RgbImage::new(800, 600)),
+            registration: Registration {
+                scale: 0.1,
+                tx: 100.,
+                ty: 200.,
+                confidence: 0.9,
+            },
+            power_layer: false,
+        };
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = Some(1);
+        state.map = Some(map.clone());
+        let commands = state.tick(
+            Some(&snapshot),
+            Some(&selection),
+            Some(&graph),
+            &frame,
+            (800., 600.),
+            true,
+            true,
+        );
+        assert!(commands
+            .iter()
+            .any(|c| matches!(c,HostCommand::Eval(_,script) if script.contains("alignCamera("))));
+        assert!(commands.iter().any(|c| matches!(c,HostCommand::Projection{projection,..}
+            if projection["nodes"].as_array().is_some_and(|nodes| nodes.iter().any(|n| n["kind"]=="missing" && n["x"]==320.)))));
+        assert_eq!(frame.registration.unwrap().tx, game.tx);
+        let id = commands
+            .iter()
+            .find_map(|c| match c {
+                HostCommand::Eval(id, script) if script.contains("alignCamera(") => Some(*id),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            state.map.is_none(),
+            "a requested site movement must invalidate its image"
+        );
+        state.on_evaluation(id, Value::Bool(true));
+        assert!(
+            state.map.is_none(),
+            "a successful gesture is not verified geometry"
+        );
+        assert!(
+            state.site_prior.is_some(),
+            "the prediction is only a search seed"
+        );
+
+        // A new measured canvas, not the predicted transform alone, must
+        // be used to confirm the switch. A matching frame needs no gesture.
+        let mut aligned = PlanningState::new(Arc::new(vec![]));
+        aligned.revision = Some(1);
+        aligned.map = Some(SiteMap {
+            registration: game,
+            ..map
+        });
+        let commands = aligned.tick(
+            Some(&snapshot),
+            Some(&selection),
+            Some(&graph),
+            &frame,
+            (800., 600.),
+            true,
+            true,
+        );
+        assert!(commands.iter().any(|c| matches!(c,HostCommand::Eval(_,script) if script.contains("finishCameraSync(91,1,7)"))));
+    }
+
+    #[test]
+    fn camera_handoff_releases_an_expired_request_without_moving_either_camera() {
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = Some(1);
+        state.camera_sync = Some(CameraSync {
+            id: 93,
+            started: Instant::now() - Duration::from_secs(6),
+            moves: 0,
+            finished: false,
+        });
+        let snapshot: Snapshot = serde_json::from_value(
+            json!({"mode":"game","tree":true,"revision":1,"camera_sync":93}),
+        )
+        .unwrap();
+        let commands = state.tick(
+            Some(&snapshot),
+            None,
+            None,
+            &FrameUpdate::absent(false),
+            (800., 600.),
+            true,
+            true,
+        );
+        assert!(commands.iter().any(
+            |c| matches!(c,HostCommand::Script(script) if script.contains("finishCameraSync(93)"))
+        ));
+        assert!(!commands.iter().any(|c| matches!(c, HostCommand::Eval(..))));
+        let again = state.tick(
+            Some(&snapshot),
+            None,
+            None,
+            &FrameUpdate::absent(false),
+            (800., 600.),
+            true,
+            true,
+        );
+        assert!(again.iter().all(
+            |c| !matches!(c,HostCommand::Script(script) if script.contains("finishCameraSync"))
+        ));
+    }
+
+    #[test]
+    fn losing_native_readiness_cancels_the_request_even_if_the_old_snapshot_returns() {
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let snapshot: Snapshot = serde_json::from_value(
+            json!({"mode":"game","tree":true,"revision":1,"camera_sync":94}),
+        )
+        .unwrap();
+        let commands = state.tick(
+            Some(&snapshot),
+            None,
+            None,
+            &FrameUpdate::absent(false),
+            (800., 600.),
+            false,
+            true,
+        );
+        assert!(commands.iter().any(
+            |c| matches!(c,HostCommand::Script(script) if script.contains("finishCameraSync(94)"))
+        ));
+        let mut frame = FrameUpdate::absent(false);
+        frame.tree = true;
+        frame.size = (800, 600);
+        frame.registration = Some(Registration {
+            scale: 0.1,
+            tx: 100.,
+            ty: 100.,
+            confidence: 1.,
+        });
+        let commands = state.tick(
+            Some(&snapshot),
+            None,
+            None,
+            &frame,
+            (800., 600.),
+            true,
+            true,
+        );
+        assert!(state.camera_sync.is_none());
+        assert!(!commands.iter().any(|c| matches!(c, HostCommand::Eval(..))));
+    }
+
+    #[test]
+    fn a_camera_prior_survives_mode_changes_but_not_document_reset() {
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.site_prior = Some(Camera {
+            scale: 0.1,
+            tx: 30.,
+            ty: 40.,
+        });
+        state.warm_capture_attempted = true;
+        state.reset_presentation();
+        assert!(state.site_prior.is_some() && state.warm_capture_attempted);
+        assert!(state.map.is_none());
+        state.reset();
+        assert!(state.site_prior.is_none() && !state.warm_capture_attempted);
+    }
+
+    #[test]
+    fn canceled_camera_registration_cannot_trigger_power_zoom_recovery() {
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = Some(1);
+        state.camera_sync = Some(CameraSync {
+            id: 95,
+            started: Instant::now(),
+            moves: 1,
+            finished: false,
+        });
+        let (tx, rx) = mpsc::channel();
+        tx.send((1, 7, None)).unwrap();
+        state.register = Some(RegistrationJob {
+            receiver: rx,
+            camera_only: true,
+            sync_id: Some(95),
+            discard: false,
+            keep_seed: false,
+        });
+        let snapshot: Snapshot = serde_json::from_value(
+            json!({"mode":"game","tree":true,"revision":1,"node_power":true}),
+        )
+        .unwrap();
+        let mut frame = FrameUpdate::absent(false);
+        frame.tree = true;
+        frame.size = (800, 600);
+        frame.registration = Some(Registration {
+            scale: 0.1,
+            tx: 100.,
+            ty: 100.,
+            confidence: 1.,
+        });
+        let commands = state.tick(
+            Some(&snapshot),
+            None,
+            None,
+            &frame,
+            (800., 600.),
+            true,
+            true,
+        );
+        assert!(state.failed_capture.is_none());
+        assert!(commands
+            .iter()
+            .all(|c| !matches!(c,HostCommand::Eval(_,script) if script.contains("zoomTree("))));
+    }
+
+    #[test]
+    fn presentation_resets_do_not_start_overlapping_registration_workers() {
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = Some(1);
+        let (tx, rx) = mpsc::channel();
+        state.register = Some(RegistrationJob {
+            receiver: rx,
+            camera_only: true,
+            sync_id: None,
+            discard: false,
+            keep_seed: false,
+        });
+        state.reset_presentation();
+        assert!(state
+            .register
+            .as_ref()
+            .is_some_and(|job| job.discard && job.keep_seed));
+        state.invalidate(Some(96));
+        assert!(state
+            .register
+            .as_ref()
+            .is_some_and(|job| job.discard && !job.keep_seed));
+        let snapshot: Snapshot = serde_json::from_value(
+            json!({"mode":"game","tree":true,"revision":2,"node_power":true}),
+        )
+        .unwrap();
+        let mut frame = FrameUpdate::absent(false);
+        frame.tree = true;
+        frame.size = (800, 600);
+        frame.registration = Some(Registration {
+            scale: 0.1,
+            tx: 100.,
+            ty: 100.,
+            confidence: 1.,
+        });
+        let commands = state.tick(
+            Some(&snapshot),
+            None,
+            None,
+            &frame,
+            (800., 600.),
+            true,
+            true,
+        );
+        assert!(!commands.iter().any(|c| matches!(c, HostCommand::Eval(..))));
+        tx.send((1, 7, None)).unwrap();
+        let commands = state.tick(
+            Some(&snapshot),
+            None,
+            None,
+            &frame,
+            (800., 600.),
+            true,
+            true,
+        );
+        assert!(state.register.is_none());
+        assert!(commands
+            .iter()
+            .any(|c| matches!(c,HostCommand::Eval(_,script) if script.contains("captureTree("))));
+    }
+
     #[test]
     fn projection_matrix_maps_the_same_world_point_between_cameras() {
         let game = Registration {

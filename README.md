@@ -104,7 +104,11 @@ overlay. Tree highlights stay within the exposed passive-tree area.
 - **Planning:** show the real, fully interactive Solved Exile planner.
   Use all its tree tools, allocation controls, Items, Skills, Config,
   Calcs, and dialogs. The game tree does not receive planner clicks.
+  When the game camera is verified, OverExile starts the planner at its
+  current pan and zoom. A short alignment step blocks game-tree clicks.
   Choose **Actual allocation** to return to the click-through game overlay.
+  OverExile then aligns the hidden planner to the current game camera.
+  It does not move the game camera or change the build to align views.
 - **Tree:** in Actual allocation, return from other site tabs to the
   in-game tree. In Planning, stay in the interactive site planner.
 - **Ctrl+K:** opens Solved Exile's real search palette. The desktop
@@ -240,6 +244,10 @@ pinned SHA-256 digest. No game artwork is bundled.
   Reopening the same game window can reuse its last verified camera
   as a search seed. If the application first starts at an extreme zoom
   with insufficient visible geometry, zoom out once to establish alignment.
+- Mode switches use the current game view as the camera reference.
+  OverExile verifies the site's new camera before exposing an aligned
+  planner. If alignment is unavailable, the planner opens after a short
+  timeout. The game camera and allocation controls are not automated.
 - Node power projects the website's rendered effect for DPS, Defence,
   and Both. OverExile does not calculate its own node-power scores.
   If the site changes the effect renderer or the geometry is uncertain,
@@ -323,6 +331,7 @@ the official WebView2 SDK loader's redistribution license and notices.
 - `src/platform/`: desktop capture and native input/focus integration.
 - `src/desktop.rs`: portable application controller and Wry presentation.
 - `src/desktop/planning.rs`: projection, allocation comparison, and planning.
+- `src/desktop/camera.rs`: logical camera conversion and bounded site alignment.
 - `src/desktop/motion.rs`: asynchronous allocation evidence and motion cache.
 - `native/kde-overlay/`: KDE LayerShellQt/WebEngine presentation adapter.
 

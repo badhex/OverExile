@@ -23,6 +23,7 @@ use tao::{
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
 mod auth_window;
+mod camera;
 mod motion;
 mod planning;
 #[cfg(target_os = "linux")]
@@ -417,8 +418,8 @@ fn private_channel() -> Result<String> {
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("generate IPC channel: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn channel_script(channel: &str) -> String {
-    format!("if (location.origin === 'https://app.solvedexile.com' && window.top === window) {{ window.__overexileChannel = {}; }}",
+fn channel_script(channel: &str, camera_sync: bool) -> String {
+    format!("if (location.origin === 'https://app.solvedexile.com' && window.top === window) {{ window.__overexileChannel = {}; window.__overexileCameraSyncEnabled = {camera_sync}; }}",
         serde_json::to_string(channel).unwrap_or_default())
 }
 fn open_external(url: &str) {
@@ -452,7 +453,7 @@ fn webview(
     let channel = private_channel()?;
     let script = format!(
         "{import}\n{planner_init}\n{}\n{}",
-        channel_script(&channel),
+        channel_script(&channel, !planner_only),
         include_str!("../assets/bridge.js")
     );
     let reset_proxy = proxy.clone();
@@ -829,6 +830,12 @@ fn clear_projection(view: &WebView) {
         "window.__overexile?.setProjection(null);window.__overexile?.setPlanTargets([])",
     );
 }
+fn invalidate_planning(view: &WebView, planning: &mut PlanningState, snapshot: Option<&Snapshot>) {
+    if let Some(script) = planning.invalidate(snapshot.and_then(|s| s.camera_sync)) {
+        let _ = view.evaluate_script(&script);
+    }
+    clear_projection(view);
+}
 
 pub fn run() -> Result<()> {
     let options = Options::parse()?;
@@ -1076,7 +1083,7 @@ pub fn run() -> Result<()> {
                         window.set_visible(false);
                     }
                     visible=false;page_ready=false;last_regions.clear();
-                    planning.reset();clear_projection(&view);
+                    invalidate_planning(&view,&mut planning,snapshot.as_ref());
                     authentication=Some(auth);
                     eprintln!("Opened a separate Solved Exile sign-in window.");
                 } else {
@@ -1101,10 +1108,10 @@ pub fn run() -> Result<()> {
             Event::UserEvent(UserEvent::PageReset) => {
                 search_hotkey.set_active(false);
                 site_layout.reset();
+                invalidate_planning(&view,&mut planning,snapshot.as_ref());
                 snapshot = None;
                 selection = None;
                 last_status.clear();
-                planning.reset();clear_projection(&view);
                 if let Some(native) = surface.as_ref() {
                     native.apply_input(&window, &[]);
                     native.set_ready(&window, false);
@@ -1193,7 +1200,7 @@ pub fn run() -> Result<()> {
                         if configured != Some(key) {
                             // Old shape and markers cannot be reused across viewports.
                             native.apply_input(&window, &[]);
-                            planning.reset();clear_projection(&view);
+                            invalidate_planning(&view,&mut planning,snapshot.as_ref());
                             native.configure(&window, target.viewport);
                             configured = Some(key);
                             configured_at = Instant::now();
@@ -1221,7 +1228,7 @@ pub fn run() -> Result<()> {
                     if desired != visible {
                         if !desired {
                             native.apply_input(&window, &[]);
-                            planning.reset();clear_projection(&view);
+                            invalidate_planning(&view,&mut planning,snapshot.as_ref());
                         }
                         if desired {
                             native.set_ready(&window, false);

@@ -217,7 +217,7 @@ pub(super) fn run(
     let script = format!(
         "{}\nwindow.__overexileStartMode='game';\n{}\n{}",
         import_script(imported, options.reimport, options.browser_bundle.is_some())?,
-        channel_script(&channel),
+        channel_script(&channel, true),
         include_str!("../../assets/bridge.js")
     );
     helper.send(json!({"cmd":"init","data_dir":profile,"script":script,
@@ -314,7 +314,11 @@ pub(super) fn run(
                         .get("active")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    planning.reset();
+                    if let Some(script) =
+                        planning.invalidate(snapshot.as_ref().and_then(|s| s.camera_sync))
+                    {
+                        helper.script(script)?;
+                    }
                     helper.clear_projection()?;
                     last_layout = None;
                     dirty = true;
@@ -368,13 +372,17 @@ pub(super) fn run(
                 }
                 "navigation" => {
                     site_layout.reset();
+                    if let Some(script) =
+                        planning.invalidate(snapshot.as_ref().and_then(|s| s.camera_sync))
+                    {
+                        helper.script(script)?;
+                    }
                     snapshot = None;
                     selection = None;
                     last_snapshot = Instant::now();
                     status.clear();
                     last_layout = None;
                     dirty = true;
-                    planning.reset();
                     helper.clear_projection()?;
                     helper.regions(&[], &[], None)?;
                     helper.send(json!({"cmd":"ready","ready":false}))?;
@@ -542,7 +550,11 @@ pub(super) fn run(
         if let Some(target) = frame.target.as_ref() {
             let key = (target.id, target.viewport);
             if configured != Some(key) {
-                planning.reset();
+                if let Some(script) =
+                    planning.invalidate(snapshot.as_ref().and_then(|s| s.camera_sync))
+                {
+                    helper.script(script)?;
+                }
                 helper.clear_projection()?;
                 helper.regions(&[], &[], None)?;
                 helper.send(
@@ -584,7 +596,11 @@ pub(super) fn run(
         }
         if visible != desired {
             if !desired {
-                planning.reset();
+                if let Some(script) =
+                    planning.invalidate(snapshot.as_ref().and_then(|s| s.camera_sync))
+                {
+                    helper.script(script)?;
+                }
                 helper.clear_projection()?;
                 helper.regions(&[], &[], None)?;
                 focus = false;

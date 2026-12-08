@@ -15,6 +15,7 @@
   const MAX_CAPTURE_PIXELS = 16 * 1024 * 1024;
   const PLAN_TARGET_TTL = 1800;
   const CAPTURE_ACTION_TTL = 15000;
+  const CAMERA_SYNC_TTL = 5000;
   const PENDING_IMPORT = 'overexile:initial-build-pending';
   const SHOW_ALLOCATED_PREF = 'overexile:show-allocated';
   const CORE = 'header.desk-toolbar, aside#desk-side-pane, aside.desk-insp, ' +
@@ -372,6 +373,22 @@ html:not(:is([data-overexile-mode="game"],[data-overexile-mode="planning"])) [da
   pointer-events: auto !important; cursor: crosshair !important; touch-action: none !important;
 }
 html[data-overexile-mode="planning"] [data-overexile-plan-hit] { display: block !important; }
+/* A user-selected Planning handoff briefly keeps the game's tree visible.
+   Intercept its centre until the real planner is ready, without painting
+   over it or claiming the shield as a visual panel. */
+html[data-overexile-camera-hold] [data-overexile-plan-hit] { display: block !important; }
+html[data-overexile-camera-hold] [data-overexile-plan-piece] { cursor: wait !important; }
+[data-overexile-camera-progress] {
+  display: none !important; position: fixed !important; z-index: 56 !important;
+  bottom: 16px !important; left: 50% !important; transform: translateX(-50%) !important;
+  max-width: calc(100vw - 24px) !important; box-sizing: border-box !important;
+  padding: 6px 10px !important; border-radius: 4px !important;
+  background: var(--se-surface-solid, var(--panel-solid, Canvas)) !important;
+  color: var(--se-ink-2, var(--color-ink-secondary, CanvasText)) !important;
+  border: 1px solid var(--border-card, var(--border-subtle, ButtonText)) !important;
+  font: 12px/1.35 system-ui, sans-serif !important; pointer-events: auto !important;
+}
+html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: block !important; }
 [data-overexile-trigger], [data-overexile-restore], [data-overexile-control] button {
   box-sizing: border-box !important; margin: 0 !important; white-space: nowrap !important;
   color: var(--se-ink-2, var(--color-ink-secondary, ButtonText)) !important;
@@ -478,7 +495,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   const transparentMode = mode => mode === 'game' || mode === 'planning';
   let preferredMode = ['planner','planning','collapsed'].includes(win.__overexileStartMode) ? win.__overexileStartMode : 'game';
   let effectiveMode = 'planner';
-  let controls, controlsTrigger, modeButtons, statusNode, markerCanvas, markerContext, planHitLayer, showControl, style;
+  let controls, controlsTrigger, modeButtons, statusNode, markerCanvas, markerContext, planHitLayer, showControl, cameraProgress, style;
   let controlsOpen = false;
   let toolbarFit = {header:null, width:0, overlapSince:0};
   let allocatedToggle, actualLegend, completedLegendItem;
@@ -504,6 +521,9 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   let timerStarted = false;
   let restore = null;
   let searchFocusRequest = null;
+  let cameraSync = null;
+  let cameraSyncCounter = Date.now() * 1024 + Math.floor(Math.random()*1024);
+  let cameraPointerGuard = null;
   let mainRect = null;
   let panelRects = [];
   let planPiecesKey = '';
@@ -697,6 +717,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     for (const rect of hud) result.push(rect);
     addRect(result, controlsTrigger, viewport);
     addRect(result, controls, viewport);
+    addRect(result, cameraProgress, viewport);
     for (const element of doc.querySelectorAll(POPUP)) {
       if (element.hasAttribute('aria-controls') && element.getAttribute('aria-expanded') === 'true') {
         const target = doc.getElementById(element.getAttribute('aria-controls'));
@@ -708,7 +729,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     // Site portal popups can be siblings of the app root rather than
     // standard ARIA widgets. Capture visible, interactive floating hosts.
     for (const element of doc.body?.children || []) {
-      if (element === controls || element === controlsTrigger || element === markerCanvas || element === planHitLayer || element === showControl ||
+      if (element === controls || element === controlsTrigger || element === markerCanvas || element === planHitLayer || element === showControl || element === cameraProgress ||
           element.hasAttribute('data-build-root')) continue;
       const computed = win.getComputedStyle(element);
       if (computed.position === 'fixed' || computed.position === 'absolute') addRect(result, element, viewport);
@@ -862,7 +883,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   function refreshStatus() {
     if (!controls) return;
     const text = boundedText(win.__overexileImportError,180) ||
-      (restore ? 'Opening imported build…' : nativeStatus);
+      (restore ? 'Opening imported build…' : cameraSync ? 'Aligning planner camera to the game…' : nativeStatus);
     if (statusNode.textContent !== text) statusNode.textContent = text;
     if (statusNode.title !== text) statusNode.title = text;
     if (controlsTrigger) setAttr(controlsTrigger,'title','OverExile settings · '+text);
@@ -883,9 +904,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     update();
   }
 
-  function siteTreeContext() {
-    const viewport = [win.innerWidth, win.innerHeight];
-    const layout = websiteLayout(viewport);
+  function siteTreeGeometry(layout,viewport) {
     const canvas = layout.canvas;
     const stage = canvas?.parentElement;
     if (!layout.tree || layout.dialog || !canvas ||
@@ -897,7 +916,16 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     return {
       canvas, stage, viewport,
       rect: {x:rect.x,y:rect.y,width:rect.width,height:rect.height},
-      stage_rect: stageRect,
+      stage_rect: stageRect
+    };
+  }
+
+  function siteTreeContext() {
+    const viewport = [win.innerWidth, win.innerHeight];
+    const layout = websiteLayout(viewport);
+    const geometry = siteTreeGeometry(layout,viewport);
+    return geometry && {
+      ...geometry,
       blocked_rects: regions(layout, viewport, hudRects(layout, viewport))
     };
   }
@@ -1025,6 +1053,25 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       button:0,buttons,pointerId:1,pointerType:'mouse',isPrimary:true,movementX:dx,movementY:dy}));
   }
 
+  function dispatchTreeDrag(stage,x,y,dx,dy) {
+    dispatchPointer(stage,'pointerdown',x,y,1);
+    dispatchPointer(stage,'mousedown',x,y,1);
+    const steps=8;
+    for (let i=1;i<=steps;i++) {
+      const cx=x+dx*i/steps,cy=y+dy*i/steps;
+      dispatchPointer(stage,'pointermove',cx,cy,1,dx/steps,dy/steps);
+      dispatchPointer(stage,'mousemove',cx,cy,1,dx/steps,dy/steps);
+    }
+    dispatchPointer(stage,'pointerup',x+dx,y+dy,0);
+    dispatchPointer(stage,'mouseup',x+dx,y+dy,0);
+  }
+
+  function dispatchTreeWheel(stage,delta,x,y) {
+    stage.dispatchEvent(new win.WheelEvent('wheel',{
+      bubbles:true,cancelable:true,clientX:x,clientY:y,deltaY:delta,deltaMode:0
+    }));
+  }
+
   function planAt(x,y,sourceRevision,frame_id) {
     const action = currentActionTree(sourceRevision,frame_id);
     if (!action || !containsPoint(action.tree.stage_rect,x,y) ||
@@ -1044,7 +1091,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
 
   function panTree(dx,dy,sourceRevision,frame_id) {
     const action = currentActionTree(sourceRevision,frame_id,true);
-    if (!action || ![dx,dy].every(Number.isFinite)) return false;
+    if (!action || cameraSync || ![dx,dy].every(Number.isFinite)) return false;
     const {tree,last} = action, r = tree.stage_rect;
     if (Math.hypot(dx,dy) < 16 || Math.abs(dx)>r.width*0.85 || Math.abs(dy)>r.height*0.85) return false;
     // Pick a start/end pair inside the real input surface, avoiding HUD
@@ -1054,16 +1101,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
         !tree.blocked_rects.some(rect=>containsPoint(rect,cx,cy)))) return false;
     last.consumed = true;
     try {
-      dispatchPointer(tree.stage,'pointerdown',x,y,1);
-      dispatchPointer(tree.stage,'mousedown',x,y,1);
-      const steps=8;
-      for (let i=1;i<=steps;i++) {
-        const cx=x+dx*i/steps,cy=y+dy*i/steps;
-        dispatchPointer(tree.stage,'pointermove',cx,cy,1,dx/steps,dy/steps);
-        dispatchPointer(tree.stage,'mousemove',cx,cy,1,dx/steps,dy/steps);
-      }
-      dispatchPointer(tree.stage,'pointerup',x+dx,y+dy,0);
-      dispatchPointer(tree.stage,'mouseup',x+dx,y+dy,0);
+      dispatchTreeDrag(tree.stage,x,y,dx,dy);
       schedule();
       return true;
     } catch (_) { return false; }
@@ -1071,7 +1109,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
 
   function zoomTree(delta,sourceRevision,frame_id) {
     const action=currentActionTree(sourceRevision,frame_id,true);
-    if (!action||!Number.isFinite(delta)||Math.abs(delta)<1||Math.abs(delta)>600) return false;
+    if (!action||cameraSync||!Number.isFinite(delta)||Math.abs(delta)<1||Math.abs(delta)>600) return false;
     const {tree,last}=action,r=tree.stage_rect;
     // Use a clear point of the actual site stage; never zoom a modal or
     // send a pointer action to the game. The site's normal wheel handler
@@ -1082,11 +1120,96 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     if (!point) return false;
     last.consumed=true;
     try {
-      tree.stage.dispatchEvent(new win.WheelEvent('wheel',{
-        bubbles:true,cancelable:true,clientX:point[0],clientY:point[1],deltaY:delta,deltaMode:0
-      }));
+      dispatchTreeWheel(tree.stage,delta,...point);
       schedule();return true;
     } catch (_) {return false;}
+  }
+
+  // Check the complete line, not just its endpoints: no camera gesture
+  // may cross a visible HUD, toolbar or popup. Leave one pixel of margin
+  // for DOM event coordinate rounding.
+  function cameraPathClear(tree,x,y,dx,dy) {
+    const r=tree.stage_rect;
+    if (![[x,y],[x+dx,y+dy]].every(([cx,cy])=>cx>=r.x+1&&cx<=r.x+r.width-2&&
+        cy>=r.y+1&&cy<=r.y+r.height-2)) return false;
+    return !tree.blocked_rects.some(b=>{
+      let first=0,last=1;
+      for (const [p,d,min,max] of [[x,dx,b.x-1,b.x+b.width+1],[y,dy,b.y-1,b.y+b.height+1]]) {
+        if (!d) {if (p<min||p>max) return false;continue;}
+        const a=(min-p)/d,c=(max-p)/d;
+        first=Math.max(first,Math.min(a,c));last=Math.min(last,Math.max(a,c));
+        if (first>last) return false;
+      }
+      return true;
+    });
+  }
+
+  function cameraDrag(tree,dx,dy) {
+    const r=tree.stage_rect;
+    if (Math.hypot(dx,dy)<18||Math.abs(dx)>r.width*.7+1e-6||Math.abs(dy)>r.height*.7+1e-6) return null;
+    const left=r.x+1+Math.max(0,-dx),right=r.x+r.width-2-Math.max(0,dx);
+    const top=r.y+1+Math.max(0,-dy),bottom=r.y+r.height-2-Math.max(0,dy);
+    if (left>right||top>bottom) return null;
+    const fractions=[.5,.65,.35,.85,.15,0,1];
+    for (const fy of fractions) for (const fx of fractions) {
+      const x=left+(right-left)*fx,y=top+(bottom-top)*fy;
+      if (cameraPathClear(tree,x,y,dx,dy)) return {x,y,dx,dy};
+    }
+    return null;
+  }
+
+  function cameraDrags(tree,dx,dy) {
+    const distance=Math.hypot(dx,dy);
+    if (distance<1) return [];
+    // A short down/up can allocate a site node instead of moving the
+    // camera. Overshoot by a safe distance and drag back for small pans.
+    if (distance<18) {
+      const x=24*dx/distance,y=24*dy/distance;
+      const first=cameraDrag(tree,dx+x,dy+y),second=cameraDrag(tree,-x,-y);
+      return first&&second?[first,second]:null;
+    }
+    for (let count=1;count<=4;count++) {
+      const drag=cameraDrag(tree,dx/count,dy/count);
+      if (drag) return Array(count).fill(drag);
+    }
+    return null;
+  }
+
+  function alignCamera(delta,anchor,pan,sourceRevision,frame_id,syncId) {
+    const action=currentActionTree(sourceRevision,frame_id,true);
+    const pair=value=>Array.isArray(value)&&value.length===2&&value.every(Number.isFinite);
+    if (!action||!cameraSync||cameraSync.id!==syncId||cameraSync.awaitingTree||effectiveMode!=='game'||
+        !Number.isFinite(delta)||Math.abs(delta)>1800||!pair(anchor)||!pair(pan)) return false;
+    const {tree,last}=action;
+    if (!cameraPathClear(tree,...anchor,0,0)) return false;
+    const drags=cameraDrags(tree,...pan);
+    if (!drags) return false;
+    const count=Math.ceil(Math.abs(delta)/600);
+    if (!count&&!drags.length) return true;
+    // One verified frame permits one bounded gesture sequence. The
+    // website handles its own zoom limits and camera; the native host must
+    // capture again before confirming or making another adjustment.
+    last.consumed=true;
+    const stillClear=(x,y,dx,dy)=>{
+      if (cameraSync?.id!==syncId||Date.now()>=cameraSync.deadline||
+          !cameraSourceMatches(cameraSync,[win.innerWidth,win.innerHeight])) return false;
+      const current=siteTreeContext();
+      return !!current&&current.stage===tree.stage&&sameRect(current.rect,tree.rect)&&
+        sameRect(current.stage_rect,tree.stage_rect)&&cameraPathClear(current,x,y,dx,dy)&&
+        JSON.stringify(readSelection(storage(),readUi(current.viewport)))===cameraSync.buildKey;
+    };
+    try {
+      for (let i=0;i<count;i++) {
+        if (!stillClear(...anchor,0,0)) return false;
+        dispatchTreeWheel(tree.stage,delta/count,...anchor);
+      }
+      for (const {x,y,dx,dy} of drags) {
+        if (!stillClear(x,y,dx,dy)) return false;
+        dispatchTreeDrag(tree.stage,x,y,dx,dy);
+      }
+      return true;
+    } catch (_) {return false;}
+    finally {schedule();}
   }
 
   function setPlanTargets(targets,sourceRevision,frame_generation) {
@@ -1253,24 +1376,111 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   }
 
   function selectTreeForAllocation() {
-    if (!liveRoute()) return;
+    if (!liveRoute()) return false;
     const viewport=[win.innerWidth,win.innerHeight];
     const layout=websiteLayout(viewport);
     const tab=layout.main?.getAttribute('data-desk-tab');
-    if (!tab||tab==='tree'||layout.dialog) return;
+    if (!tab||tab==='tree'||layout.dialog) return false;
     const button=layout.header?.querySelector('button#tab-tree[role="tab"][data-desk-view="tree"]');
-    if (!visible(button,viewport,true)||button.disabled||button.getAttribute('aria-disabled')==='true') return;
+    if (!visible(button,viewport,true)||button.disabled||button.getAttribute('aria-disabled')==='true') return false;
     const rect=box(button,viewport);
     // Only use the real, available tab. A modal or another popup may
     // cover it; don't click through a backdrop or dismiss any dialog.
-    if (!rect||!button.contains(doc.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return;
-    try { button.click(); } catch (_) { return; }
+    if (!rect||!button.contains(doc.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return false;
+    try { button.click(); } catch (_) { return false; }
     schedule();
+    return true;
+  }
+
+  function clearCameraSync() {
+    if (!cameraSync) return;
+    win.clearTimeout(cameraSync.timer);
+    cameraSync=null;
+    refreshStatus();
+  }
+
+  function cameraSourceMatches(sync,viewport) {
+    return sync.pathname===win.location.pathname&&sync.viewport.every((v,i)=>v===viewport[i]);
+  }
+
+  function startCameraSync(mode,build,awaitingTree,viewport) {
+    const id=++cameraSyncCounter;
+    if (!Number.isSafeInteger(id)) return;
+    const sync={id,mode,buildKey:JSON.stringify(build),awaitingTree,viewport,
+      pathname:win.location.pathname,deadline:Date.now()+CAMERA_SYNC_TTL};
+    cameraSync=sync;
+    // The host is allowed to fail registration or disappear. Never hold
+    // the real planner indefinitely waiting on a native callback.
+    sync.timer=win.setTimeout(()=>{
+      if (cameraSync!==sync) return;
+      clearCameraSync();
+      update();
+    },CAMERA_SYNC_TTL);
+    refreshStatus();
+  }
+
+  function finishCameraSync(syncId,sourceRevision,frame_id) {
+    if (sourceRevision!==undefined||frame_id!==undefined) {
+      if (!currentActionTree(sourceRevision,frame_id,true)) return false;
+    } else update(); // bounded fallback, e.g. no confidently registered frame
+    if (!cameraSync||cameraSync.id!==syncId) return false;
+    clearCameraSync();
+    update();
+    return true;
+  }
+
+  function cancelCameraOnInput(event) {
+    if (!event.isTrusted) return;
+    // A new pointerdown is a new gesture, even if the preceding pointer
+    // release happened outside the webview.
+    if (event.type==='pointerdown') cameraPointerGuard=null;
+    if (!cameraSync) return;
+    if (cameraSync.mode==='planner'&&effectiveMode==='game') {
+      const inShield=event.type==='keydown'||cameraProgress?.contains(event.target)||
+        !panelRects.some(r=>containsPoint(r,event.clientX,event.clientY));
+      if (inShield) {
+        // Reveal the planner, but do not turn the gesture that canceled
+        // the wait into a passive allocation or a camera movement.
+        if (event.type==='pointerdown') cameraPointerGuard={id:event.pointerId};
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }
+    clearCameraSync();
+    update();
+  }
+
+  function guardCameraPointer(event) {
+    const guard=cameraPointerGuard;
+    if (!guard||!event.isTrusted||(event.type.startsWith('pointer')&&event.pointerId!==guard.id)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (['pointerup','pointercancel','mouseup','click','auxclick'].includes(event.type)) {
+      // Include compatibility mouse events and click from this release.
+      win.setTimeout(()=>{if(cameraPointerGuard===guard)cameraPointerGuard=null;},50);
+    }
   }
 
   function setMode(mode) {
     if (!['game','planning','planner','collapsed'].includes(mode)) return false;
     setControlsOpen(false);
+    const previous=preferredMode;
+    if (mode!==previous) {
+      clearCameraSync();
+      // Only explicit switches between the real planner and the game
+      // participate. Startup, collapse restore and ordinary tab changes
+      // must continue to work without a game camera or linked build.
+      if (win.__overexileCameraSyncEnabled===true&&liveRoute()&&
+          ((previous==='game'&&mode==='planner')||(previous==='planner'&&mode==='game'))) {
+        const viewport=[win.innerWidth,win.innerHeight],layout=websiteLayout(viewport);
+        const build=readSelection(storage(),readUi(viewport));
+        const ready=!!siteTreeGeometry(layout,viewport);
+        const tab=layout.main?.getAttribute('data-desk-tab');
+        const awaitingTree=mode==='game'&&!layout.tree&&!!tab&&tab!=='tree';
+        if (build&&!layout.dialog&&((mode==='planner'&&effectiveMode==='game'&&ready)||
+            (mode==='game'&&(ready||awaitingTree)))) startCameraSync(mode,build,awaitingTree,viewport);
+      }
+    }
     if (mode==='collapsed'||preferredMode==='collapsed') {
       searchFocusRequest=null;
       try {doc.activeElement?.blur();} catch (_) {}
@@ -1280,7 +1490,13 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     // An explicit switch to Actual allocation should return to the game
     // tree, even from Items/Skills/etc. Do this once after revealing the
     // site's current layout, not on every temporary full-website tab.
-    if (mode==='game') selectTreeForAllocation();
+    if (mode==='game') {
+      const awaitingTree=cameraSync?.awaitingTree;
+      if (!selectTreeForAllocation()&&awaitingTree) {
+        clearCameraSync();
+        update();
+      }
+    }
     return true;
   }
 
@@ -1418,6 +1634,13 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
         planHitLayer.addEventListener(type,e=>{e.preventDefault();e.stopPropagation();},{passive:false});
       doc.body.appendChild(planHitLayer);
     }
+    if (!cameraProgress&&cameraSync?.mode==='planner') {
+      cameraProgress=doc.createElement('div');
+      cameraProgress.setAttribute('data-overexile-camera-progress','');
+      cameraProgress.setAttribute('role','status');
+      cameraProgress.textContent='Aligning planner camera…';
+      doc.body.appendChild(cameraProgress);
+    }
     if (!showControl) {
       showControl=doc.createElement('button');
       showControl.type='button';
@@ -1517,6 +1740,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     if (!controlsTrigger.isConnected) doc.body.appendChild(controlsTrigger);
     if (!markerCanvas.isConnected) doc.body.appendChild(markerCanvas);
     if (!planHitLayer.isConnected) doc.body.appendChild(planHitLayer);
+    if (cameraProgress&&!cameraProgress.isConnected) doc.body.appendChild(cameraProgress);
     if (!showControl.isConnected) doc.body.appendChild(showControl);
     if (!style.isConnected) (doc.head || doc.documentElement).appendChild(style);
     return true;
@@ -1588,6 +1812,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     if (!ensureElements()) return;
     disablePoe1();
     const viewport = [win.innerWidth, win.innerHeight];
+    if (cameraSync&&!cameraSourceMatches(cameraSync,viewport)) clearCameraSync();
     if (!viewport.every(value => Number.isFinite(value) && value > 0)) return;
     // Remove collapsed visibility rules before measuring on restore.
     // Both updates happen in this task, before a browser paint.
@@ -1595,12 +1820,20 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       doc.documentElement.setAttribute('data-overexile-mode','planner');
     const layout = websiteLayout(viewport);
     const full = [{x: 0, y: 0, width: viewport[0], height: viewport[1]}];
+    const cameraTree=cameraSync?siteTreeGeometry(layout,viewport):null;
+    if (cameraSync && (win.__overexileCameraSyncEnabled!==true||cameraSync.mode!==preferredMode||
+        Date.now()>=cameraSync.deadline||!liveRoute()||layout.dialog||
+        (!cameraTree&&!cameraSync.awaitingTree)||
+        JSON.stringify(readSelection(storage(),readUi(viewport)))!==cameraSync.buildKey)) clearCameraSync();
+    const holdingCamera=cameraSync?.mode==='planner';
     // Non-tree tabs and dialogs temporarily need the full website. This
     // does not change what the user selected in OverExile settings.
-    let mode = preferredMode==='collapsed'?'collapsed':
+    let mode = holdingCamera?'game':preferredMode==='collapsed'?'collapsed':
       layout.tree && !layout.dialog && transparentMode(preferredMode) ? preferredMode : 'planner';
     if (controlsOpen&&(layout.dialog||mode==='collapsed')) setControlsOpen(false);
     doc.documentElement.setAttribute('data-overexile-mode', mode);
+    if (holdingCamera) setAttr(doc.documentElement,'data-overexile-camera-hold','');
+    else doc.documentElement.removeAttribute('data-overexile-camera-hold');
     refreshAllocatedControl();
 
     if (mode!=='collapsed') positionControls(layout, viewport);
@@ -1616,11 +1849,22 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     if (mode==='planning' && centre) {
       rects.push(centre);
       planLayoutOk=positionPlanHit(centre,visiblePanels);
+    } else if (holdingCamera) {
+      // The native input region covers the centre, but the visual panels
+      // retain their actual geometry for unobstructed game registration.
+      rects=full;
+      planLayoutOk=positionPlanHit(full[0],visiblePanels);
     }
     if (transparentMode(mode) && (!rects.length || rects.length > MAX_REGIONS || !planLayoutOk ||
+        (holdingCamera&&(!visiblePanels.length||visiblePanels.length>MAX_REGIONS)) ||
         visiblePanels.some(r => r.width >= viewport[0] * 0.8 && r.height >= viewport[1] * 0.8))) {
       // An unrecognized full-screen popup/backdrop must visibly restore the
       // planner, not leave a transparent surface intercepting the game.
+      if (cameraSync) {
+        clearCameraSync();
+        update();
+        return;
+      }
       mode = 'planner';
       rects = full;
       visiblePanels=full;
@@ -1629,6 +1873,12 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     for (const [value,button] of modeButtons) setAttr(button,'aria-pressed',String(preferredMode===value));
     const build = liveRoute() ? readSelection(storage(), readUi(viewport)) : null;
     updateRestore(viewport, build);
+    if (cameraSync) {
+      if (JSON.stringify(build)!==cameraSync.buildKey) {
+        clearCameraSync();
+        if (holdingCamera) {update();return;}
+      } else if (mode==='game'&&cameraTree) cameraSync.awaitingTree=false;
+    }
 
     const state = {mode, tree: mode==='collapsed'?false:layout.tree, interactive:mode!=='collapsed'&&layout.interactive, show_allocated:showAllocated,
       ...readNodePower(viewport),rects,panel_rects:visiblePanels,build,viewport};
@@ -1657,7 +1907,11 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       panelRects=visiblePanels;
     }
 
-    const message = {type: 'snapshot', ...state, revision};
+    // A request ID is an administrative handshake, not camera evidence.
+    // Only advertise a real transparent tree; adding/removing the ID does
+    // not itself invalidate a previously verified capture or projection.
+    const message = {type: 'snapshot', ...state, revision,
+      ...(cameraSync&&!cameraSync.awaitingTree&&mode==='game'?{camera_sync:cameraSync.id}:{})};
     const serialized = JSON.stringify(message);
     const now = Date.now();
     // The desktop host's safe input region expires without fresh evidence.
@@ -1675,7 +1929,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   }
 
   Object.defineProperty(win, '__overexile', {
-    value: Object.freeze({setMode,setMarkers,setStatus,setProjection,setPlanTargets,captureTree,planAt,panTree,zoomTree,openSearch}),
+    value: Object.freeze({setMode,setMarkers,setStatus,setProjection,setPlanTargets,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch}),
     configurable: false, enumerable: false
   });
 
@@ -1704,13 +1958,16 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       if (records.some(record =>
         record.target !== controls && !controls.contains(record.target) &&
         record.target !== controlsTrigger && !controlsTrigger.contains(record.target) &&
-        record.target !== markerCanvas && record.target !== planHitLayer && record.target !== showControl &&
+        record.target !== markerCanvas && record.target !== planHitLayer && record.target !== showControl && record.target !== cameraProgress &&
         !planHitLayer.contains(record.target) && record.target !== style &&
-        record.attributeName !== 'data-overexile-mode')) schedule();
+        !['data-overexile-mode','data-overexile-camera-hold'].includes(record.attributeName))) schedule();
     }).observe(doc.documentElement, {subtree: true, childList: true, attributes: true, characterData: true});
-    win.addEventListener('resize', schedule, {passive: true});
+    const refreshCameraLayout=()=>{if(cameraSync)update();else schedule();};
+    // A resized or navigated page must not retain the old camera request
+    // until the next periodic poll or native evaluation.
+    win.addEventListener('resize', refreshCameraLayout, {passive: true});
     win.addEventListener('storage', schedule);
-    win.addEventListener('popstate', schedule);
+    win.addEventListener('popstate', refreshCameraLayout);
     doc.addEventListener('visibilitychange', schedule);
     doc.addEventListener('input', schedule, {capture: true, passive: true});
     // The only unsupported game switch is the actual PoE1 toolbar link.
@@ -1721,6 +1978,13 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       event.preventDefault();
       event.stopImmediatePropagation();
     };
+    // Capture before the real site's document-level delegates. Ordinary
+    // trusted events still reach those handlers unless a held gesture is
+    // the one canceling the handoff.
+    for (const type of ['pointerdown','wheel','keydown'])
+      win.addEventListener(type,cancelCameraOnInput,{capture:true,passive:false});
+    for (const type of ['pointermove','pointerup','pointercancel','mousedown','mousemove','mouseup','click','auxclick','contextmenu'])
+      win.addEventListener(type,guardCameraPointer,{capture:true,passive:false});
     for (const type of ['pointerdown','click','auxclick','contextmenu','keydown','keyup'])
       doc.addEventListener(type,blockPoe1,{capture:true,passive:false});
     doc.addEventListener('pointerdown',event=>{

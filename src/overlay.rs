@@ -79,6 +79,10 @@ pub struct Snapshot {
     pub node_power_loading: bool,
     #[serde(default)]
     pub node_power_key: Option<String>,
+    /// One explicit mode-switch camera alignment request. It does not
+    /// change the renderer revision or authorize any game input.
+    #[serde(default)]
+    pub camera_sync: Option<u64>,
     #[serde(default)]
     pub rects: Vec<Rect>,
     #[serde(default)]
@@ -96,7 +100,11 @@ impl Snapshot {
         self.tree && matches!(self.mode, Mode::Game | Mode::Planning)
     }
     pub fn panel_regions(&self, width: f64, height: f64) -> Vec<Rect> {
-        let source = if self.mode == Mode::Planning {
+        // A held Planning handoff has an input-only shield over the
+        // game centre. Use its measured visual panels, not that shield.
+        let source = if self.mode == Mode::Planning
+            || (self.camera_sync.is_some() && !self.panel_rects.is_empty())
+        {
             &self.panel_rects
         } else {
             &self.rects
@@ -163,6 +171,16 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
     }
     let message: Message = serde_json::from_str(body).ok()?;
     if let Message::Snapshot(s) = &message {
+        if s.camera_sync.is_some_and(|id| {
+            id == 0
+                || id > 9_007_199_254_740_991
+                || s.mode != Mode::Game
+                || !s.tree
+                || s.revision
+                    .is_none_or(|r| r == 0 || r > 9_007_199_254_740_991)
+        }) {
+            return None;
+        }
         if s.node_power_key.as_ref().is_some_and(|key| key.len() > 512) {
             return None;
         }
@@ -284,6 +302,39 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn camera_sync_requests_are_bounded_and_require_a_transparent_tree() {
+        let valid =
+            r#"{"type":"snapshot","mode":"game","tree":true,"revision":10,"camera_sync":20}"#;
+        let Some(Message::Snapshot(snapshot)) = parse_message(SITE, valid) else {
+            panic!("valid camera sync")
+        };
+        assert_eq!(snapshot.camera_sync, Some(20));
+        for invalid in [
+            valid.replace("\"camera_sync\":20", "\"camera_sync\":0"),
+            valid.replace("\"camera_sync\":20", "\"camera_sync\":9007199254740992"),
+            valid.replace("\"mode\":\"game\"", "\"mode\":\"planner\""),
+            valid.replace("\"tree\":true", "\"tree\":false"),
+        ] {
+            assert!(parse_message(SITE, &invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn held_camera_switch_blocks_game_input_without_covering_the_rendered_tree() {
+        let message = r#"{"type":"snapshot","mode":"game","tree":true,"revision":10,"camera_sync":20,
+            "rects":[{"x":0,"y":0,"width":800,"height":600}],
+            "panel_rects":[{"x":0,"y":0,"width":100,"height":600}]}"#;
+        let Some(Message::Snapshot(s)) = parse_message(SITE, message) else {
+            panic!("camera switch")
+        };
+        assert!(s.regions(800., 600.).iter().any(|r| r.contains(400., 300.)));
+        assert!(!s
+            .panel_regions(800., 600.)
+            .iter()
+            .any(|r| r.contains(400., 300.)));
+    }
+
+    #[test]
     fn ipc_requires_the_current_private_channel_even_with_a_valid_top_level_url() {
         let token = "a".repeat(64);
         let ok = format!(r#"{{"type":"hide","channel":"{token}"}}"#);
@@ -357,6 +408,7 @@ mod tests {
             node_power: false,
             node_power_loading: false,
             node_power_key: None,
+            camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
             build: None,

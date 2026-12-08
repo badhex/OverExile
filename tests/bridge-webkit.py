@@ -6,6 +6,7 @@ The fixture has no external assets or network requests. Its HTML uses only
 a few known selectors from the live site, not the site's UI or artwork.
 """
 import json
+import math
 import os
 import sys
 import ctypes
@@ -119,7 +120,9 @@ FIXTURE = """<!doctype html><html>
   window.siteTrustedClicks=[];
   window.treeTabClicks=0;
   window.siteWheels=[];
+  window.siteWheelEvents=[];
   window.siteDrags=0;
+  window.siteDragGestures=[];
   window.inputEvents=[];
   window.searchOpens=0;
   window.toolbarActions={poe1:0,poe2:0,ptr:0,compare:0};
@@ -164,8 +167,24 @@ FIXTURE = """<!doctype html><html>
     if(e.isTrusted&&(e.target===e.currentTarget||e.target===canvas))window.siteTrustedClicks.push([e.clientX,e.clientY]);
     if(!e.isTrusted&&e.target===e.currentTarget)window.siteClicks.push([e.clientX,e.clientY]);
   });
-  document.querySelector('[data-testid=tree-input-surface]').addEventListener('wheel',e=>window.siteWheels.push(e.deltaY));
-  document.querySelector('[data-testid=tree-input-surface]').addEventListener('mousemove',e=>{if(e.buttons===1)window.siteDrags++;});
+  const stage=document.querySelector('[data-testid=tree-input-surface]');
+  stage.addEventListener('wheel',e=>{
+    window.siteWheels.push(e.deltaY);
+    window.siteWheelEvents.push([e.deltaY,e.clientX,e.clientY,e.isTrusted]);
+  });
+  let drag=null;
+  stage.addEventListener('mousedown',e=>{
+    if(!e.isTrusted&&e.target===stage) drag=[[e.clientX,e.clientY]];
+  });
+  stage.addEventListener('mousemove',e=>{
+    if(e.buttons===1) {
+      window.siteDrags++;
+      if(drag)drag.push([e.clientX,e.clientY]);
+    }
+  });
+  stage.addEventListener('mouseup',e=>{
+    if(drag){drag.push([e.clientX,e.clientY]);window.siteDragGestures.push(drag);drag=null;}
+  });
   document.querySelector('#attr-close').addEventListener('click',()=>document.querySelector('#embedded-attribute').hidden=true);
   document.querySelector('#attr-strength').addEventListener('click',()=>{
     const key='solved_exile_poe2_display_v1',d=JSON.parse(localStorage.getItem(key));
@@ -185,6 +204,7 @@ capture = """(() => {
  const trigger=document.querySelector('[data-overexile-trigger]');
  const options=document.querySelector('[data-overexile-control]');
  const status=document.querySelector('[data-overexile-status]');
+ const cameraProgress=document.querySelector('[data-overexile-camera-progress]');
  const compare=document.querySelector('#tab-compare');
  const p1=document.querySelector('[data-testid=header-game-poe1]');
  const r=e=>{const b=e?.getBoundingClientRect();return b?[b.x,b.y,b.width,b.height]:null};
@@ -223,7 +243,9 @@ capture = """(() => {
    activeTab:document.querySelector('main').dataset.deskTab,
    itemNameValue:itemName.value,itemNameHit:realHit(itemName),
    siteWheels:window.siteWheels,
+   siteWheelEvents:window.siteWheelEvents,
    siteDrags:window.siteDrags,
+   siteDragGestures:window.siteDragGestures,
    inputEvents:window.inputEvents.slice(-12),
    planningHit:hit&&getComputedStyle(hit).display!=='none',
    planningTarget:!!hit&&hit.contains(document.elementFromPoint(550,300)),
@@ -235,6 +257,10 @@ capture = """(() => {
    storedCapture:window.storedCapture&&{revision:window.storedCapture.revision,frame_id:window.storedCapture.frame_id,width:window.storedCapture.width,height:window.storedCapture.height,rect:window.storedCapture.rect,stage_rect:window.storedCapture.stage_rect,png:window.storedCapture.data_url?.startsWith('data:image/png;base64,')},
    powerCapture:window.powerCapture&&{revision:window.powerCapture.revision,frame_id:window.powerCapture.frame_id,png:window.powerCapture.power_data_url?.startsWith('data:image/png;base64,'),effectSize:pngSize(window.powerCapture.power_data_url)},
    oldRevision:window.oldRevision ?? null,
+   cameraTest:window.cameraTest??null,
+   badCameraSnapshot:window.messages.some(m=>m.type==='snapshot'&&'camera_sync' in m&&
+     (m.mode!=='game'||m.tree!==true||!m.build)),
+   cameraProgressVisible:realVisible(cameraProgress),cameraProgressRect:r(cameraProgress),cameraProgressText:cameraProgress?.textContent??'',
    pending:localStorage.getItem('overexile:initial-build-pending'),
    legend:legend?.textContent??'',
    legendMode:legend?.getAttribute('data-overexile-legend'),
@@ -288,7 +314,7 @@ def covers(rects, x, y):
                r["y"] <= y < r["y"] + r["height"] for r in rects)
 
 
-def game(state):
+def game(state, held=False):
     assert state["s"]["type"] == "snapshot", state
     assert state["s"]["mode"] == "game", state
     assert state["s"]["tree"] is True, state
@@ -303,7 +329,15 @@ def game(state):
     assert covers(state["s"]["rects"], 50, 25), state
     assert covers(state["s"]["rects"], 50, h / 2), state
     assert covers(state["s"]["rects"], w - 50, h / 2), state
-    assert not covers(state["s"]["rects"], w / 2, h / 2), state
+    if held:
+        assert state["s"]["rects"]==[{"x":0,"y":0,"width":w,"height":h}],state
+        assert not covers(state["s"]["panel_rects"],w/2,h/2),state
+        assert state["planningHit"] and state["planningTarget"],state
+        assert state["cameraProgressVisible"] and "camera" in state["cameraProgressText"].lower(),state
+        x,y,pw,ph=state["cameraProgressRect"]
+        assert covers(state["s"]["panel_rects"],x+pw/2,y+ph/2),state
+    else:
+        assert not covers(state["s"]["rects"], w / 2, h / 2), state
 
 
 def planner(state):
@@ -856,8 +890,265 @@ checks.extend([
     ("record stable snapshot count", "", remember_heartbeat),
     ("idle page refreshes native snapshot", "", heartbeat, 1500),
 ])
-if "--toolbar-only" in sys.argv:
+
+# The camera handoff is opt-in by the real game overlay host. Keep the
+# legacy fixture checks above without that capability, then exercise the
+# same real DOM with a disposable, explicitly enabled host.
+CAMERA_SETUP = """
+ const api=window.__overexile;
+ const startupQuiet=window.messages.every(m=>!('camera_sync' in m));
+ delete window.__overexileCameraSyncEnabled;
+ document.querySelector('#dialoghost').hidden=true;
+ document.querySelector('#embedded-attribute').hidden=true;
+ document.querySelector('#tab-tree').disabled=false;
+ document.querySelector('#tab-tree').click();
+ document.querySelector('.desk-side-pane').style.width='180px';
+ api.setMode('game');
+ window.__overexileCameraSyncEnabled=true;
+ window.siteClicks=[];window.siteTrustedClicks=[];
+ window.siteWheels=[];window.siteWheelEvents=[];window.siteDrags=0;window.siteDragGestures=[];
+ const snapshot=()=>window.messages.filter(m=>m.type==='snapshot').at(-1);
+ const f=api.captureTree(640);
+ window.cameraTest={build:snapshot().build,revision:f.revision,frame_id:f.frame_id,startupQuiet};
+ window.storedCapture=f;
+ api.setMarkers([{x:550,y:300,r:10,color:'#ffd36c'}],f.revision);
+"""
+CAMERA = "const api=window.__overexile;const snapshot=()=>window.messages.filter(m=>m.type==='snapshot').at(-1);const t=window.cameraTest;"
+CAPTURE_CAMERA = "const f=window.storedCapture=api.captureTree(640);t.frame_id=f.frame_id;t.revision=f.revision;t.stage=f.stage_rect;t.blocked=f.blocked_rects;"
+START_PLANNING = "api.setMode('planner');t.id=snapshot().camera_sync;"
+START_ACTUAL = "api.setMode('game');t.id=snapshot().camera_sync;"
+CLEAR_GESTURES = "window.siteWheels=[];window.siteWheelEvents=[];window.siteDrags=0;window.siteDragGestures=[];"
+
+def no_camera_sync(state):
+    assert "camera_sync" not in state["s"] and not state["badCameraSnapshot"], state
+
+def camera_pending(state, mode):
+    game(state,held=mode=="Planning")
+    sync=state["s"].get("camera_sync")
+    assert type(sync) is int and 0 < sync <= 2**53 - 1, state
+    assert not state["badCameraSnapshot"],state
+    assert state["cameraTest"]["id"]==sync, state
+    assert state["chosenMode"]==mode, state
+    assert "camera" in state["statusText"].lower(), state
+
+def camera_ready(state):
+    no_camera_sync(state)
+    painted(state)
+    assert state["s"]["build"]==state["cameraTest"]["build"],state
+    assert state["cameraTest"]["startupQuiet"] and not state["cameraProgressVisible"],state
+    assert "aligning planner camera" not in state["statusText"].lower(),state
+
+def camera_held(state):
+    camera_pending(state,"Planning")
+    assert state["s"]["revision"]!=state["cameraTest"]["previousRevision"],state
+    assert state["s"]["revision"]==state["storedCapture"]["revision"],state
+    assert state["markerAlpha"]==0 and state["cameraTest"]["oldRejected"] is True,state
+
+def camera_rejected(state):
+    camera_pending(state,"Planning")
+    assert state["cameraTest"]["rejected"] and all(v is False for v in state["cameraTest"]["rejected"]),state
+    assert not state["siteWheels"] and not state["siteDragGestures"] and not state["siteClicks"],state
+
+def camera_gestures(delta, pan, drags=None):
+    def expected(state):
+        camera_pending(state,"Planning")
+        assert state["actionResult"] is True, state
+        assert not state["siteClicks"] and not state["siteTrustedClicks"],state
+        wheels=state["siteWheelEvents"]
+        assert len(wheels)==math.ceil(abs(delta)/600),state
+        assert abs(sum(w[0] for w in wheels)-delta)<1e-6,state
+        for d,x,y,trusted in wheels:
+            assert 0<abs(d)<=600 and not trusted and [x,y]==[550,300],state
+        stage=state["cameraTest"]["stage"]
+        blockers=state["cameraTest"]["blocked"]
+        gestures=state["siteDragGestures"]
+        assert 0 < len(gestures) <= 4,state
+        if drags is not None:
+            assert len(gestures)==drags,state
+        total=[0,0]
+        for path in gestures:
+            first,last=path[0],path[-1]
+            dx,dy=last[0]-first[0],last[1]-first[1]
+            assert math.hypot(dx,dy)>=16,state
+            assert abs(dx)<=.7*stage["width"]+1 and abs(dy)<=.7*stage["height"]+1,state
+            for x,y in path:
+                assert covers([stage],x,y) and not covers(blockers,x,y),state
+            total[0]+=dx
+            total[1]+=dy
+        assert abs(total[0]-pan[0])<=2 and abs(total[1]-pan[1])<=2,state
+    return expected
+
+def camera_consumed(state):
+    camera_pending(state,"Planning")
+    assert state["cameraTest"]["rejected"]==[False,False],state
+    assert len(state["siteDragGestures"])==2,state
+
+def camera_noop(state):
+    camera_pending(state,"Planning")
+    assert state["actionResult"] is True and not state["siteWheels"] and not state["siteDragGestures"],state
+
+def camera_revealed(state):
+    toolbar_planning(state)
+    no_camera_sync(state)
+    assert state["actionResult"] is True,state
+    assert state["s"]["revision"]!=state["cameraTest"]["revision"],state
+    assert state["s"]["build"]==state["cameraTest"]["build"],state
+    assert not state["cameraProgressVisible"],state
+
+def camera_actual(state):
+    camera_pending(state,"Actual allocation")
+    assert state["cameraTest"]["id"]!=state["cameraTest"]["oldId"],state
+    assert state["s"]["build"]==state["cameraTest"]["build"],state
+
+def camera_fallback(state):
+    camera_ready(state)
+    assert state["cameraTest"]["rejected"]==[False],state
+    assert state["actionResult"] is True,state
+    assert state["s"]["revision"]==state["cameraTest"]["revision"],state
+    assert state["cameraTest"]["cached"],state
+
+def camera_from_items(state):
+    camera_pending(state,"Actual allocation")
+    assert state["activeTab"]=="tree" and state["treeTabClicks"]==state["cameraTest"]["tabsBefore"]+1,state
+    assert state["cameraTest"]["earlyId"] is None,state
+
+def camera_canceled(expected_mode):
+    def expected(state):
+        expected_mode(state)
+        no_camera_sync(state)
+    return expected
+
+def camera_collapsed(state):
+    assert state["s"]["mode"]=="collapsed" and state["restoreVisible"],state
+    no_camera_sync(state)
+    assert state["actionResult"] is False,state
+
+def camera_expired(state):
+    camera_canceled(toolbar_planning)(state)
+    assert state["actionResult"] is False,state
+    assert not state["siteClicks"],state
+
+def camera_pointer_canceled(state):
+    camera_canceled(toolbar_planning)(state)
+    assert not state["siteTrustedClicks"] and not state["cameraProgressVisible"],state
+
+def camera_planner_click(state):
+    camera_canceled(toolbar_planning)(state)
+    assert state["siteTrustedClicks"]==[[550,300]],state
+
+def camera_wheel_canceled(state):
+    camera_canceled(toolbar_planning)(state)
+    assert not state["siteWheels"],state
+
+def camera_resize_canceled(state):
+    camera_canceled(toolbar_planning)(state)
+    assert state["s"]["viewport"]!=state["cameraTest"]["beforeViewport"],state
+
+camera_checks=[
+    ("camera handoff opt-in alone does not begin an alignment", CAMERA_SETUP, camera_ready),
+    ("Planning holds the transparent game tree but shields its center and shows progress during alignment",
+     CAMERA+"t.previousRevision=t.revision;const oldFrame=t.frame_id;"+START_PLANNING+
+     "t.oldRejected=api.alignCamera(100,[550,300],[0,0],t.previousRevision,oldFrame,t.id)===false;"+CAPTURE_CAMERA,camera_held,200),
+    ("camera handoff rejects out-of-range gestures and stale or incomplete native evidence without consuming the frame",
+     CAMERA+"""
+     const f=window.storedCapture,a=[550,300],p=[0,0],h=document.querySelector('[data-tree-hud-band] button').getBoundingClientRect();
+     const align=(delta,anchor,pan,rev=f.revision,frame=f.frame_id,id=t.id)=>api.alignCamera(delta,anchor,pan,rev,frame,id);
+     t.rejected=[align(1801,a,p),align(-1801,a,p),align(NaN,a,p),align(300,[50,300],p),
+       align(300,[h.x+h.width/2,h.y+h.height/2],p),align(300,[550],p),align(300,a,[Infinity,0]),
+       align(300,a,[f.stage_rect.width*2.81,0]),align(300,a,p,f.revision+1),
+       align(300,a,p,f.revision,f.frame_id-1),align(300,a,p,f.revision,f.frame_id,t.id-1),
+       api.zoomTree(100,f.revision,f.frame_id),api.panTree(70,0,f.revision,f.frame_id),
+       api.finishCameraSync(t.id,f.revision),api.finishCameraSync(t.id,f.revision,f.frame_id-1),
+       api.finishCameraSync(t.id-1)];
+     """,camera_rejected,200),
+    ("camera fingerprint changes invalidate both movement and confirmation",
+     CAMERA+"""
+     const f=window.storedCapture,c=document.querySelector('canvas[data-tree-stage=passive]').getContext('2d');
+     c.fillStyle='#4ab8ef';c.fillRect(300,300,220,180);
+     t.rejected=[api.alignCamera(300,[550,300],[0,0],f.revision,f.frame_id,t.id),api.finishCameraSync(t.id,f.revision,f.frame_id)];
+     """,camera_rejected,200),
+    ("camera movement preflights the entire pan path before dispatching any wheel event",
+     CAMERA+"""
+     const cover=document.createElement('div');cover.id='camera-cover';cover.style.cssText='position:fixed;left:400px;top:44px;width:140px;height:696px;z-index:20;background:#222';document.body.append(cover);
+     """+CAPTURE_CAMERA+"t.rejected=[api.alignCamera(300,[350,300],[1800,0],f.revision,f.frame_id,t.id)];",camera_rejected,200),
+    ("camera alignment splits wheel and pan into bounded site gestures with no clicks or allocation",
+     CAMERA+"document.querySelector('#camera-cover').remove();"+CAPTURE_CAMERA+
+     "window.actionResult=api.alignCamera(1500,[550,300],[900,-760],f.revision,f.frame_id,t.id);",camera_gestures(1500,[900,-760]),200),
+    ("exact wheel and four-drag pan limits remain usable",
+     CAMERA+CLEAR_GESTURES+CAPTURE_CAMERA+"window.actionResult=api.alignCamera(-1800,[550,300],[2072,0],f.revision,f.frame_id,t.id);",camera_gestures(-1800,[2072,0],4),200),
+    ("subpixel camera motion safely does nothing and keeps the verified frame usable",
+     CAMERA+CLEAR_GESTURES+CAPTURE_CAMERA+"window.actionResult=api.alignCamera(0,[550,300],[.25,-.25],f.revision,f.frame_id,t.id);",camera_noop,200),
+    ("a small net camera pan uses two safe drags instead of a click",
+     CAMERA+"const f=window.storedCapture;window.actionResult=api.alignCamera(0,[550,300],[6,-4],f.revision,f.frame_id,t.id);",camera_gestures(0,[6,-4],2),200),
+    ("consumed alignment evidence cannot be replayed or used to reveal Planning",
+     CAMERA+"const f=window.storedCapture;t.rejected=[api.alignCamera(100,[550,300],[0,0],f.revision,f.frame_id,t.id),api.finishCameraSync(t.id,f.revision,f.frame_id)];",camera_consumed,200),
+    ("verified latest hidden tree frame releases held Planning to the real website",
+     CAMERA+CAPTURE_CAMERA+"t.oldId=t.id;window.actionResult=api.finishCameraSync(t.id,f.revision,f.frame_id);",camera_revealed),
+    ("Actual allocation returns immediately to the transparent game with a new request",
+     CAMERA+START_ACTUAL+CAPTURE_CAMERA+"api.setMarkers([{x:550,y:300,r:10,color:'#ffd36c'}],f.revision);",camera_actual),
+    ("fallback completion rejects older IDs and keeps current game projection and revision",
+     CAMERA+"t.rejected=[api.finishCameraSync(t.oldId)];window.actionResult=api.finishCameraSync(t.id);const f=api.captureTree(640,t.frame_id);t.cached=f?.unchanged===true;",camera_fallback),
+    ("a transition from Items navigates to the real Tree before advertising camera sync",
+     CAMERA+START_PLANNING+"api.finishCameraSync(t.id);document.querySelector('#tab-items').click();t.tabsBefore=window.treeTabClicks;api.setMode('game');t.earlyId=snapshot().camera_sync??null;setTimeout(()=>{t.id=snapshot().camera_sync},100);",camera_from_items),
+    ("changing mode cancels a pending request and old confirmation cannot restore it",
+     CAMERA+"api.setMode('collapsed');window.actionResult=api.finishCameraSync(t.id);",camera_collapsed),
+    ("restoring from collapse does not start a mode handoff", CAMERA+"api.setMode('game');",camera_canceled(game)),
+    ("untrusted DOM pointer, wheel and key events do not cancel an alignment",
+     CAMERA+START_PLANNING+"""
+     document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+     document.body.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:120}));
+     document.body.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'F8'}));
+     """, lambda s:camera_pending(s,"Planning")),
+    ("a trusted center click cancels the held handoff without reaching either tree", "@trusted-click", camera_pointer_canceled),
+    ("the next planner click reaches the real website without a lingering shield", "@trusted-click",camera_planner_click),
+    ("switch to Actual allocation for input cancellation",CAMERA+START_ACTUAL, lambda s:camera_pending(s,"Actual allocation")),
+    ("a later trusted wheel cancels hidden alignment without changing Actual allocation", "@trusted-wheel",camera_canceled(game)),
+    ("start held Planning and clear wheel observations", CAMERA+CLEAR_GESTURES+START_PLANNING,lambda s:camera_pending(s,"Planning")),
+    ("a trusted center wheel cancels held handoff without moving the real tree", "@trusted-center-wheel",camera_wheel_canceled),
+    ("return to Actual before keyboard cancellation", CAMERA+START_ACTUAL+"api.finishCameraSync(t.id);",camera_canceled(game)),
+    ("start another held Planning for keyboard cancellation",CAMERA+START_PLANNING,lambda s:camera_pending(s,"Planning")),
+    ("a later trusted key cancels held handoff", "@trusted-key",camera_canceled(toolbar_planning)),
+    ("resume actual allocation before testing dialog cancellation",CAMERA+START_ACTUAL+"api.finishCameraSync(t.id);",camera_canceled(game)),
+    ("a dialog cancels a held handoff and remains a visible website dialog",
+     CAMERA+START_PLANNING+"document.querySelector('#embedded-attribute').hidden=false;",camera_canceled(attribute_open)),
+    ("closing a site dialog does not restart canceled alignment",
+     "document.querySelector('#embedded-attribute').hidden=true",camera_canceled(toolbar_planning)),
+    ("route loss cancels hidden camera alignment",
+     CAMERA+START_ACTUAL+"history.pushState({},'', '/not-a-tree');",camera_canceled(unknown)),
+    ("returning to the route does not restart canceled alignment",
+     "history.replaceState({},'', '/poe2')",camera_canceled(game)),
+    ("a same-document PoE2 route change cancels a held request even if the tree is retained",
+     CAMERA+START_PLANNING+"history.pushState({},'', '/poe2/another-build');",camera_canceled(toolbar_planning)),
+    ("return to Actual after the same-document route change",
+     CAMERA+"history.replaceState({},'', '/poe2');"+START_ACTUAL+"api.finishCameraSync(t.id);",camera_canceled(game)),
+    ("a missing linked build prevents a delayed Planning transition",
+     CAMERA+"t.display=localStorage.getItem('solved_exile_poe2_display_v1');localStorage.removeItem('solved_exile_poe2_display_v1');api.setMode('planner');",camera_canceled(toolbar_planning)),
+    ("restored build can begin a fresh hidden handoff",
+     CAMERA+"localStorage.setItem('solved_exile_poe2_display_v1',t.display);"+START_ACTUAL,lambda s:camera_pending(s,"Actual allocation")),
+    ("a new build calculation invalidates pending camera evidence",
+     CAMERA+"const key='solved_exile_poe2_display_v1',d=JSON.parse(t.display);d.shown.view.nodes=[990];d.shown.view.node_modes=[];localStorage.setItem(key,JSON.stringify(d));",camera_canceled(game)),
+    ("disabled Tree navigation cannot leave a hidden request to act on a later manual tab change",
+     CAMERA+"localStorage.setItem('solved_exile_poe2_display_v1',t.display);"+START_PLANNING+"api.finishCameraSync(t.id);document.querySelector('#tab-items').click();document.querySelector('#tab-tree').disabled=true;api.setMode('game');",camera_canceled(unknown)),
+    ("manual Tree selection after blocked navigation has no camera request",
+     "document.querySelector('#tab-tree').disabled=false;document.querySelector('#tab-tree').click();",camera_canceled(game)),
+    ("begin held Planning before real viewport resize",
+     CAMERA+START_PLANNING+"t.beforeViewport=snapshot().viewport;",lambda s:camera_pending(s,"Planning")),
+    ("resizing the actual WebKit viewport cancels the held alignment", "@resize-viewport",camera_resize_canceled),
+    ("restoring the old viewport does not resurrect the camera request", "@restore-viewport",camera_canceled(toolbar_planning)),
+    ("return to Actual after viewport resize",CAMERA+START_ACTUAL+"api.finishCameraSync(t.id);",camera_canceled(game)),
+    ("camera synchronization starts only on an explicit new mode switch",
+     CAMERA+START_PLANNING+"api.setMode('planner');",lambda s:camera_pending(s,"Planning")),
+    ("bounded timeout releases the real Planning website without native intervention",
+     "",camera_canceled(toolbar_planning),5500),
+    ("expired request cannot act on the freely editable planner",
+     CAMERA+CAPTURE_CAMERA+"window.actionResult=api.alignCamera(200,[550,300],[20,0],f.revision,f.frame_id,t.id);",camera_expired),
+]
+if "--camera-sync-only" in sys.argv:
+    checks=camera_checks
+elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
+else:
+    checks.extend(camera_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
@@ -877,7 +1168,8 @@ view = WebKit2.WebView.new_with_context(context)
 manager = view.get_user_content_manager()
 manager.add_script(WebKit2.UserScript.new(
     seed_script + "window.messages=[];window.__overexileChannel='a'.repeat(64);window.ipc={postMessage(s){window.messages.push(JSON.parse(s));}};" +
-    ("window.__overexileStartMode='planner';" if "--planner" in sys.argv else ""),
+    ("window.__overexileStartMode='planner';" if "--planner" in sys.argv else "") +
+    ("window.__overexileCameraSyncEnabled=true;" if "--camera-sync-only" in sys.argv else ""),
     WebKit2.UserContentInjectedFrames.TOP_FRAME,
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))
@@ -921,7 +1213,10 @@ def check(index):
 
         GLib.timeout_add(delay[0] if delay else 400, after_wait)
 
-    if action in ("@trusted-click", "@tree-tab-click"):
+    if action in ("@resize-viewport", "@restore-viewport"):
+        app.resize(1120 if action=="@resize-viewport" else 1100,740)
+        view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
+    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key"):
         # This click is exclusively into the synthetic WebKit fixture in
         # the virtual display. Never run it against the real desktop.
         assert Path(os.environ.get("XAUTHORITY","")).parent.name.startswith("xvfb-run.")
@@ -940,10 +1235,20 @@ def check(index):
         xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
         x11.XFlush.argtypes=[ctypes.c_void_p]
         x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
-        px,py=(320,22) if action=="@tree-tab-click" else (550,300)
-        assert xtst.XTestFakeMotionEvent(dpy,-1,x+px,y+py,0)
-        assert xtst.XTestFakeButtonEvent(dpy,1,1,0)
-        assert xtst.XTestFakeButtonEvent(dpy,1,0,0)
+        if action=="@trusted-key":
+            view.grab_focus()
+            x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
+            x11.XKeysymToKeycode.restype=ctypes.c_uint
+            xtst.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
+            key=x11.XKeysymToKeycode(dpy,0xFFC5) # F8, unused by the fixture
+            assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
+            assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
+        else:
+            px,py={"@tree-tab-click":(320,22),"@trusted-header-click":(50,22),"@trusted-wheel":(50,300)}.get(action,(550,300))
+            button=4 if action in ("@trusted-wheel","@trusted-center-wheel") else 1
+            assert xtst.XTestFakeMotionEvent(dpy,-1,x+px,y+py,0)
+            assert xtst.XTestFakeButtonEvent(dpy,button,1,0)
+            assert xtst.XTestFakeButtonEvent(dpy,button,0,0)
         x11.XFlush(dpy)
         x11.XCloseDisplay(dpy)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
@@ -958,7 +1263,7 @@ def loaded(v, event):
 
 
 view.connect("load-changed", loaded)
-GLib.timeout_add_seconds(60, lambda: fail(RuntimeError("WebKit fixture timed out")))
+GLib.timeout_add_seconds(90, lambda: fail(RuntimeError("WebKit fixture timed out")))
 view.load_html(FIXTURE, "https://app.solvedexile.com/poe2")
 Gtk.main()
 if errors:
