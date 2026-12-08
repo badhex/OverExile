@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="238" viewBox="0 0 1080 238" role="img" aria-labelledby="title desc">
   <title id="title">OverExile</title>
-  <desc id="desc">The original white and mint OE tray monogram on a dark teal tile, with live build guidance for Path of Exile 2.</desc>
+  <desc id="desc">The original white and mint OE tray monogram on a dark teal tile, with live build guidance for Path of Exile.</desc>
   <defs>
     <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#10272E"/>
@@ -44,7 +44,7 @@
   </g>
   <g font-family="Inter, system-ui, -apple-system, 'Segoe UI', Arial, sans-serif">
     <text x="242" y="102" font-size="62" font-weight="730" letter-spacing="-2" fill="#F4F8F6">Over<tspan fill="#6AE5C9">Exile</tspan></text>
-    <text x="246" y="142" font-size="23" font-weight="450" fill="#B4CDCC">Live build guidance for Path of Exile 2</text>
+    <text x="246" y="142" font-size="23" font-weight="450" fill="#B4CDCC">Live build guidance for Path of Exile</text>
     <path d="M246 170h31" stroke="#6AE5C9" stroke-width="2.5" stroke-linecap="round"/>
     <text x="291" y="176" font-size="14" font-weight="600" letter-spacing="1.25" fill="#89B8B3">SOLVED EXILE · CLICK-THROUGH OVERLAY</text>
   </g>

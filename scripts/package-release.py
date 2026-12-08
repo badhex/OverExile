@@ -153,12 +153,14 @@ are not a substitute for testing gameplay on a real Mac.
 
 
 def copy_public_documents(stage: Path) -> None:
-    for name in ("README.md", "LICENSE"):
+    for name in ("README.md", "LICENSE", "docs/user-guide.md", "docs/development.md"):
         source = ROOT / name
-        if not source.is_file():
+        if not source.is_file() or source.is_symlink():
             raise ValueError(f"Missing public release document: {source}")
-        shutil.copyfile(source, stage / name)
-        (stage / name).chmod(0o644)
+        destination = stage / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+        destination.chmod(0o644)
     # Keep README images available offline without copying other app assets
     # or private screenshots from the working tree.
     branding = stage / "assets"
