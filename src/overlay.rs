@@ -168,6 +168,8 @@ pub enum Message {
     Snapshot(Snapshot),
     Hide,
     Close,
+    #[serde(rename = "report-bug")]
+    ReportBug,
     #[serde(rename = "install-update")]
     InstallUpdate {
         token: String,
@@ -381,6 +383,21 @@ mod tests {
                 serde_json::json!({"type":"install-update","channel":channel,"token":invalid});
             assert!(parse_authenticated_message(SITE, &wrong.to_string(), &channel).is_none());
         }
+    }
+
+    #[test]
+    fn report_bug_request_requires_authenticated_site_channel() {
+        let channel = "a".repeat(64);
+        let body = serde_json::json!({"type":"report-bug","channel":channel}).to_string();
+        for url in [SITE, "https://app.solvedexile.com/poe2/ptr"] {
+            assert!(matches!(
+                parse_authenticated_message(url, &body, &channel),
+                Some(Message::ReportBug)
+            ));
+        }
+        assert!(parse_authenticated_message(SITE, &body, &"b".repeat(64)).is_none());
+        assert!(parse_authenticated_message(SITE, r#"{"type":"report-bug"}"#, &channel).is_none());
+        assert!(parse_authenticated_message("https://example.com", &body, &channel).is_none());
     }
 
     #[test]

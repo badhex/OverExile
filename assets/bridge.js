@@ -2358,6 +2358,20 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       hide.textContent = 'Hide';
       hide.title = 'Collapse to a small Show OverExile button';
       hide.addEventListener('click', () => setMode('collapsed'));
+      const reportBug = doc.createElement('button');
+      reportBug.type = 'button';
+      reportBug.setAttribute('data-overexile-report-bug','');
+      reportBug.textContent = 'Report bug';
+      reportBug.title = 'Open the OverExile bug-report template in your browser';
+      reportBug.addEventListener('click', event => {
+        event.stopPropagation();
+        if (!event.isTrusted || !controlsOpen || !reportBug.isConnected ||
+            !visible(reportBug,[win.innerWidth,win.innerHeight],true)) return;
+        if (post({type:'report-bug'})) {
+          setControlsOpen(false);
+          update();
+        }
+      });
       const quit = doc.createElement('button');
       quit.type = 'button';
       quit.textContent = 'Quit';
@@ -2403,7 +2417,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
       ascendancyGuideSection.hidden=true;
       ascendancyGuideSection.open=true;
       ascendancyGuideSection.addEventListener('toggle',schedule);
-      controls.append(brand,...modeButtons.values(),allocatedToggle,hide,quit,statusNode,actualLegend,planningLegend,ascendancyGuideSection);
+      controls.append(brand,...modeButtons.values(),allocatedToggle,hide,reportBug,quit,statusNode,actualLegend,planningLegend,ascendancyGuideSection);
       renderAscendancyGuide();
       doc.body.appendChild(controls);
       refreshStatus();

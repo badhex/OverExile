@@ -163,6 +163,9 @@ overlay. Tree highlights stay within the exposed passive-tree area.
 
 - **OverExile:** open the configuration button beside Compare on the
   Solved Exile toolbar. Its menu contains the overlay-specific options.
+- **Report bug:** select this button in OverExile settings to open the
+  [GitHub bug-report template](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
+  in your browser. This action does not send logs or saved builds.
 - **PoE1:** disabled inside OverExile until its PoE1 adapter is available.
 - **Builds:** use the real website's build selector. The first launch
   can import the saved Firefox library and open its active build.

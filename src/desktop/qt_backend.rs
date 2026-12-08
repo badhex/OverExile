@@ -494,6 +494,11 @@ pub(super) fn run(
                     };
                     match message {
                         Message::Close => return Ok(()),
+                        Message::ReportBug => {
+                            if visible && !authenticating {
+                                open_external(BUG_REPORT_URL);
+                            }
+                        }
                         Message::InstallUpdate { token } => {
                             let activity = Activity {
                                 tree_open: frame.tree,

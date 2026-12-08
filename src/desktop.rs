@@ -40,6 +40,10 @@ use update_manager::{update_button_script, Activity, UpdateManager, UpdateOffer,
 
 const TREE_URL: &str = "https://raw.githubusercontent.com/grindinggear/poe2-skilltree-export/bd87e6512c92b868542eddfb1ba4ea8b6dc2da36/data.json";
 const TREE_FILE: &str = "poe2-0.5.5.json";
+const BUG_REPORT_URL: &str = concat!(
+    env!("CARGO_PKG_REPOSITORY"),
+    "/issues/new?template=bug_report.md"
+);
 
 #[derive(Default)]
 struct Options {
@@ -452,7 +456,7 @@ fn open_external(url: &str) {
     if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() > 4096 {
         return;
     }
-    // Launch only in response to the site's navigation/window actions.
+    // Open external pages in the user's browser, not the planner profile.
     #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     #[cfg(target_os = "macos")]
@@ -1369,6 +1373,11 @@ pub fn run() -> Result<()> {
             }
             Event::UserEvent(UserEvent::Website(Message::Close)) => {
                 *flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::Website(Message::ReportBug)) => {
+                if visible && authentication.is_none() {
+                    open_external(BUG_REPORT_URL);
+                }
             }
             Event::UserEvent(UserEvent::Website(Message::Hide)) => {
                 if options.planner_only {

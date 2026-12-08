@@ -231,6 +231,7 @@ capture = """(() => {
  const show=document.querySelector('[data-overexile-restore]');
  const trigger=document.querySelector('[data-overexile-trigger]');
  const updateButton=document.querySelector('[data-overexile-update-ready]');
+ const reportBug=document.querySelector('[data-overexile-report-bug]');
  const header=document.querySelector('header.desk-toolbar');
  const importInput=document.querySelector('[data-testid="build-import-textarea"]');
  const importOther=document.querySelector('#fixture-import-other');
@@ -338,6 +339,8 @@ capture = """(() => {
    updateType:updateButton?.type,updateRole:updateButton?.getAttribute('role'),updateDeskView:updateButton?.getAttribute('data-desk-view'),
    updatePosition:updateButton&&getComputedStyle(updateButton).position,
    updateRequests:window.messages.filter(m=>m.type==='install-update'),
+   reportBug:{visible:realVisible(reportBug),hit:realHit(reportBug),rect:r(reportBug),type:reportBug?.type},
+   reportBugRequests:window.messages.filter(m=>m.type==='report-bug'),
    updateLeaks:['b'.repeat(64),'c'.repeat(64)].some(token=>
      (document.documentElement.outerHTML+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)).includes(token)),
    headerRect:r(header),headerWrap:header?.getAttribute('data-overexile-toolbar-wrap'),
@@ -448,6 +451,9 @@ def parked_items(state):
 
 OPEN_OPTIONS="document.querySelector('[data-overexile-trigger]').click()"
 ESCAPE_OPTIONS="document.querySelector('[data-overexile-trigger]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))"
+REPORT_BUG_SELECTOR="[data-overexile-report-bug]"
+REPORT_BUG_BUTTON="document.querySelector("+json.dumps(REPORT_BUG_SELECTOR)+")"
+REPORT_BUG_REQUEST={"type":"report-bug","channel":"a"*64}
 def choose_mode(label):
     return OPEN_OPTIONS+";[...document.querySelectorAll('[data-overexile-control] button')].find(b=>b.textContent==="+json.dumps(label)+").click()"
 
@@ -472,8 +478,22 @@ def toolbar_open(state,color="rgb(38, 48, 56)"):
     assert my>=y+h and abs(mx-x)<8,state
     assert covers(state["s"]["panel_rects"],mx+mw/2,my+mh/2),state
     assert any(r["x"]<=mx and r["y"]<=my and r["x"]+r["width"]>=mx+mw-1 and r["y"]+r["height"]>=my+mh-1 for r in state["s"]["panel_rects"]),state
-    assert set(state["menuOptions"])=={"Planning","Actual allocation","Allocated: Off","Hide","Quit"},state
+    assert set(state["menuOptions"])=={"Planning","Actual allocation","Allocated: Off","Hide","Report bug","Quit"},state
     assert state["menuBg"]==color,state
+
+def report_bug_open(state, mode="game", requests=0):
+    assert state["mode"]==state["s"]["mode"]==mode,state
+    assert state["menuOpen"] and state["reportBug"]["visible"] and state["reportBug"]["hit"],state
+    assert state["reportBug"]["type"]=="button",state
+    x,y,w,h=state["reportBug"]["rect"]
+    assert covers(state["s"]["rects"],x+w/2,y+h/2),state
+    assert covers(state["s"]["panel_rects"],x+w/2,y+h/2),state
+    assert state["reportBugRequests"]==[REPORT_BUG_REQUEST]*requests,state
+
+def report_bug_clicked(state, mode="game", requests=1):
+    (toolbar_closed if mode=="game" else toolbar_planning)(state)
+    assert not state["reportBug"]["visible"],state
+    assert state["reportBugRequests"]==[REPORT_BUG_REQUEST]*requests,state
 
 def toolbar_planning(state):
     planner(state)
@@ -539,11 +559,16 @@ def visible_status(message):
 
 toolbar_checks=[
     ("closed toolbar contains only the adjacent OverExile button, with shell entrance disabled", "", toolbar_closed),
+    ("open settings with a real hit-tested Report bug button",OPEN_OPTIONS,report_bug_open),
+    ("page-generated Report bug click cannot request browser navigation",REPORT_BUG_BUTTON+".click()",report_bug_open),
+    ("trusted Report bug click requests only the bug-report action in Actual allocation","@report-bug-click",report_bug_clicked),
     ("all OverExile options open in an anchored transparent-mode popover", OPEN_OPTIONS, toolbar_open),
     ("popover follows the site's active theme tokens","document.documentElement.style.setProperty('--se-surface-solid','#47515b')",lambda s:toolbar_open(s,"rgb(71, 81, 91)")),
     ("Escape dismisses only the OverExile popover",ESCAPE_OPTIONS,toolbar_closed),
     ("outside click closes the menu without capturing the center",OPEN_OPTIONS+";document.querySelector('#panel-button').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))",toolbar_closed),
     ("selecting Planning opens the real opaque tree without native projections",choose_mode("Planning"),toolbar_planning),
+    ("Report bug remains reachable in Planning",OPEN_OPTIONS,lambda s:report_bug_open(s,"planner",1)),
+    ("trusted Report bug click preserves Planning and closes the menu","@report-bug-click",lambda s:report_bug_clicked(s,"planner",2)),
     ("a real pointer click reaches the site's own tree in Planning", "@trusted-click",full_planner_clicked),
     ("Planning can edit the full Items pane","document.querySelector('#tab-items').click();document.querySelector('#fixture-item-name').value='Test edit'",lambda s:items_mode(s,"Planning")),
     ("clicking Tree from Items preserves explicit Planning", "@tree-tab-click",full_planner_return_tree),
@@ -1987,8 +2012,8 @@ def check(index):
     if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow"):
         app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click"):
-        selector={"@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE}[action]
+    elif action in ("@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click","@report-bug-click"):
+        selector={"@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR}[action]
         def located(v,result):
             try:
                 point=json.loads(v.evaluate_javascript_finish(result).to_string())
