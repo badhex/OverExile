@@ -3103,6 +3103,122 @@ mod tests {
         }
     }
 
+    fn paint_remaining_passive_landmarks(im: &mut RgbImage) {
+        // The passive screen's independent Build Planner shortcut and
+        // centered header's close control remain outside this tooltip.
+        // These are synthetic landmarks, not game artwork.
+        for y in 12..29 {
+            for x in 9..18 {
+                im.put_pixel(x, y, Rgb([40, 156, 184]));
+            }
+        }
+        for y in 12..29 {
+            for x in 803..820 {
+                let color = if (x as i32 - 811).abs() + (y as i32 - 20).abs() <= 7 {
+                    [140, 40, 18]
+                } else {
+                    [164, 122, 65]
+                };
+                im.put_pixel(x, y, Rgb(color));
+            }
+        }
+    }
+
+    #[test]
+    fn fully_covered_passive_heading_uses_the_remaining_native_controls() {
+        let mut im = scene(1280, 720);
+        paint_remaining_passive_landmarks(&mut im);
+        paint_native_tooltip(&mut im, 544, 0, 256, 126);
+        let surface =
+            passive_tree_surface(&im).expect("a verified tooltip may completely hide the heading");
+        let bounds = surface
+            .tooltip_bounds(1280., 720.)
+            .expect("tooltip remains masked");
+        for (actual, expected) in bounds.into_iter().zip([544., 0., 800., 126.]) {
+            assert!(
+                (actual - expected).abs() <= 7.,
+                "unexpected full-title tooltip bounds: {bounds:?}"
+            );
+        }
+        assert!(surface.content_position(850., 150., 1280, 720));
+        assert!(!surface.content_position(650., 90., 1280, 720));
+    }
+
+    #[test]
+    fn wide_tooltip_can_cover_the_close_control_when_point_bars_and_shortcut_remain() {
+        let mut im = scene(1280, 720);
+        paint_remaining_passive_landmarks(&mut im);
+        paint_native_tooltip(&mut im, 495, 0, 370, 126);
+        let surface =
+            passive_tree_surface(&im).expect("remaining passive controls establish the tree");
+        assert!(surface.tooltip_occludes(811., 20., 1280., 720., 0.));
+        assert!(surface.content_position(900., 150., 1280, 720));
+    }
+
+    #[test]
+    fn full_heading_tooltip_preserves_exposed_tree_with_native_side_windows() {
+        for (left, right) in [(true, false), (false, true), (true, true)] {
+            let mut im = scene(1280, 720);
+            paint_remaining_passive_landmarks(&mut im);
+            if left {
+                paint_side_window(&mut im, true);
+            }
+            if right {
+                paint_side_window(&mut im, false);
+            }
+            paint_native_tooltip(&mut im, 544, 0, 256, 126);
+            let surface =
+                passive_tree_surface(&im).expect("tooltip and side windows do not close tree");
+            let (l, r) = surface.bounds(1280.);
+            assert_eq!(l > 400., left);
+            assert_eq!(r < 880., right);
+            assert!(surface.tooltip_bounds(1280., 720.).is_some());
+            assert!(surface.content_position(640., 220., 1280, 720));
+        }
+    }
+
+    #[test]
+    fn completely_hidden_heading_requires_independent_visible_landmarks() {
+        let mut im = scene(1280, 720);
+        paint_native_tooltip(&mut im, 544, 0, 256, 126);
+        // Point bars and a generic tooltip alone do not prove the tree.
+        assert!(!is_passive_tree(&im));
+        paint_remaining_passive_landmarks(&mut im);
+        // Removing the point bars also removes the independent proof.
+        for y in 0..180 {
+            for x in 1110..1280 {
+                im.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        assert!(!is_passive_tree(&im));
+        // A real tooltip elsewhere cannot explain a missing heading.
+        let mut unrelated = scene(1280, 720);
+        paint_remaining_passive_landmarks(&mut unrelated);
+        for y in 0..35 {
+            for x in 550..730 {
+                unrelated.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        paint_native_tooltip(&mut unrelated, 500, 200, 280, 126);
+        assert!(!is_passive_tree(&unrelated));
+    }
+
+    #[test]
+    fn a_red_patch_alone_is_not_the_passive_close_control() {
+        let mut im = scene(1280, 720);
+        paint_side_window(&mut im, true);
+        paint_side_window(&mut im, false);
+        paint_native_tooltip(&mut im, 544, 0, 256, 126);
+        for y in 11..30 {
+            for x in 803..821 {
+                im.put_pixel(x, y, Rgb([140, 40, 18]));
+            }
+        }
+        // Neither side panel nor red-orange pixels alone establish the
+        // header once the passive title is completely covered.
+        assert!(!is_passive_tree(&im));
+    }
+
     #[test]
     fn tooltip_does_not_replace_unobscured_passive_screen_evidence() {
         let mut missing_title = scene(1280, 720);
@@ -3135,6 +3251,15 @@ mod tests {
             .unwrap()
             .into_rgb8();
         assert_eq!(raw.dimensions(), (2560, 1440));
+        let expected: [f64; 4] = std::env::var("OVEREXILE_TOP_TOOLTIP_BOUNDS")
+            .map(|raw| {
+                raw.split(',')
+                    .map(|v| v.parse().unwrap())
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .unwrap()
+            })
+            .unwrap_or([508., 0., 686., 100.]);
         for dy in 0..2 {
             for dx in 0..2 {
                 let sampled =
@@ -3144,14 +3269,18 @@ mod tests {
                 let bounds = surface
                     .tooltip_bounds(1280., 720.)
                     .unwrap_or_else(|| panic!("tooltip is unmasked on sampling phase ({dx},{dy})"));
-                for (actual, expected) in bounds.into_iter().zip([508., 0., 686., 100.]) {
+                for (actual, expected) in bounds.into_iter().zip(expected) {
                     assert!(
                         (actual - expected).abs() <= 8.,
                         "phase ({dx},{dy}) bounds {bounds:?}"
                     );
                 }
-                assert!(!surface.content_position(600., 80., 1280, 720));
-                assert!(surface.content_position(700., 80., 1280, 720));
+                let middle = (
+                    (expected[0] + expected[2]) * 0.5,
+                    (expected[1] + expected[3]) * 0.5,
+                );
+                assert!(!surface.content_position(middle.0, middle.1, 1280, 720));
+                assert!(surface.content_position(expected[2] + 20., middle.1, 1280, 720));
             }
         }
         // Optional matching clear capture checks that scanning the new

@@ -595,11 +595,6 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
     ];
     let [gold, left, right] = heading_rects.map(|rect| frac(rect, warm_gold));
     let heading = gold >= 0.24 && left <= gold * 0.45 && right <= gold * 0.45;
-    // Even the occluded-title path needs a meaningful surviving gold
-    // plaque. Almost all ordinary gameplay frames reject here as before.
-    if !heading && gold < 0.15 * 0.40 {
-        return None;
-    }
     let left_panel = side_panel_edge(image, true);
     let right_panel = side_panel_edge(image, false);
     let surface =
@@ -614,21 +609,72 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
         let inset = (r - l) * 0.03;
         [l + inset, 0.07 * hf, r - inset, 0.72 * hf]
     };
-    let independent_controls = |tooltip: Option<[f64; 4]>| {
-        let evidence = |rect, classify| {
-            if let Some(tooltip) = tooltip {
-                let (matching, exposed) = exposed_fraction(image, rect, step, classify, tooltip);
-                // In the recovered-title path, the backdrop and point
-                // controls must still be substantially in view.
-                if exposed < 0.80 {
-                    return None;
-                }
-                Some(matching)
-            } else {
-                Some(frac(rect, classify))
+    let evidence = |rect, classify, tooltip: Option<[f64; 4]>| {
+        if let Some(tooltip) = tooltip {
+            let (matching, exposed) = exposed_fraction(image, rect, step, classify, tooltip);
+            // Occluded pixels cannot supply evidence of the native UI.
+            if exposed < 0.80 {
+                return None;
             }
-        };
-        if evidence(backdrop, navy).is_none_or(|dark| dark <= 0.50) {
+            Some(matching)
+        } else {
+            Some(frac(rect, classify))
+        }
+    };
+    let planner_shortcut = |tooltip| {
+        evidence(
+            [0.0, 0.0, 0.064 * hf, 0.067 * hf],
+            |p: &[u8; 3]| {
+                let [r, g, b] = p.map(i32::from);
+                g > 100 && b > 110 && g > r + 25 && b > r + 35
+            },
+            tooltip,
+        )
+        .is_some_and(|cyan| cyan >= 0.02)
+    };
+    let heading_close = |tooltip| {
+        // The red close button with its gold rim sits at the right end
+        // of the centered title frame. It can remain exposed when the
+        // title is entirely behind a tooltip and side panels hide the
+        // other passive controls.
+        [0.8, 0.9, 1.0, 1.1, 1.2, 1.3].into_iter().any(|scale| {
+            let u = hf * scale;
+            let (x, y) = (middle + 0.238 * u, 0.028 * u);
+            let radius = 0.013 * u;
+            let rect = [x - radius, y - radius, x + radius, y + radius];
+            let red = evidence(
+                rect,
+                |p: &[u8; 3]| {
+                    let [r, g, b] = p.map(i32::from);
+                    r >= 65 && r > g + 28 && r > b + 20 && g > b + 2 && 100 * g < 62 * r
+                },
+                tooltip,
+            );
+            red.is_some_and(|red| red >= 0.14)
+                && evidence(
+                    rect,
+                    |p| {
+                        // The rim must provide a distinct gold color, not
+                        // the same red-orange pixels as the button's center.
+                        warm_gold(p) && 100 * i32::from(p[1]) >= 72 * i32::from(p[0])
+                    },
+                    tooltip,
+                )
+                .is_some_and(|gold| gold >= 0.07)
+        })
+    };
+    let additional_landmark = |tooltip| {
+        // An inventory panel alone does not identify the passive tree.
+        // When the point counters are covered, require the exposed
+        // native header close control as the extra landmark.
+        if right_panel.is_some() {
+            heading_close(tooltip)
+        } else {
+            planner_shortcut(tooltip) || heading_close(tooltip)
+        }
+    };
+    let independent_controls = |tooltip: Option<[f64; 4]>| {
+        if evidence(backdrop, navy, tooltip).is_none_or(|dark| dark <= 0.50) {
             return false;
         }
         if right_panel.is_some() {
@@ -638,11 +684,7 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
             // verified side frames and the centered heading establish the
             // exposed tree strip; registration still requires current graph
             // evidence before it can draw any nodes.
-            let cyan = evidence([0.0, 0.0, 0.064 * hf, 0.067 * hf], |p: &[u8; 3]| {
-                let [r, g, b] = p.map(i32::from);
-                g > 100 && b > 110 && g > r + 25 && b > r + 35
-            });
-            return left_panel.is_some() || cyan.is_some_and(|cyan| cyan >= 0.02);
+            return left_panel.is_some() || planner_shortcut(tooltip);
         }
         // With no right-side occlusion, keep requiring both point bars and the
         // darker weapon-set rows. This rejects unrelated dark game menus.
@@ -657,6 +699,7 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
                         bottom * unit,
                     ],
                     bronze,
+                    tooltip,
                 )
             };
             let (Some(first), Some(second), Some(a), Some(b)) = (
@@ -676,20 +719,32 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
         return independent_controls(None).then(|| mask_tooltip(image, surface));
     }
 
+    // Retain a fast negative path when neither the gold plaque nor an
+    // independent native landmark is present. A very wide tooltip can
+    // obscure all gold pixels, so absence of gold is not by itself a
+    // reason to close the UI.
+    if gold < 0.15 * 0.40 && !additional_landmark(None) {
+        return None;
+    }
     let surface = mask_tooltip(image, surface);
     let tooltip = surface.tooltip_bounds(wf, hf)?;
     let [(gold, gold_exposed), (left, left_exposed), (right, right_exposed)] =
         heading_rects.map(|rect| exposed_fraction(image, rect, step, warm_gold, tooltip));
-    // Recover only a partially covered heading, not an absent one: the
-    // same native controls and navy canvas still have to be verified on
-    // the current pixels. Never let a dark tooltip supply backdrop or
-    // point-counter evidence. At least one of the gold plaque's flanks
-    // must also remain visible and dark.
+    // The original partial-heading proof still requires surviving gold
+    // and at least one visible, dark flank.
     let recovered = (gold_exposed < 1.0 || left_exposed < 1.0 || right_exposed < 1.0)
         && gold_exposed >= 0.15
         && gold >= 0.40
         && (left_exposed >= 0.20 || right_exposed >= 0.20)
         && (left_exposed < 0.20 || left <= gold * 0.45)
         && (right_exposed < 0.20 || right <= gold * 0.45);
-    (recovered && independent_controls(Some(tooltip))).then_some(surface)
+    // When the verified tooltip actually covers nearly the whole
+    // heading, the surviving native controls identify the still-open
+    // tree instead. Never accept an absent heading with an unrelated
+    // tooltip elsewhere, or use pixels inside the tooltip as landmarks.
+    let covered = gold_exposed <= 0.20
+        && tooltip[0] <= middle
+        && tooltip[2] >= middle
+        && additional_landmark(Some(tooltip));
+    ((recovered || covered) && independent_controls(Some(tooltip))).then_some(surface)
 }
