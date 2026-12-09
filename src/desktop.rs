@@ -716,6 +716,7 @@ fn start_capture(
         let mut previous = None::<Registration>;
         let mut previous_target = None::<(u64, Viewport)>;
         let mut screens = ScreenHistory::default();
+        let mut panel_tracker = vision::GuidePanelTracker::default();
         let positions: HashMap<_, _> = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
         let mut acquisition = motion::RegistrationWorker::new(world.clone());
         let mut comparison = motion::ComparisonWorker::new(world.clone(), edges);
@@ -758,6 +759,7 @@ fn start_capture(
                     screens = ScreenHistory::default();
                 }
                 if previous_target != Some(key) {
+                    panel_tracker = vision::GuidePanelTracker::default();
                     tracker = None;
                     previous = None;
                     acquisition.reset();
@@ -778,7 +780,7 @@ fn start_capture(
                 capture_cost = capture_started.elapsed();
                 let now = Instant::now();
                 let tracking_started = Instant::now();
-                let panels = vision::guide_panels(&frame.image);
+                let panels = panel_tracker.detect(&frame.image);
                 let detected = vision::passive_tree_surface_with_panels(&frame.image, panels);
                 let (tree, game_panel) = screens.observe(detected.is_some(), panels);
                 let surface = detected.unwrap_or_default();

@@ -1,5 +1,5 @@
 mod panels;
-pub use panels::{guide_panels, GuidePanelPosition, GuidePanels};
+pub use panels::{guide_panels, GuidePanelPosition, GuidePanelTracker, GuidePanels};
 mod power;
 pub use power::register_power_image;
 mod quick;
