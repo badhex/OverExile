@@ -1,6 +1,6 @@
 //! Identify the visible passive canvas, including native game side windows.
 //! All measurements use rendered colors and geometry, not game state.
-use super::tree_area;
+use super::{tree_area_above_hud, FALLBACK_HUD_TOP, LOWER_HUD_CORNER};
 use image::RgbImage;
 
 /// Visible region of the game tree. Limits and transient tooltip occlusion
@@ -9,6 +9,7 @@ use image::RgbImage;
 pub struct TreeSurface {
     left: f64,
     right: f64,
+    experience_bar_top: f64,
     tooltip: Option<[f64; 4]>,
     projection_safe: bool,
 }
@@ -18,6 +19,7 @@ impl Default for TreeSurface {
         Self {
             left: 0.0,
             right: 1.0,
+            experience_bar_top: FALLBACK_HUD_TOP,
             tooltip: None,
             projection_safe: true,
         }
@@ -31,8 +33,7 @@ impl TreeSurface {
             .then_some(Self {
                 left,
                 right,
-                tooltip: None,
-                projection_safe: true,
+                ..Self::default()
             })
     }
 
@@ -122,7 +123,7 @@ impl TreeSurface {
         self.can_project()
             && x >= left + pad
             && x < right - pad
-            && tree_area(x, y, width, height, pad)
+            && tree_area_above_hud(x, y, width, height, pad, self.experience_bar_top)
             && !self.tooltip_occludes(x, y, width, height, pad)
     }
 
@@ -149,9 +150,12 @@ impl TreeSurface {
             return Vec::new();
         }
         let (left, right) = self.bounds(width);
-        let mut regions = vec![[left, 0., right - left, height * 0.965]];
-        // The fixed HUD geometry in tree_area, with pad=0.
+        let mut regions = vec![[left, 0., right - left, height * self.experience_bar_top]];
+        // The same corner and fixed-control bounds as tree_area_above_hud, without evidence padding.
+        let corner = height * LOWER_HUD_CORNER;
         let fixed = [
+            [0., height * FALLBACK_HUD_TOP, corner, height],
+            [width - corner, height * FALLBACK_HUD_TOP, corner, height],
             [
                 width * 0.5 - height * 0.34,
                 0.,
@@ -516,7 +520,43 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
     result
 }
 
-fn mask_tooltip(image: &RgbImage, surface: TreeSurface) -> TreeSurface {
+/// Locate the long raised metal lip on the experience bar. A tree connection
+/// can form a bright horizontal line, but lacks the broad metal face below it.
+fn experience_bar_top(image: &RgbImage) -> Option<f64> {
+    let (w, h) = image.dimensions();
+    let depth = (h / 250).max(2);
+    let half_span = (h * 26 / 100).min(w / 4);
+    let columns: [_; 33] =
+        std::array::from_fn(|i| w / 2 - half_span + i as u32 * 2 * half_span / 32);
+    for y in (h - h / 16)..(h - depth) {
+        let aligned = columns
+            .iter()
+            .filter(|&&x| {
+                let [r, g, b] = image.get_pixel(x, y).0.map(i16::from);
+                let above = i16::from(image.get_pixel(x, y - 1)[0]);
+                let metal = |offset| {
+                    let [r, g, b] = image.get_pixel(x, y + offset).0;
+                    r >= 30 && r >= g && g >= b
+                };
+                r >= 56
+                    && r - g >= 3
+                    && g - b >= 2
+                    && r - b < 70
+                    && r - above >= 13
+                    && metal(2)
+                    && metal(depth)
+            })
+            .count();
+        if aligned >= 25 {
+            // Leave one sample above the lip for anti-aliasing and half-resolution capture.
+            return Some(f64::from(y - 1) / f64::from(h));
+        }
+    }
+    None
+}
+
+fn mask_game_hud(image: &RgbImage, mut surface: TreeSurface) -> TreeSurface {
+    surface.experience_bar_top = experience_bar_top(image).unwrap_or(FALLBACK_HUD_TOP);
     tooltip_bounds(image, surface)
         .and_then(|rect| surface.with_tooltip_fractions(rect))
         .unwrap_or(surface)
@@ -855,7 +895,7 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
     };
     if heading && independent_controls(None) {
         // The original fast, strict passive-screen gate.
-        return Some(mask_tooltip(image, surface));
+        return Some(mask_game_hud(image, surface));
     }
 
     // Retain a fast negative path when neither the gold plaque nor an
@@ -866,7 +906,7 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
     if !visible_side_controls && gold < 0.15 * 0.40 && !additional_landmark(None) {
         return None;
     }
-    let surface = mask_tooltip(image, surface);
+    let surface = mask_game_hud(image, surface);
     let Some(tooltip) = surface.tooltip_bounds(wf, hf) else {
         // The screen is known to be open even though the canvas
         // occlusion could not be bounded. Do not hide the web UI or

@@ -239,7 +239,7 @@ pub(super) fn run(
         "{}\nwindow.__overexileStartMode='game';\n{}\n{}",
         import_script(imported, options.reimport, options.browser_bundle.is_some())?,
         channel_script(&channel, true),
-        include_str!("../../assets/bridge.js")
+        PLANNER_BRIDGE
     );
     helper.send(json!({"cmd":"init","data_dir":profile,"script":script,
         "url":realm.url(),"planner_only":false}))?;
@@ -293,6 +293,7 @@ pub(super) fn run(
     let mut status = String::new();
     let mut log = String::new();
     let mut guide_sync = GuideSync::new();
+    let mut guide_import = GuideImport::default();
 
     let mut dimensions = (1600., 900.);
     let mut dom_diagnosed = false;
@@ -508,6 +509,11 @@ pub(super) fn run(
                                 open_external(BUG_REPORT_URL);
                             }
                         }
+                        Message::MobalyticsLoad { request, url } => {
+                            if visible && !authenticating && !native_dialog {
+                                guide_import.load(request, url);
+                            }
+                        }
                         Message::InstallUpdate { token } => {
                             let activity = Activity {
                                 tree_open: frame.tree,
@@ -645,6 +651,9 @@ pub(super) fn run(
             unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
         };
         updates.poll();
+        if let Some(script) = guide_import.poll() {
+            helper.script(script)?;
+        }
         if let Some(tray) = tray.as_mut() {
             if last_tray_refresh.elapsed() >= Duration::from_millis(100) {
                 tray.refresh(&tray_state(

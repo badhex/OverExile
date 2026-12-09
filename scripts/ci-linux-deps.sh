@@ -8,7 +8,7 @@ fi
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   build-essential cmake pkg-config \
-  libgtk-3-dev libwebkit2gtk-4.1-dev libgtk-layer-shell-dev \
+  libgtk-3-dev libwebkit2gtk-4.1-dev \
   qt6-base-dev qt6-declarative-dev qt6-webengine-dev qt6-webengine-dev-tools \
   qt6-webchannel-dev qt6-positioning-dev liblayershellqtinterface-dev \
   libkf6globalaccel-dev layer-shell-qt qt6-wayland qt6-qpa-plugins \

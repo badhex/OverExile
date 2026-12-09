@@ -124,7 +124,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(api.items[1]['target_commitish'],NEXT);self.assertEqual(len(api.items),1)
         with tempfile.TemporaryDirectory() as tmp:
             directory=Path(tmp);self.files(directory)
-            release.publish(api,self.args(NEXT,assets=directory))
+            notes_dir = directory / 'notes'
+            notes_dir.mkdir()
+            (notes_dir / f'{TAG}.md').write_text(f'# OverExile {TAG}\n\n## Changes\n\n- Release-specific change.\n')
+            with patch.object(release, 'RELEASE_NOTES', notes_dir):
+                release.publish(api,self.args(NEXT,assets=directory))
+        self.assertIn('## Changes\n\n- Release-specific change.', api.items[1]['body'])
+        self.assertNotIn(f'# OverExile {TAG}', api.items[1]['body'])
         self.assertFalse(api.items[1]['draft']);self.assertEqual(api.tags[TAG],NEXT)
         self.assertEqual({a['name'] for a in api.items[1]['assets']},set(release.expected_assets(TAG)))
         with self.assertRaises(RuntimeError):release.prepare(api,self.args(COMMIT))

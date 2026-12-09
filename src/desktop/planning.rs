@@ -256,6 +256,7 @@ pub(super) struct PlanningState {
     projection_published: bool,
     rendered_signature: Option<(u64, u64, i64, i64, i64, u64, i64, i64)>,
     rendered_panels: Vec<Rect>,
+    rendered_colors: overlay::HighlightColors,
     search: SearchMatches,
     ascendancy_guide_key: Option<AscendancyGuideKey>,
     ascendancy_guide_payload: Value,
@@ -289,6 +290,7 @@ impl PlanningState {
             projection_published: false,
             rendered_signature: None,
             rendered_panels: Vec::new(),
+            rendered_colors: overlay::HighlightColors::default(),
             search: SearchMatches::default(),
             ascendancy_guide_key: None,
             ascendancy_guide_payload: Value::Null,
@@ -1221,6 +1223,7 @@ impl PlanningState {
         }
         let changed = self.rendered_signature != Some(signature)
             || self.rendered_panels != panels
+            || self.rendered_colors != s.highlight_colors
             || search_changed;
         if (frame_dirty || changed || self.last_render.elapsed() > Duration::from_millis(350))
             && (changed || self.last_render.elapsed() > Duration::from_millis(350))
@@ -1244,6 +1247,7 @@ impl PlanningState {
             self.last_render = now;
             self.rendered_signature = Some(signature);
             self.rendered_panels = panels;
+            self.rendered_colors.clone_from(&s.highlight_colors);
             if s.mode == Mode::Planning {
                 self.last_targets = make_targets(frame, graph, s, dims);
                 self.last_target_generation = generation;
@@ -1325,10 +1329,6 @@ struct ProjectionNode {
     color: &'static str,
     desired: bool,
 }
-
-const MISSING_STYLE: (&str, &str) = ("missing", "#00e5ff");
-const INCORRECT_STYLE: (&str, &str) = ("incorrect", "#ff3545");
-const COMPLETED_STYLE: (&str, &str) = ("completed", "#68b8c4");
 
 #[derive(Clone, Copy)]
 struct ComparedNode {
@@ -1603,14 +1603,18 @@ fn make_difference_projection(
         .filter(|n| n.allocation != Allocation::Unknown)
         .map(|n| (n.id, n))
         .collect();
+    let colors = &snapshot.highlight_colors;
+    let missing = ("missing", colors.missing.as_str());
+    let incorrect = ("incorrect", colors.incorrect.as_str());
+    let completed = ("completed", colors.completed.as_str());
     let nodes: Vec<_> = points
         .values()
         .filter(|n| disk_exposed(clip_regions, n.x, n.y, n.r))
         .filter_map(|n| {
             let (kind, color) = match (n.planned, n.allocation) {
-                (true, Allocation::Unallocated) => MISSING_STYLE,
-                (false, Allocation::Allocated) => INCORRECT_STYLE,
-                (true, Allocation::Allocated) if snapshot.show_allocated => COMPLETED_STYLE,
+                (true, Allocation::Unallocated) => missing,
+                (false, Allocation::Allocated) => incorrect,
+                (true, Allocation::Allocated) if snapshot.show_allocated => completed,
                 _ => return None,
             };
             Some(json!({"x":n.x,"y":n.y,"r":n.r,"kind":kind,"color":color}))
@@ -1630,13 +1634,13 @@ fn make_difference_projection(
                 && (a.allocation == Allocation::Unallocated
                     || b.allocation == Allocation::Unallocated)
             {
-                MISSING_STYLE
+                missing
             } else if active
                 && a.allocation == Allocation::Allocated
                 && b.allocation == Allocation::Allocated
                 && (!a.planned || !b.planned)
             {
-                INCORRECT_STYLE
+                incorrect
             } else if active
                 && snapshot.show_allocated
                 && a.planned
@@ -1644,7 +1648,7 @@ fn make_difference_projection(
                 && a.allocation == Allocation::Allocated
                 && b.allocation == Allocation::Allocated
             {
-                COMPLETED_STYLE
+                completed
             } else {
                 return None;
             };
@@ -1732,7 +1736,9 @@ fn make_search_nodes(
             }) {
                 return None;
             }
-            Some(json!({"x":x,"y":y,"r":r,"kind":"search","color":"#ff6767"}))
+            Some(
+                json!({"x":x,"y":y,"r":r,"kind":"search","color":snapshot.highlight_colors.search}),
+            )
         })
         .collect()
 }
@@ -2450,6 +2456,71 @@ mod tests {
     }
 
     #[test]
+    fn highlight_colors_repaint_a_stationary_projection_and_fall_back_per_kind() {
+        let (graph, frame, selection, _) = override_projection_fixture();
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let mut render = |colors: Value| {
+            let snapshot = serde_json::from_value(json!({
+                "mode":"game", "tree":true, "revision":1, "viewport":[1200,800],
+                "show_allocated":true, "search_query":"one", "search_ids":[1],
+                "highlight_colors":colors
+            }))
+            .unwrap();
+            state
+                .tick(
+                    Some(&snapshot),
+                    Some(&selection),
+                    Some(&graph),
+                    &frame,
+                    (1200., 800.),
+                    true,
+                    false,
+                )
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    HostCommand::Projection { projection, .. } => Some(projection),
+                    _ => None,
+                })
+        };
+        let defaults = render(Value::Null).expect("first projection");
+        let custom = json!({
+            "missing":"#2244CC", "incorrect":"#228844", "completed":"#aa3388", "search":"#dddd00"
+        });
+        let recolored = render(custom.clone()).expect("color change must repaint immediately");
+        assert!(render(custom).is_none());
+        let partial = render(json!({"missing":"#112233", "incorrect":"#bad",
+                                    "completed":42, "search":"#aa0011ff"}))
+        .unwrap();
+        for (kind, original, changed, fallback) in [
+            ("missing", "#00e5ff", "#2244cc", "#112233"),
+            ("incorrect", "#ff3545", "#228844", "#ff3545"),
+            ("completed", "#68b8c4", "#aa3388", "#68b8c4"),
+            ("search", "#ff6767", "#dddd00", "#ff6767"),
+        ] {
+            for (projection, color) in [
+                (&defaults, original),
+                (&recolored, changed),
+                (&partial, fallback),
+            ] {
+                let nodes = projection["nodes"].as_array().unwrap();
+                assert!(
+                    nodes.iter().any(|n| n["kind"] == kind),
+                    "fixture needs {kind}"
+                );
+                let paths = projection["paths"].as_array().unwrap();
+                assert!(
+                    nodes
+                        .iter()
+                        .chain(paths)
+                        .filter(|shape| shape["kind"] == kind)
+                        .all(|shape| shape["color"] == color),
+                    "{kind} must use {color}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn mixed_override_plan_keeps_verified_shared_main_tree_differences() {
         let (graph, frame, selection, snapshot) = override_projection_fixture();
         let mut state = PlanningState::new(Arc::new(vec![]));
@@ -3164,6 +3235,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            highlight_colors: overlay::HighlightColors::default(),
             node_power: false,
             node_power_loading: false,
             node_power_key: None,
@@ -3277,6 +3349,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            highlight_colors: overlay::HighlightColors::default(),
             node_power: false,
             node_power_loading: false,
             node_power_key: None,
@@ -3666,6 +3739,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            highlight_colors: overlay::HighlightColors::default(),
             node_power: false,
             node_power_loading: false,
             node_power_key: None,

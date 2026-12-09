@@ -10,6 +10,8 @@ import threading
 import time
 import uuid
 
+from PIL import Image
+
 root = Path(os.environ['OE_TMP'])
 assert root.name.startswith('overexile-fullscreen-focus.')
 assert Path(os.environ['XDG_RUNTIME_DIR']) == root / 'runtime'
@@ -118,7 +120,17 @@ try:
     def dbus(method,*args,path='/kglobalaccel',interface='org.kde.KGlobalAccel'):
         return subprocess.check_output(['gdbus','call','--session','--dest','org.kde.kglobalaccel',
                 '--object-path',path,'--method',interface+'.'+method,*args],text=True,timeout=4)
-    panel=dict(x=20,y=20,width=160,height=100)
+    panel=dict(x=450,y=0,width=450,height=600)
+    def screenshot(name):
+        path = root / (name + '.png')
+        subprocess.run(['spectacle','-b','-n','-f','-o',str(path)], check=True, capture_output=True, timeout=8)
+        with Image.open(path) as image:
+            return image.convert('RGB')
+    def game_pixels():
+        image = screenshot('game-overlay')
+        # Two independent surfaces: raster glow on the left, browser panel on the right.
+        r,g,b = image.getpixel((250,250))
+        return g > 120 and g > r + 30 and image.getpixel((650,250)) == (194,69,153)
     def enable():
         send('ready',ready=True)
         send('show',visible=True)
@@ -137,9 +149,12 @@ try:
         assert wait(lambda e:e.get('kind')=='evaluation' and e.get('id')==7)['value']=='private-focus-input'
     def open_focus():
         invoke_search();expect_native_focus()
-        wait_until(lambda: above(game), 'KWin failed to prepare fullscreen stacking before helper focus')
-        stack=ids('_NET_CLIENT_LIST_STACKING')
-        assert stack.index(game)>stack.index(dock), f'Panel above game while overlay focused: {stack}'
+        assert not above(game), 'Focusing the overlay promoted the game over unrelated windows'
+        # The compositor chooses the position of a dock without a strut.
+        geometry = subprocess.check_output(['xwininfo','-id',hex(dock)], text=True)
+        dock_y = int(re.search(r'Absolute upper-left Y:\s+(-?\d+)', geometry)[1])
+        wait_until(lambda: screenshot('panel-over-overlay').getpixel((650,dock_y+20)) == (32,16,64),
+                   'The overlay covered the system panel while it had keyboard focus')
         assert not active(game),'Game was reactivated instead of preserving overlay keyboard focus'
     def disable():
         send('regions',rects=[panel],visual_rects=[panel],mode='collapsed')
@@ -184,25 +199,40 @@ try:
         send('quit');host.wait(timeout=6)
         assert host.returncode==0
         raise SystemExit(0)
-    enable();open_focus()
-    print('FULLSCREEN focus: native keyboard + selected game above dock',flush=True)
+    send('script', script="""const patch=document.createElement('div');patch.style.cssText=
+        'position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:#c24599';
+        document.body.appendChild(patch)""")
+    enable()
+    send('projection',generation=1,projection={'nodes':[dict(x=250,y=250,r=22,kind='missing',color='#12ff15')],
+         'paths':[],'matrix':[1,0,0,1,0,0],'source_rect':dict(x=0,y=0,width=900,height=600)})
+    wait_until(game_pixels,'Both overlay surfaces must paint above the focused game',timeout=10)
+    open_focus()
+    print('FULLSCREEN native keyboard, planner and raster above game, panel above planner',flush=True)
     disable()
     wait_until(lambda:not above(game),'Collapsing the overlay did not restore original flags')
     print('FULLSCREEN collapse restored stacking',flush=True)
 
     activate(game);wait_until(lambda:active(game),'Game fixture could not regain focus')
     enable();open_focus()
-    foreign=fixture('Private unrelated window',120,100,400,300,0x504040)
+    foreign=fixture('Private unrelated window',0,0,900,560,0x504040)
     wait_until(lambda:foreign in ids('_NET_CLIENT_LIST_STACKING'),'Foreign fixture was not mapped')
     activate(foreign)
     wait_until(lambda:active(foreign) and not above(game),'Foreign focus did not restore game stacking')
-    print('FULLSCREEN unrelated focus restored stack without activating game',flush=True)
+    send('projection',generation=2,projection={'nodes':[dict(x=250,y=250,r=22,kind='missing',color='#12ff15')],
+         'paths':[],'matrix':[1,0,0,1,0,0],'source_rect':dict(x=0,y=0,width=900,height=600)})
+    def foreign_pixels():
+        image = screenshot('foreign-over-overlay')
+        return all(image.getpixel(p) == (80,64,64) for p in [(250,250),(650,250)])
+    wait_until(foreign_pixels, 'A raised application must cover both the browser and the raster',timeout=10)
+    print('FULLSCREEN unrelated window covered both overlay surfaces',flush=True)
 
     # Re-arm the shortcut after the new, explicit game interaction.
     send('hotkey-enabled',enabled=False)
     wait(lambda e:e.get('kind')=='hotkey-status' and e.get('registered') is False)
     activate(game);wait_until(lambda:active(game),'Synthetic game could not regain focus')
-    enable();open_focus()
+    enable()
+    wait_until(game_pixels, 'Returning to the game must reveal the original overlay', timeout=10)
+    open_focus()
     host.kill();host.wait(timeout=5)
     wait_until(lambda:not above(game),'Compositor watchdog retained promotion after helper death',timeout=4)
     wait_until(lambda:not script_loaded(),'Dead-helper stacking script did not unload itself',timeout=4)

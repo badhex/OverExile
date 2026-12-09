@@ -48,7 +48,7 @@ Linux is the primary tested platform. Windows and macOS support is experimental.
 3. Follow `RUNTIME.md` to install the required runtime packages.
 4. Start the game in windowed or borderless mode. Launch OverExile.
 5. Open the passive tree and select your build in Solved Exile.
-6. Select **OverExile** beside **Compare** to switch modes, show matching allocations, or hide the overlay.
+6. Use **Planner** or **Game tree** beside **OverExile** to switch views. Select **OverExile** to open its section in **Config**.
 
 The tray menu can pause or resume the overlay and install verified updates. Save your build before you request a manual restart.
 

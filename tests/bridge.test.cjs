@@ -9,6 +9,17 @@ const bridgePath = path.join(__dirname, '../assets/bridge.js');
 const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
+test('only valid saved highlight colors override their individual defaults', () => {
+  const {readHighlightColors} = load();
+  const defaults = {missing:'#00e5ff', incorrect:'#ff3545', completed:'#68b8c4', search:'#ff6767'};
+  for (const raw of [null, '', 'null', '{', '[]', 'x'.repeat(4096)]) {
+    assert.deepEqual(readHighlightColors(raw), defaults);
+  }
+  assert.deepEqual(readHighlightColors(JSON.stringify({
+    missing:'#123ABC', incorrect:'#abc', completed:'red', search:'#123456', extra:'#ffffff'
+  })), {...defaults, missing:'#123abc', search:'#123456'});
+});
+
 test('ascendancy reference accepts only bounded normalized guide geometry', () => {
   const {normalizeAscendancyGuide}=load();
   const guide={

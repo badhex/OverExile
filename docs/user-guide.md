@@ -29,7 +29,7 @@ For build instructions and development tools, see the [development guide](develo
 1. Start OverExile and open Path of Exile 2.
 2. Open the game's passive skill tree.
 3. Select a build in Solved Exile's **Builds** menu.
-4. Select **OverExile** beside **Compare** to open the overlay settings.
+4. Use the tree toggle on the toolbar to switch between **Game tree** and **Planner**. The overlay starts on **Game tree**.
 
 The overlay appears when it detects the passive tree. It stays visible when focus moves to another monitor. Closing the tree or minimizing the game hides it. Opening the native Character or Inventory window leaves the overlay visible and clips highlights to the exposed tree.
 
@@ -39,37 +39,43 @@ The overlay appears when it detects the passive tree. It stays visible when focu
 
 For Actual allocation, select **Classic** in Solved Exile's appearance settings and open **Passives**. Atlas, Workstation, and Nostalgia use the full planner.
 
-| Highlight | Meaning |
+| Default highlight | Meaning |
 | --- | --- |
 | Cyan | Planned node or path that needs allocation. |
 | Red | Verified allocation outside the selected build. |
-| Soft cyan | Correctly allocated node or path, if **Allocated: On** is enabled. |
+| Soft cyan | Correctly allocated node or path when **Show allocated** is on. |
 | No highlight | Matching or unverified allocation, by default. |
 | Coral ring | Passive-tree search result. |
 
-Use **Allocated: Off/On** to show or hide correctly allocated nodes and paths. OverExile remembers this setting.
+Select the **OverExile** version button in the upper-right bar to open its section below **Notes** in **Config**. Use **Show allocated** to show or hide matching nodes and paths.
+
+Under **Highlight colors**, select a swatch to adjust its red, green, and blue values, or enter a six-digit hex color. OverExile saves each color in its planner profile. Select **Reset colors** to restore the defaults.
 
 Use Solved Exile's **Node power** button to display its real DPS, Defence, or Both effects. The dots, percentage labels, and marker rings appear on the game tree. Type into **Search nodes** to mark matching passives.
 
-**Planning** opens the complete Solved Exile planner, including its interactive tree, Items, Skills, Config, Calcs, and dialogs. Planner clicks do not reach the game. OverExile uses the current game camera to align the planner when it can verify the geometry. Switch to **Actual allocation** to restore the click-through overlay. The game camera and allocations do not change during alignment.
+**Planner** opens the complete Solved Exile planner, including its interactive tree, Items, Skills, Config, Calcs, and dialogs. Planner clicks do not reach the game. OverExile uses the current game camera to align the planner when it can verify the geometry. Select **Game tree** to restore the click-through overlay. The game camera and allocations do not change during alignment.
 
 Select **Tree** from another planner section to return to the game tree in Actual allocation mode. In Planning, Tree returns to the interactive planner.
 
 ### Other controls
 
 - **Ctrl+K:** open Solved Exile's search palette. The shortcut is active only when the expanded overlay is ready and the game or overlay has focus. It does not reach the game. OverExile leaves shortcuts already owned by another application unchanged.
-- **Hide:** collapse the overlay to a small **Show OverExile** button. Select that button to restore the overlay without closing the tree.
 - **Planned ascendancy:** view the selected guide's ascendancy locations. This diagram is a reference, not a comparison of the actual ascendancy wheel.
 - **Report bug:** open the [GitHub issue template](https://github.com/badhex/OverExile/issues/new?template=bug_report.md) in your browser. No logs or saved builds are submitted automatically.
-- **Quit:** close OverExile without closing the game.
 
-On supported KDE sessions, desktop panels stay behind the fullscreen game while OverExile takes focus. OverExile restores the original window stacking when interaction ends.
+On KDE Wayland, the overlay follows the PoE2 window. Other windows, desktop panels, and the system tray can appear in front of it.
 
 ## Saved builds and sign-in
 
 ### Import builds
 
 The first launch can import the local Firefox build library and restore its active build. If necessary, select your saved build from **Builds**. Live and PTR each keep their own planner state. OverExile remembers the last selected realm.
+
+To open a planner build file, select **File** in the planner's import panel. Choose the file to import it, or cancel to return to the same panel.
+
+To import a public Mobalytics PoE 2 guide, open **Builds → Import → Import a Mobalytics guide**. Paste the guide URL and select **Load guide**. Choose a build variant, select **Import as new build**, then use Solved Exile’s **Save** to keep it in your library.
+
+When a guide leaves the base type of a unique item ambiguous, the importer keeps its slot, name, and modifiers in the build’s Notes.
 
 For Chrome, Chromium, Edge, Opera, or a different Firefox profile, use the [browser export companion](../browser-import/README.md):
 
@@ -87,6 +93,8 @@ OverExile merges builds by ID and saved timestamp. It keeps more recent saved co
 In Solved Exile, open Import and select **Paste a build**. Use Ctrl+V or Command+V in the focused input field. OverExile does not read the clipboard.
 
 Select **Sign in** in Solved Exile settings to open the provider page in a separate native browser window. The overlay releases input until sign-in returns or you close the window. Some identity providers refuse embedded browsers. If that occurs, use another supported sign-in provider.
+
+On KDE, **Cancel sign-in** returns to the open planner. If the planner asks to reload after sign-in, choose **Stay** to keep editing the current draft or **Leave** to reload with the linked account.
 
 The planner and sign-in window use the same isolated site profile. OverExile does not copy credentials, authorization codes, cookies, or session tokens from other browsers. The Firefox importer uses a read-only copy of the origin-specific database. The Qt and Wry engines keep separate local stores.
 

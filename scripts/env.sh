@@ -16,6 +16,5 @@ if [[ "$(uname -s)" == Linux ]] && command -v gcc >/dev/null 2>&1; then
   root="$repository/.deps/sysroot"
   export PKG_CONFIG_PATH="$root/usr/lib/$triplet/pkgconfig:$root/usr/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
   export PKG_CONFIG_SYSROOT_DIR="$root"
-  export LD_LIBRARY_PATH="$repository/.deps/runtime${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   fi
 fi
