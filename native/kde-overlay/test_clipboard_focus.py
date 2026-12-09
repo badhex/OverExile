@@ -884,6 +884,15 @@ def planner_windows():
     full('My builds')
     control('browse-place-library')
     full('Library')
+    def library_locked():
+        return evaluate("""(() => {
+          const poe1=document.querySelector('[data-testid=library-build-game-poe1]');
+          const poe2=document.querySelector('[data-testid=library-build-game-poe2]');
+          return poe1?.disabled && !poe2?.disabled && poe2?.getAttribute('aria-pressed')==='true';
+        })()""")
+    wait_until(library_locked, 'Library did not select and lock PoE2')
+    trusted_click(wait_until(lambda: rect(testid('library-build-game-poe1')), 'Missing PoE1 filter'))
+    assert library_locked()
     control('builds-import')
     for action in ('folder-import-choose', 'folder-import-files'):
         if not rect(testid(action)):

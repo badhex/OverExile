@@ -570,7 +570,7 @@
 body > .animate-shell-in, [data-build-root].animate-shell-in {
   animation: none !important; transform: none !important;
 }
-:is(${POE1_SWITCH})[aria-disabled="true"] {
+:is(${POE1_SWITCH})[aria-disabled="true"], [data-overexile-library-lock]:disabled {
   opacity: .45 !important; cursor: not-allowed !important;
 }
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]),
@@ -1839,6 +1839,23 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     controls.focus({preventScroll:true});
     controls.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'});
     selectConfigSection(pane);
+  }
+
+  let lastLibraryCorrection = null;
+  function matchLibraryGame() {
+    if (!liveRoute()) return;
+    const own = doc.querySelector('[data-testid="library-build-game-poe2"]');
+    const other = doc.querySelector('[data-testid="library-build-game-poe1"]');
+    if (!own || !other) { lastLibraryCorrection=null; return; }
+    if (!other.disabled) {
+      other.setAttribute('data-overexile-library-lock','');
+      other.disabled=true;
+    }
+    if (own.getAttribute('aria-pressed')==='true') lastLibraryCorrection=null;
+    else if (!own.disabled && lastLibraryCorrection!==own) {
+      lastLibraryCorrection=own;
+      own.click();
+    }
   }
 
   function disablePoe1() {
@@ -3210,6 +3227,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
 
   function update() {
     scheduled = false;
+    matchLibraryGame();
     if (!ensureElements()) return;
     guideImport?.mount(liveRoute() && preferredMode !== 'collapsed');
     disablePoe1();
