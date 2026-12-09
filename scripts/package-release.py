@@ -308,8 +308,12 @@ def package(args: argparse.Namespace) -> None:
         elif platform.startswith("windows-"):
             executable = stage / "overexile.exe"
             shutil.copyfile(binary, executable)
-            candidates = ([args.webview2_loader] if args.webview2_loader else
-                sorted((binary.parent / "build").glob("webview2-com-sys-*/out/x64/WebView2Loader.dll")))
+            build = binary.parent / "build"
+            # Cargo now also groups build output by package name, then hash.
+            # Search both layouts, restricted to the x64 SDK loader.
+            candidates = [args.webview2_loader] if args.webview2_loader else sorted(
+                [*build.glob("webview2-com-sys-*/out/x64/WebView2Loader.dll"),
+                 *build.glob("webview2-com-sys/*/out/x64/WebView2Loader.dll")])
             if not candidates:
                 raise ValueError("Missing x64 WebView2Loader.dll in the Cargo build output.")
             for candidate in candidates:
