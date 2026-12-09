@@ -8,7 +8,10 @@ use url::Url;
 
 mod transport;
 pub(crate) use transport::{download, get_text};
+mod linked;
 mod pob;
+mod vault;
+pub(crate) use mobalytics::sets::{from_stages, Stage};
 
 #[derive(Deserialize)]
 struct Source {
@@ -42,6 +45,8 @@ pub fn load(input: &str) -> Result<Guide> {
     match s.id {
         "mobalytics" => mobalytics::load(input),
         "pobb" | "ninja" => load_shared_pob(&url),
+        "vault" => vault::load(&url),
+        "poevault" | "poebuilds" => linked::load(&url),
         _ => bail!("This publisher requires an individual PoE 2 build guide URL."),
     }
 }

@@ -98,3 +98,57 @@ pub(super) fn from_code(fallback_title: &str, code: &str, notes: &str) -> Result
         full_guide_error: None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keeps_the_authors_complete_build_and_links_each_individual_loadout() {
+        let fixture = include_str!("../../../tests/fixtures/full-guide.xml");
+        let root = xmltree::Element::parse(fixture.as_bytes()).unwrap();
+        let code = author::write_code(&root).unwrap();
+        let g = from_code("Fallback", &code, "Source guide").unwrap();
+        assert_eq!(g.title, "Campaign guide");
+        assert_eq!(g.selected, 1);
+        assert_eq!(
+            g.variants
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Early Gear", "Late Gear"]
+        );
+        for (i, v) in g.variants.iter().enumerate() {
+            let doc = author::document(&v.code).unwrap();
+            for (parent, child) in [
+                ("Tree", "Spec"),
+                ("Items", "ItemSet"),
+                ("Skills", "SkillSet"),
+                ("Config", "ConfigSet"),
+            ] {
+                let sets: Vec<_> = doc
+                    .get_child(parent)
+                    .unwrap()
+                    .children
+                    .iter()
+                    .filter_map(XMLNode::as_element)
+                    .filter(|e| e.name == child)
+                    .collect();
+                assert_eq!(sets.len(), 1);
+                assert_eq!(sets[0].attributes["title"], v.name);
+            }
+            assert_eq!(
+                doc.get_child("Skills")
+                    .unwrap()
+                    .get_child("SkillSet")
+                    .unwrap()
+                    .get_child("Skill")
+                    .unwrap()
+                    .attributes["label"],
+                ["Lightning Arrow", "Spark"][i]
+            );
+        }
+        let doc = author::document(&g.full_guide.unwrap().code).unwrap();
+        let notes = doc.get_child("Notes").unwrap().get_text().unwrap();
+        assert!(notes.contains("Bright Stride") && notes.contains("Source guide"));
+    }
+}
