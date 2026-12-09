@@ -11,6 +11,14 @@ export XDG_RUNTIME_DIR="$tmp/runtime" XDG_CONFIG_HOME="$tmp/config"
 export XDG_CACHE_HOME="$tmp/cache" XDG_DATA_HOME="$tmp/data"
 export WAYLAND_DISPLAY=overexile-clipboard-focus QT_QPA_PLATFORM=wayland
 export QT_QPA_PLATFORMTHEME=none QT_STYLE_OVERRIDE=Fusion
+duration=100s
+if [[ "${1:-}" == "--planner-windows" ]]; then
+    export OE_TEST_PLANNER_WINDOWS=1
+    duration=240s
+elif [[ $# -ne 0 ]]; then
+    echo "Usage: $0 [--planner-windows]" >&2
+    exit 2
+fi
 unset DISPLAY XAUTHORITY WAYLAND_SOCKET SESSION_MANAGER
 ulimit -c 0
 cat > "$tmp/session" <<'EOF'
@@ -22,7 +30,7 @@ exit "$result"
 EOF
 chmod 700 "$tmp/session"
 result=0
-timeout 100s dbus-run-session -- xvfb-run -a -s '-screen 0 2560x1440x24' bash -euo pipefail -c '
+timeout "$duration" dbus-run-session -- xvfb-run -a -s '-screen 0 2560x1440x24' bash -euo pipefail -c '
 export OE_OUTER_DISPLAY="$DISPLAY" OE_OUTER_AUTH="$XAUTHORITY"
 # Use the X11 backend, not --virtual: real input on the private outer
 # Xvfb window reaches the actual nested Wayland seat.

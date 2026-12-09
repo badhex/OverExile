@@ -22,6 +22,7 @@ pub(super) struct Activity {
     pub overlay_visible: bool,
     pub planner_only: bool,
     pub authenticating: bool,
+    pub native_dialog: bool,
     pub locked: bool,
     pub paused: bool,
     pub unsaved_build: bool,
@@ -29,6 +30,7 @@ pub(super) struct Activity {
 
 fn restart_allowed(explicit: bool, automatic: bool, activity: Activity) -> bool {
     !activity.authenticating
+        && !activity.native_dialog
         && !activity.locked
         && (explicit
             || (automatic
@@ -502,6 +504,14 @@ mod tests {
             Some(&offer),
             &offer.token,
             Activity {
+                native_dialog: true,
+                ..active
+            }
+        ));
+        assert!(!toolbar_request_allowed(
+            Some(&offer),
+            &offer.token,
+            Activity {
                 locked: true,
                 ..active
             }
@@ -509,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_restart_waits_for_idle_overlay_and_no_authentication() {
+    fn automatic_restart_waits_for_idle_overlay_and_no_dialogs() {
         let idle = Activity::default();
         assert!(restart_allowed(false, true, idle));
         assert!(!restart_allowed(false, false, idle));
@@ -531,6 +541,10 @@ mod tests {
                 ..idle
             },
             Activity {
+                native_dialog: true,
+                ..idle
+            },
+            Activity {
                 locked: true,
                 ..idle
             },
@@ -544,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_restart_can_override_idle_policy_but_not_sign_in_or_lock() {
+    fn explicit_restart_can_override_idle_policy_but_not_dialogs_or_lock() {
         let active = Activity {
             tree_open: true,
             overlay_visible: true,
@@ -557,6 +571,14 @@ mod tests {
             true,
             Activity {
                 authenticating: true,
+                ..active
+            }
+        ));
+        assert!(!restart_allowed(
+            true,
+            true,
+            Activity {
+                native_dialog: true,
                 ..active
             }
         ));

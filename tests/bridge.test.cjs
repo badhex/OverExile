@@ -405,6 +405,172 @@ test('source-backed plans without library identity still require complete curren
   }
 });
 
+test('a saved local PoB export retains its exact linked guide after library migration', () => {
+  const {readSelection}=load();
+  const f=fixture();
+  // A real planner can load a compressed PoB code from its device
+  // library. A migrated library no longer exposes rows in localStorage.
+  // This small synthetic compressed XML is not a user's build.
+  const code='eJyzCUgsyfBPcyrNzEnJzEu3swkpSk21swkuSE1WyMtPSS22VTI01DG01DExUtK3s9GHSOuj6QIAM40Wvw==';
+  f.values.active_build.libraryCode=code;
+  f.values.active_build.sourceValue='code:9a421a146aefdf7a';
+  f.values.model_v1.savedSource='code:9a421a146aefdf7a';
+  f.values.builds_v1[0].code=code;
+  const expected={
+    id:'b_test',name:'Fixture build',tree_version:5,
+    nodes:[11,19,42],weapon_sets:[{id:11,set:1},{id:42,set:2}],
+    ascendancy:'Gemling Legionnaire',search_ids:[],selected_ids:[]
+  };
+  assert.deepEqual(readSelection(f.storage,f.ui),expected);
+  f.values.builds_v1[0].code='SEB1:other';
+  assert.equal(readSelection(f.storage,f.ui),null);
+  delete f.values.builds_v1;
+  assert.deepEqual(readSelection(f.storage,f.ui),expected);
+  f.values.active_build.libraryCode='malformed';
+  assert.equal(readSelection(f.storage,f.ui),null);
+});
+
+function firstLocalSaveFixture() {
+  const f=unsavedImport();
+  Object.assign(f.values.model_v1,{savedSource:'code:597ebbc0bf0afade',saved:true,savedClean:true});
+  f.values.active_build={scope:'local',id:'b_first_save',name:'Saved fixture',sourceValue:'code:597ebbc0bf0afade'};
+  f.values.builds_v1=[{id:'b_first_save',name:'Saved fixture',code:'SEB1:fixture-new'}];
+  Object.assign(f.ui,{name:'Saved fixture',draft:false});
+  return f;
+}
+
+test('a first local save can publish its active source before its library code', () => {
+  const {readSelection}=load();
+  // The current save flow writes the active pointer before attaching its
+  // libraryCode. The local library may also have migrated to IndexedDB.
+  for (const migrated of [false,true]) {
+    const f=firstLocalSaveFixture();
+    if(migrated)delete f.values.builds_v1;
+    const expected={
+      id:'b_first_save',name:'Saved fixture',tree_version:5,
+      nodes:[11,19,42],weapon_sets:[{id:11,set:1},{id:42,set:2}],
+      ascendancy:'Gemling Legionnaire',search_ids:[],selected_ids:[]
+    };
+    assert.deepEqual(readSelection(f.storage,f.ui),expected);
+    f.values.active_build.libraryCode='SEB1:fixture-new';
+    assert.deepEqual(readSelection(f.storage,f.ui),expected);
+  }
+});
+
+test('an incomplete local save pointer cannot authorize another calculation or library row', () => {
+  const {readSelection}=load();
+  for(const corrupt of [
+    f=>{delete f.ui.pointsUsed;},
+    f=>{f.ui.level=70;},
+    f=>{f.ui.name='Different named build';},
+    f=>{f.values.model_v1.savedSource='code:other';},
+    f=>{f.values.display_v1.token='stale';},
+    f=>{f.values.display_v1.item_view='stale';},
+    f=>{f.values.builds_v1[0].code='SEB1:other';},
+    f=>{f.values.builds_v1.push({...f.values.builds_v1[0]});},
+    f=>{f.values.active_build.libraryCode=null;},
+    f=>{f.values.active_build.libraryCode='SEB1:other';}
+  ]) {
+    const f=firstLocalSaveFixture();corrupt(f);
+    assert.equal(readSelection(f.storage,f.ui),null);
+  }
+});
+
+function savedBaselineFixture(scope) {
+  const f=unsavedImport();
+  // Saving while later edits are pending can retain the source-less
+  // baseline's build: identity rather than a code: identity. The
+  // current model/display pair still contains the later planned nodes.
+  f.values.model_v1.saved={
+    token:'baseline-state',item_view:'baseline-items',inactive:'inactive-fixture',
+    meta:{prefix:'fixture',meta:{labels:['Fixture'],specs:[{nodes:[11,19]}]}}
+  };
+  f.values.model_v1.savedClean=true;
+  f.values.active_build={
+    scope,id:'b_saved_during_edits',name:'Saved during edits',
+    sourceValue:'build:da7bd49ee4ad47f8283215ba'
+  };
+  delete f.values.builds_v1;
+  Object.assign(f.ui,{name:'Saved during edits',draft:false});
+  return f;
+}
+
+test('local and cloud saves retain a verified current edit linked to the saved baseline', () => {
+  const {readSelection}=load();
+  for(const scope of ['local','cloud']) {
+    const f=savedBaselineFixture(scope);
+    const before=readSelection(f.storage,f.ui);
+    assert.equal(before?.id,'b_saved_during_edits');
+    assert.deepEqual(before.nodes,[11,19,42]);
+    if(scope==='local')f.values.active_build.libraryCode='SEB1:fixture-new';
+    assert.deepEqual(readSelection(f.storage,f.ui),before);
+  }
+});
+
+test('a local save racing later edits can precede library-code attachment', () => {
+  const {readSelection}=load();
+  const f=savedBaselineFixture('local');
+  // A build: identity describes the saved baseline, not the new export
+  // in the local library. The row code cannot share that fingerprint.
+  f.values.builds_v1=[{id:'b_saved_during_edits',name:'Saved during edits',code:'SEB1:new-export'}];
+  assert.deepEqual(readSelection(f.storage,f.ui)?.nodes,[11,19,42]);
+  f.values.builds_v1[0].name='Unrelated row';
+  assert.equal(readSelection(f.storage,f.ui),null);
+  f.values.builds_v1[0].name='Saved during edits';
+  f.values.model_v1.saved.token='different-baseline';
+  assert.equal(readSelection(f.storage,f.ui),null);
+});
+
+test('a source-less current saved baseline requires its exact identity and all visible counters', () => {
+  const {readSelection}=load();
+  const f=savedBaselineFixture('cloud');
+  const m=f.values.model_v1;
+  m.saved=true;
+  m.meta={prefix:'fixture',meta:{labels:['Fixture'],specs:[{nodes:[11,19]}]}};
+  f.values.active_build.sourceValue='build:d9ab0e90811c9dc5283215ba';
+  assert.deepEqual(readSelection(f.storage,f.ui)?.nodes,[11,19,42]);
+  for(const corrupt of [
+    f=>{f.values.active_build.sourceValue='build:da7bd49ee4ad47f8283215bb';},
+    f=>{f.values.model_v1.saved.token='wrong-baseline';},
+    f=>{f.values.model_v1.saved.inactive='wrong-state';},
+    f=>{f.values.model_v1.saved.meta.meta.labels=['Different'];},
+    f=>{f.values.model_v1.savedSource='code:another-build';},
+    f=>{f.values.model_v1.savedSource=null;},
+    f=>{f.values.model_v1.savedSource='';},
+    f=>{f.values.model_v1.saved=null;},
+    f=>{f.values.display_v1.token='stale';},
+    f=>{f.values.display_v1.item_view='stale';},
+    f=>{delete f.ui.skillGroup;},
+    f=>{f.ui.pointsUsed=2;},
+    f=>{f.ui.loading=true;}
+  ]) {
+    const other=savedBaselineFixture('cloud');corrupt(other);
+    assert.equal(readSelection(other.storage,other.ui),null);
+  }
+});
+
+test('a clean auto-named save may have a different generated live title', () => {
+  const {readSelection}=load();
+  for(const scope of ['cloud','local']) {
+    const f=cloudFixture();
+    f.values.active_build.scope=scope;
+    if(scope==='local')f.values.active_build.libraryCode='SEB1:fixture';
+    Object.assign(f.ui,{name:'Generated current skill name',draft:true,savedIndicator:true});
+    assert.equal(readSelection(f.storage,f.ui)?.name,'Generated current skill name');
+    // An unnamed title alone could instead be the next draft whose
+    // visible counters happen to coincide with the old calculation.
+    f.ui.savedIndicator=false;
+    assert.equal(readSelection(f.storage,f.ui),null);
+    f.ui.savedIndicator=true;
+    f.ui.draft=false;
+    assert.equal(readSelection(f.storage,f.ui),null);
+    f.ui.draft=true;delete f.ui.pointsUsed;
+    assert.equal(readSelection(f.storage,f.ui),null);
+    f.ui.pointsUsed=3;f.values.active_build.autoNamed=false;
+    assert.equal(readSelection(f.storage,f.ui),null);
+  }
+});
+
 test('an unlinked source-backed plan must not bypass a mismatched or invalid active selection', () => {
   const {readSelection}=load();
   const old=fixture(),f=sourceBackedPlan();

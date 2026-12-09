@@ -79,11 +79,14 @@ native/kde-overlay/test_browser_alpha.sh --real-site
 native/kde-overlay/test_fullscreen_focus.sh
 OVEREXILE_TEST_FOCUS_STALL=1 native/kde-overlay/test_fullscreen_focus.sh
 native/kde-overlay/test_clipboard_focus.sh
+native/kde-overlay/test_clipboard_focus.sh --planner-windows
 ```
 
 The virtual-compositor tests require KWin, Spectacle, Xvfb, and the Qt runtime. They use disposable profiles, not the user's live build. The real-site test requires network access. Pixel-quality tests accept scale factors `1`, `1.25`, and `2`.
 
 The fullscreen focus tests start a separate KWin/XWayland session with synthetic game and desktop panel windows. The clipboard focus test requires `wl-copy` and `wl-paste` from `wl-clipboard`. It uses private Xvfb and KWin with disposable text fixtures.
+
+The `--planner-windows` test opens the live planner in a disposable profile. It checks native file import, planner tabs, dialogs, and the return to Actual allocation. The test does not sign in or save to the user's build library.
 
 Use `cargo run --release -- --capture /tmp/poe2.png` for an explicit development capture of the game window. Do not commit private screenshots or local build data.
 

@@ -187,6 +187,34 @@ for (const reason of ['competing activation', 'old click', 'future click', 'appl
     assert.equal(f.raised(), 0, reason);
 }
 
+// KWin can leave no active client after closing a native file dialog.
+// Only a fresh physical click on our overlay may acquire the keyboard;
+// the game is not promoted until the helper itself owns that focus.
+for (const reason of ['fresh', 'shortcut', 'expired', 'competing activation']) {
+    const f = fixture();
+    assert.equal(f.policy.update(f.lease), 'ready');
+    f.ws.activeWindow = f.helper;
+    f.policy.update({...f.lease, interactive: false});
+    f.ws.activeWindow = null;
+    f.advance(50);
+    f.policy.observeActivation();
+    f.advance(50);
+    const click = {...f.lease, epoch: '2', pointer_at: reason === 'shortcut' ? 0 : 1100};
+    f.advance(reason === 'expired' ? 700 : 75);
+    if (reason === 'fresh' || reason === 'competing activation') {
+        const raised = f.raised();
+        assert.equal(f.policy.update(click), 'ready', reason);
+        assert.equal(f.game.keepAbove, false);
+        assert.equal(f.raised(), raised);
+        f.ws.activeWindow = reason === 'fresh' ? f.helper : f.foreign;
+        assert.equal(f.policy.update(click), reason === 'fresh' ? 'ready' : 'denied');
+        assert.equal(f.game.keepAbove, reason === 'fresh');
+    } else {
+        assert.equal(f.policy.update(click), 'denied', reason);
+        assert.equal(f.game.keepAbove, false);
+    }
+}
+
 {
     const f = fixture();
     delete f.ws.getClient;

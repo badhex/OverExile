@@ -37,6 +37,8 @@ The overlay appears when it detects the passive tree. It stays visible when focu
 
 **Actual allocation** leaves the game tree visible and click-through. Use the game's normal controls to pan, zoom, and allocate passives.
 
+For Actual allocation, select **Classic** in Solved Exile's appearance settings and open **Passives**. Atlas, Workstation, and Nostalgia use the full planner.
+
 | Highlight | Meaning |
 | --- | --- |
 | Cyan | Planned node or path that needs allocation. |

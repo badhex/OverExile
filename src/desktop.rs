@@ -492,6 +492,8 @@ fn tray_state(
         "Paused"
     } else if activity.authenticating {
         "Sign-in window open"
+    } else if activity.native_dialog {
+        "Native dialog open"
     } else if activity.planner_only {
         "Standalone planner"
     } else if activity.overlay_visible && mode == Some(Mode::Collapsed) {
@@ -1347,6 +1349,7 @@ pub fn run() -> Result<()> {
                         && snapshot.as_ref().is_some_and(|s| s.mode != Mode::Collapsed),
                     planner_only: options.planner_only,
                     authenticating: authentication.is_some(),
+                    native_dialog: false,
                     locked: target_monitor.as_ref().is_some_and(|m| current_target(m, &frame).2),
                     paused: visibility.paused(),
                     unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
@@ -1431,6 +1434,7 @@ pub fn run() -> Result<()> {
                     overlay_visible: visible,
                     planner_only: options.planner_only,
                     authenticating: authentication.is_some(),
+                    native_dialog: false,
                     locked: target_monitor.as_ref().is_some_and(|m| current_target(m, &frame).2),
                     paused: visibility.paused(),
                     unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
