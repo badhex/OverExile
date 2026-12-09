@@ -92,9 +92,9 @@ Use `cargo run --release -- --capture /tmp/poe2.png` for an explicit development
 
 ## Release maintenance
 
-Keep the version in `Cargo.toml` and `Cargo.lock` in sync. Activate the [workflow templates](https://github.com/badhex/OverExile/tree/main/docs/release-workflows) with a credential that has Workflows write permission. Follow the repository's branch protection rules.
+Keep the version in `Cargo.toml` and `Cargo.lock` in sync. Follow the repository's branch protection rules when you change the [release workflows](../.github/workflows/).
 
-Once active, a main-branch commit with a release marker such as `[release v0.2.0]` starts the native release workflow for the matching package version. A maintainer can also dispatch **Native release** from GitHub Actions. Ordinary commits and pull requests run the separate CI checks.
+An approved main-branch commit with a release marker such as `[release v0.2.1]` starts the native release workflow. A maintainer can also run **Native release** from GitHub Actions for the matching version. Ordinary commits and pull requests run the separate CI checks.
 
 The workflow builds and tests native Linux, Windows, Apple Silicon macOS, and Intel macOS archives. It creates an unpublished progress draft, attaches all four verified archives and `SHA256SUMS`, and publishes only the complete set. Failed builds leave the draft unpublished for retry. Do not replace published releases or move existing tags.
 
