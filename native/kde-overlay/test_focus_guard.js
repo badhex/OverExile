@@ -13,18 +13,32 @@ function fixture() {
         hidden: false, onAllDesktops: false, desktops: [desktop], activities: [],
         output, frameGeometry: {x: 0, y: 0, width: 900, height: 600}};
     const dock = {dock: true, output, frameGeometry: {x: 0, y: 560, width: 900, height: 40}};
-    const helper = {pid: 13, output};
+    const helper = {pid: 13, output, normalWindow: true, skipTaskbar: true, skipPager: true, skipSwitcher: true};
+    const projection = {...helper, normalWindow: false, utility: true};
+    const constraints = [];
+    function constrained(below, above) {
+        return constraints.some(edge => edge[0] === below && edge[1] === above);
+    }
     const foreign = {pid: 99, output};
     const signal = {connect() {}, disconnect() {}};
     game.stackingOrderChanged = signal;
-    let windows = [game, dock, helper, foreign];
+    let windows = [game, dock, helper, foreign, projection];
     let now = 1000;
     let raised = 0;
     const ws = {
         activeWindow: game, currentDesktop: desktop, currentActivity: 'one',
         windowList: () => windows, getClient: id => id === 42 ? windows[0] : null,
         stackingOrder: [game, dock, foreign, helper],
-        windowActivated: signal, currentDesktopChanged: signal,
+        constrain(below, above) {
+            assert(!constrained(below, above), 'Repeatedly adding the same constraint');
+            constraints.push([below, above]);
+        },
+        unconstrain(below, above) {
+            const i = constraints.findIndex(edge => edge[0] === below && edge[1] === above);
+            assert(i >= 0);
+            constraints.splice(i, 1);
+        },
+        windowAdded: signal, windowActivated: signal, currentDesktopChanged: signal,
         currentActivityChanged: signal, windowRemoved: signal,
         raiseWindow(w) {
             assert.equal(w, windows[0], 'Only the admitted game may be raised');
@@ -37,15 +51,17 @@ function fixture() {
     vm.runInContext(source, ctx);
     const policy = ctx.createFullscreenFocusGuard(ws, 13);
     const lease = {target_id: 42, output: 'one', epoch: '1', interactive: true, pointer_at: 0};
-    return {ws, game, dock, helper, foreign, policy, lease, ctx,
-        raised: () => raised, advance(ms) {now += ms;}, replace(w) {windows = [w, dock, helper, foreign];},
+    return {ws, game, dock, helper, projection, foreign, policy, lease, ctx, constraints, constrained,
+        raised: () => raised, advance(ms) {now += ms;}, replace(w) {windows = [w, dock, helper, foreign, projection];},
         remove() {windows = [dock, helper, foreign];}};
 }
 
 {
     const f = fixture();
     assert.equal(f.policy.update(f.lease), 'ready');
-    assert.equal(f.game.keepAbove, true, 'Prepare stacking while the game still owns focus');
+    assert.deepEqual(f.constraints, [[f.game, f.projection], [f.projection, f.helper]],
+        'Only the two overlay surfaces should follow the game in the compositor stack');
+    assert.equal(f.game.keepAbove, false);
     assert.equal(f.ws.activeWindow, f.game, 'Never activate another window');
     f.ws.activeWindow = null;
     f.advance(100);
@@ -54,10 +70,12 @@ function fixture() {
     assert.equal(f.policy.update(f.lease), 'ready');
     f.ws.stackingOrder = [f.game, f.dock, f.helper];
     assert.equal(f.policy.update(f.lease), 'ready');
-    assert.equal(f.raised(), 2, 'Restack the game if the panel is raised again');
+    assert.equal(f.raised(), 0, 'A panel above the game must stay above the overlay');
     assert.equal(f.ws.activeWindow, f.helper, 'Do not take keyboard focus from the overlay');
     f.policy.update({...f.lease, interactive: false});
-    assert.equal(f.game.keepAbove, false, 'Closing the interaction restores stacking');
+    assert(f.constrained(f.game, f.projection), 'Click-through guidance follows the game without keyboard focus');
+    f.policy.restore();
+    assert.equal(f.constraints.length, 0);
 }
 
 for (const reason of ['foreign', 'minimized', 'desktop', 'activity', 'output', 'expired handover', 'removed', 'recycled id', 'hidden']) {
@@ -83,6 +101,32 @@ for (const reason of ['foreign', 'minimized', 'desktop', 'activity', 'output', '
     // the old game reappears in focus before the next lease query.
     f.ws.activeWindow = f.game;
     assert.equal(f.policy.update(f.lease), 'denied', reason + ' stale opening');
+}
+
+{
+    const f = fixture();
+    const chooser = {pid: 13, output: f.game.output, normalWindow: true};
+    const otherScreen = {pid: 37, output: {name: 'two'}, normalWindow: true};
+    f.ws.windowList().push(chooser, otherScreen);
+    f.ws.activeWindow = otherScreen;
+    f.policy.update({...f.lease, interactive: false});
+    assert.deepEqual(f.constraints, [[f.game, f.projection], [f.projection, f.helper], [f.helper, chooser]]);
+    assert.equal(f.ws.activeWindow, otherScreen, 'An idle overlay must not acquire focus from another monitor');
+    f.policy.update({...f.lease, target_id: 0});
+    assert.equal(f.constraints.length, 0);
+}
+
+{
+    const f = fixture();
+    f.helper.wantsInput = true;
+    f.policy.update(f.lease);
+    assert.equal(f.ws.activeWindow, f.game);
+    const armed = {...f.lease, keyboard_ready: true};
+    f.policy.update(armed);
+    assert.equal(f.ws.activeWindow, f.helper, 'Only an acknowledged opening may focus the browser');
+    f.ws.activeWindow = f.game;
+    f.policy.update(armed);
+    assert.equal(f.ws.activeWindow, f.game, 'Returning to the game must not replay an old focus request');
 }
 
 for (const old of [{above: true, below: false}, {above: false, below: true}]) {
@@ -142,7 +186,7 @@ for (const reason of ['wrong title', 'wrong output', 'wrong id', 'foreign']) {
     f.advance(30);
     f.ws.activeWindow = f.helper;
     assert.equal(f.policy.update(click), 'ready');
-    assert.equal(f.game.keepAbove, true, 'Prepare fullscreen stacking only after the helper obtains focus');
+    assert.equal(f.game.keepAbove, false, 'Focusing the helper must preserve the native game stack');
     f.ws.activeWindow = f.foreign;
     f.advance(30);
     assert.equal(f.policy.update(click), 'denied', 'Losing actual keyboard focus ends the pointer lease');
@@ -208,7 +252,7 @@ for (const reason of ['fresh', 'shortcut', 'expired', 'competing activation']) {
         assert.equal(f.raised(), raised);
         f.ws.activeWindow = reason === 'fresh' ? f.helper : f.foreign;
         assert.equal(f.policy.update(click), reason === 'fresh' ? 'ready' : 'denied');
-        assert.equal(f.game.keepAbove, reason === 'fresh');
+        assert.equal(f.game.keepAbove, false);
     } else {
         assert.equal(f.policy.update(click), 'denied', reason);
         assert.equal(f.game.keepAbove, false);
@@ -240,14 +284,14 @@ for (const loss of ['timeout', 'stop']) {
     replies.shift()(JSON.stringify(f.lease));
     assert.equal(acks.at(-1).epoch, '1');
     assert.equal(acks.at(-1).status, 'ready');
-    assert.equal(f.game.keepAbove, true);
+    assert(f.constrained(f.game, f.projection));
     f.advance(100); tick();
     if (loss === 'stop') replies.shift()(JSON.stringify({stop: true}));
     else {f.advance(2000); tick();}
-    assert.equal(f.game.keepAbove, false, 'Helper loss must restore game stacking');
+    assert.equal(f.constraints.length, 0, 'Helper loss releases the stacking relationship');
     assert.equal(unloaded, true, 'The script must unload itself after restoring');
     for (const late of replies) late(JSON.stringify(f.lease));
-    assert.equal(f.game.keepAbove, false, 'A late reply cannot reopen a stopped script');
+    assert.equal(f.constraints.length, 0, 'A late reply cannot reopen a stopped script');
 }
 
 {
@@ -261,16 +305,16 @@ for (const loss of ['timeout', 'stop']) {
     };
     f.ctx.startFullscreenFocusGuard(f.ws, 13, 'private.service', 'token', 'private-plugin');
     replies.shift()(JSON.stringify(f.lease));
-    assert.equal(f.game.keepAbove, true);
+    assert(f.constrained(f.game, f.projection));
     f.advance(75); tick();
     const stale = replies.shift();
     // The old in-flight query is lost. A bounded retry sees cancellation,
     // and its stale predecessor must not reopen the old interactive lease.
     for (let i = 0; i < 4; ++i) { f.advance(75); tick(); }
-    replies.shift()(JSON.stringify({...f.lease, epoch: '2', interactive: false}));
-    assert.equal(f.game.keepAbove, false);
+    replies.shift()(JSON.stringify({...f.lease, epoch: '2', interactive: false, target_id: 0}));
+    assert.equal(f.constraints.length, 0);
     stale(JSON.stringify(f.lease));
-    assert.equal(f.game.keepAbove, false, 'Late lease reply resurrected canceled stacking');
+    assert.equal(f.constraints.length, 0, 'Late lease reply resurrected canceled stacking');
 }
 
 console.log('KWin fullscreen focus scope, restoration, identity, lease and watchdog tests passed');

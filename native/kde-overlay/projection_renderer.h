@@ -51,7 +51,7 @@ inline bool differenceKind(const QString &kind)
     return kind == QStringLiteral("missing") || kind == QStringLiteral("incorrect");
 }
 
-inline QColor projectionColor(const QJsonValue &value)
+inline QColor projectionColor(const QJsonValue &value, const QString &kind)
 {
     const QString s = value.toString();
     if ((s.size() == 7 || s.size() == 9) && s.startsWith('#')) {
@@ -59,6 +59,10 @@ inline QColor projectionColor(const QJsonValue &value)
         if (rgb.isValid())
             return rgb;
     }
+    if (kind == QStringLiteral("missing")) return QColor(QStringLiteral("#00e5ff"));
+    if (kind == QStringLiteral("incorrect")) return QColor(QStringLiteral("#ff3545"));
+    if (kind == QStringLiteral("completed")) return QColor(QStringLiteral("#68b8c4"));
+    if (kind == QStringLiteral("search")) return QColor(QStringLiteral("#ff6767"));
     return QColor(QStringLiteral("#ffd36c"));
 }
 
@@ -364,7 +368,7 @@ public:
                 || p.y() < -margin || p.y() > viewport.height()+margin)
                 continue;
             const bool fromSource = !powerLayer && covered(p) && !fallbackKind(kind);
-            nodes.push_back({p, r, projectionColor(n["color"]), fromSource, differenceKind(kind),
+            nodes.push_back({p, r, projectionColor(n["color"], kind), fromSource, differenceKind(kind),
                              kind == QStringLiteral("search")});
             needSource |= fromSource;
         }
@@ -405,7 +409,7 @@ public:
             if (kind == QStringLiteral("search"))
                 continue;
             const bool fromSource = !powerLayer && allCovered && !fallbackKind(kind);
-            paths.push_back({geometry, width, projectionColor(p["color"]), fromSource, differenceKind(kind)});
+            paths.push_back({geometry, width, projectionColor(p["color"], kind), fromSource, differenceKind(kind)});
             needSource |= fromSource;
         }
 
@@ -480,13 +484,12 @@ public:
             damage_.markLogical(QRectF(node.position.x()-node.radius,node.position.y()-node.radius,
                                      node.radius*2,node.radius*2),scale);
         }
-        // The site's search effect is a clean, two-logical-pixel coral
-        // outline outside the icon, never a filled allocation tint.
+        // Search outlines occupy the outer two logical pixels of the icon radius.
         fallback.setBrush(Qt::NoBrush);
-        fallback.setPen(QPen(QColor(QStringLiteral("#ff6767")),2));
         for (const auto &node : nodes) {
             if (!node.search)
                 continue;
+            fallback.setPen(QPen(node.color,2));
             const double radius=std::max(0.,node.radius-1.);
             fallback.drawEllipse(node.position,radius,radius);
             damage_.markLogical(QRectF(node.position.x()-node.radius,node.position.y()-node.radius,

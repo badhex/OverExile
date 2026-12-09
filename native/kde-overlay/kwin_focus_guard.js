@@ -1,10 +1,10 @@
 // This script runs only inside KWin, not in the embedded website. The
 // controller supplies an exact XWayland window ID; the helper grants a
-// short-lived lease only while its own interactive overlay requests focus.
+// target for relative stacking and a short-lived lease for keyboard focus.
 function createFullscreenFocusGuard(workspace, helperPid) {
-    let xid = 0, bound = null, held = null, deniedEpoch = null;
+    let xid = 0, bound = null, constraints = [], deniedEpoch = null;
     let lastOwnerAt = -Infinity;
-    let approvedEpoch = null, pointerHandover = null;
+    let approvedEpoch = null, activatedEpoch = null, pointerHandover = null;
     let lastActive = workspace.activeWindow, activeSince = Date.now();
     const pointerHandoverMs = 450;
 
@@ -15,27 +15,29 @@ function createFullscreenFocusGuard(workspace, helperPid) {
         activeSince = Date.now();
     }
 
+    function setConstraints(desired, windows) {
+        const contains = (edges, a, b) => edges.some(([below, above]) => below === a && above === b);
+        // KWin removes edges incident on a destroyed window itself.
+        for (const [below, above] of constraints) {
+            if (!contains(desired, below, above) && windows.includes(below) && windows.includes(above))
+                workspace.unconstrain(below, above);
+        }
+        for (const [below, above] of desired) {
+            if (!contains(constraints, below, above)) workspace.constrain(below, above);
+        }
+        constraints = desired;
+    }
+
     function restore() {
         lastOwnerAt = -Infinity;
-        const previous = held;
-        held = null;
-        if (!previous || !previous.changed ||
-            workspace.windowList().indexOf(previous.window) === -1 ||
-            String(previous.window.internalId) !== previous.identity) return;
-        previous.window.keepAbove = previous.above;
-        previous.window.keepBelow = previous.below;
+        setConstraints([], workspace.windowList());
     }
 
     function deny(lease) {
         deniedEpoch = lease.epoch;
         pointerHandover = null;
-        restore();
+        lastOwnerAt = -Infinity;
         return 'denied';
-    }
-
-    function overlaps(a, b) {
-        return a && b && a.x < b.x + b.width && b.x < a.x + a.width &&
-            a.y < b.y + b.height && b.y < a.y + a.height;
     }
 
     function update(lease) {
@@ -46,51 +48,74 @@ function createFullscreenFocusGuard(workspace, helperPid) {
             xid = lease.target_id;
             deniedEpoch = null;
             approvedEpoch = null;
+            activatedEpoch = null;
             pointerHandover = null;
         }
-        if (!lease.interactive || !xid) {
-            // A cancellation cannot be reopened by a delayed copy of the
-            // same lease. A new explicit opening receives a new epoch.
-            deniedEpoch = lease.epoch;
-            pointerHandover = null;
-            restore();
-            return 'idle';
-        }
-        if (typeof workspace.getClient !== 'function' || typeof workspace.raiseWindow !== 'function') {
-            restore();
-            return 'unavailable';
-        }
-        if (deniedEpoch === lease.epoch) return deny(lease);
+        if (!xid) return 'idle';
+        if (typeof workspace.getClient !== 'function' || typeof workspace.constrain !== 'function' ||
+            typeof workspace.unconstrain !== 'function') return 'unavailable';
 
         const target = workspace.getClient(xid);
         const windows = workspace.windowList();
-        if (!target || windows.indexOf(target) === -1 || target.deleted) return deny(lease);
-        // captionNormal excludes KWin's own duplicate-window suffix.
-        const title = String(target.captionNormal || target.caption || '').trim();
-        if (title !== 'Path of Exile 2' && title.indexOf('Path of Exile 2 (') !== 0) return deny(lease);
-        const identity = String(target.internalId);
-        if (!identity || identity === 'undefined' || identity === 'null') return deny(lease);
-        if (!bound) bound = {window: target, identity};
-        // A recycled X11 ID must never authorize a different window.
-        if (bound.window !== target || bound.identity !== identity) return deny(lease);
+        const title = target && String(target.captionNormal || target.caption || '').trim();
+        const identity = target && String(target.internalId);
+        const output = target && target.output;
+        const onDesktop = target && (target.onAllDesktops || (target.desktops || []).includes(workspace.currentDesktop));
+        if (!target || !windows.includes(target) || target.deleted || target.minimized || target.hidden ||
+            !onDesktop || ((target.activities || []).length && !target.activities.includes(workspace.currentActivity)) ||
+            !output || (lease.output && String(output.name) !== lease.output) ||
+            (title !== 'Path of Exile 2' && !title.startsWith('Path of Exile 2 (')) ||
+            !identity || identity === 'undefined' || identity === 'null' ||
+            (bound && (bound.window !== target || bound.identity !== identity))) {
+            restore();
+            return deny(lease);
+        }
+        bound = {window: target, identity};
+        // Both layer surfaces start below normal windows. These constraints
+        // move them immediately above the game in KWin's actual stack, with
+        // the planner over the raster. Applications and panels above the game
+        // keep their pixels and input, including while another monitor is active.
+        const owned = windows.filter(w => w.pid === helperPid && !w.deleted);
+        const isLayer = w => w.skipTaskbar && w.skipPager && w.skipSwitcher;
+        const layers = owned.filter(w => isLayer(w) && w.output === output);
+        const projection = layers.find(w => w.utility);
+        const browser = layers.find(w => w.normalWindow);
+        const edges = [];
+        if (projection) edges.push([target, projection]);
+        if (browser) edges.push([projection || target, browser]);
+        for (const dialog of owned.filter(w => w.dialog || (w.normalWindow && !isLayer(w) && !w.popupWindow)))
+            edges.push([browser || projection || target, dialog]);
+        setConstraints(edges, windows);
 
-        const desktop = target.onAllDesktops || (target.desktops || []).indexOf(workspace.currentDesktop) !== -1;
-        const activity = !(target.activities || []).length || target.activities.indexOf(workspace.currentActivity) !== -1;
-        const output = target.output;
+        if (!lease.interactive) {
+            deniedEpoch = lease.epoch;
+            pointerHandover = null;
+            lastOwnerAt = -Infinity;
+            return 'idle';
+        }
+        if (deniedEpoch === lease.epoch) return deny(lease);
         const active = workspace.activeWindow;
-        const owner = active && windows.indexOf(active) !== -1 &&
-            (active === target || (active.pid === helperPid && active.output === output));
+        const owner = active && (active === target || active === browser);
         const now = Date.now();
-        const handover = !active && held && held.window === target && now - lastOwnerAt <= 250;
-        if (!desktop || !activity || !output || (lease.output && String(output.name) !== lease.output) ||
-            target.minimized || target.hidden) return deny(lease);
+        const handover = !active && now - lastOwnerAt <= 250;
 
+        // KWin does not automatically focus bottom-layer surfaces when Qt
+        // enables keyboard input. Complete one validated user opening after
+        // the compositor sees both the acknowledgement and the committed role.
+        function ready() {
+            if (active === browser) activatedEpoch = lease.epoch;
+            if (browser && browser.wantsInput && lease.keyboard_ready && activatedEpoch !== lease.epoch) {
+                activatedEpoch = lease.epoch;
+                workspace.activeWindow = browser;
+            }
+            return 'ready';
+        }
         if (pointerHandover && pointerHandover.epoch !== lease.epoch) pointerHandover = null;
         if (pointerHandover) {
             if (now > pointerHandover.until) return deny(lease);
             if (owner && active !== target) pointerHandover = null;
             else if (!active || (active === pointerHandover.source && activeSince === pointerHandover.since))
-                return 'ready'; // no game promotion before the helper owns focus
+                return ready();
             else return deny(lease);
         }
         if (!owner && !handover) {
@@ -99,51 +124,29 @@ function createFullscreenFocusGuard(workspace, helperPid) {
             // from that app (or an ownerless seat after a native dialog).
             // A shortcut, stale click, or a window that became active after
             // the request must never do so. In either case, wait for the
-            // helper to actually own focus before promoting the game.
+            // helper to own focus before treating this as an ongoing lease.
             const click = lease.pointer_at;
             if (approvedEpoch === lease.epoch || (active && windows.indexOf(active) === -1) ||
                 !Number.isSafeInteger(click) || click <= 0 || click <= activeSince || click > now ||
                 now - click > pointerHandoverMs) return deny(lease);
             approvedEpoch = lease.epoch;
             pointerHandover = {epoch: lease.epoch, source: active, since: activeSince, until: click + pointerHandoverMs};
-            restore();
-            return 'ready';
+            return ready();
         }
         approvedEpoch = lease.epoch;
 
-        if (!target.fullScreen) {
-            restore();
-            return 'ready';
-        }
         if (owner) lastOwnerAt = now;
-        if (!held) {
-            held = {window: target, identity, above: !!target.keepAbove, below: !!target.keepBelow,
-                changed: !target.keepAbove || !!target.keepBelow};
-            if (held.changed) target.keepAbove = true;
-            workspace.raiseWindow(target);
-        }
-        // A user window rule can prevent the temporary promotion. Do not
-        // modify that rule or any desktop panel to work around it.
-        if (!target.keepAbove || target.keepBelow) {
-            restore();
-            return 'unavailable';
-        }
-        const stack = workspace.stackingOrder;
-        const index = stack.indexOf(target);
-        if (index < 0) return deny(lease);
-        if (stack.some((w, i) => i > index && w.dock && w.output === output &&
-            overlaps(w.frameGeometry, target.frameGeometry))) workspace.raiseWindow(target);
-        return 'ready';
+        return ready();
     }
 
-    return {update, restore, observeActivation, target: () => bound && bound.window};
+    return {update, restore, observeActivation};
 }
 
 function startFullscreenFocusGuard(workspace, helperPid, service, token, plugin) {
     const policy = createFullscreenFocusGuard(workspace, helperPid);
     const timer = new QTimer();
     timer.interval = 75;
-    let stopped = false, applying = false, snapshot = null, watched = null;
+    let stopped = false, applying = false, snapshot = null;
     let serial = 0, pending = false, pendingPulses = 0, missedPulses = 0;
     let renewedAt = Date.now();
 
@@ -167,12 +170,6 @@ function startFullscreenFocusGuard(workspace, helperPid, service, token, plugin)
             let status;
             try { status = policy.update(snapshot); }
             catch (_) { policy.restore(); status = 'unavailable'; }
-            const target = policy.target();
-            if (target !== watched) {
-                if (watched && watched.stackingOrderChanged) watched.stackingOrderChanged.disconnect(refresh);
-                watched = target;
-                if (watched && watched.stackingOrderChanged) watched.stackingOrderChanged.connect(refresh);
-            }
             if (snapshot.interactive) helperCall('acknowledge', JSON.stringify({epoch: snapshot.epoch, status}));
         } finally { applying = false; }
     }
@@ -207,6 +204,7 @@ function startFullscreenFocusGuard(workspace, helperPid, service, token, plugin)
     workspace.windowActivated.connect(() => { policy.observeActivation(); refresh(); });
     workspace.currentDesktopChanged.connect(refresh);
     workspace.currentActivityChanged.connect(refresh);
+    workspace.windowAdded.connect(refresh);
     workspace.windowRemoved.connect(refresh);
     timer.timeout.connect(poll);
     timer.start();

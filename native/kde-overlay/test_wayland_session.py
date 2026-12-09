@@ -157,12 +157,12 @@ with (tmp / "host.log").open("w") as log:
                and e.get("height") == 600 for e in received)
 trace = (tmp / "host.log").read_text()
 assert "get_layer_surface" in trace, "The host did not create a layer surface"
-native = re.search(r'get_layer_surface\(new id (zwlr_layer_surface_v1#\d+), (wl_surface#\d+), .*?, 3, "overexile-projection"\)', trace)
+native = re.search(r'get_layer_surface\(new id (zwlr_layer_surface_v1#\d+), (wl_surface#\d+), .*?, 1, "utility"\)', trace)
 assert native, "The separate native projection surface was never created"
-assert trace.index('"overexile-projection"') < trace.index('3, "overexile"'), "Projection must map before site panels"
-assert len(re.findall(r'get_layer_surface\([^\n]+3, "overexile"\)',trace))==1,"Browser remapped on logical show/hide"
-assert len(re.findall(r'get_layer_surface\([^\n]+3, "overexile-projection"\)',trace))==1,"Projection remapped on logical show/hide"
-for layer in re.findall(r'get_layer_surface\(new id (zwlr_layer_surface_v1#\d+),[^\n]+3, "overexile(?:-projection)?"\)',trace):
+assert trace.index('"utility"') < trace.index('1, "overexile"'), "Projection must map before site panels"
+assert len(re.findall(r'get_layer_surface\([^\n]+1, "overexile"\)',trace))==1,"Browser remapped on logical show/hide"
+assert len(re.findall(r'get_layer_surface\([^\n]+1, "utility"\)',trace))==1,"Projection remapped on logical show/hide"
+for layer in re.findall(r'get_layer_surface\(new id (zwlr_layer_surface_v1#\d+),[^\n]+1, "(?:overexile|utility)"\)',trace):
     sizes=re.findall(re.escape(layer)+r'\.set_size\((\d+), (\d+)\)',trace)
     assert sizes and sizes[0]==("900","600"),f"Layer initially mapped at wrong size: {sizes[:3]}"
 role, surface = native.groups()

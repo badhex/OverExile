@@ -230,6 +230,25 @@ int main(int argc, char **argv)
         require(raster.image()==comparison,"clearing search changed comparison pixels");
     }
 
+    {
+        const auto custom=object(R"JSON({
+          "nodes":[{"x":20,"y":20,"r":8,"kind":"missing","color":"#2244cc"},
+                   {"x":60,"y":20,"r":8,"kind":"incorrect","color":"#228844"},
+                   {"x":100,"y":20,"r":8,"kind":"completed","color":"#aa3388"},
+                   {"x":140,"y":20,"r":15,"kind":"search","color":"#dddd00"}]
+        })JSON");
+        require(raster.render(QSize(160,40),1,custom,nullptr),"custom highlights failed to render");
+        const auto colorAt=[&](int x, const QColor &expected) {
+            const auto pixel=raster.image().pixelColor(x,20);
+            return pixel.alpha()>55 && std::abs(pixel.red()-expected.red())<=3
+                && std::abs(pixel.green()-expected.green())<=3 && std::abs(pixel.blue()-expected.blue())<=3;
+        };
+        require(colorAt(20,QColor("#2244cc")) && colorAt(60,QColor("#228844"))
+                && colorAt(100,QColor("#aa3388")) && colorAt(154,QColor("#dddd00")),
+                "projection pixels must use the four requested highlight colors");
+        require(raster.image().pixelColor(140,20).alpha()==0,"custom search ring must stay hollow");
+    }
+
     // A multi-vertex comparison must follow the curve, not fill its chord.
     // This is the same bounded polyline format used for resolved orbits.
     {

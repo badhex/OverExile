@@ -1,5 +1,5 @@
 //! Windows and macOS use their native desktop window/capture APIs through XCap.
-//! A native transparent topmost window never injects into the target process.
+//! Position the transparent overlay relative to the captured game window.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use super::{cursor_in_regions, game_title, GameFrame, GameTarget};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -111,14 +111,139 @@ impl Capture {
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub struct NativeSurface {
     visibility: Cell<VisibilityGate>,
+    game: Cell<Option<u64>>,
+    #[cfg(target_os = "windows")]
+    added_layer_style: Cell<bool>,
+    #[cfg(target_os = "macos")]
+    game_focused: Cell<bool>,
 }
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 impl NativeSurface {
     pub fn new(window: &Window) -> Result<Self> {
-        window.set_ignore_cursor_events(true)?;
-        Ok(Self {
+        let surface = Self {
             visibility: Cell::new(VisibilityGate::default()),
-        })
+            game: Cell::new(None),
+            #[cfg(target_os = "windows")]
+            added_layer_style: Cell::new(false),
+            #[cfg(target_os = "macos")]
+            game_focused: Cell::new(false),
+        };
+        surface.ignore_cursor(window, true)?;
+        Ok(surface)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn ignore_cursor(&self, window: &Window, ignore: bool) -> Result<()> {
+        use tao::platform::windows::WindowExtWindows;
+        use windows_sys::Win32::{
+            Foundation::{GetLastError, SetLastError, HWND},
+            UI::WindowsAndMessaging::*,
+        };
+        let hwnd = window.hwnd() as HWND;
+        // Change only hit-testing flags. A Tao window style update also
+        // shows or hides the window and interferes with nonactivating reveal.
+        unsafe {
+            let original = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let mut style = original;
+            if ignore {
+                style |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
+            } else {
+                style &= !WS_EX_TRANSPARENT;
+                if self.added_layer_style.get() {
+                    style &= !WS_EX_LAYERED;
+                }
+            }
+            if style != original {
+                SetLastError(0);
+                if SetWindowLongW(hwnd, GWL_EXSTYLE, style as i32) == 0 && GetLastError() != 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+                if ignore && original & WS_EX_LAYERED == 0 {
+                    self.added_layer_style.set(true);
+                }
+                if !ignore {
+                    self.added_layer_style.set(false);
+                }
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ignore_cursor(&self, window: &Window, ignore: bool) -> Result<()> {
+        Ok(window.set_ignore_cursor_events(ignore)?)
+    }
+    pub fn follow_game(&self, window: &Window, target: Option<&GameTarget>) {
+        let game = target.map(|target| target.id);
+        #[cfg(target_os = "macos")]
+        let reorder = {
+            let focused = target.is_some_and(|t| t.focused);
+            let was_focused = self.game_focused.replace(focused);
+            self.game.get() != game || (focused && !was_focused)
+        };
+        #[cfg(target_os = "windows")]
+        let reorder = true;
+        self.game.set(game);
+        if self.visibility.get().visible() && reorder {
+            self.place_above_game(window);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn place_above_game(&self, window: &Window) {
+        use tao::platform::windows::WindowExtWindows;
+        use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+
+        let Some(game) = self.game.get() else { return };
+        let game = game as usize as HWND;
+        let overlay = window.hwnd() as HWND;
+        // XCap's game ID is the native HWND. Change only our own window's
+        // Z order and keep it in the ordinary (non-topmost) window band.
+        unsafe {
+            if IsWindow(game) == 0 {
+                return;
+            }
+            let previous = GetWindow(game, GW_HWNDPREV);
+            if previous == overlay && IsWindowVisible(overlay) != 0 {
+                return;
+            }
+            let keep_order = previous == overlay;
+            let after = if keep_order
+                || previous.is_null()
+                || GetWindowLongW(previous, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0
+            {
+                HWND_TOP
+            } else {
+                previous
+            };
+            let mut flags =
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
+            if keep_order {
+                flags |= SWP_NOZORDER;
+            }
+            SetWindowPos(overlay, after, 0, 0, 0, 0, flags);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn place_above_game(&self, window: &Window) {
+        use objc2_app_kit::NSWindow;
+        use tao::platform::macos::WindowExtMacOS;
+        if self.game_focused.get() {
+            // Reveal at the normal window level while PoE2 is frontmost.
+            // This AppKit call preserves the active game and keyboard focus.
+            let overlay = unsafe { &*window.ns_window().cast::<NSWindow>() };
+            overlay.orderFrontRegardless();
+        }
     }
     pub fn configure(&self, window: &Window, viewport: Viewport) {
         #[cfg(target_os = "windows")]
@@ -136,7 +261,7 @@ impl NativeSurface {
     }
     pub fn apply_input(&self, window: &Window, regions: &[Rect]) {
         let interactive = self.visibility.get().visible() && cursor_in_regions(window, regions);
-        let _ = window.set_ignore_cursor_events(!interactive);
+        let _ = self.ignore_cursor(window, !interactive);
     }
     pub fn set_ready(&self, window: &Window, ready: bool) {
         let mut state = self.visibility.get();
@@ -157,18 +282,37 @@ impl NativeSurface {
             // both the game visibility gate and current page layout agree.
             // Leave the WebView running so it can load and measure its
             // configured viewport while the native window remains hidden.
-            let _ = window.set_ignore_cursor_events(true);
-            #[cfg(target_os = "macos")]
+            let _ = self.ignore_cursor(window, true);
             if state.visible() {
-                // Tao makes a shown macOS window key by default. Prevent
-                // activation during automatic display; restore eligibility
-                // afterwards for explicit panel clicks and search focus.
-                window.set_focusable(false);
-                window.set_visible(true);
-                window.set_focusable(true);
-                return;
+                self.place_above_game(window);
+            } else {
+                #[cfg(target_os = "windows")]
+                {
+                    use tao::platform::windows::WindowExtWindows;
+                    use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+                    unsafe {
+                        SetWindowPos(
+                            window.hwnd() as HWND,
+                            HWND_TOP,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_HIDEWINDOW
+                                | SWP_NOMOVE
+                                | SWP_NOSIZE
+                                | SWP_NOACTIVATE
+                                | SWP_NOZORDER,
+                        );
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    use objc2_app_kit::NSWindow;
+                    use tao::platform::macos::WindowExtMacOS;
+                    unsafe { &*window.ns_window().cast::<NSWindow>() }.orderOut(None);
+                }
             }
-            window.set_visible(state.visible());
         }
     }
 }

@@ -6,6 +6,7 @@ import queue
 import subprocess
 import threading
 import time
+import tomllib
 
 from PIL import Image
 
@@ -109,12 +110,11 @@ def screenshot(name):
 
 
 def click(label):
+    checked = {"Planning": "true", "Actual allocation": "false"}[label]
+    selector = f'button[role=switch][data-overexile-mode-switch][aria-checked="{checked}"]'
     result = evaluate(f"""(() => {{
-        const trigger=document.querySelector('[data-overexile-trigger]');
-        if(trigger && trigger.getAttribute('aria-expanded')!=='true') trigger.click();
-        const button=[...document.querySelectorAll('[data-overexile-control] button')]
-          .find(b=>b.textContent==={json.dumps(label)});
-        if (!button) return false;
+        const button=document.querySelector({json.dumps(selector)});
+        if (!button || !button.getBoundingClientRect().width) return false;
         button.click();return true;
     }})()""")
     assert result is True, f"Missing site control {label}"
@@ -149,8 +149,44 @@ def require_center(name, image, opaque):
         assert fraction < .02, "Opaque website center survived Actual allocation transition"
 
 
+def require_compact_sponsorship(snapshot, image):
+    footer = evaluate("""(() => {
+      const card = document.querySelector('.desk-foot > [data-testid="ad-slot-bottom-banner"]' +
+        '[data-ad-phase="sponsorship"][data-ad-provider="none"] > ' +
+        '[data-testid="ad-sponsorship-card-banner"][data-house-card]:only-child');
+      if (!card) return null;
+      const rect = e => { const r=e.getBoundingClientRect(); return [r.left,r.top,r.right,r.bottom]; };
+      const actions=[...card.querySelectorAll('button,a[href]')].filter(e=>e.getClientRects().length);
+      return {card:rect(card), shell:rect(card.parentElement), actions:actions.map(e=>{
+        const [l,t,r,b]=rect(e),x=Math.floor((l+r)/2),y=Math.floor((t+b)/2);
+        return [x,y,e.contains(document.elementFromPoint(x,y))];
+      })};
+    })()""")
+    if footer is None:
+        return
+    left, top, right, bottom = footer["shell"]
+    assert all(abs(a-b) <= 1 for a,b in zip(footer["shell"], footer["card"])), footer
+    assert abs(bottom-image.height) <= 1, footer
+    points = [(round((left+right)/2), int(top)-1, False)]
+    if left >= 1 and right+1 < image.width:
+        points.extend([(int(left)-1, int((top+bottom)/2), False),
+                       (int(right)+1, int((top+bottom)/2), False)])
+    for x, y, reachable in footer["actions"]:
+        assert reachable, footer
+        points.append((x, y, True))
+    for x, y, claimed in points:
+        assert (image.getpixel((x,y))[3] > 0) == claimed, (x,y,"footer pixels",claimed)
+        for field in ("rects", "panel_rects"):
+            covered = any(r["x"] <= x < r["x"]+r["width"] and r["y"] <= y < r["y"]+r["height"]
+                          for r in snapshot[field])
+            assert covered == claimed, (x,y,field,claimed)
+    print(f"SITE measured sponsorship footer {footer}", flush=True)
+
+
 try:
+    version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
     script = ("window.__overexileStartMode='planner';"
+              f"window.__overexileVersion={json.dumps(version)};"
               "window.__overexileChannel='" + "b"*64 + "';\n"
               + Path("assets/bridge.js").read_text())
     send("init", data_dir=str(tmp / "profile"), url="https://app.solvedexile.com/poe2",
@@ -196,8 +232,9 @@ try:
     require_center("full-planner", screenshot("site-full"), opaque=True)
 
     click("Actual allocation")
-    wait_snapshot("game", tree=True, timeout=8)
+    game_snapshot = wait_snapshot("game", tree=True, timeout=8)
     game = screenshot("site-game")
+    require_compact_sponsorship(game_snapshot, game)
     if os.getenv("OE_DIAGNOSE_ALPHA"):
         print("SITE computed canvas/center layers:", evaluate(r"""(() => {
           const sample=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return {
@@ -230,7 +267,7 @@ try:
         evaluate("""(()=>{document.documentElement.style.removeProperty('transform');return true})()""")
     require_center("actual-allocation", game, opaque=False)
 
-    click("Hide")
+    evaluate("window.__overexile.setMode('collapsed')")
     snapshot = wait_snapshot("collapsed", timeout=8)
     assert len(snapshot["rects"]) == 1, snapshot["rects"]
     hidden = screenshot("site-collapsed")

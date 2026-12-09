@@ -11,7 +11,25 @@ import time
 root=Path(os.environ["OE_TMP"])
 assert root.name.startswith("overexile-hotkey-test.")
 assert os.environ.get("WAYLAND_DISPLAY")=="overexile-hotkey-test"
-assert Path(os.environ["XDG_RUNTIME_DIR"]).parent==root and not os.environ.get("DISPLAY")
+assert Path(os.environ["XDG_RUNTIME_DIR"]).parent == root
+assert re.fullmatch(r':\d+(?:\.\d+)?', os.environ['DISPLAY'])
+parent = int(Path(f'/proc/{os.getppid()}/stat').read_text().rsplit(')', 1)[1].split()[1])
+owner = subprocess.check_output(['gdbus','call','--session','--dest','org.freedesktop.DBus',
+    '--object-path','/org/freedesktop/DBus','--method','org.freedesktop.DBus.GetConnectionUnixProcessID',
+    'org.kde.KWin'], text=True)
+assert owner.strip() == f'(uint32 {parent},)' and Path(f'/proc/{parent}/comm').read_text().strip() == 'kwin_wayland'
+game = subprocess.Popen(['xmessage', '-title', 'Path of Exile 2', 'Private shortcut fixture'])
+def game_id():
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        prop = subprocess.check_output(['xprop','-root','_NET_ACTIVE_WINDOW'], text=True)
+        match = re.search('0x[1-9a-f][0-9a-f]*', prop)
+        if match:
+            name = subprocess.check_output(['xprop','-id',match[0],'WM_NAME'], text=True)
+            if '"Path of Exile 2"' in name:
+                return int(match[0], 16)
+        time.sleep(.05)
+    raise AssertionError('Synthetic shortcut target did not become active')
 path=os.environ.get("OVEREXILE_KDE_HOST","target/kde-overlay/overexile-kde-host")
 real_search=os.getenv("OVEREXILE_TEST_REAL_SEARCH")=="1"
 log=(root/"host.log").open("w")
@@ -155,7 +173,7 @@ try:
            input.focus();return true;}};"""
     if real_search:script="window.__overexileStartMode='planner';window.__overexileChannel='"+"b"*64+"';\n"+Path("assets/bridge.js").read_text()
     send("init",data_dir=str(root/"profile"),url="https://app.solvedexile.com/poe2",planner_only=False,script=script)
-    send("configure",x=0,y=0,width=int(os.environ["OE_HOTKEY_WIDTH"]),height=int(os.environ["OE_HOTKEY_HEIGHT"]))
+    send("configure",target_id=game_id(),x=0,y=0,width=int(os.environ["OE_HOTKEY_WIDTH"]),height=int(os.environ["OE_HOTKEY_HEIGHT"]))
     send("show",visible=True)
     wait(lambda e:e.get("kind")=="loaded",20)
     if real_search:
@@ -225,4 +243,5 @@ finally:
     except BrokenPipeError:pass
     try:host.wait(timeout=8)
     except subprocess.TimeoutExpired:host.kill();host.wait()
+    game.terminate();game.wait(timeout=5)
     log.close()

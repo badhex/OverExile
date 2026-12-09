@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use tempfile::{NamedTempFile, TempDir};
 
 mod browser_bundle;
+pub mod mobalytics;
 pub use browser_bundle::import_browser_bundle;
 
 const ORIGIN_DB: &str = "storage/default/https+++app.solvedexile.com/ls/data.sqlite";

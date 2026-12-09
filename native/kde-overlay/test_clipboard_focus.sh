@@ -15,8 +15,12 @@ duration=100s
 if [[ "${1:-}" == "--planner-windows" ]]; then
     export OE_TEST_PLANNER_WINDOWS=1
     duration=240s
+elif [[ "${1:-}" == "--mobalytics-guide" ]]; then
+    export OE_TEST_MOBALYTICS_GUIDE=1
+elif [[ "${1:-}" == "--authentication-return" ]]; then
+    export OE_TEST_AUTH_RETURN=1
 elif [[ $# -ne 0 ]]; then
-    echo "Usage: $0 [--planner-windows]" >&2
+    echo "Usage: $0 [--planner-windows|--mobalytics-guide|--authentication-return]" >&2
     exit 2
 fi
 unset DISPLAY XAUTHORITY WAYLAND_SOCKET SESSION_MANAGER

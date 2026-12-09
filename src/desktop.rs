@@ -25,6 +25,7 @@ use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
 mod auth_window;
 mod camera;
+mod guide_import;
 mod motion;
 mod planning;
 #[cfg(target_os = "linux")]
@@ -33,6 +34,7 @@ mod realm;
 mod search_hotkey;
 mod tray;
 mod update_manager;
+use guide_import::GuideImport;
 use planning::{HostCommand, PlanningState};
 use realm::{Realm, RealmPreference};
 use tray::{Tray, TrayAction, TrayState};
@@ -40,6 +42,13 @@ use update_manager::{update_button_script, Activity, UpdateManager, UpdateOffer,
 
 const TREE_URL: &str = "https://raw.githubusercontent.com/grindinggear/poe2-skilltree-export/bd87e6512c92b868542eddfb1ba4ea8b6dc2da36/data.json";
 const TREE_FILE: &str = "poe2-0.5.5.json";
+const PLANNER_BRIDGE: &str = concat!(
+    "(() => {\n",
+    include_str!("../assets/mobalytics.js"),
+    "\n",
+    include_str!("../assets/bridge.js"),
+    "\n})();"
+);
 const BUG_REPORT_URL: &str = concat!(
     env!("CARGO_PKG_REPOSITORY"),
     "/issues/new?template=bug_report.md"
@@ -449,8 +458,15 @@ fn private_channel() -> Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 fn channel_script(channel: &str, camera_sync: bool) -> String {
-    format!("if (location.origin === 'https://app.solvedexile.com' && window.top === window) {{ window.__overexileChannel = {}; window.__overexileCameraSyncEnabled = {camera_sync}; }}",
-        serde_json::to_string(channel).unwrap_or_default())
+    let channel = serde_json::json!(channel);
+    let version = serde_json::json!(env!("CARGO_PKG_VERSION"));
+    format!(
+        "if (location.origin === 'https://app.solvedexile.com' && window.top === window) {{
+            window.__overexileChannel = {channel};
+            window.__overexileVersion = {version};
+            window.__overexileCameraSyncEnabled = {camera_sync};
+        }}"
+    )
 }
 fn open_external(url: &str) {
     if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() > 4096 {
@@ -573,7 +589,7 @@ fn webview(
     let script = format!(
         "{import}\n{planner_init}\n{}\n{}",
         channel_script(&channel, !planner_only),
-        include_str!("../assets/bridge.js")
+        PLANNER_BRIDGE
     );
     let reset_proxy = proxy.clone();
     let auth_proxy = proxy.clone();
@@ -1145,6 +1161,9 @@ pub fn run() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         use tao::platform::unix::EventLoopBuilderExtUnix;
+        if !options.planner_only {
+            platform::prepare_gtk_overlay()?;
+        }
         event_builder.with_app_id("com.overexile.desktop");
     }
     let mut event_loop = event_builder.build();
@@ -1156,7 +1175,6 @@ pub fn run() -> Result<()> {
         .with_decorations(options.planner_only)
         .with_visible(options.planner_only && !options.start_paused)
         .with_transparent(!options.planner_only)
-        .with_always_on_top(!options.planner_only)
         .with_focused(false)
         .with_resizable(options.planner_only);
     #[cfg(target_os = "linux")]
@@ -1230,6 +1248,7 @@ pub fn run() -> Result<()> {
     let mut visible = options.planner_only && !options.start_paused;
     let mut last_regions = Vec::<Rect>::new();
     let mut guide_sync = GuideSync::new();
+    let mut guide_import = GuideImport::default();
     let mut last_status = String::new();
 
     let mut last_log = String::new();
@@ -1238,6 +1257,7 @@ pub fn run() -> Result<()> {
     let mut page_ready = false;
     let mut site_layout = overlay::SiteLayoutGate::default();
     let mut authentication = None::<auth_window::AuthWindow>;
+    let mut refresh_after_sign_in = false;
     let mut tray: Option<Tray> = None;
     let mut last_tray_refresh = Instant::now() - Duration::from_secs(1);
     let mut last_update_offer: Option<Option<UpdateOffer>> = None;
@@ -1270,8 +1290,7 @@ pub fn run() -> Result<()> {
             } => {
                 if authentication.as_ref().is_some_and(|auth| auth.window.id() == window_id) {
                     authentication = None;
-                    site_layout.reset();snapshot=None;page_ready=false;frame_dirty=true;
-                    let _ = view.load_url(realm.url());
+                    frame_dirty = true;
                     if options.planner_only {
                         visible = !visibility.paused();
                         window.set_visible(visible);
@@ -1373,6 +1392,11 @@ pub fn run() -> Result<()> {
                     open_external(BUG_REPORT_URL);
                 }
             }
+            Event::UserEvent(UserEvent::Website(Message::MobalyticsLoad { request, url })) => {
+                if visible && authentication.is_none() {
+                    guide_import.load(request, url);
+                }
+            }
             Event::UserEvent(UserEvent::Website(Message::Hide)) => {
                 if options.planner_only {
                     *flow = ControlFlow::Exit;
@@ -1413,11 +1437,25 @@ pub fn run() -> Result<()> {
                 frame_dirty = true;
             }
             Event::MainEventsCleared => {
+                if let Some(script) = guide_import.poll() {
+                    let _ = view.evaluate_script(&script);
+                }
+                // Reveal the original document before the browser can ask
+                // about reloading it. A dirty build can finish saving first.
+                if refresh_after_sign_in && authentication.is_none() && visible
+                    && (page_ready || options.planner_only)
+                    && snapshot.as_ref().is_some_and(|s| !s.planner_dirty)
+                {
+                    refresh_after_sign_in = false;
+                    let _ = view.evaluate_script(
+                        "if (!document.querySelector('[data-testid=desk-save] .desk-tb-save-dot')) location.reload()"
+                    );
+                }
                 if let Some(auth) = authentication.as_mut() {
                     if auth.returned() {
                         authentication=None;
-                        site_layout.reset();snapshot=None;page_ready=false;frame_dirty=true;
-                        let _=view.load_url(realm.url());
+                        refresh_after_sign_in=true;
+                        frame_dirty=true;
                         if options.planner_only {
                             visible = !visibility.paused();
                             window.set_visible(visible);
@@ -1426,6 +1464,9 @@ pub fn run() -> Result<()> {
                     }
                 }
                 if let Some(update) = take_frame(&frames) {
+                    if let Some(native) = &surface {
+                        native.follow_game(&window, update.target.as_ref());
+                    }
                     frame = update;
                     frame_dirty = true;
                 }

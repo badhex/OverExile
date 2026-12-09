@@ -57,13 +57,24 @@ impl Point {
     }
 }
 
+const FALLBACK_HUD_TOP: f64 = 0.965;
+// The bottom corners flare inward where the two action bars meet the XP rail.
+const LOWER_HUD_CORNER: f64 = 0.54;
+
 fn tree_area(x: f64, y: f64, width: f64, height: f64, pad: f64) -> bool {
+    tree_area_above_hud(x, y, width, height, pad, FALLBACK_HUD_TOP)
+}
+
+fn tree_area_above_hud(x: f64, y: f64, width: f64, height: f64, pad: f64, hud_top: f64) -> bool {
     // Ignore fixed controls on the passive screen. Coordinates and dimensions
     // are measured in the same pixel space, irrespective of DPI.
     x >= pad
         && x < width - pad
         && y >= pad
-        && y < height * 0.965 - pad
+        && y < height * hud_top - pad
+        && !(y >= height * FALLBACK_HUD_TOP - pad
+            && (x < height * LOWER_HUD_CORNER + pad
+                || x >= width - height * LOWER_HUD_CORNER - pad))
         && !(y < 0.058 * height + pad && (x - width * 0.5).abs() < 0.34 * height)
         && !(y < 0.27 * height + pad && x > width - 0.28 * height - pad)
         && !(y > 0.72 * height - pad
@@ -3997,6 +4008,46 @@ mod tests {
         assert!(!game_tree_content_position(1230.0, 90.0, 1280, 720));
         assert!(!game_tree_content_position(60.0, 680.0, 1280, 720));
         assert!(!game_tree_content_position(-2.0, 300.0, 1280, 720));
+    }
+
+    #[test]
+    fn bottom_center_clips_to_the_visible_experience_bar() {
+        for (w, h, top) in [(1280, 720, 709), (1600, 900, 883), (2560, 1440, 1417)] {
+            let mut image = scene(w, h);
+            let middle = f64::from(w) / 2.;
+            let exposed = |surface: TreeSurface, x: f64, y: f64| {
+                surface
+                    .projection_regions(w.into(), h.into(), &[])
+                    .iter()
+                    .any(|&[l, t, rw, rh]| x >= l && x < l + rw && y >= t && y < t + rh)
+            };
+            // A thin passive connection alone is not the HUD frame.
+            for x in w / 3..w * 2 / 3 {
+                image.put_pixel(x, top, Rgb([104, 96, 86]));
+            }
+            let bare = passive_tree_surface(&image).unwrap();
+            assert!(!exposed(bare, middle, f64::from(top - 4)));
+            for y in top + 1..h {
+                for x in w / 3..w * 2 / 3 {
+                    image.put_pixel(x, y, Rgb([61, 55, 47]));
+                }
+            }
+            let surface = passive_tree_surface(&image).unwrap();
+            assert!(
+                exposed(surface, middle, f64::from(top - 2)),
+                "{w}x{h} loses visible tree"
+            );
+            assert!(surface.contains(middle, f64::from(top - 2), w.into(), h.into(), 0.));
+            assert!(
+                !exposed(surface, middle, top.into()),
+                "the experience bar must stay clear"
+            );
+            assert!(!surface.contains(middle, top.into(), w.into(), h.into(), 0.));
+            assert!(
+                !exposed(surface, f64::from(h) * 0.51, f64::from(top - 2)),
+                "the new strip must not cover a corner HUD ornament"
+            );
+        }
     }
 
     #[test]

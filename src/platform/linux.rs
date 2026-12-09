@@ -1,7 +1,6 @@
 use super::{game_title, GameFrame, GameTarget};
 use anyhow::{anyhow, bail, Context, Result};
-use gtk::prelude::*;
-use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use gtk::{gdk, prelude::*};
 use image::RgbImage;
 use overexile::overlay::{Rect, Viewport};
 use std::{
@@ -660,75 +659,55 @@ fn decode_pixels_sampled(
         .ok_or_else(|| anyhow!("invalid pixel buffer dimensions"))
 }
 
-/// Layer-shell surfaces can sit above a fullscreen game on KDE. GTK's
-/// input shape is separate from rendering, so center markers remain visible.
+/// The game is an X11 or XWayland window. Use the same display for GTK so
+/// the window manager can keep the overlay together with that game.
+pub fn prepare_gtk_overlay() -> Result<()> {
+    gdk::set_allowed_backends("x11");
+    gtk::init().context("the GTK overlay needs the game's X11 display (GDK_BACKEND=x11)")?;
+    Ok(())
+}
+
 pub struct NativeSurface {
-    layer_shell: bool,
+    native: gdk::Window,
+    owner: Cell<Option<u32>>,
 }
 impl NativeSurface {
     pub fn new(window: &Window) -> Result<Self> {
         let gtk_window = window.gtk_window();
-        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
-            && std::env::var("GDK_BACKEND").as_deref() != Ok("x11");
-        let layer_shell = wayland && gtk_layer_shell::is_supported();
-        if wayland && !layer_shell {
-            bail!("this Wayland compositor does not support layer-shell; use X11 or KDE Wayland");
-        }
-        if layer_shell {
-            gtk_window.init_layer_shell();
-            gtk_window.set_namespace("overexile");
-            gtk_window.set_layer(Layer::Overlay);
-            gtk_window.set_exclusive_zone(-1);
-            gtk_window.set_anchor(Edge::Top, true);
-            gtk_window.set_anchor(Edge::Left, true);
-            gtk_window.set_keyboard_mode(KeyboardMode::OnDemand);
-        }
         gtk_window.set_skip_taskbar_hint(true);
         gtk_window.set_skip_pager_hint(true);
         gtk_window.set_focus_on_map(false);
-        eprintln!(
-            "Native Linux surface: layer-shell={layer_shell}, realized={}",
-            gtk_window.is_realized()
-        );
-        Ok(Self { layer_shell })
+        // Install the owner before the first map, without showing the window.
+        gtk_window.realize();
+        let native = gtk_window.window().context("realize the GTK overlay")?;
+        Ok(Self {
+            native,
+            owner: Cell::new(None),
+        })
+    }
+
+    pub fn follow_game(&self, _: &Window, target: Option<&GameTarget>) {
+        let owner = target.and_then(|game| u32::try_from(game.id).ok());
+        if self.owner.replace(owner) == owner {
+            return;
+        }
+        let property = gdk::Atom::intern("WM_TRANSIENT_FOR");
+        if let Some(xid) = owner {
+            gdk::property_change(
+                &self.native,
+                &property,
+                &gdk::SELECTION_TYPE_WINDOW,
+                32,
+                gdk::PropMode::Replace,
+                gdk::ChangeData::ULongs(&[xid.into()]),
+            );
+        } else {
+            gdk::property_delete(&self.native, &property);
+        }
     }
     pub fn configure(&self, window: &Window, viewport: Viewport) {
-        let gtk_window = window.gtk_window();
-        if self.layer_shell {
-            let display = gtk_window.display();
-            // Tao's physical positions match the game's XWayland coordinates.
-            // Convert to the selected monitor's GTK logical coordinates.
-            let mut selected = None;
-            for i in 0..display.n_monitors() {
-                let Some(monitor) = display.monitor(i) else {
-                    continue;
-                };
-                let r = monitor.geometry();
-                let s = monitor.scale_factor().max(1);
-                let x = r.x() * s;
-                let y = r.y() * s;
-                let cx = viewport.x + viewport.width as i32 / 2;
-                let cy = viewport.y + viewport.height as i32 / 2;
-                if cx >= x && cy >= y && cx < x + r.width() * s && cy < y + r.height() * s {
-                    selected = Some((monitor, x, y, s));
-                    break;
-                }
-            }
-            if let Some((monitor, x, y, s)) = selected {
-                gtk_window.set_monitor(&monitor);
-                gtk_window.set_layer_shell_margin(Edge::Left, (viewport.x - x) / s);
-                gtk_window.set_layer_shell_margin(Edge::Top, (viewport.y - y) / s);
-                let w = (viewport.width / s as u32).max(1) as i32;
-                let h = (viewport.height / s as u32).max(1) as i32;
-                gtk_window.set_default_size(w, h);
-                gtk_window.resize(w, h);
-            } else {
-                window.set_inner_size(PhysicalSize::new(viewport.width, viewport.height));
-            }
-        } else {
-            window.set_outer_position(PhysicalPosition::new(viewport.x, viewport.y));
-            window.set_inner_size(PhysicalSize::new(viewport.width, viewport.height));
-        }
+        window.set_outer_position(PhysicalPosition::new(viewport.x, viewport.y));
+        window.set_inner_size(PhysicalSize::new(viewport.width, viewport.height));
     }
     pub fn apply_input(&self, window: &Window, regions: &[Rect]) {
         let Some(native) = window.gtk_window().window() else {
@@ -772,13 +751,12 @@ impl NativeSurface {
             if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
                 let w = window.gtk_window();
                 eprintln!(
-                    "Surface show mapped={} realized={} allocation={}x{} opacity={} layer={}",
+                    "Surface show mapped={} realized={} allocation={}x{} opacity={}",
                     w.is_mapped(),
                     w.is_realized(),
                     w.allocated_width(),
                     w.allocated_height(),
-                    w.opacity(),
-                    w.is_layer_window()
+                    w.opacity()
                 );
             }
         } else {

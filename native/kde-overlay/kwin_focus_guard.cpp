@@ -58,6 +58,17 @@ void KWinFocusGuard::setTarget(quint32 xid, const QString &output)
 void KWinFocusGuard::request(bool pointer)
 {
     if (stopping_ || !preparation_.request()) return;
+    // If KWin unloaded our script, only a new, explicit opening can start
+    // a new lease. Never replay the gesture that timed out.
+    if (unavailable_ && bus_ && !plugin_.isEmpty()) {
+        const QDBusReply<bool> loaded = bus_->call(
+            scriptingCall(QStringLiteral("isScriptLoaded"), {plugin_}), QDBus::Block, 350);
+        if (loaded.isValid() && !loaded.value()) {
+            unregisterEndpoint();
+            scriptStarted_ = granted_ = unavailable_ = false;
+            startScript();
+        }
+    }
     // Only a fresh native pointer gesture may hand focus over from a
     // different application. A repeated press cannot extend an old lease.
     pointerAt_ = pointer ? QDateTime::currentMSecsSinceEpoch() : 0;
@@ -88,7 +99,7 @@ void KWinFocusGuard::unavailable(const char *reason)
     if (preparation_.requested())
         preparation_.acknowledge(preparation_.epoch(), FocusPreparation::Status::Denied);
     if (!unavailable_)
-        std::fprintf(stderr, "OverExile: fullscreen focus stacking unavailable (%s); retaining normal keyboard access.\n", reason);
+        std::fprintf(stderr, "OverExile: game-relative stacking unavailable (%s).\n", reason);
     unavailable_ = true;
     retireUnusedScript();
 }
@@ -103,10 +114,10 @@ QString KWinFocusGuard::lease(const QString &token)
 {
     if (!authenticated(token)) return {};
     if (stopping_ || unavailable_) return jsonString({{"stop", true}});
-    granted_ = granted_ || (preparation_.requested() && target_);
+    granted_ = granted_ || target_ != 0;
     return jsonString({{"target_id", double(target_)}, {"output", output_},
         {"epoch", QString::number(preparation_.epoch())}, {"interactive", preparation_.requested()},
-        {"pointer_at", double(pointerAt_)}});
+        {"pointer_at", double(pointerAt_)}, {"keyboard_ready", preparation_.ready()}});
 }
 
 void KWinFocusGuard::acknowledge(const QString &token, const QString &payload)
@@ -140,11 +151,9 @@ void KWinFocusGuard::unregisterEndpoint()
 
 void KWinFocusGuard::retireUnusedScript()
 {
-    // An unloaded or partially started script with no granted interactive
-    // lease has never been allowed to mutate stacking. It can be removed
-    // even if its JavaScript failed before the watchdog was established.
-    // Once an interactive reply has left the helper, only the script may
-    // restore/unload; the grant might still be in flight.
+    // After the script receives a target it may own desktop constraints,
+    // even while the overlay is click-through. Let its watchdog release
+    // them. A script that never received a target can be unloaded directly.
     if (!scriptStarted_ || granted_ || !bus_) return;
     bus_->asyncCall(scriptingCall(QStringLiteral("unloadScript"), {plugin_}), 350);
     scriptStarted_ = false;

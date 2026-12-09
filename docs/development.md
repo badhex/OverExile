@@ -8,7 +8,7 @@ Run the commands in this guide from the root of a source checkout. Use Rust 1.90
 
 ### Linux (Ubuntu/KDE)
 
-Install a C/C++ compiler, CMake, pkg-config, and curl. The Rust WebView backend uses GTK3, WebKitGTK 4.1, and gtk-layer-shell. On Ubuntu, the scripts can obtain development dependencies inside the project without sudo or system-wide changes:
+Install a C/C++ compiler, CMake, pkg-config, and curl. The Rust WebView backend uses GTK3 and WebKitGTK 4.1. On Ubuntu, the scripts can obtain development dependencies inside the project without sudo or system-wide changes:
 
 ```bash
 ./scripts/bootstrap-linux.sh
@@ -72,6 +72,7 @@ For Linux browser interaction and compositor tests:
 
 ```bash
 GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py
+scripts/test-gtk-stacking.sh
 native/kde-overlay/test_virtual_wayland.sh
 native/kde-overlay/test_browser_alpha.sh
 native/kde-overlay/test_browser_alpha.sh --pixel-quality 1.25
@@ -80,11 +81,15 @@ native/kde-overlay/test_fullscreen_focus.sh
 OVEREXILE_TEST_FOCUS_STALL=1 native/kde-overlay/test_fullscreen_focus.sh
 native/kde-overlay/test_clipboard_focus.sh
 native/kde-overlay/test_clipboard_focus.sh --planner-windows
+native/kde-overlay/test_clipboard_focus.sh --mobalytics-guide
+native/kde-overlay/test_clipboard_focus.sh --authentication-return
 ```
 
 The virtual-compositor tests require KWin, Spectacle, Xvfb, and the Qt runtime. They use disposable profiles, not the user's live build. The real-site test requires network access. Pixel-quality tests accept scale factors `1`, `1.25`, and `2`.
 
 The fullscreen focus tests start a separate KWin/XWayland session with synthetic game and desktop panel windows. The clipboard focus test requires `wl-copy` and `wl-paste` from `wl-clipboard`. It uses private Xvfb and KWin with disposable text fixtures.
+
+`scripts/test-gtk-stacking.sh` runs the release GTK controller under both KWin/X11 and KWin/XWayland. It requires Python Tk, Xvfb and `xprop`. The `--authentication-return` browser test uses OpenSSL and local HTTPS pages to check cancelling sign-in and choosing whether to leave an unsaved planner.
 
 The `--planner-windows` test opens the live planner in a disposable profile. It checks native file import, planner tabs, dialogs, and the return to Actual allocation. The test does not sign in or save to the user's build library.
 

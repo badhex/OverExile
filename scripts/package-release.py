@@ -89,7 +89,7 @@ On Ubuntu 26.04, install these runtime packages from the official repositories:
 
 ```sh
 sudo apt update
-sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 libgtk-layer-shell0 \\
+sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 \\
   layer-shell-qt liblayershellqtinterface6 libkf6globalaccel6 \\
   qt6-wayland qt6-qpa-plugins qml6-module-qtquick \\
   qml6-module-qtquick-window qml6-module-qtqml-workerscript \\

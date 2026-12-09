@@ -65,6 +65,44 @@ pub enum Mode {
     Collapsed,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(from = "serde_json::Value")]
+pub struct HighlightColors {
+    pub missing: String,
+    pub incorrect: String,
+    pub completed: String,
+    pub search: String,
+}
+
+impl Default for HighlightColors {
+    fn default() -> Self {
+        Self::from(serde_json::Value::Null)
+    }
+}
+
+impl From<serde_json::Value> for HighlightColors {
+    fn from(value: serde_json::Value) -> Self {
+        let color = |kind: &str, default: &str| {
+            value
+                .get(kind)
+                .and_then(|v| v.as_str())
+                .filter(|s| {
+                    s.len() == 7
+                        && s.starts_with('#')
+                        && s.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+                })
+                .unwrap_or(default)
+                .to_ascii_lowercase()
+        };
+        Self {
+            missing: color("missing", "#00e5ff"),
+            incorrect: color("incorrect", "#ff3545"),
+            completed: color("completed", "#68b8c4"),
+            search: color("search", "#ff6767"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Snapshot {
     pub mode: Mode,
@@ -81,6 +119,8 @@ pub struct Snapshot {
     pub planner_ptr: Option<bool>,
     #[serde(default)]
     pub show_allocated: bool,
+    #[serde(default)]
+    pub highlight_colors: HighlightColors,
     #[serde(default)]
     pub node_power: bool,
     #[serde(default)]
@@ -170,6 +210,11 @@ pub enum Message {
     Close,
     #[serde(rename = "report-bug")]
     ReportBug,
+    #[serde(rename = "mobalytics-load")]
+    MobalyticsLoad {
+        request: String,
+        url: String,
+    },
     #[serde(rename = "install-update")]
     InstallUpdate {
         token: String,
@@ -195,6 +240,15 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         return None;
     }
     let message: Message = serde_json::from_str(body).ok()?;
+    if let Message::MobalyticsLoad { request, url } = &message {
+        if request.len() != 32
+            || !request.bytes().all(|c| c.is_ascii_hexdigit())
+            || url.is_empty()
+            || url.len() > 4096
+        {
+            return None;
+        }
+    }
     if let Message::Snapshot(s) = &message {
         if s.camera_sync.is_some_and(|id| {
             id == 0
@@ -351,6 +405,29 @@ pub struct Marker {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn guide_load_requests_are_authenticated_and_bounded() {
+        let channel = "a".repeat(64);
+        let body = |request: &str, url: &str| {
+            serde_json::json!({
+                "type":"mobalytics-load", "channel":channel, "request":request, "url":url
+            })
+            .to_string()
+        };
+        let request = "01234567abcd456789ab0123456789ab";
+        let url = "https://mobalytics.gg/poe-2/profile/p4wnyhof/builds/plant-druid-perfected";
+        assert!(parse_authenticated_message(SITE, &body(request, url), &channel).is_some());
+        assert!(parse_authenticated_message(SITE, &body(request, url), &"b".repeat(64)).is_none());
+        assert!(parse_authenticated_message(
+            "https://mobalytics.gg",
+            &body(request, url),
+            &channel
+        )
+        .is_none());
+        assert!(parse_message(SITE, &body("invalid", url)).is_none());
+        assert!(parse_message(SITE, &body(request, &"x".repeat(4097))).is_none());
+    }
 
     #[test]
     fn snapshot_search_input_is_bounded_before_projection() {
@@ -548,6 +625,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            highlight_colors: HighlightColors::default(),
             node_power: false,
             node_power_loading: false,
             node_power_key: None,

@@ -14,19 +14,19 @@ if [[ "${OVEREXILE_TEST_REAL_SEARCH:-}" == 1 ]]; then
 else
   export OE_HOTKEY_WIDTH=900 OE_HOTKEY_HEIGHT=600
 fi
-result=0
-timeout 100s dbus-run-session -- bash -euo pipefail -c '
-kwin_wayland --virtual --width "$OE_HOTKEY_WIDTH" --height "$OE_HOTKEY_HEIGHT" --socket overexile-hotkey-test \
-  --no-lockscreen --no-kactivities >"$OE_TMP/kwin.log" 2>&1 &
-kwin=$!
-trap "kill $kwin 2>/dev/null || true; wait $kwin 2>/dev/null || true" EXIT
-for i in $(seq 1 100); do
-  [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
-  sleep .05
-done
-[[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]
+# Give the shortcut the same exact XWayland target as the real controller.
+# KWin passes its private display and Xauthority only to this session.
+cat > "$tmp/session" <<'EOF'
+#!/usr/bin/env bash
 python3 native/kde-overlay/test_hotkey.py
-' >"$tmp/session.log" 2>&1 || result=$?
+echo "$?" > "$OE_TMP/result"
+EOF
+chmod 700 "$tmp/session"
+result=0
+timeout 100s dbus-run-session -- kwin_wayland --virtual --width "$OE_HOTKEY_WIDTH" --height "$OE_HOTKEY_HEIGHT" \
+  --socket "$WAYLAND_DISPLAY" --no-lockscreen --no-kactivities --xwayland \
+  --exit-with-session "$tmp/session" >"$tmp/session.log" 2>&1 || result=$?
+if [[ ! -f "$tmp/result" ]]; then result=1; elif [[ "$result" == 0 ]]; then result="$(cat "$tmp/result")"; fi
 grep -E '^HOTKEY|^Traceback|^AssertionError' "$tmp/session.log" || true
 python3 - "$tmp" <<'PY_CLEAN'
 from pathlib import Path

@@ -8,10 +8,12 @@ import re
 import subprocess
 import threading
 import time
+import tomllib
 
-from PIL import Image, ImageChops, ImageGrab
+from PIL import Image, ImageChops, ImageColor, ImageGrab
 
 root = Path(os.environ['OE_TMP'])
+package_version = tomllib.loads(Path('Cargo.toml').read_text())['package']['version']
 assert root.name.startswith('overexile-clipboard-focus.')
 assert Path(os.environ['HOME']) == root / 'home'
 assert Path(os.environ['XDG_RUNTIME_DIR']) == root / 'runtime'
@@ -94,12 +96,12 @@ flush(outer)
 def intern(name): return atom(display, name.encode(), 0)
 
 
-def fixture(title, width, height, fullscreen=False):
+def fixture(title, width, height, states=()):
     window = create_window(display, desktop_root, 0, 0, width, height, 0, 0, 0x304050)
     store_name(display, window, title.encode())
-    if fullscreen:
-        state = (ulong * 1)(intern('_NET_WM_STATE_FULLSCREEN'))
-        change_property(display, window, intern('_NET_WM_STATE'), 4, 32, 0, C.cast(state, ptr), 1)
+    if states:
+        values = (ulong * len(states))(*(intern(state) for state in states))
+        change_property(display, window, intern('_NET_WM_STATE'), 4, 32, 0, C.cast(values, ptr), len(states))
     map_window(display, window)
     flush(display)
     return window
@@ -148,16 +150,30 @@ def keys(*names):
         flush(outer); time.sleep(.035)
 
 
-game = fixture('Path of Exile 2', 2560, 1440, fullscreen=True)
+game_states = ['_NET_WM_STATE_FULLSCREEN']
+host_env = dict(os.environ, WAYLAND_DEBUG='client')
+auth_fixture = None
+if os.getenv('OE_TEST_AUTH_RETURN'):
+    from test_auth_return import exercise as exercise_auth, kwin_windows, local_provider
+    auth_fixture, private_env = local_provider(root)
+    host_env['QTWEBENGINE_CHROMIUM_FLAGS'] = private_env['QTWEBENGINE_CHROMIUM_FLAGS']
+if os.getenv('OE_TEST_PLANNER_WINDOWS') or auth_fixture:
+    # An ordinary chooser can receive keys behind an already-raised game.
+    # A theme that supplies its own picker also exercises the native lifecycle.
+    game_states.append('_NET_WM_STATE_ABOVE')
+    host_env['QT_QPA_PLATFORMTHEME'] = os.getenv('OVEREXILE_TEST_DIALOG_THEME', 'gtk3')
+game = fixture('Path of Exile 2', 2560, 1440, game_states)
 wait_until(lambda: game in ids('_NET_CLIENT_LIST_STACKING'), 'Private fullscreen fixture is missing')
 activate(game)
 wait_until(lambda: ids('_NET_ACTIVE_WINDOW') == [game], 'Private fullscreen fixture did not activate')
 log = (root / 'host.log').open('w')
 host = subprocess.Popen([os.environ.get('OVEREXILE_KDE_HOST', 'target/kde-overlay/overexile-kde-host')],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True,
-                        env=dict(os.environ, WAYLAND_DEBUG='client'))
+                        env=host_env)
 events, lock = queue.Queue(), threading.Lock()
+host_actions = []
 latest, layout, loaded, native_focus, native_dialog_active = None, None, False, False, False
+navigation_count = 0
 
 
 def send(cmd, **args):
@@ -167,10 +183,11 @@ def send(cmd, **args):
 
 
 def reader():
-    global latest, layout, loaded, native_focus, native_dialog_active
+    global latest, layout, loaded, native_focus, native_dialog_active, navigation_count
     for line in host.stdout:
         event = json.loads(line)
         if event.get('kind') == 'navigation':
+            navigation_count += 1
             latest = layout = None
             loaded = False
         elif event.get('kind') == 'loaded':
@@ -181,6 +198,8 @@ def reader():
             native_dialog_active = event.get('active') is True
         elif event.get('kind') == 'website' and loaded:
             body = json.loads(event['body'])
+            if body.get('type') in ('report-bug', 'close', 'install-update', 'mobalytics-load'):
+                host_actions.append(body)
             if body.get('type') == 'snapshot':
                 latest = body
                 # Forward actual measured regions, as the desktop controller
@@ -218,8 +237,28 @@ def rect(selector):
       }return null})()""".replace('SELECTOR', json.dumps(selector)))
 
 
+def click_control(bounds, label):
+    previous = None
+    def ready():
+        nonlocal previous
+        current = bounds()
+        if not current or not latest:
+            previous = None
+            return None
+        x,y,w,h = current
+        cx,cy = x+w/2,y+h/2
+        measured = any(r['x'] <= cx < r['x']+r['width'] and r['y'] <= cy < r['y']+r['height']
+                       for r in latest['rects'])
+        # Portals can mount and animate a frame before their native input
+        # region arrives. Only click a settled position inside that region.
+        stable = previous is not None and all(abs(a-b)<.5 for a,b in zip(previous,current))
+        previous = current
+        return current if measured and stable else None
+    trusted_click(wait_until(ready, f'Missing native input region for {label}'))
+
+
 def click(selector):
-    trusted_click(wait_until(lambda: rect(selector), f'Missing visible control {selector}'))
+    click_control(lambda: rect(selector), selector)
 
 
 field = 'textarea[data-testid="build-import-textarea"]'
@@ -273,6 +312,66 @@ def private_screenshot():
         else: os.environ['XAUTHORITY'] = auth
 
 
+def mobalytics_import():
+    import base64
+    import xml.etree.ElementTree as ET
+    import zlib
+
+    open_import()
+    click(toggle)  # start with the site's built-in importer closed
+    click('[data-overexile-guide] summary')
+    url = '#overexile-guide-url'
+    load = '[data-overexile-guide-load]'
+    status = '[data-overexile-guide] [role=status]'
+    click(load)
+    wait_until(lambda: 'guide URL' in evaluate('document.querySelector(' + json.dumps(status) + ').textContent'),
+               'A missing guide URL did not show an inline validation message')
+    click(url)
+    guide_url = 'https://mobalytics.gg/poe-2/profile/p4wnyhof/builds/plant-druid-perfected'
+    copy_from_external_source(guide_url)
+    keys('Control_L', 'v')
+    click(load)
+    wait_until(lambda: len(host_actions) == 1, 'Load guide did not reach the native controller')
+    action = host_actions[-1]
+    assert action['url'] == guide_url and action['type'] == 'mobalytics-load'
+
+    def reply(payload):
+        evaluate('window.__overexile.receiveMobalytics(' + json.dumps(payload) + ')')
+    reply({'request':'stale', 'error':'stale response'})
+    assert rect(load) and evaluate('document.querySelector(' + json.dumps(load) + ').disabled')
+    reply({'request':action['request'], 'error':'Guide temporarily unavailable'})
+    wait_until(lambda: 'temporarily unavailable' in evaluate('document.querySelector(' + json.dumps(status) + ').textContent'),
+               'A failed request did not display the provider error')
+    click(load)
+    wait_until(lambda: len(host_actions) == 2, 'Retry did not reach the native controller')
+    assert host_actions[-1]['request'] != action['request']
+    if source := os.getenv('OVEREXILE_TEST_GUIDE_FIXTURE'):
+        guide = json.loads(Path(source).read_text())
+    else:
+        code = Path('tests/fixtures/planner-file-import.txt').read_text().strip()
+        guide = {'title':'Private guide', 'selected':0, 'variants':[
+            {'name':'Leveling', 'code':code}, {'name':'Endgame', 'code':code}]}
+    reply(dict(guide, request=host_actions[-1]['request']))
+    variant = '#overexile-guide-variant'
+    wait_until(lambda: rect(variant), 'Published guide variants did not appear')
+    click(variant)
+    last = len(guide['variants']) - 1
+    click('[data-overexile-option-index="' + str(last) + '"]')
+    wait_until(lambda: evaluate('document.querySelector("#overexile-guide-variant").selectedIndex') == last,
+               'Chosen guide variant did not stick')
+    private_screenshot().save(root / 'qa-mobalytics-import.png')
+    raw = guide['variants'][last]['code']
+    xml = ET.fromstring(zlib.decompress(base64.urlsafe_b64decode(raw + '===')))
+    spec = xml.find('./Tree/Spec')
+    nodes = {int(v) for v in spec.attrib['nodes'].split(',') if v}
+    click('[data-overexile-guide-create]')
+    wait_until(lambda: latest and latest.get('build') and
+               len(nodes.intersection(latest['build'].get('nodes', []))) >= max(1,len(nodes)//2),
+               'The selected variant did not become a new Solved Exile build', 30)
+    print('MOBALYTICS imported', guide['title'], guide['variants'][last]['name'],
+          'with', len(latest['build']['nodes']), 'allocated passives', flush=True)
+
+
 def popup_open(selector):
     # Only the verified Qt layer-shell host installs the local compatibility
     # menu. The actual site's HTML select stays in place and keeps its state.
@@ -287,13 +386,12 @@ def popup_open(selector):
             r['x']<=x+w/2<r['x']+r['width'] and r['y']<=y+h/2<r['y']+r['height'] for r in latest[key])
             for key in ('rects','panel_rects'))
     wait_until(cropped,'The menu did not establish its measured native crop')
-    time.sleep(.2)
-    after=private_screenshot()
     box=(round(x)+2,round(y)+2,round(x+w)-2,round(y+h)-2)
-    delta=ImageChops.difference(before.crop(box),after.crop(box))
-    peak=ImageChops.lighter(ImageChops.lighter(delta.getchannel('R'),delta.getchannel('G')),delta.getchannel('B'))
-    changed=sum(peak.histogram()[13:])
-    assert changed>(w-4)*(h-4)*.15, f'Menu pixels were not composed: {selector}'
+    def painted():
+        delta=ImageChops.difference(before.crop(box),private_screenshot().crop(box))
+        peak=ImageChops.lighter(ImageChops.lighter(delta.getchannel('R'),delta.getchannel('G')),delta.getchannel('B'))
+        return sum(peak.histogram()[13:])>(w-4)*(h-4)*.15
+    wait_until(painted,f'Menu pixels were not composed: {selector}')
     print(f'DROPDOWN visible in-page picker {selector} at {(x,y,w,h)}',flush=True)
     return (x,y,w,h)
 
@@ -388,20 +486,45 @@ def planner_windows():
     # overlay must give that window both visible pixels and input, then
     # restore the same document after cancellation.
     upload = '[data-testid="build-import-upload"]'
+    game_color = (48, 64, 80)
+
+    def visible_chooser():
+        # The private output contains only the solid game and the chooser.
+        # Check both, since a hidden chooser can still own the keyboard.
+        frame = private_screenshot()
+        sample = frame.resize((160, 90), Image.Resampling.NEAREST)
+        colors = {color: count for count, color in sample.getcolors(160 * 90)}
+        background = colors.get(game_color, 0) / (160 * 90)
+        if .5 < background < .99 and len(colors) > 8:
+            return frame
+
     open_import()
     wait_until(lambda: rect(upload), 'Real File button not visible')
+    assert evaluate(r"""(() => {
+      const input='[data-testid="build-import-file-input"]';
+      window.__privateFiles=[];
+      window.__privateFileCancelled=false;
+      document.addEventListener('cancel',e=>{
+        if(e.target.matches(input))window.__privateFileCancelled=e.isTrusted && e.target.files.length===0;
+      },true);
+      document.addEventListener('change',e=>{
+        if(e.target.matches(input))
+          window.__privateFiles.push({trusted:e.isTrusted,files:[...e.target.files].map(f=>[f.name,f.size])});
+      },true);return true;
+    })()""") is True
     time.sleep(.5)
     before = private_screenshot()
     before.save(root / 'qa-import-before.png')
     click(upload)
     wait_until(lambda: native_dialog_active, 'Native file chooser opened behind the layer-shell overlay')
     wait_until(lambda: not native_focus, 'File chooser did not release the browser keyboard seat')
-    time.sleep(.5)
-    opened = private_screenshot()
+    opened = wait_until(visible_chooser, 'Fullscreen game covered the file chooser')
     opened.save(root / 'qa-file-chooser.png')
     assert opened.getpixel((50,500)) != before.getpixel((50,500)), 'File picker did not suspend the overlay crops'
     keys('Escape')
     wait_until(lambda: not native_dialog_active, 'Cancel did not close the native file chooser')
+    wait_until(lambda: evaluate('window.__privateFileCancelled && !window.__privateFiles.length'),
+               'Cancel did not reach the same empty file input')
     wait_until(lambda: rect(upload), 'File chooser closed but import controls did not return')
     time.sleep(.4)
     private_screenshot().save(root / 'qa-import-restored.png')
@@ -421,17 +544,10 @@ def planner_windows():
     # .build is reserved by the site for the official game's build format.
     fixture_path = root / 'home' / 'qa-ranger.txt'
     fixture_path.write_bytes(Path('tests/fixtures/planner-file-import.txt').read_bytes())
-    assert evaluate(r"""(() => {
-      window.__privateFiles=[];
-      document.addEventListener('change',e=>{
-        if(e.target.matches('[data-testid="build-import-file-input"]'))
-          window.__privateFiles.push({trusted:e.isTrusted,files:[...e.target.files].map(f=>[f.name,f.size])});
-      },true);return true;
-    })()""") is True
     click(upload)
     wait_until(lambda: native_dialog_active, 'File chooser did not reopen')
     wait_until(lambda: not native_focus, 'Reopened file chooser did not receive native focus')
-    time.sleep(.25)
+    wait_until(visible_chooser, 'Fullscreen game covered the reopened file chooser')
     # Use the real chooser's editable location, not a DOM file assignment
     # or an artificial input event. The selection stays in the private HOME.
     keys('Control_L', 'l')
@@ -463,9 +579,8 @@ def planner_windows():
         })()""".replace('PARENT', json.dumps(parent)).replace('LABEL', json.dumps(label)))
 
     def click_label(label, parent='body'):
-        trusted_click(wait_until(lambda: button_label(label, parent), f'Missing button {label}'))
+        click_control(lambda: button_label(label, parent), label)
 
-    game_color = (48, 64, 80)
     center = (1100, 820, 1450, 1120)
     game_patch = Image.new('RGB', (center[2]-center[0], center[3]-center[1]), game_color)
 
@@ -481,7 +596,7 @@ def planner_windows():
               workstation:document.querySelector('.desk-shell')?.dataset.ws,
               tab:document.querySelector('main.desk-work')?.dataset.deskTab,
               canvas:!!document.querySelector('canvas[data-tree-stage="passive"]'),
-              preferred:[...document.querySelectorAll('[data-overexile-control] button[aria-pressed=true]')].map(e=>e.textContent),
+              treeToggle:document.querySelector('[data-overexile-mode-switch]')?.textContent,
               dialogs:[...document.querySelectorAll('[role=dialog]')].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.dataset.testid)
             }))()"""), flush=True)
             private_screenshot().save(root / 'qa-layout-failure.png')
@@ -501,6 +616,135 @@ def planner_windows():
 
     actual('File import')
     private_screenshot().save(root / 'qa-import-loaded.png')
+    def switch_appearance(selector):
+        return evaluate("""(() => {
+          const track=document.querySelector(SELECTOR)?.querySelector('.se-switch-glyph');
+          const thumb=track?.firstElementChild;
+          if (!thumb) return null;
+          const styles=e=>{
+            const s=getComputedStyle(e);
+            return [s.width,s.height,s.borderTopLeftRadius,s.backgroundColor,s.boxShadow];
+          };
+          return [styles(track),styles(thumb),Math.round(thumb.getBoundingClientRect().left-track.getBoundingClientRect().left)];
+        })()""".replace('SELECTOR',json.dumps(selector)))
+    tree_switch='[data-overexile-mode-switch]'
+    site_switch='[data-testid="config-show-all-toggle"]'
+    game_switch=wait_until(lambda:switch_appearance(tree_switch),'Missing Game tree switch glyph')
+    assert evaluate("""(() => {
+      const controls=document.querySelectorAll('[data-overexile-mode-switch]');
+      return controls.length===1 && controls[0].matches('button[role=switch][aria-checked=true]') &&
+        controls[0].textContent==='Game tree' && !document.querySelector('[data-overexile-trigger]');
+    })()"""), 'Overlay did not start with a single checked Game tree switch'
+    click('[data-overexile-mode-switch]')
+    full('Tree toggle pointer activation',tree=True)
+    assert evaluate('document.activeElement?.matches("[data-overexile-mode-switch][aria-checked=false]")')
+    keys('space')
+    actual('Tree toggle keyboard activation')
+    print('WINDOWS one Game tree switch, native pointer to Planner and Space back to Game tree passed',flush=True)
+
+    version = '[data-overexile-version]'
+    def version_in_strip(compact=False):
+        return evaluate(r"""(() => {
+          const button=document.querySelector('[data-overexile-version]');
+          const banner=document.querySelector('[data-testid="ptr-promo-banner"],[data-testid="ptr-active-banner"]');
+          if(!banner||!button||button.textContent!==LABEL||button.parentElement.closest('button,a')||
+             document.querySelectorAll('[data-overexile-version]').length!==1) return false;
+          const r=button.getBoundingClientRect(),b=banner.getBoundingClientRect();
+          return r.x>innerWidth*.7 && b.top<=r.y+r.height/2 && r.y+r.height/2<=b.bottom &&
+            (COMPACT?b.right<=r.x+1:banner.contains(button)) &&
+            button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        })()""".replace('LABEL',json.dumps('OverExile v'+package_version)).replace('COMPACT',json.dumps(compact)))
+    wait_until(version_in_strip, 'Running package version missing from the upper-right revision strip')
+    click(version)
+    full('Version shortcut opened Config',tree=False)
+    wait_until(lambda:evaluate('document.activeElement?.id')=='overexile-options','Version shortcut did not open the Config section')
+    assert evaluate("""(() => {
+      const card=document.getElementById('overexile-options');
+      return !card.querySelector('[data-overexile-legend]') &&
+        [...card.querySelectorAll('[data-overexile-color-row] > label')].map(e=>e.textContent).join('|')===
+        'Needs allocation|Incorrect allocation|Allocated|Search matches';
+    })()"""), 'Config should show the four labeled highlight colors once'
+    assert evaluate("""(() => {
+      const card=document.querySelector('[data-overexile-control]'), link=document.querySelector('[data-overexile-config-link]');
+      const notes=card.previousElementSibling;
+      return notes?.dataset.browseAnchor==='notes' && card.nextElementSibling?.dataset.browseAnchor==='party' &&
+        link.previousElementSibling?.dataset.testid==='config-index-notes' && link.nextElementSibling?.dataset.testid==='config-index-party' &&
+        card.getBoundingClientRect().top>=notes.getBoundingClientRect().bottom &&
+        Array.from(card.querySelectorAll('[data-overexile-actions] button'),b=>b.textContent).join('|')==='Show allocated|Reset colors|Report bug';
+    })()"""), 'OverExile settings or their index entry were misplaced, or the action list was incorrect'
+    wait_until(lambda:switch_appearance(tree_switch)==switch_appearance(site_switch),
+               'Planner switch does not match the SolvedExile switch in its off state')
+    click(site_switch)
+    wait_until(lambda:switch_appearance(site_switch)==game_switch,
+               'Game tree switch does not match the SolvedExile switch in its on state')
+    click(site_switch)
+    def selected_config(section):
+        return evaluate("""(() => {
+          const nav=document.querySelector('[data-testid=config-section-index]');
+          const chapter=document.querySelector('[data-testid=config-chapter]');
+          const rows=nav.querySelectorAll('[aria-current=true]'),cards=chapter.querySelectorAll(':scope > [data-section-active=true]');
+          const own=SECTION==='overexile';
+          const link=nav.querySelector(own?'[data-overexile-config-link]':'[data-testid=config-index-'+SECTION+']');
+          const card=chapter.querySelector(own?'[data-overexile-control]':'[data-browse-anchor='+SECTION+']');
+          const panel=own?card:card?.querySelector('[data-config-section]');
+          if(rows.length!==1 || cards.length!==1 || rows[0]!==link || cards[0]!==card || !panel) return null;
+          const s=getComputedStyle(link), p=getComputedStyle(panel);
+          const heading=getComputedStyle(panel.querySelector(own?'h3':'[data-testid=config-toggle-'+SECTION+']'));
+          return {row:[s.backgroundColor,s.color,s.fontWeight],card:[p.borderTopColor,heading.backgroundColor,heading.boxShadow],
+            glow:panel.hasAttribute('data-se-arrival') && p.animationName==='se-arrival'};
+        })()""".replace('SECTION',json.dumps(section)))
+
+    click('[data-testid=config-index-notes]')
+    native_selection=wait_until(lambda:(s:=selected_config('notes')) and s['glow'] and s,
+                                'Notes did not receive its usual section and index highlights')
+    click('[data-overexile-config-link]')
+    wait_until(lambda:selected_config('overexile')==native_selection,'OverExile did not receive the same card and sidebar highlights as Notes')
+    wait_until(lambda:evaluate('document.activeElement?.id')=='overexile-options','OverExile index shortcut did not focus its card')
+    selected_fill=ImageColor.getrgb(native_selection['row'][0])
+    def painted_highlight():
+        row=rect('[data-overexile-config-link]')
+        card=rect('[data-overexile-control]')
+        if not row or not card: return None
+        x,y,w,h=row
+        frame=private_screenshot()
+        if frame.getpixel((round(x+w-12),round(y+h/2)))!=selected_fill: return None
+        x,y,w,h=card
+        edge=frame.getpixel((round(x+w+1),round(y+h/2)))
+        backdrop=frame.getpixel((round(x+w+32),round(y+h/2)))
+        if max(abs(a-b) for a,b in zip(edge,backdrop))>40: return frame
+    wait_until(painted_highlight,'The compositor did not paint the selected sidebar row and card glow together').save(root/'qa-config-highlight.png')
+    wait_until(lambda:(s:=selected_config('overexile')) and not s['glow'],'OverExile arrival glow did not finish with the row still selected')
+    evaluate("document.querySelector('[data-overexile-config-link]').focus()")
+    keys('Return')
+    wait_until(lambda:selected_config('overexile')==native_selection,'Reactivating OverExile with Enter did not replay its highlight')
+    click('[data-testid=config-index-notes]')
+    wait_until(lambda:selected_config('notes')==native_selection,'Selecting Notes again did not restore its section and sidebar highlights')
+    click('#overexile-config-title')
+    wait_until(lambda:selected_config('overexile')==native_selection,'Clicking the OverExile heading did not select its sidebar entry')
+    assert evaluate("""(() => {
+      for (let e=document.querySelector('[data-overexile-control]').parentElement;e;e=e.parentElement) {
+        if (!['auto','scroll'].includes(getComputedStyle(e).overflowY) || e.scrollHeight<=e.clientHeight+2) continue;
+        const old=e.scrollTop;e.scrollTo({top:old>2?0:e.scrollHeight,behavior:'instant'});
+        return Math.abs(e.scrollTop-old)>2;
+      }
+      return false;
+    })()"""), 'The test Config chapter did not scroll'
+    wait_until(lambda:evaluate("""(() => {
+      const current=document.querySelectorAll('[data-testid=config-section-index] [aria-current=true]');
+      return current.length===1 && !current[0].hasAttribute('data-overexile-config-link') &&
+        !document.querySelector('[data-overexile-control]:is([data-section-active],[data-se-arrival])');
+    })()"""),'Scrolling away did not return the current section to SolvedExile')
+    click(version)
+    wait_until(lambda:selected_config('overexile')==native_selection,'The version shortcut did not highlight the card and sidebar')
+    print('WINDOWS exclusive Config highlights, native card and row styles, keyboard replay, scroll and navigation handoff passed',flush=True)
+    print('WINDOWS settings and index directly below Notes, remaining actions, both square switch states match SolvedExile',flush=True)
+    click('[data-overexile-mode-switch][aria-checked=false]')
+    actual('Version shortcut')
+    control('ptr-banner-toggle')
+    wait_until(lambda:version_in_strip(True), 'Collapsed revision banner covered the version shortcut')
+    control('ptr-promo-banner')
+    wait_until(version_in_strip, 'Expanding the revision strip lost or duplicated the version button')
+    print(f'WINDOWS OverExile v{package_version} version shortcut opened Config; independent collapsed site banner passed',flush=True)
     # Discover the site's real enabled navigation tabs, including Allies
     # if the current fixture supports it. Every return to Tree must clear
     # the old planner texture, not just change its DOM visibility.
@@ -514,6 +758,10 @@ def planner_windows():
         wait_until(lambda: evaluate('document.querySelector("main.desk-work")?.dataset.deskTab') == view,
                    f'{view}: the real tab did not activate')
         full(view, tree=False)
+        if view == 'config':
+            click('[data-overexile-config-link]')
+            wait_until(lambda: evaluate('document.activeElement?.id') == 'overexile-options',
+                       'The native Config tab did not expose the OverExile section')
         click('header.desk-toolbar [data-desk-view="tree"]')
         actual(view)
         print(f'WINDOWS {view} tab and clean return to Tree passed', flush=True)
@@ -553,9 +801,17 @@ def planner_windows():
 
     control('account-menu-button')
     full('Settings')
-    for section in ('language', 'general', 'price', 'shortcuts', 'help', 'appearance'):
-        control('settings-nav-' + section)
-        full('Settings ' + section)
+    wait_until(lambda: rect(testid('settings-nav-appearance')), 'Settings navigation did not load')
+    sections = evaluate(r"""[...document.querySelectorAll('button[data-testid^="settings-nav-"]')]
+      .filter(b=>!b.disabled&&b.getBoundingClientRect().width).map(b=>b.dataset.testid)""")
+    assert {'settings-nav-appearance','settings-nav-language','settings-nav-general',
+            'settings-nav-shortcuts','settings-nav-help'}.issubset(sections), sections
+    for section in [item for item in sections if item != 'settings-nav-appearance'] + ['settings-nav-appearance']:
+        control(section)
+        wait_until(lambda: evaluate('document.querySelector(' + json.dumps(testid(section)) +
+                                    ')?.getAttribute("aria-current")') == 'page', 'Settings did not select ' + section)
+        full(section)
+    print('WINDOWS settings sections:', ', '.join(sections), flush=True)
     # Exercise the alternate looks in this disposable profile. Nostalgia
     # uses a separate site layout and must remain an interactive full planner.
     control('settings-look-mode-light')
@@ -568,6 +824,8 @@ def planner_windows():
     control('settings-look-nostalgia')
     control('settings-sheet-close')
     full('Nostalgia', tree=False)
+    restricted_switch = 'button[role=switch][data-overexile-mode-switch]:disabled[aria-checked=false]'
+    assert evaluate('document.querySelector(' + json.dumps(restricted_switch) + ')?.textContent') == 'Planner'
     assert evaluate(r"""(() => {
       const p=document.querySelector('[data-testid=pob-game-poe1]');
       return p?.getAttribute('aria-disabled')==='true'&&!p.hasAttribute('href');
@@ -577,6 +835,7 @@ def planner_windows():
     control('settings-look-workstation')
     control('settings-sheet-close')
     full('Workstation', tree=False)
+    assert evaluate('document.querySelector(' + json.dumps(restricted_switch) + ')?.textContent') == 'Planner'
     wait_until(lambda: rect('[data-testid="ws-dock"] button[role="tab"]'),
                'Docked Workstation panels were not accessible')
     control('account-menu-button')
@@ -661,25 +920,97 @@ def planner_windows():
     control('desk-toggle-side')
     actual('Sidebar collapse and restore')
 
-    click('[data-overexile-trigger]')
+    def open_config():
+        click('[data-overexile-version]')
+        full('OverExile Config', tree=False)
+        wait_until(lambda: evaluate('document.activeElement?.id') == 'overexile-options',
+                   'OverExile did not jump to its section in Config')
+        assert rect('[data-overexile-control] [data-overexile-show-allocated]')
+
+    def enter_color(key, value):
+        selector = '[data-overexile-color=' + json.dumps(key) + ']'
+        click(selector)
+        keys('Control_L', 'a')
+        copy_from_external_source(value)
+        keys('Control_L', 'v')
+        keys('Return')
+
+    def wait_palette(expected):
+        wait_until(lambda: latest and latest.get('highlight_colors') == expected,
+                   'Native snapshot did not receive ' + str(expected))
+
+    defaults = {'missing':'#00e5ff','incorrect':'#ff3545','completed':'#68b8c4','search':'#ff6767'}
+    palette = defaults.copy()
+    open_config()
     click('[data-overexile-show-allocated]')
     wait_until(lambda: latest and latest.get('show_allocated'), 'Show allocated did not enable')
-    if not rect('[data-overexile-show-allocated]'):
-        click('[data-overexile-trigger]')
     click('[data-overexile-show-allocated]')
     wait_until(lambda: latest and not latest.get('show_allocated'), 'Show allocated did not disable')
-    if not rect('[data-overexile-control] button[aria-pressed=true]'):
-        click('[data-overexile-trigger]')
-    click_label('Planning', '[data-overexile-control]')
-    full('Planning', tree=True)
-    click('[data-overexile-trigger]')
-    click_label('Actual allocation', '[data-overexile-control]')
-    actual('Planning to Actual allocation')
-    click('[data-overexile-trigger]')
-    click_label('Hide', '[data-overexile-control]')
-    wait_until(lambda: latest and latest.get('mode') == 'collapsed', 'Hide did not collapse the overlay')
+    for key,color in {'missing':'#123456','incorrect':'#9865ab','completed':'#439876','search':'#cdab45'}.items():
+        enter_color(key, color.upper())
+        palette[key]=color
+        wait_palette(palette)
+    enter_color('missing', '#GGGGGG')
+    assert evaluate('document.querySelector("[data-overexile-color=missing]").value') == palette['missing']
+    wait_palette(palette)
+    click('[data-overexile-swatch=incorrect]')
+    slider = 'input[type=range][aria-label="Incorrect allocation red"]'
+    click(slider)
+    keys('End')
+    palette['incorrect']='#ff65ab'
+    wait_palette(palette)
+    click('[data-overexile-swatch=incorrect]')
+    wait_until(lambda: not rect(slider), 'RGB editor did not close before using another setting')
+    click('[data-overexile-report-bug]')
+    wait_until(lambda: any(a['type']=='report-bug' for a in host_actions), 'Report bug did not reach the host')
+    def painted_settings():
+        bounds = rect('[data-overexile-swatch=missing] span')
+        if bounds:
+            x,y,w,h = bounds
+            frame = private_screenshot()
+            if frame.getpixel((round(x+w/2),round(y+h/2))) == (0x12,0x34,0x56):
+                return frame
+    wait_until(painted_settings, 'Custom Config swatch did not paint').save(root / 'qa-overexile-config.png')
+    # Test the capability request at the host boundary; this host has no updater.
+    assert evaluate('window.__overexile.setUpdateReady("9.9.9","c".repeat(64))')
+    click('[data-overexile-update-ready]')
+    wait_until(lambda: any(a['type']=='install-update' and a.get('token')=='c'*64 for a in host_actions),
+               'Ready update button did not send the matching request')
+    assert evaluate('window.__overexile.setUpdateReady(null,null)')
+    click('[data-overexile-mode-switch][aria-checked=false]')
+    actual('Game tree from Config')
+    click('[data-overexile-mode-switch][aria-checked=true]')
+    full('Planner toggle', tree=True)
+    click('header.desk-toolbar [data-desk-view="items"]')
+    full('Items', tree=False)
+    click('[data-overexile-mode-switch][aria-checked=false]')
+    actual('Items to Game tree')
+    control('tree-mode-atlas')
+    full('Atlas', tree=False)
+    click('[data-overexile-mode-switch][aria-checked=false]')
+    actual('Atlas to Game tree')
+    send('script',script="window.__overexile.setMode('collapsed')")
+    wait_until(lambda: latest and latest.get('mode') == 'collapsed', 'Native collapse did not hide the overlay')
     click('[data-overexile-restore]')
     actual('Restore overlay')
+    # Reload the same disposable profile to check storage and a fresh React mount.
+    click('[data-overexile-mode-switch][aria-checked=true]')
+    full('Explicit Planner choice before reloading the overlay', tree=True)
+    prior_document = navigation_count
+    send('script', script='location.reload()')
+    wait_until(lambda: navigation_count > prior_document and loaded and latest and
+               latest.get('mode')=='game' and latest.get('highlight_colors')==palette,
+               'Selected colors did not survive reload',35)
+    wait_until(lambda: evaluate('document.readyState==="complete" && !!document.querySelector("[data-overexile-version]")'),
+               'Reloaded planner did not hydrate', 20)
+    send('ready',ready=True)
+    open_config()
+    wait_palette(palette)
+    click('[data-overexile-reset-colors]')
+    wait_palette(defaults)
+    click('[data-overexile-mode-switch][aria-checked=false]')
+    actual('Restore default colors and return')
+    print('WINDOWS toolbar tree switch, Config, four colors, RGB sliders, persistence, defaults, Report bug, update request and collapse/restore passed',flush=True)
     # Cancel the real new-build dialog; this never saves over a library row.
     control('desk-new-build-button')
     full('New build')
@@ -689,9 +1020,22 @@ def planner_windows():
 
 
 try:
+    if auth_fixture:
+        send('init', data_dir=str(root / 'profile'), url='https://app.solvedexile.com/poe2', script='', planner_only=False)
+        send('configure', x=0, y=0, width=2560, height=1440, target_id=game)
+        send('show', visible=True)
+        wait_until(lambda: loaded, 'Local planner did not load', 25)
+        def show_auth_planner():
+            send('ready', ready=True)
+            send('regions', mode='planner', rects=[{'x':0,'y':0,'width':2560,'height':1440}])
+        show_auth_planner()
+        exercise_auth(evaluate, wait_until, kwin_windows(root, host.pid),
+                      lambda x,y: trusted_click((x-1,y-1,2,2)), show_auth_planner)
+        raise SystemExit(0)
     copy_from_external_source(tokens[0])
     script = "window.__overexileStartMode='game';window.__overexileChannel='" + 'b' * 64 + "';\n"
-    script += Path('assets/bridge.js').read_text()
+    script += 'window.__overexileVersion=' + json.dumps(package_version) + ';\n'
+    script += '(() => {\n' + Path('assets/mobalytics.js').read_text() + '\n' + Path('assets/bridge.js').read_text() + '\n})();'
     script += '\nwindow.__privatePastes=[];document.addEventListener("paste",e=>{' \
               'if(e.target.matches(' + json.dumps(field) + '))window.__privatePastes.push({' \
               'trusted:e.isTrusted,fixture:' + json.dumps(tokens) + '.includes(e.clipboardData?.getData("text/plain"))});},true);'
@@ -700,7 +1044,21 @@ try:
     send('show', visible=True)
     wait_until(lambda: loaded and layout is not None and latest.get('tree'), 'Actual planner did not load', 35)
     send('ready', ready=True)
-    if os.getenv('OE_TEST_PLANNER_WINDOWS'):
+    welcome_game = '[data-testid="first-run-game-poe1"]'
+    if rect(welcome_game):
+        assert evaluate('document.querySelector("[data-overexile-mode-switch]")?.getAttribute("aria-checked")') == 'true'
+        click(welcome_game)
+        click('[data-testid="first-run-game-poe2"]')
+        keys('Left')
+        assert evaluate("""(() => {
+          const one=document.querySelector('[data-testid="first-run-game-poe1"]');
+          const two=document.querySelector('[data-testid="first-run-game-poe2"]');
+          return one.disabled && one.getAttribute('aria-disabled')==='true' &&
+            one.getAttribute('aria-checked')==='false' && two.getAttribute('aria-checked')==='true';
+        })()"""), 'Welcome allowed selection of the unsupported PoE1 planner'
+    if os.getenv('OE_TEST_MOBALYTICS_GUIDE'):
+        mobalytics_import()
+    elif os.getenv('OE_TEST_PLANNER_WINDOWS'):
         planner_windows()
     else:
         open_import()
@@ -753,6 +1111,9 @@ try:
         print('CLIPBOARD foreign focus did not revive the old pointer lease', flush=True)
         dropdowns()
 finally:
+    if auth_fixture:
+        auth_fixture.shutdown()
+        auth_fixture.server_close()
     try: send('quit')
     except (BrokenPipeError, ValueError): pass
     with lock: host.stdin.close()

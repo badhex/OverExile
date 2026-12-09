@@ -201,13 +201,6 @@ impl SearchHotkey {
         if !enabled {
             return result;
         }
-        #[cfg(target_os = "linux")]
-        if std::env::var_os("WAYLAND_DISPLAY").is_some()
-            && std::env::var("GDK_BACKEND").as_deref() != Ok("x11")
-        {
-            eprintln!("Ctrl+K desktop shortcut requires the KDE native backend on Wayland.");
-            return result;
-        }
         match NativeShortcut::new(result.proxy.clone()) {
             Ok(native) => result.native = Some(native),
             Err(error) => eprintln!("Ctrl+K desktop shortcut unavailable: {error}"),

@@ -291,8 +291,9 @@ public:
         setFormat(format);
         if (wayland) {
             layer_ = LayerShellQt::Window::get(this);
-            layer_->setScope(QStringLiteral("overexile-projection"));
-            layer_->setLayer(LayerShellQt::Window::LayerOverlay);
+            // KWin exposes the layer-shell utility role to its stacking script.
+            layer_->setScope(QStringLiteral("utility"));
+            layer_->setLayer(LayerShellQt::Window::LayerBottom);
             layer_->setExclusiveZone(-1);
             layer_->setActivateOnShow(false);
             layer_->setAnchors(LayerShellQt::Window::Anchors::fromInt(
@@ -481,7 +482,7 @@ private:
             window_->hide();
         report({{"kind", "closed"}});
         // Allow the compositor to observe the explicit stop and restore the
-        // game's flags. If the process dies instead, its own watchdog does it.
+        // stacking constraints. If the process dies, KWin removes them with its windows.
         if (compositorCleanup)
             QTimer::singleShot(200, this, [status]() { QCoreApplication::exit(status); });
         else
@@ -595,13 +596,8 @@ private:
             releaseHotkey(true);
             lastUserInput_.invalidate();
             clearProjection();
-            if (!active && !plannerOnly_) {
-                // The original document is about to reload. Never expose
-                // old login-sheet pixels or hit regions in the meantime.
-                ready_ = false;
-                regions_ = {};
-                visualRegions_ = {};
-            }
+            // Cancel and declined beforeunload requests keep the original
+            // document. Accepted navigation invalidates its layout below.
             applyVisibility();
             report({{"kind", "authentication"}, {"active", active}});
         };
@@ -705,9 +701,13 @@ private:
         injected.setSourceCode(initialization);
         QWindow *handle = window_->windowHandle();
         if (!plannerOnly_ && wayland) {
+            // Keep WebEngine's chooser in this process. A GTK or desktop
+            // portal dialog has no QWindow for our visibility and stacking
+            // handlers to follow over the fullscreen game.
+            QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
             shell_ = LayerShellQt::Window::get(handle);
             shell_->setScope(QStringLiteral("overexile"));
-            shell_->setLayer(LayerShellQt::Window::LayerOverlay);
+            shell_->setLayer(LayerShellQt::Window::LayerBottom);
             shell_->setExclusiveZone(-1);
             shell_->setActivateOnShow(false);
             shell_->setAnchors(LayerShellQt::Window::Anchors::fromInt(
@@ -1197,8 +1197,7 @@ private:
         if (shell_)
             shell_->setKeyboardInteractivity(!keyboardEligible || !keyboardRequested_ || !stacking_.ready()
                 ? LayerShellQt::Window::KeyboardInteractivityNone
-                : hotkeyFocusPending_ ? LayerShellQt::Window::KeyboardInteractivityExclusive
-                                      : LayerShellQt::Window::KeyboardInteractivityOnDemand);
+                : LayerShellQt::Window::KeyboardInteractivityOnDemand);
         // An empty QRegion resets Qt's mask to full input. A nonempty
         // off-surface region instead accepts no pointer input.
         if (input.isEmpty())
@@ -1327,12 +1326,11 @@ private:
 
     void cancelKeyboardFocus()
     {
-        if (keyboardRequested_ || activationPending_ || hotkeyFocusPending_)
+        if (keyboardRequested_ || activationPending_)
             ++focusSerial_;
         keyboardRequested_ = false;
         activationPending_ = false;
         searchPending_ = false;
-        hotkeyFocusPending_ = false;
         focusRequest_.invalidate();
         stacking_.cancel();
     }
@@ -1385,7 +1383,6 @@ private:
         searchPending_ = false;
         focusRequest_.start();
         const auto serial = focusSerial_;
-        hotkeyFocusPending_ = search && shell_ && QGuiApplication::focusWindow() != window_->windowHandle();
         applyRegions();
         if (!keyboardRequested_ || serial != focusSerial_ || focusResetPending_) return;
         window_->requestActivate();
@@ -1393,12 +1390,9 @@ private:
         if (search) {
             runBrowserScript(QStringLiteral("window.__overexile?.openSearch?.()"));
             report({{"kind", "hotkey"}, {"action", "search"}});
-            // Exclusive mode is only needed briefly for the explicit global
-            // shortcut. Ordinary layer-shell focus remains on demand.
+            // Finish DOM focus after KWin has granted the explicit opening.
             QTimer::singleShot(150, this, [this, serial]() {
                 if (stopping_ || !window_ || serial != focusSerial_) return;
-                hotkeyFocusPending_ = false;
-                applyRegions();
                 if (keyboardRequested_ && (!shell_ || stacking_.ready())
                     && (hotkeyEligible() || QGuiApplication::focusWindow() == window_->windowHandle()))
                     invokeBrowser("nativeFocus");
@@ -1432,9 +1426,8 @@ private:
         if (!candidate || !candidate->isTopLevel() || candidate == window_->windowHandle()
             || candidate == projection_.get())
             return false;
-        // Qt WebEngine's file chooser is an actual top-level window. It
-        // cannot appear above a fullscreen Wayland overlay layer, even
-        // with native focus. Leave ordinary menus and tooltips alone.
+        // Qt Quick may expose its file chooser as an ordinary Window on
+        // Wayland. Suspend the planner's crops and input for that window.
         return candidate->type() == Qt::Dialog || candidate->type() == Qt::Sheet
             || candidate->type() == Qt::Window;
     }
@@ -1616,7 +1609,7 @@ private:
     quint64 focusSerial_ = 0;
     overexile::KWinFocusGuard stacking_;
     bool hotkeyRequested_ = false, hotkeyAttempted_ = false, hotkeyRegistered_ = false;
-    bool hotkeyFocusPending_ = false, focusResetPending_ = false;
+    bool focusResetPending_ = false;
     std::unique_ptr<QAction> hotkeyAction_;
     std::unique_ptr<QSocketNotifier> input_;
     QByteArray pending_;

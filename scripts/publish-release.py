@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 
 PLATFORMS = ("linux-x86_64", "windows-x86_64", "macos-arm64", "macos-x86_64")
+RELEASE_NOTES = Path(__file__).resolve().parents[1] / "docs" / "releases"
 
 
 class GitHub:
@@ -187,9 +188,13 @@ def publish(api: GitHub, args) -> None:
     else:
         raise RuntimeError("GitHub draft asset verification did not complete")
     assert_tag_target(api, args.tag, args.commit)
+    changes_path = RELEASE_NOTES / f"{args.tag}.md"
+    changes = ""
+    if changes_path.is_file():
+        changes = changes_path.read_text(encoding="utf-8").removeprefix(f"# OverExile {args.tag}").strip() + "\n\n"
     notes = f"""{marker(args.tag)}
 
-OverExile is an independent desktop companion for PoE2 and the actual Solved Exile planner. It uses rendered desktop pixels and public passive data, not game memory or input injection.
+{changes}OverExile is an independent desktop companion for PoE2 and the actual Solved Exile planner. It uses rendered desktop pixels and public passive data, not game memory or input injection.
 
 The release includes the managed updater, system tray controls, and the planner's update-ready button. Existing installations without the updater require a manual upgrade. A private GitHub repository does not support anonymous automatic update checks.
 
