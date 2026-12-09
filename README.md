@@ -14,23 +14,48 @@ OverExile brings the live [Solved Exile planner](https://app.solvedexile.com/) i
 
 **[Download](https://github.com/badhex/OverExile/releases)** · [User guide](docs/user-guide.md) · [Report a bug](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
 
+## Features
+
+- **Live planner:** Solved Exile's calculations, build selector, inspector, history, notes, items, and skills.
+- The **[Items overlay](#items-overlay)** shows your build’s equipped gear and stash beside your PoE2 inventory.
+- The **[Skills overlay](#skills-overlay)** shows the build’s skill and support gems beside your character’s skills.
+- **Actual allocation:** click-through guidance on the in-game passive tree. Cyan marks missing allocations; red marks incorrect allocations.
+- **Planning:** edit builds in the complete Solved Exile planner. Switch back to Actual allocation without moving the game camera.
+- **Tree tracking:** automatic pan and zoom alignment, Node power for DPS, Defence, and Both, plus node search highlights.
+- The **[build importer](#build-importer)** accepts public PoE2 guides from Mobalytics, Maxroll, and other supported sites. You can also import saved builds from Firefox, Chrome, Chromium, Edge, and Opera.
+- **Desktop integration:** tray controls and verified automatic updates.
+
+OverExile uses rendered game pixels and public tree data. It does not read game memory, inject code into the game, or automate gameplay.
+
 ## In action
+
+### Passive tree
 
 ![Live PoE2 passive tree with OverExile build paths, calculations, and DPS Node power highlights](assets/overexile-live-node-power.png)
 
 *Live PoE2 overlay with cyan planned paths and DPS Node power highlights.*
 
-## Features
+### Build importer
 
-- **Live planner:** Solved Exile's calculations, build selector, inspector, history, notes, items, and skills.
-- Compare gear and skill gems alongside your build. Open PoE2’s Inventory or Skills panel and use its guide toggle. Click through empty space to keep playing.
-- **Actual allocation:** click-through guidance on the in-game passive tree. Cyan marks missing allocations; red marks incorrect allocations.
-- **Planning:** edit builds in the complete Solved Exile planner. Switch back to Actual allocation without moving the game camera.
-- **Tree tracking:** automatic pan and zoom alignment, Node power for DPS, Defence, and Both, plus node search highlights.
-- Import a public PoE2 guide as one build with switchable loadouts, or import one variant. You can also import saved builds from Firefox, Chrome, Chromium, Edge, and Opera.
-- **Desktop integration:** tray controls and verified automatic updates.
+Open **Builds → Import → Import a guide**. Paste a public guide URL and select **Load guide**. [Supported sites and link types](https://github.com/badhex/OverExile/wiki/Builds-and-imports#guide-import-support-by-site)
 
-OverExile uses rendered game pixels and public tree data. It does not read game memory, inject code into the game, or automate gameplay.
+Choose **Import full guide as one build** to keep the stages together. Use the build’s loadout selector to switch stages. For one stage, choose a **Build variant** and select **Import selected variant**. Select **Save** to keep the new build.
+
+<img src="https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-build-importer.png" alt="Plant Druid Perfected in the importer, with options to import the full guide or its Act 1 variant" width="520">
+
+### Items overlay
+
+Open **Inventory** in PoE2. Select **Items guide** just above the left edge of the backpack grid. Select a guide item to inspect its modifiers while your inventory stays visible.
+
+![Plant Druid level 84 equipment on the left and stash items from multiple stages on the right](https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-items-guide.png)
+
+### Skills overlay
+
+Open **Skills** in PoE2. Select **Skills guide** above the first skill row. Select a guide skill to inspect its gems and supports.
+
+![Plant Druid level 84 skill groups showing Thunderstorm, Bone Cage, and support gems](https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-skills-guide.png)
+
+Both guides open near the center of the game window in PoE2’s mouse-and-keyboard layout. Clicks in transparent areas go directly to the game. Use the same toggle to close a guide. If several game panels are open, OverExile follows the one you opened last.
 
 ## Download and setup
 
