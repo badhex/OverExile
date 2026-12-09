@@ -263,16 +263,7 @@ pub(super) fn run(
     let edges = Arc::new(
         graph
             .as_ref()
-            .map(|g| {
-                g.edges
-                    .iter()
-                    .map(|e| WorldEdge {
-                        from: e.from,
-                        to: e.to,
-                        center: e.center,
-                    })
-                    .collect()
-            })
+            .map(|g| g.edges.iter().map(WorldEdge::from).collect())
             .unwrap_or_default(),
     );
     let frames = new_frames();
@@ -294,6 +285,7 @@ pub(super) fn run(
     let mut visible = false;
     let mut ready = false;
     let mut authenticating = false;
+    let mut native_dialog = false;
     let mut search_hotkey_enabled = false;
     let mut site_layout = overlay::SiteLayoutGate::default();
     let mut last_layout = None::<(Vec<Rect>, Vec<Rect>, Option<Mode>)>;
@@ -355,6 +347,23 @@ pub(super) fn run(
                             "Returned from sign-in to Solved Exile."
                         }
                     );
+                }
+                "native-dialog" => {
+                    native_dialog = event
+                        .get("active")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if native_dialog {
+                        focus = false;
+                        native_focus = false;
+                        if let Some(script) =
+                            planning.invalidate(snapshot.as_ref().and_then(|s| s.camera_sync))
+                        {
+                            helper.script(script)?;
+                        }
+                        helper.clear_projection()?;
+                    }
+                    dirty = true;
                 }
                 "focus" => {
                     focus = event
@@ -495,7 +504,7 @@ pub(super) fn run(
                     match message {
                         Message::Close => return Ok(()),
                         Message::ReportBug => {
-                            if visible && !authenticating {
+                            if visible && !authenticating && !native_dialog {
                                 open_external(BUG_REPORT_URL);
                             }
                         }
@@ -507,6 +516,7 @@ pub(super) fn run(
                                     && snapshot.as_ref().is_some_and(|s| s.mode != Mode::Collapsed),
                                 planner_only: false,
                                 authenticating,
+                                native_dialog,
                                 locked: current_target(&target_monitor, &frame).2,
                                 paused: gate.paused(),
                                 unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
@@ -526,7 +536,7 @@ pub(super) fn run(
                             y,
                             revision,
                             frame_generation,
-                        } => {
+                        } if !native_dialog && !authenticating => {
                             planning.queue_click(
                                 id,
                                 x,
@@ -541,6 +551,7 @@ pub(super) fn run(
                             );
                             dirty = true;
                         }
+                        Message::PlanNode { .. } => {}
                         Message::Snapshot(s) => {
                             realm.observe(s.planner_ptr);
                             site_layout.observe(&s);
@@ -628,6 +639,7 @@ pub(super) fn run(
             overlay_visible: visible,
             planner_only: false,
             authenticating,
+            native_dialog,
             locked,
             paused: gate.paused(),
             unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
@@ -651,6 +663,7 @@ pub(super) fn run(
                         gate.resume();
                         activity.paused = false;
                         if !authenticating
+                            && !native_dialog
                             && snapshot.as_ref().is_some_and(|s| s.mode == Mode::Collapsed)
                         {
                             helper.script("window.__overexile?.setMode('game')".into())?;
@@ -738,6 +751,7 @@ pub(super) fn run(
             dirty = true;
         }
         let wanted_hotkey = !authenticating
+            && !native_dialog
             && helper.shortcut_lock.is_some()
             && !locked
             && search_shortcut_active(
@@ -751,10 +765,14 @@ pub(super) fn run(
             helper.send(json!({"cmd":"hotkey-enabled","enabled":wanted_hotkey}))?;
             search_hotkey_enabled = wanted_hotkey;
         }
-        if visible && !authenticating && last_snapshot.elapsed() > Duration::from_secs(7) {
+        if visible
+            && !authenticating
+            && !native_dialog
+            && last_snapshot.elapsed() > Duration::from_secs(7)
+        {
             guide_sync.update(guide_dir.as_deref(), None, graph.as_deref());
         }
-        if ready && !authenticating && snapshot.is_some() {
+        if ready && !authenticating && !native_dialog && snapshot.is_some() {
             let offer = updates.toolbar_offer(activity);
             if last_update_offer.as_ref() != Some(&offer) {
                 helper.script(update_button_script(offer.as_ref()))?;
@@ -767,7 +785,7 @@ pub(super) fn run(
             graph.as_deref(),
             &frame,
             dims,
-            visible && ready && !authenticating,
+            visible && ready && !authenticating && !native_dialog,
             dirty,
         );
         for command in commands {

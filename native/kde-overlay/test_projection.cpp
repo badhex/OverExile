@@ -230,6 +230,21 @@ int main(int argc, char **argv)
         require(raster.image()==comparison,"clearing search changed comparison pixels");
     }
 
+    // A multi-vertex comparison must follow the curve, not fill its chord.
+    // This is the same bounded polyline format used for resolved orbits.
+    {
+        const auto curved=object(R"JSON({
+          "clip_regions":[{"x":0,"y":0,"width":160,"height":100}],
+          "nodes":[],"paths":[{"points":[[20,80],[24,57],[38,38],[57,24],
+            [80,20],[103,24],[122,38],[136,57],[140,80]],
+            "width":5,"kind":"missing","color":"#00e5ff"}]
+        })JSON");
+        require(raster.render(QSize(160,100),1,curved,nullptr),"curved comparison render failed");
+        require(raster.image().pixelColor(80,20).alpha()>170
+                && raster.image().pixelColor(80,80).alpha()==0,
+                "curved comparison must paint its arc instead of its chord");
+    }
+
     // Draw-only disjoint visible regions preserve path/glow fragments at
     // HUD boundaries and around a tooltip. Confirmed comparison centers
     // may leave the viewport while part of their glow remains visible.

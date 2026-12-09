@@ -444,7 +444,7 @@ fn tooltip_affected_nodes(
             continue;
         };
         let center = edge.center.map(|(x, y)| reg.position(x, y));
-        if vision::edge_touches_tooltip(surface, a, b, center, size, link_pad) {
+        if vision::edge_touches_tooltip(surface, a, b, center, edge.shared_orbit, size, link_pad) {
             affected.insert(edge.from);
             affected.insert(edge.to);
         }
@@ -1112,15 +1112,7 @@ mod tests {
                 neighbors: n.neighbors.clone(),
             })
             .collect();
-        let edges: Vec<_> = graph
-            .edges
-            .iter()
-            .map(|e| WorldEdge {
-                from: e.from,
-                to: e.to,
-                center: e.center,
-            })
-            .collect();
+        let edges: Vec<_> = graph.edges.iter().map(WorldEdge::from).collect();
         let ids: Vec<u32> = std::env::var("OVEREXILE_EVIDENCE_IDS")
             .unwrap()
             .split(',')
@@ -1384,11 +1376,13 @@ mod tests {
                 from: 1,
                 to: 2,
                 center: None,
+                shared_orbit: false,
             },
             WorldEdge {
                 from: 3,
                 to: 4,
                 center: Some((575., 20.)),
+                shared_orbit: false,
             },
         ];
         let reg = registration(0., 0.);
@@ -1918,6 +1912,7 @@ mod tests {
             from: 1,
             to: 2,
             center: None,
+            shared_orbit: false,
         }];
         let mut cache = AllocationCache::default();
         for at in [now, now + Duration::from_millis(180)] {
@@ -2146,6 +2141,7 @@ mod tests {
             from: 1,
             to: 2,
             center: None,
+            shared_orbit: false,
         }];
         let mask = TreeSurface::default()
             .with_tooltip_fractions([0.4, 0.3, 0.6, 0.6])
@@ -2285,11 +2281,13 @@ mod tests {
                 from: 1,
                 to: 2,
                 center: None,
+                shared_orbit: false,
             },
             WorldEdge {
                 from: 3,
                 to: 4,
                 center: None,
+                shared_orbit: false,
             },
         ];
         let mut cache = AllocationCache::default();

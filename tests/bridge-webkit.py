@@ -360,6 +360,9 @@ capture = """(() => {
    chosenMode:[...options.querySelectorAll('button[aria-pressed="true"]')].find(b=>!b.hasAttribute('data-overexile-show-allocated'))?.textContent??null,
    menuHit:realHit(options),toolbarActions:window.toolbarActions,
    poe1:{disabled:p1.getAttribute('aria-disabled'),title:p1.title,tabIndex:p1.tabIndex,href:p1.getAttribute('href')},
+   legacyPoe1:document.querySelector('[data-testid=pob-game-poe1]')?
+     {disabled:document.querySelector('[data-testid=pob-game-poe1]').getAttribute('aria-disabled'),
+      href:document.querySelector('[data-testid=pob-game-poe1]').getAttribute('href')}:null,
    poe2Href:document.querySelector('[data-testid=header-game-poe2]').getAttribute('href'),
    shellAnimation:getComputedStyle(document.querySelector('.animate-shell-in')).animationName,
    shellTransform:getComputedStyle(document.querySelector('.animate-shell-in')).transform,
@@ -443,6 +446,13 @@ def interactive_login(state):
 def noninteractive_loading(state):
     unknown(state)
     assert state["s"]["interactive"] is False, state
+
+def interactive_legacy_planner(state):
+    # Nostalgia has its own toolbar and viewport, without a desk layout
+    # suitable for aligning the actual game tree. Keep its full site usable.
+    interactive_login(state)
+    assert state["legacyPoe1"] == {"disabled": "true", "href": None}, state
+    assert state["triggerVisible"] and not state["triggerAdjacent"], state
 
 def parked_items(state):
     game(state)
@@ -894,6 +904,24 @@ checks.extend([
     ("unknown center structure falls back to planner mode",
      "document.querySelector('main').dataset.deskTab='tree';document.querySelector('canvas').dataset.treeStage='unknown'", unknown),
     ("a noninteractive loading surface cannot establish readiness", "", noninteractive_loading),
+    ("docked Workstation panels must not hide behind a passive-tree crop",
+     "document.querySelector('canvas').dataset.treeStage='passive';document.querySelector('.desk-shell').dataset.ws='true';const d=document.createElement('div');d.dataset.testid='ws-dock';d.style.cssText='position:absolute;top:50px;left:8px;z-index:30';d.innerHTML='<button role=tab data-testid=ws-tab-tree>Tree</button><button data-testid=ws-add-g1>Open panel</button>';document.querySelector('main.desk-work').append(d)", interactive_login),
+    ("an unavailable docked Workstation cannot establish readiness",
+     "document.querySelector('[data-testid=ws-dock]').hidden=true", noninteractive_loading),
+    ("restore the ordinary planner fixture",
+     "delete document.querySelector('.desk-shell').dataset.ws;document.querySelector('[data-testid=ws-dock]').remove();document.querySelector('canvas').dataset.treeStage='unknown'", noninteractive_loading),
+    ("a visibly active Atlas tree establishes full-planner readiness",
+     "const d=document.createElement('div');d.id='fixture-atlas';d.style.cssText='position:absolute;top:50px;left:8px;z-index:30';d.innerHTML='<button data-testid=tree-mode-atlas aria-pressed=true>Atlas</button><button data-testid=atlas-strategy-picker>New strategy</button>';document.querySelector('#tabpanel-tree').append(d)", interactive_login),
+    ("parked passive canvas cannot authorize native projection on Atlas",
+     "document.querySelector('canvas').dataset.treeStage='passive'", interactive_login),
+    ("hidden Atlas controls cannot establish readiness",
+     "document.querySelector('canvas').dataset.treeStage='unknown';document.querySelector('#fixture-atlas').hidden=true", noninteractive_loading),
+    ("Nostalgia viewport remains a usable full planner with PoE1 disabled",
+     "document.querySelector('#fixture-atlas').remove();document.querySelector('.desk-shell').hidden=true;const d=document.createElement('div');d.id='fixture-nostalgia';d.style.cssText='position:fixed;inset:0;background:#222';d.innerHTML='<nav data-testid=pob-game-switch><a data-testid=pob-game-poe1 href=/poe1>PoE 1</a></nav><button data-testid=pob-options>Options</button><button data-testid=pob-mode-tree>Tree</button><main data-testid=pob-viewport style=\"height:500px\">Planner viewport</main>';document.body.append(d)", interactive_legacy_planner),
+    ("unavailable Nostalgia viewport does not make a loading skeleton interactive",
+     "document.querySelector('[data-testid=pob-viewport]').hidden=true", noninteractive_loading),
+    ("remove alternate layout fixtures",
+     "document.querySelector('#fixture-nostalgia').remove();document.querySelector('.desk-shell').hidden=false", noninteractive_loading),
     ("a usable sign-in sheet is reported even without the tree canvas",
      "const d=document.createElement('div');d.id='fixture-signin';d.dataset.testid='settings-sheet';d.setAttribute('role','dialog');d.style.cssText='position:fixed;left:400px;top:180px;width:240px;height:160px;z-index:1000;background:#222';d.innerHTML='<button data-testid=signin-poe>Continue with Path of Exile</button>';document.body.append(d)", interactive_login),
     ("closing sign-in restores the loading gate when the tree is unavailable", "document.querySelector('#fixture-signin').remove()", noninteractive_loading),
@@ -1714,7 +1742,7 @@ paste_checks=[
 SOURCE_PLAN_SETUP = r"""
  const prefix='solved_exile_poe2_',keys=['active_build','builds_v1','model_v1','display_v1'].map(k=>prefix+k);
  const title=document.querySelector('header.desk-toolbar .desk-tb-name');
- window.sourcePlanBefore={title:title.textContent,entries:[localStorage,sessionStorage].map(s=>keys.map(k=>[k,s.getItem(k)]))};
+ window.sourcePlanBefore={title:title.textContent,unnamed:title.hasAttribute('data-unnamed'),entries:[localStorage,sessionStorage].map(s=>keys.map(k=>[k,s.getItem(k)]))};
  for(const s of [localStorage,sessionStorage]){
    s.removeItem(prefix+'active_build');s.removeItem(prefix+'builds_v1');
  }
@@ -1737,8 +1765,11 @@ def source_plan_selected(state):
         "tree_version":5,"nodes":[11,19,42],"weapon_sets":[],"search_ids":[],"selected_ids":[]},state
 
 def cloud_plan_selected(state):
+    saved_source_plan_selected(state,"b_cloud")
+
+def saved_source_plan_selected(state,build_id,name="Current external plan"):
     game(state)
-    assert state["s"]["build"] == {"id":"b_cloud","name":"Current external plan",
+    assert state["s"]["build"] == {"id":build_id,"name":name,
         "tree_version":5,"nodes":[11,19,42],"weapon_sets":[],"search_ids":[],"selected_ids":[]},state
 
 def source_plan_unverified(state):
@@ -1755,11 +1786,66 @@ source_selection_checks = [
      model.saved=true;model.savedClean=true;sessionStorage.setItem(key,JSON.stringify(model));
      sessionStorage.setItem('solved_exile_poe2_active_build',JSON.stringify({id:'b_cloud',name:'Current external plan',scope:'cloud',sourceValue:'code:external-fixture',cloudUpdatedAt:5,autoNamed:true}));
     """,cloud_plan_selected),
+    ("the named cloud save can still display its current auto-generated title", """
+     const title=document.querySelector('header.desk-toolbar .desk-tb-name');
+     title.textContent='Generated current skill title';title.setAttribute('data-unnamed','');
+     const save=document.createElement('button');save.setAttribute('data-source-plan-fixture','');
+     save.setAttribute('data-testid','desk-save');save.setAttribute('data-tone','quiet');
+     save.setAttribute('aria-disabled','true');save.textContent='Saved';
+     document.querySelector('header.desk-toolbar').append(save);
+    """,lambda s:saved_source_plan_selected(s,"b_cloud","Generated current skill title")),
+    ("a new unnamed draft with matching counters must not inherit an older generated title's guide", """
+     const save=document.querySelector('[data-testid=desk-save]');
+     save.setAttribute('data-tone','live');save.setAttribute('aria-disabled','false');save.textContent='Save';
+    """,source_plan_unverified),
+    ("a different explicitly named clean title must suppress the old guide",
+     """
+     const save=document.querySelector('[data-testid=desk-save]');
+     save.setAttribute('data-tone','quiet');save.setAttribute('aria-disabled','true');save.textContent='Saved';
+     document.querySelector('header.desk-toolbar .desk-tb-name').removeAttribute('data-unnamed');
+     """,source_plan_unverified),
     ("matching counters do not authorize a different active build's source", """
+     document.querySelector('header.desk-toolbar .desk-tb-name').textContent='Current external plan';
      sessionStorage.setItem('solved_exile_poe2_active_build',JSON.stringify({id:'b_other',name:'Current external plan',scope:'cloud',sourceValue:'code:other',cloudUpdatedAt:6,autoNamed:true}));
     """,source_plan_unverified),
     ("removing the unrelated active selection restores the independently verified plan",
      "sessionStorage.removeItem('solved_exile_poe2_active_build')",source_plan_selected),
+    ("the first local save can publish its source before its library code", """
+     const prefix='solved_exile_poe2_',model=JSON.parse(sessionStorage.getItem(prefix+'model_v1'));
+     model.savedSource='code:597ebbc0bf0afade';sessionStorage.setItem(prefix+'model_v1',JSON.stringify(model));
+     localStorage.setItem(prefix+'builds_v1',JSON.stringify([{id:'b_local',name:'Current external plan',code:'SEB1:fixture-new'}]));
+     sessionStorage.setItem(prefix+'active_build',JSON.stringify({id:'b_local',name:'Current external plan',scope:'local',sourceValue:model.savedSource}));
+    """,lambda s:saved_source_plan_selected(s,"b_local")),
+    ("the linked local guide survives its library moving out of localStorage", """
+     const key='solved_exile_poe2_active_build',active=JSON.parse(sessionStorage.getItem(key));
+     active.libraryCode='SEB1:fixture-new';sessionStorage.setItem(key,JSON.stringify(active));
+     localStorage.removeItem('solved_exile_poe2_builds_v1');
+    """,lambda s:saved_source_plan_selected(s,"b_local")),
+    ("a local guide can retain a planner-loaded compressed PoB code", """
+     const prefix='solved_exile_poe2_',model=JSON.parse(sessionStorage.getItem(prefix+'model_v1'));
+     const active=JSON.parse(sessionStorage.getItem(prefix+'active_build'));
+     active.libraryCode='eJyzCUgsyfBPcyrNzEnJzEu3swkpSk21swkuSE1WyMtPSS22VTI01DG01DExUtK3s9GHSOuj6QIAM40Wvw==';
+     model.savedSource=active.sourceValue='code:9a421a146aefdf7a';
+     sessionStorage.setItem(prefix+'active_build',JSON.stringify(active));sessionStorage.setItem(prefix+'model_v1',JSON.stringify(model));
+    """,lambda s:saved_source_plan_selected(s,"b_local")),
+    ("a cloud save with later edits can link its source-less saved baseline", """
+     const prefix='solved_exile_poe2_',model=JSON.parse(sessionStorage.getItem(prefix+'model_v1'));
+     delete model.savedSource;
+     model.saved={token:'baseline-state',item_view:'baseline-items',inactive:'inactive-fixture',
+       meta:{prefix:'fixture',meta:{labels:['Fixture'],specs:[{nodes:[11,19]}]}}};
+     sessionStorage.setItem(prefix+'model_v1',JSON.stringify(model));
+     sessionStorage.setItem(prefix+'active_build',JSON.stringify({id:'b_cloud',name:'Current external plan',scope:'cloud',sourceValue:'build:da7bd49ee4ad47f8283215ba'}));
+    """,cloud_plan_selected),
+    ("a local save racing later edits can retain the exact baseline before receiving its library code", """
+     const prefix='solved_exile_poe2_',active=JSON.parse(sessionStorage.getItem(prefix+'active_build'));
+     active.scope='local';active.id='b_local';
+     localStorage.setItem(prefix+'builds_v1',JSON.stringify([{id:'b_local',name:active.name,code:'SEB1:new-export'}]));
+     sessionStorage.setItem(prefix+'active_build',JSON.stringify(active));
+    """,lambda s:saved_source_plan_selected(s,"b_local")),
+    ("a different baseline cannot project the old calculation even with matching counters", """
+     const key='solved_exile_poe2_model_v1',model=JSON.parse(sessionStorage.getItem(key));
+     model.saved.token='wrong-baseline';sessionStorage.setItem(key,JSON.stringify(model));
+    """,source_plan_unverified),
     ("restore the synthetic linked-build fixture", """
      for(const [i,s] of [localStorage,sessionStorage].entries()){
        for(const [k,v] of window.sourcePlanBefore.entries[i]){
@@ -1767,6 +1853,7 @@ source_selection_checks = [
        }
      }
      document.querySelector('header.desk-toolbar .desk-tb-name').textContent=window.sourcePlanBefore.title;
+     document.querySelector('header.desk-toolbar .desk-tb-name').toggleAttribute('data-unnamed',window.sourcePlanBefore.unnamed);
      document.querySelectorAll('[data-source-plan-fixture]').forEach(e=>e.remove());
     """,game),
 ]
@@ -1867,6 +1954,18 @@ def edge_hidden(state):
     assert state["actionResult"] is True,state
     assert all(p[3]==0 for p in state["edgeClipPixels"]),state
 
+CURVED_PROJECTION = {
+    "clip_regions":[{"x":300,"y":100,"width":500,"height":500}],
+    "nodes":[],"paths":[{"points":[[450,300],[457,262],[479,229],[512,207],
+        [550,200],[588,207],[621,229],[643,262],[650,300]],
+        "width":5,"kind":"missing","color":"#00e5ff"}],
+}
+
+def curved_path(state):
+    game(state)
+    assert state["actionResult"] is True,state
+    assert state["edgeClipPixels"][0][3]>170 and state["edgeClipPixels"][1][3]==0,state
+
 edge_clip_checks = [
     ("restore full fixture viewport before edge clipping", "@restore-viewport", game),
     ("keep exposed portions of HUD/tooltip-clipped comparisons",
@@ -1875,6 +1974,12 @@ edge_clip_checks = [
     ("empty clip union clears every previously painted fragment",
      "window.actionResult=window.__overexile.setProjection({...window.edgeProjection,clip_regions:[]},"
      +SEARCH_SNAPSHOT+".revision,902)",edge_hidden),
+    ("curved comparison paints the arc instead of its chord",
+     "window.edgeClipPoints=[[550,200],[550,300]];window.edgeProjection="+json.dumps(CURVED_PROJECTION)
+     +";window.actionResult=window.__overexile.setProjection(window.edgeProjection,"+SEARCH_SNAPSHOT+".revision,903)",curved_path),
+    ("clear the curved comparison without leaving old arc pixels",
+     "window.actionResult=window.__overexile.setProjection({...window.edgeProjection,clip_regions:[]},"
+     +SEARCH_SNAPSHOT+".revision,904)",edge_hidden),
 ]
 
 if "--edge-clip-only" in sys.argv:

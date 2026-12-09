@@ -96,10 +96,12 @@ function createFullscreenFocusGuard(workspace, helperPid) {
         if (!owner && !handover) {
             // The overlay remains visible while the user copies a build in
             // another app. Its own native click may acquire keyboard focus
-            // from that app, but a shortcut, stale click, or a window that
-            // became active after the request must never do so.
+            // from that app (or an ownerless seat after a native dialog).
+            // A shortcut, stale click, or a window that became active after
+            // the request must never do so. In either case, wait for the
+            // helper to actually own focus before promoting the game.
             const click = lease.pointer_at;
-            if (approvedEpoch === lease.epoch || !active || windows.indexOf(active) === -1 ||
+            if (approvedEpoch === lease.epoch || (active && windows.indexOf(active) === -1) ||
                 !Number.isSafeInteger(click) || click <= 0 || click <= activeSince || click > now ||
                 now - click > pointerHandoverMs) return deny(lease);
             approvedEpoch = lease.epoch;

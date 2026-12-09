@@ -1348,24 +1348,38 @@ fn edge_points(
     sy: f64,
     a: (f64, f64),
     b: (f64, f64),
-) -> Vec<[f64; 2]> {
-    if let Some((cx, cy)) = edge.center {
-        if let (Some(na), Some(nb)) = (graph.nodes.get(&edge.from), graph.nodes.get(&edge.to)) {
-            let angle = (na.y - cy).atan2(na.x - cx);
-            let end = (nb.y - cy).atan2(nb.x - cx);
-            let turn = (end - angle + std::f64::consts::PI).rem_euclid(2. * std::f64::consts::PI)
-                - std::f64::consts::PI;
-            let world_r = (na.x - cx).hypot(na.y - cy);
-            return (0..=10)
-                .map(|i| {
-                    let t = angle + turn * f64::from(i) / 10.;
-                    let p = reg.position(cx + world_r * t.cos(), cy + world_r * t.sin());
-                    [p.0 * sx, p.1 * sy]
-                })
-                .collect();
-        }
+) -> Option<Vec<[f64; 2]>> {
+    let Some(center) = edge.center else {
+        return Some(vec![[a.0, a.1], [b.0, b.1]]);
+    };
+    let (na, nb) = (graph.nodes.get(&edge.from)?, graph.nodes.get(&edge.to)?);
+    let arc = overexile::geometry::CircularArc::new(
+        (na.x, na.y),
+        (nb.x, nb.y),
+        center,
+        edge.shared_orbit,
+    )?;
+    // Bound each chord's screen-space deviation by the circle's sagitta.
+    // Small arcs need few vertices; zoomed-in arcs need more. Both native
+    // and WebView renderers accept at most 64 points per path.
+    let radius = arc.radius * reg.scale * sx.max(sy);
+    if !radius.is_finite() || radius <= 0. {
+        return None;
     }
-    vec![[a.0, a.1], [b.0, b.1]]
+    let segments = (arc.turn.abs() * (radius / (8. * 0.35)).sqrt())
+        .ceil()
+        .clamp(2., 63.) as usize;
+    let mut points: Vec<_> = (0..=segments)
+        .map(|i| {
+            let (x, y) = arc.point(i as f64 / segments as f64);
+            let p = reg.position(x, y);
+            [p.0 * sx, p.1 * sy]
+        })
+        .collect();
+    // Retain exact projected endpoints when export coordinates are rounded.
+    points[0] = [a.0, a.1];
+    points[segments] = [b.0, b.1];
+    Some(points)
 }
 
 fn path_occluded_by_tooltip(
@@ -1634,7 +1648,7 @@ fn make_difference_projection(
             } else {
                 return None;
             };
-            let points = edge_points(edge, graph, reg, sx, sy, (a.x, a.y), (b.x, b.y));
+            let points = edge_points(edge, graph, reg, sx, sy, (a.x, a.y), (b.x, b.y))?;
             let width = (reg.scale * sx * 24.).clamp(4., 14.);
             Some(exposed_paths(points,width,dims,clip_regions).into_iter()
                 .map(move |points|json!({"points":points,"width":width,"kind":kind,"color":color})))
@@ -1948,7 +1962,9 @@ fn make_projection(
         }
         let kind = "site";
         let color = a.color;
-        let points = edge_points(edge, graph, reg, sx, sy, (a.x, a.y), (b.x, b.y));
+        let Some(points) = edge_points(edge, graph, reg, sx, sy, (a.x, a.y), (b.x, b.y)) else {
+            continue;
+        };
         let width = (reg.scale * sx * 24.).clamp(4., 14.);
         if path_occluded_by_tooltip(frame.surface, dims, &points, width) {
             continue;
@@ -2011,6 +2027,144 @@ mod tests {
                     .unwrap()
                     .contains(x, y)
             })
+    }
+
+    #[test]
+    fn implicit_group_orbit_paths_remain_smooth_at_all_comparison_zooms() {
+        let graph = TreeGraph::from_json(
+            r#"{
+          "tree":"Default","groups":{"7":{"x":0,"y":0}},
+          "nodes":{
+            "1":{"id":"one","name":"One","x":600,"y":0,"group":7,"orbit":2},
+            "2":{"id":"two","name":"Two","x":0,"y":600,"group":7,"orbit":2}
+          },"edges":[{"from":1,"to":2}]
+        }"#,
+        )
+        .unwrap();
+        let dims = (2400., 2000.);
+        for scale in [0.12, 0.3, 1., 2.] {
+            let reg = Registration {
+                scale,
+                tx: 300.,
+                ty: 300.,
+                confidence: 1.,
+            };
+            for kind in ["missing", "incorrect", "completed"] {
+                let plan = if kind == "incorrect" {
+                    vec![1]
+                } else {
+                    vec![1, 2]
+                };
+                let selection = serde_json::from_value(
+                    json!({"id":"fixture","name":"Fixture","tree_version":5,"nodes":plan}),
+                )
+                .unwrap();
+                let snapshot: Snapshot=serde_json::from_value(json!({"mode":"game","tree":true,"revision":1,"viewport":[dims.0,dims.1],"show_allocated":kind=="completed"})).unwrap();
+                let frame = FrameUpdate {
+                    target: None,
+                    tree: true,
+                    captured_at: Instant::now(),
+                    size: (2400, 2000),
+                    surface: TreeSurface::default(),
+                    registration: Some(reg),
+                    nodes: graph
+                        .nodes
+                        .values()
+                        .map(|n| {
+                            let (x, y) = reg.position(n.x, n.y);
+                            VisibleNode {
+                                id: n.id,
+                                x,
+                                y,
+                                allocation: if n.id == 2 && kind == "missing" {
+                                    Allocation::Unallocated
+                                } else {
+                                    Allocation::Allocated
+                                },
+                            }
+                        })
+                        .collect(),
+                    known_endpoints: vec![],
+                    active_links: [(1, 2)].into_iter().collect(),
+                    locked: false,
+                };
+                let projection =
+                    fixture_projection(&frame, &selection, &graph, &snapshot, dims, None);
+                let paths = projection["paths"].as_array().unwrap();
+                assert_eq!(paths.len(), 1, "{scale}: {kind}");
+                assert_eq!(paths[0]["kind"], kind);
+                let points: Vec<[f64; 2]> =
+                    serde_json::from_value(paths[0]["points"].clone()).unwrap();
+                assert!(
+                    (3..=64).contains(&points.len()),
+                    "an arc cannot be reduced to its chord: {points:?}"
+                );
+                assert_eq!(points[0], [300. + 600. * scale, 300.]);
+                assert_eq!(*points.last().unwrap(), [300., 300. + 600. * scale]);
+                // Independent points on the expected quarter circle. Check
+                // the painted polyline, not just the submitted arc samples.
+                for i in 0..=80 {
+                    let angle = std::f64::consts::FRAC_PI_2 * f64::from(i) / 80.;
+                    let expected = [
+                        300. + 600. * scale * angle.cos(),
+                        300. + 600. * scale * angle.sin(),
+                    ];
+                    let error = points
+                        .windows(2)
+                        .map(|ab| {
+                            let dx = ab[1][0] - ab[0][0];
+                            let dy = ab[1][1] - ab[0][1];
+                            let t = (((expected[0] - ab[0][0]) * dx
+                                + (expected[1] - ab[0][1]) * dy)
+                                / (dx * dx + dy * dy))
+                                .clamp(0., 1.);
+                            (expected[0] - ab[0][0] - t * dx).hypot(expected[1] - ab[0][1] - t * dy)
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    assert!(error<=0.5,"{kind} curve at zoom {scale} departs from the native arc by {error} pixels");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rounded_shared_semicircle_uses_the_native_wrap_direction() {
+        // Public 0.5.5 Seal Generation Frequency connection. Rounded
+        // coordinates make the wrong half slightly shorter numerically.
+        let graph=TreeGraph::from_json(r#"{
+          "tree":"Default","groups":{"1037":{"x":2898.16,"y":-5489.12}},
+          "nodes":{
+            "31517":{"id":"spells27","name":"Seal Generation Frequency","x":3040.19,"y":-5571.12,"group":1037,"orbit":2,"orbitIndex":4},
+            "11722":{"id":"spells28","name":"Seal Generation Frequency","x":2756.14,"y":-5407.12,"group":1037,"orbit":2,"orbitIndex":16}
+          },"edges":[{"from":31517,"to":11722}]
+        }"#).unwrap();
+        let reg = Registration {
+            scale: 1.,
+            tx: 600. - 2898.16,
+            ty: 400. + 5489.12,
+            confidence: 1.,
+        };
+        let edge = &graph.edges[0];
+        let a = &graph.nodes[&edge.from];
+        let b = &graph.nodes[&edge.to];
+        let points = edge_points(
+            edge,
+            &graph,
+            &reg,
+            1.,
+            1.,
+            reg.position(a.x, a.y),
+            reg.position(b.x, b.y),
+        )
+        .unwrap();
+        assert!(
+            points.iter().any(|p| p[1] < 270. && p[0] < 550.),
+            "the native arc wraps over the top-left side: {points:?}"
+        );
+        assert!(
+            points.iter().all(|p| p[1] <= 482.1),
+            "do not bend around the other half of the ring"
+        );
     }
 
     #[test]
@@ -2982,15 +3136,7 @@ mod tests {
                 neighbors: n.neighbors.clone(),
             })
             .collect::<Vec<_>>();
-        let edges = graph
-            .edges
-            .iter()
-            .map(|e| WorldEdge {
-                from: e.from,
-                to: e.to,
-                center: e.center,
-            })
-            .collect::<Vec<_>>();
+        let edges = graph.edges.iter().map(WorldEdge::from).collect::<Vec<_>>();
         let reg = vision::register(&image, &world, None).expect("real game registration");
         let nodes = vision::visible_nodes_with_edges(&image, &world, &edges, &reg);
         let missing: Vec<u32> = std::env::var("OVEREXILE_COMPARE_MISSING_ID")
@@ -3031,6 +3177,9 @@ mod tests {
             revision: Some(1),
         };
         let projection = fixture_projection(&frame, &selection, &graph, &snapshot, dims, None);
+        if let Ok(path) = std::env::var("OVEREXILE_COMPARE_PROJECTION") {
+            fs::write(path, serde_json::to_vec(&projection).unwrap()).unwrap();
+        }
         for missing in missing {
             let node = *frame
                 .nodes

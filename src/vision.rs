@@ -1867,6 +1867,21 @@ fn icon_is_muted(image: &RgbImage, p: Point, radius: f64, surface: TreeSurface) 
 }
 
 #[derive(Clone, Copy)]
+struct LinkCenter {
+    point: Point,
+    shared_orbit: bool,
+}
+
+impl From<Point> for LinkCenter {
+    fn from(point: Point) -> Self {
+        Self {
+            point,
+            shared_orbit: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum LinkPath {
     Line {
         p: Point,
@@ -1884,29 +1899,26 @@ enum LinkPath {
 }
 
 impl LinkPath {
-    fn new(p: Point, q: Point, center: Option<Point>) -> Option<Self> {
+    fn new(p: Point, q: Point, center: Option<LinkCenter>) -> Option<Self> {
         if let Some(c) = center {
-            // The export supplies the center of the circular orbit. A
-            // malformed center or ambiguous semicircle is unsupported.
-            let r1 = p.distance2(c).sqrt();
-            let r2 = q.distance2(c).sqrt();
-            let radius = (r1 + r2) * 0.5;
-            if !radius.is_finite() || radius < 2.0 || (r1 - r2).abs() > (0.02 * radius).max(0.8) {
-                return None;
-            }
-            let angle = (p.y - c.y).atan2(p.x - c.x);
-            let angle2 = (q.y - c.y).atan2(q.x - c.x);
-            let turn = (angle2 - angle + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
-                - std::f64::consts::PI;
-            if turn.abs() < 0.0001 || (std::f64::consts::PI - turn.abs()) < 0.003 {
+            let arc = crate::geometry::CircularArc::new(
+                (p.x, p.y),
+                (q.x, q.y),
+                (c.point.x, c.point.y),
+                c.shared_orbit,
+            )?;
+            // Explicit near-semicircles still lack a reliable side for
+            // allocation evidence. Shared-orbit halves have a resolved
+            // direction, identical to the renderer's geometry.
+            if arc.radius < 2.0 || (!c.shared_orbit && arc.near_half_turn()) {
                 return None;
             }
             Some(Self::Arc {
-                center: c,
-                radius,
-                angle,
-                turn,
-                length: radius * turn.abs(),
+                center: c.point,
+                radius: arc.radius,
+                angle: arc.angle,
+                turn: arc.turn,
+                length: arc.radius * arc.turn.abs(),
             })
         } else {
             let length = p.distance2(q).sqrt();
@@ -1999,11 +2011,20 @@ pub fn edge_touches_tooltip(
     a: (f64, f64),
     b: (f64, f64),
     center: Option<(f64, f64)>,
+    shared_orbit: bool,
     size: (u32, u32),
     pad: f64,
 ) -> bool {
     let point = |(x, y)| Point { x, y };
-    LinkPath::new(point(a), point(b), center.map(point)).is_some_and(|path| {
+    LinkPath::new(
+        point(a),
+        point(b),
+        center.map(|c| LinkCenter {
+            point: point(c),
+            shared_orbit,
+        }),
+    )
+    .is_some_and(|path| {
         path.length() <= 0.8 * f64::from(size.1)
             && path.touches_tooltip(surface, f64::from(size.0), f64::from(size.1), pad)
     })
@@ -2024,7 +2045,7 @@ fn cropped_prefix_clear(
     image: &RgbImage,
     p: Point,
     q: Point,
-    center: Option<Point>,
+    center: Option<LinkCenter>,
     outer: f64,
     unit: f64,
     surface: TreeSurface,
@@ -2154,7 +2175,7 @@ fn link_evidence(
     image: &RgbImage,
     p: Point,
     q: Point,
-    center: Option<Point>,
+    center: Option<LinkCenter>,
     radius_p: IconRadii,
     radius_q: IconRadii,
     unit: f64,
@@ -2450,6 +2471,18 @@ pub struct WorldEdge {
     pub from: u32,
     pub to: u32,
     pub center: Option<(f64, f64)>,
+    pub shared_orbit: bool,
+}
+
+impl From<&crate::build::TreeEdge> for WorldEdge {
+    fn from(edge: &crate::build::TreeEdge) -> Self {
+        Self {
+            from: edge.from,
+            to: edge.to,
+            center: edge.center,
+            shared_orbit: edge.shared_orbit,
+        }
+    }
 }
 
 /// Current-frame evidence for a verified projected node. A partial dim
@@ -2582,7 +2615,10 @@ pub fn scan_nodes_with_edges_in(
         let k = key(edge.from, edge.to);
         let center = edge.center.map(|(x, y)| {
             let (x, y) = registration.position(x, y);
-            Point { x, y }
+            LinkCenter {
+                point: Point { x, y },
+                shared_orbit: edge.shared_orbit,
+            }
         });
         if geometry.insert(k, center).is_some() {
             ambiguous_edges.insert(k);
@@ -2609,8 +2645,9 @@ pub fn scan_nodes_with_edges_in(
                 if ambiguous_edges.contains(&k) {
                     LinkEvidence::Unknown
                 } else {
-                    // A missing public arc entry is not guessed: use the
-                    // straight path, requiring actual line evidence there.
+                    // TreeGraph already resolves both public explicit arcs
+                    // and default shared orbits. Do not guess a curve from
+                    // pixel colors for a remaining straight connection.
                     let center = geometry.get(&k).copied().flatten();
                     *links
                         .entry(k)
@@ -4517,7 +4554,7 @@ mod tests {
                 y: origin.1,
             },
             endpoint,
-            Some(center),
+            Some(center.into()),
         )
         .unwrap();
         for i in 0..=(path.length() * 3.0).ceil() as u32 {
@@ -4562,6 +4599,7 @@ mod tests {
             from: 1,
             to: 4,
             center: Some((10.0, -49.1666666667)),
+            shared_orbit: false,
         }];
         for sample in [1u32, 2] {
             let image = if sample == 1 {
@@ -4702,7 +4740,7 @@ mod tests {
             angle,
             turn,
             ..
-        } = LinkPath::new(p, q, Some(c)).unwrap()
+        } = LinkPath::new(p, q, Some(c.into())).unwrap()
         else {
             unreachable!()
         };
@@ -4736,7 +4774,7 @@ mod tests {
                     x: p.x + dx,
                     y: p.y + dy,
                 };
-                let path = LinkPath::new(shifted(p), shifted(q), Some(shifted(c))).unwrap();
+                let path = LinkPath::new(shifted(p), shifted(q), Some(shifted(c).into())).unwrap();
                 assert!(
                     interior_dim_link(&im, path, 2., 2., 1., TreeSurface::default()),
                     "thin connection lost at ({dx}, {dy})"
@@ -4744,7 +4782,7 @@ mod tests {
             }
         }
         // Possible active coloration in the same corridor is still a veto.
-        let path = LinkPath::new(p, q, Some(c)).unwrap();
+        let path = LinkPath::new(p, q, Some(c.into())).unwrap();
         let (mid, _) = path.sample(path.length() * 0.5);
         im.put_pixel(
             mid.x.round() as u32,
@@ -5410,6 +5448,7 @@ mod tests {
             from: 1,
             to: 2,
             center: Some((0.0, 0.0)),
+            shared_orbit: false,
         }];
         let visible = visible_nodes_with_edges(&im, &nodes, &edges, &r);
         assert_eq!(visible.len(), 2);
@@ -5424,6 +5463,54 @@ mod tests {
         assert!(visible_nodes(&im, &nodes, &r)
             .iter()
             .all(|n| n.allocation == Allocation::Unknown));
+    }
+
+    #[test]
+    fn implicit_group_orbit_is_used_for_allocation_evidence() {
+        let graph = crate::build::TreeGraph::from_json(
+            r#"{
+          "tree":"Default","groups":{"5":{"x":0,"y":0}},
+          "nodes":{
+            "1":{"id":"one","name":"One","x":60,"y":0,"group":5,"orbit":2},
+            "2":{"id":"two","name":"Two","x":0,"y":60,"group":5,"orbit":2}
+          },"edges":[{"from":1,"to":2}]
+        }"#,
+        )
+        .unwrap();
+        let nodes: Vec<_> = graph
+            .nodes
+            .values()
+            .map(|n| WorldNode {
+                id: n.id,
+                x: n.x,
+                y: n.y,
+                neighbors: n.neighbors.clone(),
+            })
+            .collect();
+        let edges: Vec<_> = graph.edges.iter().map(WorldEdge::from).collect();
+        let mut im = scene(700, 500);
+        let reg = Registration {
+            scale: 1.,
+            tx: 150.,
+            ty: 150.,
+            confidence: 1.,
+        };
+        for i in 0..=400 {
+            let angle = f64::from(i) * std::f64::consts::FRAC_PI_2 / 400.;
+            im.put_pixel(
+                (150. + 60. * angle.cos()).round() as u32,
+                (150. + 60. * angle.sin()).round() as u32,
+                Rgb([220, 184, 124]),
+            );
+        }
+        paint_circle(&mut im, 210., 150., 4., [85, 72, 60]);
+        paint_circle(&mut im, 150., 210., 4., [85, 72, 60]);
+        let scan = scan_nodes_with_edges_in(&im, &nodes, &edges, &reg, TreeSurface::default());
+        assert_eq!(scan.links.get(&(1, 2)), Some(&LinkEvidence::Bright));
+        assert!(scan
+            .observations
+            .iter()
+            .all(|n| n.node.allocation == Allocation::Allocated));
     }
 
     // Replay a private captured tooltip frame at the same direct 2x
@@ -5449,15 +5536,7 @@ mod tests {
                 neighbors: n.neighbors.clone(),
             })
             .collect();
-        let edges: Vec<_> = data
-            .edges
-            .iter()
-            .map(|e| WorldEdge {
-                from: e.from,
-                to: e.to,
-                center: e.center,
-            })
-            .collect();
+        let edges: Vec<_> = data.edges.iter().map(WorldEdge::from).collect();
         let sample = if image.width() >= 1920 && image.height() >= 1000 {
             2
         } else {
@@ -5573,15 +5652,7 @@ mod tests {
                 neighbors: n.neighbors.clone(),
             })
             .collect();
-        let edges: Vec<_> = data
-            .edges
-            .iter()
-            .map(|e| WorldEdge {
-                from: e.from,
-                to: e.to,
-                center: e.center,
-            })
-            .collect();
+        let edges: Vec<_> = data.edges.iter().map(WorldEdge::from).collect();
         let id: u32 = std::env::var("OVEREXILE_VISION_NODE")
             .unwrap()
             .parse()
@@ -5644,10 +5715,14 @@ mod tests {
                             (e.from == id && e.to == *neighbor)
                                 || (e.to == id && e.from == *neighbor)
                         })
-                        .and_then(|e| e.center)
-                        .map(|(x, y)| {
-                            let (x, y) = r.position(x, y);
-                            Point { x, y }
+                        .and_then(|e| {
+                            e.center.map(|(x, y)| {
+                                let (x, y) = r.position(x, y);
+                                LinkCenter {
+                                    point: Point { x, y },
+                                    shared_orbit: e.shared_orbit,
+                                }
+                            })
                         });
                     values.push((
                         *neighbor,
@@ -5758,15 +5833,7 @@ mod tests {
                 neighbors: n.neighbors.clone(),
             })
             .collect();
-        let edges: Vec<_> = graph
-            .edges
-            .iter()
-            .map(|edge| WorldEdge {
-                from: edge.from,
-                to: edge.to,
-                center: edge.center,
-            })
-            .collect();
+        let edges: Vec<_> = graph.edges.iter().map(WorldEdge::from).collect();
         let read_ids = |key| {
             std::env::var(key).map(|value| {
                 value
@@ -5940,15 +6007,7 @@ mod tests {
                 neighbors: node.neighbors.clone(),
             })
             .collect();
-        let edges: Vec<_> = data
-            .edges
-            .iter()
-            .map(|edge| WorldEdge {
-                from: edge.from,
-                to: edge.to,
-                center: edge.center,
-            })
-            .collect();
+        let edges: Vec<_> = data.edges.iter().map(WorldEdge::from).collect();
         if let Ok(negative) = std::env::var("OVEREXILE_VISION_NEGATIVE") {
             let frame = image::open(negative).unwrap().into_rgb8();
             assert!(

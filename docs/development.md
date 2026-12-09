@@ -16,7 +16,7 @@ Install a C/C++ compiler, CMake, pkg-config, and curl. The Rust WebView backend 
 ./scripts/run.sh
 ```
 
-For other distributions, install the equivalent development packages through the official package manager. The KDE host requires Qt 6.8 or newer with Quick, QML, WebEngineQuick, WebChannel, LayerShellQt, and KDE GlobalAccel (Ubuntu: `libkf6globalaccel-dev`). Install the QtQuick, QtWebEngine, and QtWebChannel QML runtime modules. On Ubuntu, their packages are `qml6-module-qtquick`, `qml6-module-qtwebengine`, and `qml6-module-qtwebchannel`.
+For other distributions, install the equivalent development packages through the official package manager. The KDE host requires Qt 6.8 or newer with Quick, QML, WebEngineQuick, WebChannel, LayerShellQt, and KDE GlobalAccel (Ubuntu: `libkf6globalaccel-dev`). Install the QtQuick, QtWebEngine, and QtWebChannel QML runtime modules. On Ubuntu, their packages are `qml6-module-qtquick`, `qml6-module-qtwebengine`, and `qml6-module-qtwebchannel`. Install `qml6-module-qtquick-controls`, `qml6-module-qtquick-dialogs`, and `qml6-module-qtquick-templates` for native file dialogs.
 
 The startup script selects the KDE host on KDE Wayland. Use `--backend qt` or `--backend gtk` to select a backend explicitly. See the [command-line options](user-guide.md#command-line-options) for other startup settings.
 
@@ -79,19 +79,22 @@ native/kde-overlay/test_browser_alpha.sh --real-site
 native/kde-overlay/test_fullscreen_focus.sh
 OVEREXILE_TEST_FOCUS_STALL=1 native/kde-overlay/test_fullscreen_focus.sh
 native/kde-overlay/test_clipboard_focus.sh
+native/kde-overlay/test_clipboard_focus.sh --planner-windows
 ```
 
 The virtual-compositor tests require KWin, Spectacle, Xvfb, and the Qt runtime. They use disposable profiles, not the user's live build. The real-site test requires network access. Pixel-quality tests accept scale factors `1`, `1.25`, and `2`.
 
 The fullscreen focus tests start a separate KWin/XWayland session with synthetic game and desktop panel windows. The clipboard focus test requires `wl-copy` and `wl-paste` from `wl-clipboard`. It uses private Xvfb and KWin with disposable text fixtures.
 
+The `--planner-windows` test opens the live planner in a disposable profile. It checks native file import, planner tabs, dialogs, and the return to Actual allocation. The test does not sign in or save to the user's build library.
+
 Use `cargo run --release -- --capture /tmp/poe2.png` for an explicit development capture of the game window. Do not commit private screenshots or local build data.
 
 ## Release maintenance
 
-Keep the version in `Cargo.toml` and `Cargo.lock` in sync. Activate the [workflow templates](https://github.com/badhex/OverExile/tree/main/docs/release-workflows) with a credential that has Workflows write permission. Follow the repository's branch protection rules.
+Keep the version in `Cargo.toml` and `Cargo.lock` in sync. Follow the repository's branch protection rules when you change the [release workflows](../.github/workflows/).
 
-Once active, a main-branch commit with a release marker such as `[release v0.2.0]` starts the native release workflow for the matching package version. A maintainer can also dispatch **Native release** from GitHub Actions. Ordinary commits and pull requests run the separate CI checks.
+An approved main-branch commit with a release marker such as `[release v0.2.1]` starts the native release workflow. A maintainer can also run **Native release** from GitHub Actions for the matching version. Ordinary commits and pull requests run the separate CI checks.
 
 The workflow builds and tests native Linux, Windows, Apple Silicon macOS, and Intel macOS archives. It creates an unpublished progress draft, attaches all four verified archives and `SHA256SUMS`, and publishes only the complete set. Failed builds leave the draft unpublished for retry. Do not replace published releases or move existing tags.
 

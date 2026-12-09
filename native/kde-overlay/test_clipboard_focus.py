@@ -1,4 +1,4 @@
-"""Repeated real-site paste through native keyboard focus in private KWin."""
+"""Real-site keyboard, clipboard, and planner windows in private KWin."""
 import ctypes as C
 import json
 import os
@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 
-from PIL import ImageChops, ImageGrab
+from PIL import Image, ImageChops, ImageGrab
 
 root = Path(os.environ['OE_TMP'])
 assert root.name.startswith('overexile-clipboard-focus.')
@@ -157,7 +157,7 @@ host = subprocess.Popen([os.environ.get('OVEREXILE_KDE_HOST', 'target/kde-overla
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True,
                         env=dict(os.environ, WAYLAND_DEBUG='client'))
 events, lock = queue.Queue(), threading.Lock()
-latest, layout, loaded, native_focus = None, None, False, False
+latest, layout, loaded, native_focus, native_dialog_active = None, None, False, False, False
 
 
 def send(cmd, **args):
@@ -167,7 +167,7 @@ def send(cmd, **args):
 
 
 def reader():
-    global latest, layout, loaded, native_focus
+    global latest, layout, loaded, native_focus, native_dialog_active
     for line in host.stdout:
         event = json.loads(line)
         if event.get('kind') == 'navigation':
@@ -177,6 +177,8 @@ def reader():
             loaded = True
         elif event.get('kind') == 'focus':
             native_focus = event.get('native') is True
+        elif event.get('kind') == 'native-dialog':
+            native_dialog_active = event.get('active') is True
         elif event.get('kind') == 'website' and loaded:
             body = json.loads(event['body'])
             if body.get('type') == 'snapshot':
@@ -381,6 +383,311 @@ def dropdowns():
     print('DROPDOWN bounded scroll menu and native keyboard navigation passed',flush=True)
 
 
+def planner_windows():
+    # The actual File button opens a native Qt window. A layer-shell
+    # overlay must give that window both visible pixels and input, then
+    # restore the same document after cancellation.
+    upload = '[data-testid="build-import-upload"]'
+    open_import()
+    wait_until(lambda: rect(upload), 'Real File button not visible')
+    time.sleep(.5)
+    before = private_screenshot()
+    before.save(root / 'qa-import-before.png')
+    click(upload)
+    wait_until(lambda: native_dialog_active, 'Native file chooser opened behind the layer-shell overlay')
+    wait_until(lambda: not native_focus, 'File chooser did not release the browser keyboard seat')
+    time.sleep(.5)
+    opened = private_screenshot()
+    opened.save(root / 'qa-file-chooser.png')
+    assert opened.getpixel((50,500)) != before.getpixel((50,500)), 'File picker did not suspend the overlay crops'
+    keys('Escape')
+    wait_until(lambda: not native_dialog_active, 'Cancel did not close the native file chooser')
+    wait_until(lambda: rect(upload), 'File chooser closed but import controls did not return')
+    time.sleep(.4)
+    private_screenshot().save(root / 'qa-import-restored.png')
+    print('WINDOWS real File chooser cancel restored the import sheet', flush=True)
+    click(field)
+    wait_until(lambda: native_focus, 'File cancel stranded browser keyboard focus; active X11 window ' +
+               str(ids('_NET_ACTIVE_WINDOW')))
+    copy_from_external_source(tokens[0])
+    keys('Control_L', 'v')
+    wait_until(lambda: evaluate('document.querySelector(' + json.dumps(field) + ')?.value===' +
+                               json.dumps(tokens[0])), 'Copy/paste did not recover after File cancel')
+    keys('Control_L', 'a')
+    keys('BackSpace')
+
+    # The exported fixture is a disposable two-level Ranger with one
+    # allocated travel-side passive. The PoB code uses a .txt extension;
+    # .build is reserved by the site for the official game's build format.
+    fixture_path = root / 'home' / 'qa-ranger.txt'
+    fixture_path.write_bytes(Path('tests/fixtures/planner-file-import.txt').read_bytes())
+    assert evaluate(r"""(() => {
+      window.__privateFiles=[];
+      document.addEventListener('change',e=>{
+        if(e.target.matches('[data-testid="build-import-file-input"]'))
+          window.__privateFiles.push({trusted:e.isTrusted,files:[...e.target.files].map(f=>[f.name,f.size])});
+      },true);return true;
+    })()""") is True
+    click(upload)
+    wait_until(lambda: native_dialog_active, 'File chooser did not reopen')
+    wait_until(lambda: not native_focus, 'Reopened file chooser did not receive native focus')
+    time.sleep(.25)
+    # Use the real chooser's editable location, not a DOM file assignment
+    # or an artificial input event. The selection stays in the private HOME.
+    keys('Control_L', 'l')
+    copy_from_external_source(str(fixture_path))
+    keys('Control_L', 'v')
+    keys('Return')
+    wait_until(lambda: not native_dialog_active, 'File chooser did not accept the selected file')
+    expected = [{'trusted': True, 'files': [[fixture_path.name, fixture_path.stat().st_size]]}]
+    wait_until(lambda: evaluate('window.__privateFiles') == expected, 'The actual file input did not receive the file')
+    wait_until(lambda: latest and latest.get('mode') == 'game' and
+               (latest.get('build') or {}).get('nodes') == [56651],
+               'Imported file did not load its calculated passive selection', 25)
+    print('WINDOWS native File chooser imported a real disposable build and restored its guidance', flush=True)
+
+    def testid(name):
+        return '[data-testid=' + json.dumps(name) + ']'
+
+    def control(name):
+        click(testid(name))
+
+    def button_label(label, parent='body'):
+        return evaluate(r"""(() => {
+          for(const e of document.querySelectorAll(PARENT+' button')){
+            if(e.textContent.trim()!==LABEL||e.disabled)continue;
+            const r=e.getBoundingClientRect();
+            if(r.width&&r.height&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))
+              return [r.x,r.y,r.width,r.height];
+          }return null;
+        })()""".replace('PARENT', json.dumps(parent)).replace('LABEL', json.dumps(label)))
+
+    def click_label(label, parent='body'):
+        trusted_click(wait_until(lambda: button_label(label, parent), f'Missing button {label}'))
+
+    game_color = (48, 64, 80)
+    center = (1100, 820, 1450, 1120)
+    game_patch = Image.new('RGB', (center[2]-center[0], center[3]-center[1]), game_color)
+
+    def actual(label):
+        try:
+            wait_until(lambda: latest and latest.get('mode') == 'game' and latest.get('tree'),
+                       f'{label}: Actual allocation did not return', 15)
+            wait_until(lambda: ImageChops.difference(private_screenshot().crop(center), game_patch).getbbox() is None,
+                       f'{label}: stale website pixels remained over the actual tree', 10)
+        except AssertionError:
+            print('WINDOWS layout diagnostic', label, evaluate(r"""(() => ({
+              mode:document.documentElement.dataset.overexileMode,
+              workstation:document.querySelector('.desk-shell')?.dataset.ws,
+              tab:document.querySelector('main.desk-work')?.dataset.deskTab,
+              canvas:!!document.querySelector('canvas[data-tree-stage="passive"]'),
+              preferred:[...document.querySelectorAll('[data-overexile-control] button[aria-pressed=true]')].map(e=>e.textContent),
+              dialogs:[...document.querySelectorAll('[role=dialog]')].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.dataset.testid)
+            }))()"""), flush=True)
+            private_screenshot().save(root / 'qa-layout-failure.png')
+            raise
+
+    def escape_dialog():
+        wait_until(lambda: native_focus, 'Explicit dialog click did not acquire native keyboard focus')
+        keys('Escape')
+
+    def full(label, tree=None):
+        wait_until(lambda: latest and latest.get('mode') == 'planner' and latest.get('interactive') and
+                   (tree is None or latest.get('tree') == tree) and
+                   latest.get('panel_rects') == [{'x': 0, 'y': 0, 'width': 2560, 'height': 1440}],
+                   f'{label}: the full interactive planner was not reported', 15)
+        wait_until(lambda: private_screenshot().getpixel((1280, 950)) != game_color,
+                   f'{label}: its planner pixels were not presented')
+
+    actual('File import')
+    private_screenshot().save(root / 'qa-import-loaded.png')
+    # Discover the site's real enabled navigation tabs, including Allies
+    # if the current fixture supports it. Every return to Tree must clear
+    # the old planner texture, not just change its DOM visibility.
+    tabs = evaluate(r"""[...document.querySelectorAll('header.desk-toolbar button[role="tab"][data-desk-view]')]
+      .filter(e=>!e.disabled&&e.getBoundingClientRect().width>0).map(e=>e.dataset.deskView)""")
+    assert {'home', 'tree', 'items', 'skills', 'config', 'calcs', 'trade', 'compare'}.issubset(tabs), tabs
+    for view in tabs:
+        if view == 'tree':
+            continue
+        click('header.desk-toolbar [data-desk-view=' + json.dumps(view) + ']')
+        wait_until(lambda: evaluate('document.querySelector("main.desk-work")?.dataset.deskTab') == view,
+                   f'{view}: the real tab did not activate')
+        full(view, tree=False)
+        click('header.desk-toolbar [data-desk-view="tree"]')
+        actual(view)
+        print(f'WINDOWS {view} tab and clean return to Tree passed', flush=True)
+
+    # Atlas is a different website-owned tree. Never project the game's
+    # character passives over it or leave a fresh Atlas load unready.
+    control('tree-mode-atlas')
+    full('Atlas', tree=False)
+    control('tree-mode-passives')
+    actual('Atlas')
+
+    for opener, surface in [
+        ('character-readout', testid('character-setup-modal')),
+        ('desk-search', testid('desk-palette')),
+        ('desk-share-button', testid('share-popover')),
+        ('desk-menu-button', testid('desk-menu')),
+        ('sidebar-selected-skill-select', testid('sidebar-selected-skill-select-list')),
+        ('desk-save', testid('save-build-dialog')),
+    ]:
+        control(opener)
+        wait_until(lambda: rect(surface), f'{opener}: real dialog did not open')
+        full(opener)
+        if opener == 'desk-share-button':
+            click_label('More export options', surface)
+            full('More export options')
+        escape_dialog()
+        wait_until(lambda: not rect(surface), f'{opener}: Escape did not close the dialog')
+        actual(opener)
+        print(f'WINDOWS {opener} dialog and restoration passed', flush=True)
+
+    control('build-loadout-name')
+    wait_until(lambda: button_label('Manage loadouts'), 'Loadout menu did not display')
+    click_label('Manage loadouts')
+    full('Manage loadouts')
+    escape_dialog()
+    actual('Manage loadouts')
+
+    control('account-menu-button')
+    full('Settings')
+    for section in ('language', 'general', 'price', 'shortcuts', 'help', 'appearance'):
+        control('settings-nav-' + section)
+        full('Settings ' + section)
+    # Exercise the alternate looks in this disposable profile. Nostalgia
+    # uses a separate site layout and must remain an interactive full planner.
+    control('settings-look-mode-light')
+    control('settings-look-mode-dark')
+    control('settings-look-classic')
+    control('settings-sheet-close')
+    actual('Classic look')
+    control('account-menu-button')
+    full('Classic settings')
+    control('settings-look-nostalgia')
+    control('settings-sheet-close')
+    full('Nostalgia', tree=False)
+    assert evaluate(r"""(() => {
+      const p=document.querySelector('[data-testid=pob-game-poe1]');
+      return p?.getAttribute('aria-disabled')==='true'&&!p.hasAttribute('href');
+    })()""") is True
+    control('pob-options')
+    full('Nostalgia settings')
+    control('settings-look-workstation')
+    control('settings-sheet-close')
+    full('Workstation', tree=False)
+    wait_until(lambda: rect('[data-testid="ws-dock"] button[role="tab"]'),
+               'Docked Workstation panels were not accessible')
+    control('account-menu-button')
+    full('Workstation settings')
+    control('settings-look-classic')
+    wait_until(lambda: evaluate("document.querySelector('.desk-shell')?.dataset.ws !== 'true'"),
+               'Classic look did not replace the workstation dock')
+    control('settings-sheet-close')
+    click('header.desk-toolbar [data-desk-view="tree"]')
+    actual('Website settings')
+    print('WINDOWS all Settings sections and Classic/Nostalgia/Workstation layouts passed', flush=True)
+
+    # The public guest planner gates bulk library imports behind sign-in.
+    # Exercise that genuine UI without borrowing the user's account or
+    # bypassing the gate. If the guest UI allows a native chooser, cancel it.
+    control('desk-builds-button')
+    full('Builds')
+    control('browse-place-builds')
+    full('My builds')
+    control('browse-place-library')
+    full('Library')
+    control('builds-import')
+    for action in ('folder-import-choose', 'folder-import-files'):
+        if not rect(testid(action)):
+            control('folder-import-toggle')
+        control(action)
+        wait_until(lambda: native_dialog_active or rect(testid('signin-poe')),
+                   'Bulk import did not present its chooser or sign-in sheet')
+        if native_dialog_active:
+            keys('Escape')
+            wait_until(lambda: not native_dialog_active, 'Bulk import chooser did not cancel')
+        else:
+            full('Bulk import sign-in')
+            escape_dialog()
+            wait_until(lambda: not rect(testid('signin-poe')), 'Bulk import sign-in did not cancel')
+        if not rect(testid('observatory-close')):
+            control('desk-builds-button')
+            control('builds-import')
+        full('Bulk import returned')
+    control('observatory-close')
+    actual('Build library')
+    print('WINDOWS My builds, Library, Import, folder and ZIP/XML entry windows passed', flush=True)
+
+    for name in ('history', 'notes', 'inspector'):
+        selector = testid('desk-rp-tab-' + name)
+        click(selector)
+        wait_until(lambda: evaluate('document.querySelector(' + json.dumps(selector) +
+                                   ')?.getAttribute("aria-selected")') == 'true',
+                   f'Inspector {name} did not activate')
+        actual(name)
+
+    for name in ('set-1', 'set-2', 'all'):
+        control('tree-alloc-mode-' + name)
+        actual('Weapon set ' + name)
+    control('node-power-toggle')
+    wait_until(lambda: latest and latest.get('node_power'), 'Node power did not enable')
+    for metric in ('defence', 'both', 'dps'):
+        control('node-power-mode-' + metric)
+        wait_until(lambda: latest and json.loads(latest.get('node_power_key') or '[""]')[0] == metric,
+                   'Node power did not publish ' + metric)
+        actual('Node power ' + metric)
+    control('node-power-toggle')
+    wait_until(lambda: latest and not latest.get('node_power'), 'Node power did not disable')
+
+    search = '#tabpanel-tree input[aria-label="Search passive tree nodes"]'
+    if not rect(search):
+        search = '#tabpanel-tree input[placeholder*="Search nodes" i]'
+    click(search)
+    wait_until(lambda: native_focus, 'Passive search field did not receive native keyboard focus')
+    copy_from_external_source('life')
+    keys('Control_L', 'v')
+    wait_until(lambda: latest and latest.get('search_query') == 'life',
+               'Passive-tree search did not reach the overlay')
+    keys('Control_L', 'a')
+    keys('BackSpace')
+    wait_until(lambda: latest and not latest.get('search_query'), 'Passive-tree search did not clear')
+
+    control('desk-toggle-inspector')
+    wait_until(lambda: rect('[data-overexile-tools-inset]'), 'Collapsed inspector did not preserve the native UI offset')
+    control('desk-toggle-inspector')
+    control('desk-toggle-side')
+    control('desk-toggle-side')
+    actual('Sidebar collapse and restore')
+
+    click('[data-overexile-trigger]')
+    click('[data-overexile-show-allocated]')
+    wait_until(lambda: latest and latest.get('show_allocated'), 'Show allocated did not enable')
+    if not rect('[data-overexile-show-allocated]'):
+        click('[data-overexile-trigger]')
+    click('[data-overexile-show-allocated]')
+    wait_until(lambda: latest and not latest.get('show_allocated'), 'Show allocated did not disable')
+    if not rect('[data-overexile-control] button[aria-pressed=true]'):
+        click('[data-overexile-trigger]')
+    click_label('Planning', '[data-overexile-control]')
+    full('Planning', tree=True)
+    click('[data-overexile-trigger]')
+    click_label('Actual allocation', '[data-overexile-control]')
+    actual('Planning to Actual allocation')
+    click('[data-overexile-trigger]')
+    click_label('Hide', '[data-overexile-control]')
+    wait_until(lambda: latest and latest.get('mode') == 'collapsed', 'Hide did not collapse the overlay')
+    click('[data-overexile-restore]')
+    actual('Restore overlay')
+    # Cancel the real new-build dialog; this never saves over a library row.
+    control('desk-new-build-button')
+    full('New build')
+    escape_dialog()
+    actual('New build')
+    print('WINDOWS inspector, weapon sets, node power modes, search, planning, hide/restore, New build passed', flush=True)
+
+
 try:
     copy_from_external_source(tokens[0])
     script = "window.__overexileStartMode='game';window.__overexileChannel='" + 'b' * 64 + "';\n"
@@ -393,55 +700,58 @@ try:
     send('show', visible=True)
     wait_until(lambda: loaded and layout is not None and latest.get('tree'), 'Actual planner did not load', 35)
     send('ready', ready=True)
-    open_import()
-    paste(tokens[0], 1)
-    print('CLIPBOARD first trusted disclosure and native paste passed', flush=True)
+    if os.getenv('OE_TEST_PLANNER_WINDOWS'):
+        planner_windows()
+    else:
+        open_import()
+        paste(tokens[0], 1)
+        print('CLIPBOARD first trusted disclosure and native paste passed', flush=True)
 
-    foreign = fixture('Private synthetic build source', 600, 400)
-    wait_until(lambda: foreign in ids('_NET_CLIENT_LIST_STACKING'), 'Private clipboard source window is missing')
-    activate(foreign)
-    wait_until(lambda: ids('_NET_ACTIVE_WINDOW') == [foreign] and not native_focus,
-               'Private external application did not acquire focus')
-    copy_from_external_source(tokens[1])
-    click(field)
-    wait_until(lambda: native_focus, 'Explicit textarea re-click did not restore native keyboard from another app')
-    paste(tokens[1], 2, replace=True)
-    print('CLIPBOARD second external copy and trusted native paste passed', flush=True)
+        foreign = fixture('Private synthetic build source', 600, 400)
+        wait_until(lambda: foreign in ids('_NET_CLIENT_LIST_STACKING'), 'Private clipboard source window is missing')
+        activate(foreign)
+        wait_until(lambda: ids('_NET_ACTIVE_WINDOW') == [foreign] and not native_focus,
+                   'Private external application did not acquire focus')
+        copy_from_external_source(tokens[1])
+        click(field)
+        wait_until(lambda: native_focus, 'Explicit textarea re-click did not restore native keyboard from another app')
+        paste(tokens[1], 2, replace=True)
+        print('CLIPBOARD second external copy and trusted native paste passed', flush=True)
 
-    # Exercise ordinary Copy too: replace the selected test field with a
-    # new synthetic character, copy it, and verify the private selection.
-    keys('Control_L', 'a'); keys('x')
-    wait_until(lambda: evaluate('document.querySelector(' + json.dumps(field) + ')?.value==="x"'), 'Test edit not delivered')
-    keys('Control_L', 'a'); keys('Control_L', 'c')
-    wait_until(lambda: private_clipboard() == 'x', 'Native browser Copy did not update the private selection')
-    print('CLIPBOARD trusted native Copy passed', flush=True)
+        # Exercise ordinary Copy too: replace the selected test field with a
+        # new synthetic character, copy it, and verify the private selection.
+        keys('Control_L', 'a'); keys('x')
+        wait_until(lambda: evaluate('document.querySelector(' + json.dumps(field) + ')?.value==="x"'), 'Test edit not delivered')
+        keys('Control_L', 'a'); keys('Control_L', 'c')
+        wait_until(lambda: private_clipboard() == 'x', 'Native browser Copy did not update the private selection')
+        print('CLIPBOARD trusted native Copy passed', flush=True)
 
-    click('[data-testid="observatory-close"]')
-    wait_until(lambda: not rect(toggle), 'Closing import did not return to the planner')
-    if rect('[data-testid="first-run-fresh"]'):
-        click('[data-testid="first-run-fresh"]')
-        # The fresh draft asks for Character setup. Cancel it without
-        # importing, analyzing, or saving any real site build.
-        def cancel_setup():
-            return evaluate(r"""(() => {const b=[...document.querySelectorAll('button')].find(e=>
-              e.textContent.trim()==='Cancel'&&e.getBoundingClientRect().width>0);if(!b)return false;
-              b.click();return true})()""")
-        wait_until(cancel_setup, 'Fresh disposable Character setup did not appear')
-    wait_until(lambda: latest and latest.get('tree') and latest.get('mode') == 'game', 'Actual tree layout did not return')
-    activate(foreign)
-    wait_until(lambda: ids('_NET_ACTIVE_WINDOW') == [foreign] and not native_focus, 'Foreign focus was not restored')
-    copy_from_external_source(tokens[2])
-    open_import()
-    paste(tokens[2], 3, replace=True)
-    print('CLIPBOARD repeat import after Tree→Import mode transition passed', flush=True)
+        click('[data-testid="observatory-close"]')
+        wait_until(lambda: not rect(toggle), 'Closing import did not return to the planner')
+        if rect('[data-testid="first-run-fresh"]'):
+            click('[data-testid="first-run-fresh"]')
+            # The fresh draft asks for Character setup. Cancel it without
+            # importing, analyzing, or saving any real site build.
+            def cancel_setup():
+                return evaluate(r"""(() => {const b=[...document.querySelectorAll('button')].find(e=>
+                  e.textContent.trim()==='Cancel'&&e.getBoundingClientRect().width>0);if(!b)return false;
+                  b.click();return true})()""")
+            wait_until(cancel_setup, 'Fresh disposable Character setup did not appear')
+        wait_until(lambda: latest and latest.get('tree') and latest.get('mode') == 'game', 'Actual tree layout did not return')
+        activate(foreign)
+        wait_until(lambda: ids('_NET_ACTIVE_WINDOW') == [foreign] and not native_focus, 'Foreign focus was not restored')
+        copy_from_external_source(tokens[2])
+        open_import()
+        paste(tokens[2], 3, replace=True)
+        print('CLIPBOARD repeat import after Tree→Import mode transition passed', flush=True)
 
-    activate(foreign)
-    wait_until(lambda: ids('_NET_ACTIVE_WINDOW') == [foreign] and not native_focus,
-               'User switching applications did not release native keyboard focus')
-    time.sleep(.55)  # past the short pointer handover lifetime
-    assert not native_focus and ids('_NET_ACTIVE_WINDOW') == [foreign], 'Stale pointer lease reacquired keyboard focus'
-    print('CLIPBOARD foreign focus did not revive the old pointer lease', flush=True)
-    dropdowns()
+        activate(foreign)
+        wait_until(lambda: ids('_NET_ACTIVE_WINDOW') == [foreign] and not native_focus,
+                   'User switching applications did not release native keyboard focus')
+        time.sleep(.55)  # past the short pointer handover lifetime
+        assert not native_focus and ids('_NET_ACTIVE_WINDOW') == [foreign], 'Stale pointer lease reacquired keyboard focus'
+        print('CLIPBOARD foreign focus did not revive the old pointer lease', flush=True)
+        dropdowns()
 finally:
     try: send('quit')
     except (BrokenPipeError, ValueError): pass

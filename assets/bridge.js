@@ -31,7 +31,7 @@
   const IMPORT_TOGGLE = 'button[data-testid="import-paste-toggle"]';
   const IMPORT_INPUT = 'textarea[data-testid="build-import-textarea"]';
   const COMPARE_BUTTON = 'button#tab-compare[role="tab"][data-desk-view="compare"]';
-  const POE1_SWITCH = '[data-testid="header-game-poe1"]';
+  const POE1_SWITCH = '[data-testid="header-game-poe1"], [data-testid="pob-game-poe1"]';
   const POE1_DISABLED_REASON = 'PoE1 support not available in OverExile yet';
   const TREE_TOOLS = '[data-tree-hud-band] > [data-tree-hud-tools-col]';
   const INSPECTOR_TOGGLE = '[data-testid="desk-toggle-inspector"]';
@@ -110,15 +110,51 @@
     }
   }
 
+  function validLibraryCode(code) {
+    // Saved device rows can contain either Solved Exile's bundle or a
+    // legacy compressed PoB export. The site owns decoding these codes.
+    return typeof code==='string' && code.length<=MAX_STORAGE &&
+      ((code.startsWith('SEB1:') && code.length>5) ||
+       (code.length>=16 && /^e[AFJN][A-Za-z0-9+/_-]+={0,2}$/.test(code)));
+  }
+
+  function sourceHash(text, seed=0x811c9dc5) {
+    // The site's opaque source IDs use 32-bit FNV-1a over JS code units.
+    // Compare these identities only in this page, never over native IPC.
+    let hash=seed;
+    for(let i=0;i<text.length;i++) hash=Math.imul(hash^text.charCodeAt(i),0x1000193)>>>0;
+    return hash.toString(16).padStart(8,'0');
+  }
+
+  function codeSource(code) {
+    return 'code:'+sourceHash(code)+sourceHash(code,0x050c5d1f);
+  }
+
+  const isBaselineSource=value=>typeof value==='string' && /^build:[a-f0-9]{24}$/.test(value);
+
+  function savedBaselineSource(model) {
+    // During a first save, later unsaved edits can leave the active
+    // pointer linked to the source-less saved baseline (build:), not a
+    // newly exported code. Reconstruct only that exact stored identity.
+    const baseline=model.saved===true?model:model.saved;
+    if (!baseline || typeof baseline!=='object' || Array.isArray(baseline) ||
+        typeof baseline.token!=='string' || !baseline.token ||
+        (baseline.inactive!==undefined && typeof baseline.inactive!=='string') ||
+        typeof baseline.meta?.prefix!=='string' || !baseline.meta.meta ||
+        typeof baseline.meta.meta!=='object' || Array.isArray(baseline.meta.meta)) return '';
+    return 'build:'+sourceHash(baseline.token)+sourceHash(baseline.inactive??'')+
+      sourceHash(JSON.stringify(baseline.meta.meta));
+  }
+
   function readActive(storage, libraryStorage = storage, prefix = PREFIX) {
     const active = readJson(storage, 'active_build',prefix);
     if (!active || !['local','cloud'].includes(active.scope) || !validId(active.id) ||
         typeof active.sourceValue !== 'string' || !active.sourceValue) return null;
-    // Cloud saves may omit the local library code while retaining their
-    // source identity. Validate any supplied code and always require it
-    // for local builds; readSelection still verifies the current source.
-    if ((active.scope === 'local' || active.libraryCode !== undefined) &&
-        (typeof active.libraryCode !== 'string' || !active.libraryCode.startsWith('SEB1:'))) return null;
+    // Cloud saves and a new local save pointer may omit libraryCode.
+    // Reject explicit malformed codes; missing local codes require extra
+    // current-calculation evidence in readSelection below.
+    const hasCode=active.libraryCode!==undefined;
+    if (hasCode && !validLibraryCode(active.libraryCode)) return null;
     // Account sign-in can migrate the local library while retaining a
     // valid active calculation. A missing row is not a code mismatch.
     // Check local records when present; cloud records are a separate
@@ -129,7 +165,14 @@
       if (!library) return null;
       for (const entry of library) {
         if (!entry || entry.id !== active.id) continue;
-        if (row || entry.code !== active.libraryCode) return null;
+        if (row || !validLibraryCode(entry.code)) return null;
+        // A build: pointer names the earlier saved baseline, not the
+        // new export. The save flow gives its row and pointer the same
+        // name. Exact baseline identity is verified in readSelection.
+        if (hasCode ? entry.code!==active.libraryCode :
+            isBaselineSource(active.sourceValue) ?
+              typeof active.name!=='string' || !active.name.trim() || entry.name!==active.name :
+              codeSource(entry.code)!==active.sourceValue) return null;
         row = entry;
       }
     }
@@ -193,13 +236,18 @@
         Number.isSafeInteger(stored)&&live!==stored)) return null;
     const currentEvidence=evidence.every(([live,stored])=>
       Number.isSafeInteger(live)&&Number.isSafeInteger(stored)&&live===stored);
-    const sourceLinked=!!active&&model.savedSource===active.sourceValue;
+    const sourceLinked=!!active&&(model.savedSource===active.sourceValue ||
+      (model.savedSource===undefined && currentEvidence &&
+       isBaselineSource(active.sourceValue) &&
+       savedBaselineSource(model)===active.sourceValue));
+    const incompleteLocal=active?.scope==='local' && active.libraryCode===undefined;
+    if (incompleteLocal && (!sourceLinked || !currentEvidence)) return null;
     const savedName = boundedText(active?.name, 240) || boundedText(row?.name, 240);
     const liveName = boundedText(ui.name, 240);
     if (sourceLinked) {
       // Without a library row, also require evidence of the live build
       // title. Do not link a retained active record to a loading draft.
-      if (!row && (!savedName || !liveName)) return null;
+      if ((!row || incompleteLocal) && (!savedName || !liveName)) return null;
       // A genuinely edited linked model can change its generated title.
       // A retained but clean baseline object alone is not a dirty edit.
       const baseline = model.saved;
@@ -207,7 +255,14 @@
         typeof baseline.token==='string' && !!baseline.token &&
         typeof baseline.item_view==='string' && !!baseline.item_view &&
         (model.savedClean===false || baseline.token!==model.token || baseline.item_view!==model.item_view);
-      if (savedName && liveName && savedName!==liveName) {
+      // The current site marks an auto-named saved build's generated
+      // title as unnamed, just like a draft. It can differ from the
+      // stored title (for example, after localization). Require the
+      // site's Saved indicator and every visible counter in addition
+      // to the exact source linkage.
+      const generatedTitle=active.autoNamed===true && ui.draft===true &&
+        ui.savedIndicator===true && currentEvidence;
+      if (savedName && liveName && savedName!==liveName && !generatedTitle) {
         if (!linkedDirty) return null;
         const groupKnown = Number.isSafeInteger(ui.skillGroup) && Number.isSafeInteger(view.main_group);
         if ((groupKnown && ui.skillGroup!==view.main_group) || (!row && !groupKnown)) return null;
@@ -452,7 +507,7 @@
 body > .animate-shell-in, [data-build-root].animate-shell-in {
   animation: none !important; transform: none !important;
 }
-${POE1_SWITCH}[aria-disabled="true"] {
+:is(${POE1_SWITCH})[aria-disabled="true"] {
   opacity: .45 !important; cursor: not-allowed !important;
 }
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]),
@@ -692,6 +747,7 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   let showAllocated = false;
   try { showAllocated = win.localStorage.getItem(SHOW_ALLOCATED_PREF) === 'true'; } catch (_) {}
   let nativeStatus = 'Waiting for linked build…';
+  let layoutNotice = '';
   let markerData = [];
   let projectionData = null;
   let projectionGeneration = -1;
@@ -811,12 +867,15 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     const skillValue=doc.querySelector('[data-testid="sidebar-selected-skill-select"]')?.getAttribute('data-value');
     const skillGroup=/^(\d{1,4}):/.exec(skillValue||'');
     const title=doc.querySelector('header.desk-toolbar .desk-tb-name');
+    const save=doc.querySelector('header.desk-toolbar [data-testid="desk-save"]');
     const points=doc.querySelector('main.desk-work[data-desk-tab="tree"] #tabpanel-tree [data-testid="tree-points-allocated"]');
     const pointsText=visible(points,viewport)?boundedText(points.textContent,8):'';
     const level=/^Lv\s*(\d{1,3})\b/.exec(text('header.desk-toolbar [data-testid="character-readout-name"]'));
     return {
       name: boundedText(title?.textContent,240),
       draft: title?.hasAttribute('data-unnamed')===true,
+      savedIndicator: visible(save,viewport) && save.getAttribute('data-tone')==='quiet' &&
+        save.getAttribute('aria-disabled')==='true',
       pointsUsed: /^\d{1,4}$/.test(pointsText)?Number(pointsText):undefined,
       level: level?Number(level[1]):undefined,
       ascendancy: text('[data-testid="character-readout-ascendancy"]'),
@@ -872,11 +931,16 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     const shell = doc.querySelector('.desk-shell');
     const left = doc.querySelector('aside#desk-side-pane');
     const right = doc.querySelector('aside.desk-insp');
+    const tab = main?.getAttribute('data-desk-tab');
+    const workstation = shell?.getAttribute('data-ws') === 'true';
+    const dock = workstation ? main?.querySelector('[data-testid="ws-dock"]') : null;
+    const atlasSelected = pane?.querySelector('[data-testid="tree-mode-atlas"]')
+      ?.getAttribute('aria-pressed') === 'true';
     // Check geometry rather than visibility of the tree: our CSS hides
     // the canvas without removing it from the underlying site's layout.
     const tree = liveRoute() && !!(
       visible(header, viewport) && visible(main, viewport) && rawRect(pane) && rawRect(canvas) &&
-      main.getAttribute('data-desk-tab') === 'tree' &&
+      tab === 'tree' && !atlasSelected && !workstation &&
       (!shell || shell.getAttribute('data-side') !== 'true' || left) &&
       (!shell || shell.getAttribute('data-insp') !== 'true' || right)
     );
@@ -888,12 +952,34 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     const interactiveDialog = [...doc.querySelectorAll(DIALOG+', [data-testid="settings-sheet"]')].some(element=>
       visible(element,viewport) && [...element.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]')]
         .some(control=>visible(control,viewport,true)));
-    const tab=main?.getAttribute('data-desk-tab');
     const activePane=tab&&tab!=='tree'?main.querySelector('[id="tabpanel-'+tab.replace(/[^a-zA-Z0-9_-]/g,'')+'"]'):null;
     const interactivePane=liveRoute()&&visible(header,viewport)&&visible(main,viewport)&&visible(activePane,viewport)&&
       [...activePane.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]')]
         .some(control=>visible(control,viewport,true));
-    return {tree, dialog, interactive:tree||interactiveDialog||interactivePane, header, main, pane, canvas, shell, right};
+    // Atlas is a separate website-owned tree. It can be the initial view
+    // after a reload, with no passive canvas present. Require the real
+    // active mode and strategy control, not just an empty tree tab.
+    const interactiveAtlas=liveRoute()&&tab==='tree'&&atlasSelected&&
+      visible(header,viewport)&&visible(main,viewport)&&
+      visible(pane?.querySelector('button[data-testid="tree-mode-atlas"]:not(:disabled)'),viewport,true)&&
+      visible(pane?.querySelector('button[data-testid="atlas-strategy-picker"]:not(:disabled)'),viewport,true);
+    // Nostalgia has its own toolbar and viewport, not the desktop passive
+    // layout used for native registration. Keep it usable as a full planner
+    // on startup too; never infer game alignment from that alternate layout.
+    const interactiveNostalgia=liveRoute()&&
+      visible(doc.querySelector('main[data-testid="pob-viewport"]'),viewport)&&
+      visible(doc.querySelector('button[data-testid="pob-options"]:not(:disabled)'),viewport,true)&&
+      visible(doc.querySelector('button[data-testid="pob-mode-tree"]:not(:disabled)'),viewport,true);
+    // Workstation can show a small passive canvas beside items, skills and
+    // configuration panels. That canvas is not the central game tree.
+    // Keep all of its real docked panels interactive, including on startup.
+    const interactiveWorkstation=liveRoute()&&workstation&&visible(header,viewport)&&
+      visible(main,viewport)&&visible(dock,viewport)&&
+      [...dock.querySelectorAll('button[role="tab"]:not(:disabled),button[data-testid^="ws-add-"]:not(:disabled)')]
+        .some(control=>visible(control,viewport,true));
+    return {tree, dialog, interactive:tree||interactiveDialog||interactivePane||
+      interactiveAtlas||interactiveNostalgia||interactiveWorkstation, header, main, pane, canvas, shell, right,
+      workstation, nostalgia:interactiveNostalgia, atlasSelected};
   }
 
   function addRect(rects, element, viewport) {
@@ -1448,7 +1534,8 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
   function refreshStatus() {
     if (!controls) return;
     const text = boundedText(win.__overexileImportError,180) ||
-      (restore ? 'Opening imported build…' : cameraSync ? 'Aligning planner camera to the game…' : nativeStatus);
+      (restore ? 'Opening imported build…' : cameraSync ? 'Aligning planner camera to the game…' :
+        layoutNotice || nativeStatus);
     if (statusNode.textContent !== text) statusNode.textContent = text;
     if (statusNode.title !== text) statusNode.title = text;
     if (controlsTrigger) setAttr(controlsTrigger,'title','OverExile settings · '+text);
@@ -2507,6 +2594,11 @@ html[data-overexile-mode="collapsed"] [data-overexile-restore] { display: block 
     if (preferredMode!=='collapsed'&&doc.documentElement.getAttribute('data-overexile-mode')==='collapsed')
       doc.documentElement.setAttribute('data-overexile-mode','planner');
     const layout = websiteLayout(viewport);
+    const notice = transparentMode(preferredMode)&&!layout.dialog ?
+      (layout.workstation||layout.nostalgia ?
+        'Full planner · Select Classic in Solved Exile Appearance for Actual allocation' :
+        layout.atlasSelected ? 'Atlas planner · Select Passives for Actual allocation' : '') : '';
+    if (notice!==layoutNotice) {layoutNotice=notice;refreshStatus();}
     const ui=liveRoute()?readUi(viewport):null;
     const build=ui?readCurrentSelection(ui):null;
     currentAscendancyPlanKey=ascendancyPlanKey(build);

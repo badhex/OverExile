@@ -1,0 +1,260 @@
+name: Native release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version matching Cargo.toml (for example v0.2.1)
+        required: true
+        default: v0.2.1
+        type: string
+
+# A release-marked main push works without Actions API access. Normal pushes
+# run CI only. Serializing publication avoids two runs editing the same draft.
+concurrency:
+  group: overexile-native-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release ') }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      statuses: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      draft_id: ${{ steps.draft.outputs.draft_id }}
+    steps:
+      # v7.0.1 includes SHA-256 repository checkout support (v6.0.3 fix).
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate source and release version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version || '' }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/package-release.py version --requested "$REQUESTED_VERSION" --event "$GITHUB_EVENT_PATH" >> "$GITHUB_OUTPUT"
+      - name: Verify release orchestration
+        run: python3 scripts/test-release.py
+      - name: Create or refresh the unpublished progress draft
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: python3 scripts/publish-release.py prepare --tag "$RELEASE_TAG" --commit "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Report pending build status
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=pending -f context='OverExile native release' \
+            -f description='Building all four native distributions' \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+  build:
+    needs: prepare
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-26.04
+            target: x86_64-unknown-linux-gnu
+            extension: ''
+          - platform: windows-x86_64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            extension: .exe
+          - platform: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            extension: ''
+          - platform: macos-x86_64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            extension: ''
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_PLATFORM: ${{ matrix.platform }}
+      BINARY: target/${{ matrix.target }}/release/overexile${{ matrix.extension }}
+      UPDATER: target/${{ matrix.target }}/release/overexile-updater${{ matrix.extension }}
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Native Rust toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add "$RUST_TARGET"
+          rustc -vV
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$RUST_TARGET"
+      - name: Linux system development and runtime packages
+        if: runner.os == 'Linux'
+        run: ./scripts/ci-linux-deps.sh
+      - name: Build locked native executables
+        run: cargo build --locked --release --bins --target "$RUST_TARGET"
+      - name: Make WebView2 loader available to Windows test binaries
+        if: runner.os == 'Windows'
+        run: |
+          loader=$(find "target/$RUST_TARGET/release/build" -path '*/out/x64/WebView2Loader.dll' -print -quit)
+          test -n "$loader"
+          cygpath -wa "$(dirname "$loader")" >> "$GITHUB_PATH"
+      - name: Run locked Rust tests
+        run: |
+          cargo test --locked --release --no-default-features --lib --target "$RUST_TARGET"
+          cargo test --locked --release --target "$RUST_TARGET"
+      - name: Bridge tests
+        if: runner.os == 'Linux'
+        run: node --test tests/bridge.test.cjs tests/browser-import.test.cjs
+      - name: Build and verify KDE native helper
+        if: runner.os == 'Linux'
+        run: |
+          ./scripts/build-kde-overlay.sh
+          ctest --test-dir target/kde-overlay --output-on-failure
+          python3 native/kde-overlay/test_protocol.py
+          for binary in "$BINARY" "$UPDATER" target/kde-overlay/overexile-kde-host; do
+            ldd "$binary" | tee /tmp/overexile-ldd.txt
+            ! grep -q 'not found' /tmp/overexile-ldd.txt
+            ! readelf -d "$binary" | grep -E '(RPATH|RUNPATH).*\.deps/'
+          done
+      - name: Package native distribution
+        run: |
+          extra=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            extra+=(--kde-helper target/kde-overlay/overexile-kde-host)
+          fi
+          python scripts/package-release.py package --version "$RELEASE_TAG" \
+            --platform "$RELEASE_PLATFORM" --binary "$BINARY" --updater "$UPDATER" --output dist "${extra[@]}"
+      - name: Verify the actual archive with the updater
+        run: |
+          archive="dist/overexile-$RELEASE_TAG-$RELEASE_PLATFORM"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            archive="$archive.tar.gz"
+          else
+            archive="$archive.zip"
+          fi
+          OVEREXILE_RELEASE_ARCHIVE="$archive" cargo test --locked --release --no-default-features --lib \
+            --target "$RUST_TARGET" update::managed::tests::packaged_release_archive_is_valid_for_updater -- --ignored --exact
+      - name: Verify native Linux startup acknowledgment and tray lifecycle
+        if: runner.os == 'Linux'
+        run: |
+          archive="dist/overexile-$RELEASE_TAG-$RELEASE_PLATFORM.tar.gz"
+          ./scripts/test-tray-controller.sh "$archive"
+          ./scripts/test-tray-controller.sh "$archive" --qt
+      - name: Upload native release asset
+        uses: actions/upload-artifact@v6.0.0
+        with:
+          name: release-asset-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - name: Record platform result
+        if: always()
+        env:
+          PLATFORM_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p release-status
+          printf '{"platform":"%s","status":"%s"}\n' "$RELEASE_PLATFORM" "$PLATFORM_STATUS" > "release-status/$RELEASE_PLATFORM.json"
+      - name: Upload platform result for the progress draft
+        if: always()
+        uses: actions/upload-artifact@v6.0.0
+        with:
+          name: release-status-${{ matrix.platform }}
+          path: release-status/*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      DRAFT_ID: ${{ needs.prepare.outputs.draft_id }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6.0.0
+        with:
+          pattern: release-asset-*
+          path: dist
+          merge-multiple: true
+      - name: Verify complete matrix and calculate checksums
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/package-release.py checksums --version "$RELEASE_TAG" --output dist
+          (cd dist && sha256sum --check SHA256SUMS)
+      - name: Attach and verify all assets, then publish
+        run: python3 scripts/publish-release.py publish --tag "$RELEASE_TAG" --commit "$GITHUB_SHA" --draft-id "$DRAFT_ID" --assets dist
+      - name: Report successful release status
+        continue-on-error: true
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=success -f context='OverExile native release' \
+            -f description='All four native distributions published' \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
+
+  report-failure:
+    needs: [prepare, build, publish]
+    if: ${{ always() && needs.prepare.result == 'success' && (needs.build.result != 'success' || needs.publish.result != 'success') }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      DRAFT_ID: ${{ needs.prepare.outputs.draft_id }}
+      BUILD_RESULT: ${{ needs.build.result }}
+      PUBLISH_RESULT: ${{ needs.publish.result }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6.0.0
+        continue-on-error: true
+        with:
+          pattern: release-status-*
+          path: release-status
+          merge-multiple: true
+      - name: Keep a retryable failed draft (never publish partial builds)
+        run: |
+          python3 scripts/publish-release.py report --tag "$RELEASE_TAG" --commit "$GITHUB_SHA" \
+            --draft-id "$DRAFT_ID" --status-dir release-status --build-result "$BUILD_RESULT" --publish-result "$PUBLISH_RESULT"
+      - name: Report failed release status
+        if: always()
+        continue-on-error: true
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=failure -f context='OverExile native release' \
+            -f description='Release build failed; no incomplete release published' \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

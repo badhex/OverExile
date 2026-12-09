@@ -1,33 +1,27 @@
 # Native CI and release workflows
 
-These two workflow files are inactive templates. GitHub requires repository
-**Workflows: Read and write** permission to add them to `.github/workflows/`.
-The initial source-publishing credential has Contents write permission, but
-GitHub rejected the workflow update. This directory does not execute any jobs.
+The active workflows are in [`.github/workflows/`](../../.github/workflows/).
+This directory contains reference copies. GitHub requires **Workflows: Read
+and write** permission to change the active files.
 
 The release workflow builds and tests the native Linux, Windows, Apple Silicon
 macOS, and Intel macOS distributions. It packages the appropriate runtime
 files and calculates SHA-256 checksums. It publishes only after all four
 archives are present and verified. A failed run keeps an unpublished draft.
 
-## Enable the workflows
+## Publish a release
 
-A repository maintainer with the required Workflow permission can activate the
-templates. From the repository root:
+1. Set the same new version in `Cargo.toml` and `Cargo.lock`.
+2. Approve and merge the release source pull request into `main`.
+3. Run **Native release** from the Actions tab with the approved version.
 
-```sh
-mkdir -p .github/workflows
-cp docs/release-workflows/ci.yml .github/workflows/ci.yml
-cp docs/release-workflows/release.yml .github/workflows/release.yml
-git add .github/workflows/ci.yml .github/workflows/release.yml
-git commit -m 'ci: enable native release builds [release v0.2.0]'
-git push origin main
-```
+Alternatively, include one release marker (for example `[release v0.2.1]`) in
+the approved merge commit message. The release workflow checks that the
+marker matches `Cargo.toml`. Ordinary pull requests and main-branch pushes
+run CI without publishing a release.
 
-Use a GitHub credential with repository Contents and Workflows write
-permission. Keep the credential out of source files and remote URLs. The
-marker requests the version in Cargo.toml. Alternatively, after activation,
-run **Native release** from the Actions tab with the matching version.
+Keep credentials out of source files and remote URLs. Do not bypass branch
+protection to publish a release.
 
 The workflow verifies the commit, version, native architecture, tests,
 archive contents, and checksums. It can refresh a matching workflow-owned

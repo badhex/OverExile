@@ -5,7 +5,9 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -66,6 +68,39 @@ class ReleaseTests(unittest.TestCase):
         for name in names if complete else names[:2]:
             (directory/name).write_bytes(('mock artifact: '+name).encode())
         if complete:pack.checksums(SimpleNamespace(version=TAG,output=directory))
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux runner package script")
+    def test_linux_runner_packages_are_valid(self):
+        # Capture the exact apt arguments without installing anything or
+        # running sudo on the developer's machine.
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)
+            log=directory/"sudo.jsonl"
+            sudo=directory/"sudo"
+            sudo.write_text(
+                f"#!{sys.executable}\n"
+                "import json,os,sys\n"
+                "with open(os.environ['OE_TEST_PACKAGE_LOG'],'a') as stream:\n"
+                "    stream.write(json.dumps(sys.argv[1:])+'\\n')\n"
+            )
+            sudo.chmod(0o700)
+            env=dict(os.environ,PATH=str(directory)+os.pathsep+os.environ["PATH"],
+                     GITHUB_ACTIONS="false",OE_TEST_PACKAGE_LOG=str(log))
+            script=["bash",str(HERE/"ci-linux-deps.sh")]
+            self.assertNotEqual(subprocess.run(script,env=env,capture_output=True).returncode,0)
+            self.assertFalse(log.exists())
+            env["GITHUB_ACTIONS"]="true"
+            subprocess.run(script,env=env,check=True,capture_output=True)
+            calls=[json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual(len(calls),2)
+            self.assertEqual(calls[0],["apt-get","update"])
+            self.assertEqual(calls[1][:4],["apt-get","install","-y","--no-install-recommends"])
+            packages=calls[1][4:]
+            self.assertEqual([p for p in packages if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*",p)],[])
+            for name in ("dbus-x11","python3-dbus","python3-gi","x11-utils"):
+                self.assertIn(name,packages)
+            for name in ("qml6-module-qtquick-controls","qml6-module-qtquick-dialogs","qml6-module-qtquick-templates"):
+                self.assertIn(name,packages)
+                self.assertIn(name,pack.LINUX_RUNTIME)
     def test_release_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             event=Path(tmp)/'event.json';event.write_text(json.dumps({'head_commit':{'message':f'Prepare release [release {TAG}]'}}))

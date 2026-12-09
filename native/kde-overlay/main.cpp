@@ -726,7 +726,10 @@ private:
         handle->setMask(QRegion(-2, -2, 1, 1));
         qApp->installEventFilter(this);
         connect(qGuiApp, &QGuiApplication::focusWindowChanged, this,
-                [this](QWindow *) { publishFocus(); });
+                [this](QWindow *) {
+                    scheduleNativeDialogCheck();
+                    publishFocus();
+                });
         connect(handle, &QWindow::screenChanged, this, [this](QScreen *) {
             publishGeometry();
             applyRegions();
@@ -886,7 +889,7 @@ private:
 
     bool projectionEligible() const
     {
-        return projection_ && !authenticationActive_ && visible_ && ready_ && visualInitialized_ && !lastVisualRegion_.isEmpty()
+        return projection_ && !interactionBlocked() && visible_ && ready_ && visualInitialized_ && !lastVisualRegion_.isEmpty()
             && mode_ != QStringLiteral("planner") && mode_ != QStringLiteral("collapsed");
     }
 
@@ -1113,7 +1116,7 @@ private:
         // Ordinary (non-layer) windows retain their normal visibility.
         const bool mapped = shell_ ? configured_ : (visible_ && !authenticationActive_);
         if (projection_) {
-            if (!ready_ || !visible_ || authenticationActive_)
+            if (!ready_ || !visible_ || interactionBlocked())
                 clearProjection();
             projection_->setVisible(mapped);
         }
@@ -1157,7 +1160,7 @@ private:
         if (!window_)
             return;
         QRegion input, visual;
-        if (ready_ && visible_ && !authenticationActive_ && (!shell_ || configured_)) {
+        if (ready_ && visible_ && !interactionBlocked() && (!shell_ || configured_)) {
             if (plannerOnly_) {
                 input = visual = QRegion(window_->rect());
             } else {
@@ -1187,7 +1190,7 @@ private:
 
         const bool keyboardEligible = !input.isEmpty() && mode_ != QStringLiteral("collapsed");
         keyboardEligible_ = keyboardEligible;
-        const bool releaseKeyboard = shell_ && !keyboardEligible
+        const bool releaseKeyboard = shell_ && !nativeDialogActive_ && !keyboardEligible
             && QGuiApplication::focusWindow() == window_->windowHandle();
         if (!keyboardEligible)
             cancelKeyboardFocus();
@@ -1215,7 +1218,9 @@ private:
         // Unmap only that focused browser to guarantee keyboard release,
         // then remap its configured transparent/Show-only surface. Normal
         // game-focused hide/show never recreates either layer.
-        if (focusResetPending_ || stopping_ || !window_ || !window_->isVisible())
+        // A file picker is transient to the browser window. Unmapping its
+        // parent to release keyboard focus would also dismiss the picker.
+        if (focusResetPending_ || nativeDialogActive_ || stopping_ || !window_ || !window_->isVisible())
             return;
         focusResetPending_ = true;
         cancelKeyboardFocus();
@@ -1235,7 +1240,7 @@ private:
     {
         const bool validMode = plannerOnly_ || mode_ == QStringLiteral("game")
             || mode_ == QStringLiteral("planning") || mode_ == QStringLiteral("planner");
-        return hotkeyRequested_ && !stopping_ && !authenticationActive_ && window_ && visible_ && ready_
+        return hotkeyRequested_ && !stopping_ && !interactionBlocked() && window_ && visible_ && ready_
             && window_->isExposed() && validMode && !lastVisualRegion_.isEmpty() && isSite(pageUrl());
     }
 
@@ -1350,7 +1355,7 @@ private:
 
     void requestBrowserFocus(bool search)
     {
-        if (stopping_ || !window_ || authenticationActive_ || !visible_ || !ready_
+        if (stopping_ || !window_ || interactionBlocked() || !visible_ || !ready_
             || focusResetPending_ || mode_ == QStringLiteral("collapsed")) return;
         const auto serial = ++focusSerial_;
         keyboardRequested_ = true;
@@ -1417,11 +1422,74 @@ private:
         requestBrowserFocus(true);
     }
 
+    bool interactionBlocked() const
+    {
+        return authenticationActive_ || nativeDialogActive_;
+    }
+
+    bool auxiliaryDialog(const QWindow *candidate) const
+    {
+        if (!candidate || !candidate->isTopLevel() || candidate == window_->windowHandle()
+            || candidate == projection_.get())
+            return false;
+        // Qt WebEngine's file chooser is an actual top-level window. It
+        // cannot appear above a fullscreen Wayland overlay layer, even
+        // with native focus. Leave ordinary menus and tooltips alone.
+        return candidate->type() == Qt::Dialog || candidate->type() == Qt::Sheet
+            || candidate->type() == Qt::Window;
+    }
+
+    void scheduleNativeDialogCheck()
+    {
+        if (!shell_ || stopping_ || nativeDialogCheckQueued_)
+            return;
+        nativeDialogCheckQueued_ = true;
+        QTimer::singleShot(0, this, [this]() {
+            nativeDialogCheckQueued_ = false;
+            if (stopping_ || !window_)
+                return;
+            bool active = false;
+            for (const QWindow *candidate : QGuiApplication::topLevelWindows()) {
+                if (auxiliaryDialog(candidate) && candidate->isVisible()) {
+                    active = true;
+                    break;
+                }
+            }
+            if (active == nativeDialogActive_)
+                return;
+            nativeDialogActive_ = active;
+            cancelKeyboardFocus();
+            hotkeyRequested_ = false;
+            releaseHotkey(true);
+            lastUserInput_.invalidate();
+            clearProjection();
+            // Unlike authentication navigation, a native file dialog does
+            // not replace the web document. Keep its live layout and
+            // restore the existing crops when the last dialog closes.
+            applyVisibility();
+            report({{"kind", "native-dialog"}, {"active", active}});
+        });
+    }
+
     bool eventFilter(QObject *watched, QEvent *event) override
     {
         if (!window_ || stopping_)
             return QObject::eventFilter(watched, event);
-        if (event->spontaneous() && !authenticationActive_ && visible_ && ready_ && window_->isVisible()) {
+        switch (event->type()) {
+        case QEvent::Show:
+        case QEvent::Hide:
+        case QEvent::Close:
+        case QEvent::Destroy:
+        case QEvent::Expose:
+        case QEvent::WindowActivate:
+        case QEvent::WindowDeactivate:
+            if (auxiliaryDialog(qobject_cast<QWindow *>(watched)))
+                scheduleNativeDialogCheck();
+            break;
+        default:
+            break;
+        }
+        if (event->spontaneous() && !interactionBlocked() && visible_ && ready_ && window_->isVisible()) {
             const auto type = event->type();
             if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease
                 || type == QEvent::KeyPress || type == QEvent::TouchBegin) {
@@ -1473,14 +1541,14 @@ private:
 
     void publishFocus()
     {
-        const bool native = window_ && !authenticationActive_ && visible_ && window_->isVisible()
+        const bool native = window_ && !interactionBlocked() && visible_ && window_->isVisible()
             && QGuiApplication::focusWindow() == window_->windowHandle();
         const bool requestedRecently = focusRequest_.isValid() && !focusRequest_.hasExpired(800);
         if (shell_ && keyboardRequested_ && !native && (lastNativeFocus_ || !requestedRecently)) {
             cancelKeyboardFocus();
             applyRegions();
         }
-        const bool active = window_ && !authenticationActive_ && visible_ && window_->isVisible()
+        const bool active = window_ && !interactionBlocked() && visible_ && window_->isVisible()
             && (shell_ ? (keyboardRequested_ && (native || requestedRecently)) : native);
         if (active != lastFocus_ || native != lastNativeFocus_) {
             lastFocus_ = active;
@@ -1501,7 +1569,7 @@ private:
         // Qt does not expose a user-gesture flag on download requests. A
         // recent native event in this visible host is required, and only
         // one export is accepted per event. No background download prompts.
-        if (authenticationActive_ || !isSite(pageUrl()) || !visible_ || !ready_ || !recentUserInput()) {
+        if (interactionBlocked() || !isSite(pageUrl()) || !visible_ || !ready_ || !recentUserInput()) {
             request->cancel();
             return;
         }
@@ -1569,6 +1637,7 @@ private:
     bool visualInitialized_ = false;
     bool initialized_ = false, configured_ = false, stopping_ = false, plannerOnly_ = false;
     bool authenticationActive_ = false, navigationPending_ = false;
+    bool nativeDialogActive_ = false, nativeDialogCheckQueued_ = false;
     bool ready_ = false, visible_ = false, lastFocus_ = false, lastNativeFocus_ = false;
     QSize lastSize_;
     qreal lastScale_ = 0;
