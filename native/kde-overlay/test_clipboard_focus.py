@@ -378,7 +378,31 @@ def mobalytics_import():
         code = Path('tests/fixtures/planner-file-import.txt').read_text().strip()
         guide = {'title':'Private guide', 'selected':0, 'variants':[
             {'name':'Leveling', 'code':code}, {'name':'Endgame', 'code':code}]}
+        if os.getenv('OE_TEST_MOBALYTICS_GUIDE') == 'full':
+            xml = Path('tests/fixtures/full-guide.xml').read_bytes()
+            guide['fullGuide'] = {'name':'Campaign guide', 'code':base64.urlsafe_b64encode(zlib.compress(xml)).decode()}
     reply(dict(guide, request=host_actions[-1]['request']))
+    if os.getenv('OE_TEST_MOBALYTICS_GUIDE') == 'full':
+        raw=guide['fullGuide']['code']
+        full=ET.fromstring(zlib.decompress(base64.urlsafe_b64decode(raw+'===')))
+        specs=full.findall('./Tree/Spec')
+        labels=[spec.get('title') for spec in specs]
+        assert len(labels)>1 and all(labels)
+        selected=int(full.find('Tree').get('activeSpec','1'))-1
+        click('[data-overexile-guide-full]')
+        picker='[data-testid="build-loadout-name"]'
+        wait_until(lambda: rect(picker) and labels[selected] in evaluate(
+            'document.querySelector('+json.dumps(picker)+').textContent'), 'Full guide did not select its active loadout',30)
+        click(picker)
+        options=evaluate("""[...document.querySelectorAll('[data-testid^="build-loadout-option-exact:"]')]
+          .filter(e=>e.getBoundingClientRect().width).map(e=>e.dataset.testid.slice('build-loadout-option-exact:'.length))""")
+        assert options==labels,(options,labels)
+        target=0 if selected else len(labels)-1
+        click('[data-testid='+json.dumps('build-loadout-option-exact:'+labels[target],ensure_ascii=False)+']')
+        wait_until(lambda: labels[target] in evaluate('document.querySelector('+json.dumps(picker)+').textContent'),
+                   'Changing the imported loadout did not update the planner')
+        print('FULL GUIDE imported one build with',len(labels),'selectable loadouts',flush=True)
+        return
     variant = '#overexile-guide-variant'
     wait_until(lambda: rect(variant), 'Published guide variants did not appear')
     click(variant)
@@ -1075,7 +1099,7 @@ try:
     else:
         copy_from_external_source(tokens[0])
     script += 'window.__overexileVersion=' + json.dumps(package_version) + ';\n'
-    script += '(() => {\n' + Path('assets/mobalytics.js').read_text() + '\n' + Path('assets/bridge.js').read_text() + '\n})();'
+    script += '(() => {\nconst guideSources=' + Path('assets/guide-sources.json').read_text() + ';\n' + Path('assets/mobalytics.js').read_text() + '\n' + Path('assets/bridge.js').read_text() + '\n})();'
     script += '\nwindow.__privatePastes=[];document.addEventListener("paste",e=>{' \
               'if(e.target.matches(' + json.dumps(field) + '))window.__privatePastes.push({' \
               'trusted:e.isTrusted,fixture:' + json.dumps(tokens) + '.includes(e.clipboardData?.getData("text/plain"))});},true);'

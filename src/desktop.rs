@@ -46,6 +46,9 @@ const TREE_URL: &str = "https://raw.githubusercontent.com/grindinggear/poe2-skil
 const TREE_FILE: &str = "poe2-0.5.5.json";
 const PLANNER_BRIDGE: &str = concat!(
     "(() => {\n",
+    "const guideSources = ",
+    include_str!("../assets/guide-sources.json"),
+    ";\n",
     include_str!("../assets/mobalytics.js"),
     "\n",
     include_str!("../assets/bridge.js"),

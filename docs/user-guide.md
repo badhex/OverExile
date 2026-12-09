@@ -79,7 +79,7 @@ The first launch can import the local Firefox build library and restore its acti
 
 To open a planner build file, select **File** in the planner's import panel. Choose the file to import it, or cancel to return to the same panel.
 
-To import a public Mobalytics PoE 2 guide, open **Builds → Import → Import a Mobalytics guide**. Paste the guide URL and select **Load guide**. Choose a build variant, select **Import as new build**, then use Solved Exile’s **Save** to keep it in your library.
+To import a public PoE2 guide, open **Builds → Import → Import a guide**. The **?** lists supported sites and link types. Paste the URL and select **Load guide**. Select **Import full guide as one build** to keep all published stages together, or choose a **Build variant** and select **Import selected variant**. Use Solved Exile’s **Save** to keep the new build. Switch stages with the build’s loadout selector. The build’s **Notes** include guide-wide advice and notes labeled by stage.
 
 When a guide leaves the base type of a unique item ambiguous, the importer keeps its slot, name, and modifiers in the build’s Notes.
 

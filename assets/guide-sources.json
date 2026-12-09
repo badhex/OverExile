@@ -1,0 +1,5 @@
+[
+  {"id":"mobalytics","name":"Mobalytics","hosts":["mobalytics.gg","www.mobalytics.gg"],"help":"Published PoE 2 build guides and their variants."},
+  {"id":"pobb","name":"pobb.in","hosts":["pobb.in","www.pobb.in"],"help":"Path of Building 2 share links."},
+  {"id":"ninja","name":"poe.ninja","hosts":["poe.ninja","www.poe.ninja"],"help":"PoE 2 Path of Building share links under /poe2/pob/."}
+]

@@ -82,6 +82,7 @@ OVEREXILE_TEST_FOCUS_STALL=1 native/kde-overlay/test_fullscreen_focus.sh
 native/kde-overlay/test_clipboard_focus.sh
 native/kde-overlay/test_clipboard_focus.sh --planner-windows
 native/kde-overlay/test_clipboard_focus.sh --mobalytics-guide
+native/kde-overlay/test_clipboard_focus.sh --full-guide-import
 native/kde-overlay/test_clipboard_focus.sh --game-panel-guides
 native/kde-overlay/test_clipboard_focus.sh --authentication-return
 ```

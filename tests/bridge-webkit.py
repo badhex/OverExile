@@ -24,6 +24,7 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gtk, Gdk, WebKit2, GLib
 
 BRIDGE = Path(__file__).resolve().parents[1] / "assets" / "bridge.js"
+GUIDE_SOURCES = json.loads(BRIDGE.with_name("guide-sources.json").read_text())
 FIXTURE = """<!doctype html><html>
 <head><style>
  html,body{margin:0;width:100%;height:100%;background:#171819}
@@ -277,6 +278,7 @@ capture = """(() => {
  const planMessage=window.messages.filter(m=>m.type==='plan-node').at(-1);
  const pngSize=url=>{if(!url)return null;const s=atob(url.slice(url.indexOf(',')+1));const u32=n=>((s.charCodeAt(n)*256+s.charCodeAt(n+1))*256+s.charCodeAt(n+2))*256+s.charCodeAt(n+3);return [u32(16),u32(20)];};
  return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),gameGuide:window.inspectGameGuide?.(),
+   mobalytics:window.inspectMobalytics?.(),
    htmlBg:getComputedStyle(document.documentElement).backgroundColor,
    canvasVisibility:getComputedStyle(document.querySelector('.se-tree-bleed-canvas')).visibility,
    toolbarVisibility:getComputedStyle(document.querySelector('.desk-toolbar')).visibility,
@@ -2165,7 +2167,88 @@ def assert_dialog_preserved(state):
     guide=state["gameGuide"]
     assert guide["disabled"] and "dialog" in guide["name"] and guide["tab"]=="config",guide
 
-if "--game-guides-only" in sys.argv:
+MOBA_SETUP = """
+window.__overexile.setGamePanel(null);
+document.querySelector('[data-testid="observatory"]')?.remove();
+const sheet=document.createElement('div');sheet.dataset.testid='observatory';sheet.setAttribute('role','dialog');
+sheet.style.cssText='position:fixed;z-index:320;top:80px;left:230px;width:490px;background:#273443;padding:18px';
+sheet.innerHTML='<section data-testid="import-paste-section"><button data-testid="import-paste-toggle">Paste a build</button></section>';
+document.body.append(sheet);
+window.guideFiles=[];
+sheet.querySelector('button').addEventListener('click',()=>setTimeout(()=>{
+ if(sheet.querySelector('input[type=file]'))return;
+ const f=document.createElement('input');f.type='file';f.dataset.testid='build-import-file-input';
+ f.addEventListener('change',async()=>{window.guideFiles.push([f.files[0].name,await f.files[0].text()])});
+ sheet.append(f);
+},70));
+window.mobaReply=(extra={})=>{
+ const request=window.messages.filter(m=>m.type==='mobalytics-load').at(-1).request;
+ window.__overexile.receiveMobalytics({request,title:'Campaign guide',selected:1,
+   variants:[{name:'Early',code:'EARLY'},{name:'Endgame',code:'LATE'}],...extra});
+};
+window.inspectMobalytics=()=>{
+ const root=sheet.querySelector('[data-overexile-guide]'),full=root?.querySelector('[data-overexile-guide-full]');
+ const picked=root?.querySelector('#overexile-guide-variant');
+ const help=root?.querySelector('[data-overexile-guide-help]'),helpRegion=help&&document.getElementById(help.getAttribute('aria-controls'));
+ const messages=window.messages.filter(m=>m.type==='mobalytics-load');
+ return {mounted:!!root,requests:messages.length,lastUrl:messages.at(-1)?.url,summary:root?.querySelector('summary')?.textContent,
+   invalid:root?.querySelector('input[type=url]')?.getAttribute('aria-invalid'),helpName:help?.getAttribute('aria-label'),
+   helpOpen:help?.getAttribute('aria-expanded'),helpVisible:!!helpRegion?.getClientRects().length,helpFocus:document.activeElement===help,
+   sources:helpRegion&&[...helpRegion.querySelectorAll('dt')].map(e=>[e.textContent,e.nextElementSibling.textContent]),
+   full:!!full?.getClientRects().length,choice:picked?.selectedIndex,
+   single:root?.querySelector('[data-overexile-guide-create]')?.textContent,status:root?.querySelector('[role=status]')?.textContent,
+   files:window.guideFiles};
+};
+"""
+
+def moba_expect(**fields):
+    def check(state):
+        result=state["mobalytics"]
+        assert all(result.get(k)==v for k,v in fields.items()),result
+    return check
+
+mobalytics_checks=[
+    ("the website's Import sheet mounts the guide importer",MOBA_SETUP,
+     moba_expect(mounted=True,summary="Import a guide",helpName="Supported guide sites")),
+    ("opening a guide starts with no previously loaded export", """
+     const root=document.querySelector('[data-overexile-guide]');root.open=true;
+     root.querySelector('input[type=url]').value='https://mobalytics.gg/poe-2/builds/fixture';
+     """,moba_expect(full=False,files=[])),
+    ("guide help starts collapsed and is keyboard-focusable",
+     "document.querySelector('[data-overexile-guide-help]').focus()",
+     moba_expect(helpOpen="false",helpVisible=False,helpFocus=True)),
+    ("Enter shows all supported sites and their import capabilities","@guide-help-key",
+     moba_expect(helpOpen="true",helpVisible=True,sources=[[s["name"],s["help"]] for s in GUIDE_SOURCES])),
+    ("Escape closes help and returns focus to the question button","@guide-help-escape",
+     moba_expect(helpOpen="false",helpVisible=False,helpFocus=True)),
+    ("a trusted click requests the guide","@moba-load",moba_expect(requests=1)),
+    ("a full guide exposes both import actions while retaining the linked variant",
+     "window.mobaReply({fullGuide:{name:'Campaign guide',code:'FULL'}})",moba_expect(full=True,choice=1,single="Import selected variant")),
+    ("the complete guide is delivered as exactly one file through the real file input",
+     "@moba-full",moba_expect(files=[["Campaign guide.txt","FULL"]])),
+    ("the separate variant action delivers only the selected build",
+     "@moba-single",moba_expect(files=[["Campaign guide.txt","FULL"],["Campaign guide - Endgame.txt","LATE"]])),
+    ("reloading clears the old complete export","@moba-load",moba_expect(full=False,requests=2)),
+    ("an oversized full guide leaves single imports available with the native explanation",
+     "window.mobaReply({fullGuideError:'Full guide exceeds the import size limit.'})",
+     moba_expect(full=False,single="Import as new build",status="Full guide exceeds the import size limit.")),
+    ("a subsequent guide starts a new request","@moba-load",moba_expect(requests=3)),
+    ("legacy single-variant replies work without a full-guide warning","window.mobaReply()",
+     moba_expect(full=False,choice=1,single="Import as new build",status="")),
+]
+guide_test_hosts=[host for source in GUIDE_SOURCES for host in source["hosts"]]
+for index,host in enumerate(guide_test_hosts, start=4):
+    sample_url=f"https://{host}/example-guide"
+    mobalytics_checks.append((f"the guide importer accepts the published host {host}","@guide-url:"+sample_url,
+                              moba_expect(requests=index,lastUrl=sample_url,invalid=None),100))
+for url in ("https://mobalytics.gg.example.invalid/build", "http://mobalytics.gg/build", "https://user@mobalytics.gg/build"):
+    mobalytics_checks.append((f"invalid guide address stays in the import sheet ({url})","@guide-url:"+url,
+                              moba_expect(requests=3+len(guide_test_hosts),invalid="true",
+                                          status="Enter an HTTPS guide URL from a supported site."),100))
+
+if "--mobalytics-only" in sys.argv:
+    checks=mobalytics_checks
+elif "--game-guides-only" in sys.argv:
     checks=game_guide_checks
 elif "--edge-clip-only" in sys.argv:
     checks=edge_clip_checks
@@ -2190,7 +2273,7 @@ elif "--camera-sync-only" in sys.argv:
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
@@ -2217,7 +2300,8 @@ manager.add_script(WebKit2.UserScript.new(
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))
 manager.add_script(WebKit2.UserScript.new(
-    BRIDGE.read_text(), WebKit2.UserContentInjectedFrames.TOP_FRAME,
+    "(()=>{const guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+BRIDGE.with_name("mobalytics.js").read_text()+"\n"+
+    BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))
 app.add(view)
@@ -2247,7 +2331,7 @@ def trusted_input(action,point=None):
     xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
     x11.XFlush.argtypes=[ctypes.c_void_p]
     x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
-    if action in ("@trusted-key","@import-paste-key"):
+    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape"):
         x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
         x11.XKeysymToKeycode.restype=ctypes.c_uint
         xtst.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
@@ -2262,7 +2346,8 @@ def trusted_input(action,point=None):
                 assert xtst.XTestFakeKeyEvent(dpy,code,pressed,0)
         else:
             view.grab_focus()
-            key=x11.XKeysymToKeycode(dpy,0xFFC5) # F8, unused by the fixture
+            keysym={"@guide-help-key":0xff0d,"@guide-help-escape":0xff1b}.get(action,0xFFC5)
+            key=x11.XKeysymToKeycode(dpy,keysym)
             assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
             assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
     else:
@@ -2305,8 +2390,13 @@ def check(index):
     if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width"):
         app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":1090}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click","@report-bug-click"):
-        selector={"@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR}[action]
+    elif action in ("@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single") or action.startswith("@guide-url:"):
+        setup=""
+        if action.startswith("@guide-url:"):
+            setup="const url=document.querySelector('#overexile-guide-url');url.value="+json.dumps(action.removeprefix("@guide-url:"))+";url.dispatchEvent(new Event('input',{bubbles:true}));"
+            action="@moba-load"
+        selector={"@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,
+                  "@moba-load":"[data-overexile-guide-load]","@moba-full":"[data-overexile-guide-full]","@moba-single":"[data-overexile-guide-create]"}[action]
         def located(v,result):
             try:
                 point=json.loads(v.evaluate_javascript_finish(result).to_string())
@@ -2314,7 +2404,7 @@ def check(index):
             except Exception as exc:
                 return fail(exc)
             view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-        view.evaluate_javascript("(()=>{const r=document.querySelector("+json.dumps(selector)+").getBoundingClientRect();return JSON.stringify([r.x+r.width/2,r.y+r.height/2]);})()",-1,None,None,None,located)
+        view.evaluate_javascript("(()=>{"+setup+"const r=document.querySelector("+json.dumps(selector)+").getBoundingClientRect();return JSON.stringify([r.x+r.width/2,r.y+r.height/2]);})()",-1,None,None,None,located)
     elif action=="@import-open-then-other":
         def located(v,result):
             try:
@@ -2328,7 +2418,7 @@ def check(index):
             except Exception as exc:
                 return fail(exc)
         view.evaluate_javascript("(()=>{const p=e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]};return JSON.stringify([p(document.querySelector("+json.dumps(IMPORT_TOGGLE)+")),p(document.querySelector('#fixture-import-other'))]);})()",-1,None,None,None,located)
-    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key"):
+    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape"):
         trusted_input(action)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
     else:
@@ -2342,7 +2432,8 @@ def loaded(v, event):
 
 
 view.connect("load-changed", loaded)
-GLib.timeout_add_seconds(120, lambda: fail(RuntimeError("WebKit fixture timed out")))
+scheduled_waits = sum(case[3] if len(case) > 3 else 400 for case in checks)
+GLib.timeout_add_seconds(max(120, math.ceil(scheduled_waits / 1000) + 35), lambda: fail(RuntimeError("WebKit fixture timed out")))
 view.load_html(FIXTURE, "https://app.solvedexile.com/poe2")
 Gtk.main()
 if errors:

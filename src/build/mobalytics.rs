@@ -1,4 +1,9 @@
-//! Read a published Mobalytics PoE2 guide and produce one standard PoB2 import per variant.
+//! Convert a published Mobalytics guide into a combined PoB2 loadout file and individual variants.
+pub(crate) mod author;
+mod catalogue;
+mod items;
+mod notes;
+pub(crate) mod sets;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{
     engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
@@ -7,10 +12,10 @@ use base64::{
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use serde::Serialize;
 use serde_json::{json, Value};
+use sets::Stage;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use url::Url;
 
@@ -20,7 +25,6 @@ const MAX_BODY: u64 = 8 * 1024 * 1024;
 const MAX_XML: usize = 1024 * 1024;
 const MAX_CODES: usize = 2 * 1024 * 1024;
 const MAX_VARIANTS: usize = 64;
-const MAX_PROSE: usize = 8 * 1024;
 
 // Both operations resolve public, human-readable share slugs through the same first-party
 // endpoint. All user input goes in GraphQL variables; the network destination is fixed.
@@ -30,28 +34,46 @@ const FEATURED_QUERY: &str = "query PublicPoe2Guide($input: Poe2UserGeneratedDoc
     poe2 { documents { guide: userGeneratedDocumentBySlug(input: $input) { error data { ...Guide } } } } }";
 const GUIDE_FIELDS: &str = "
 fragment Item on Poe2DocumentUgWidgetEquipmentCommonV1 {
-    name isUnique implicitDescriptions {description} explicitDescriptions {description} poe2TradeRequest {query}
+    slug name isUnique itemClassSlug implicitDescriptions {description mustHave} explicitDescriptions {description mustHave}
+    prefixes {slug mustHave} suffixes {slug mustHave}
+    requirements {name value} stats {name value} poe2TradeRequest {query}
 }
 fragment Guide on Poe2UserGeneratedDocument {
     status type tags {data {groupSlug name}}
     content {
-        ... on NgfDocumentCmWidgetContentVariantsV1 { data { childrenVariants {id title description {value}} } }
-        ... on NgfDocumentCmWidgetRichTextSimplifiedV2 { data { title richText: content {value} } }
+        ... on NgfDocumentContent {id}
+        ... on NgfDocumentCmWidgetContentVariantsV1 { data { childrenVariants {id title childrenIds description {value}} } }
+        ... on NgfDocumentCmSectionAuto1V1 { data {childrenIds} }
+        ... on NgfDocumentCmSectionAuto3V1 { data {childrenIds} }
+        ... on NgfDocumentCmSectionAuto400V1 { data {childrenIds} }
+        ... on NgfDocumentCmWidgetRichTextSimplifiedV2 { data {title richText: content {value}} }
+        ... on NgfDocumentCmWidgetRichTextSimplifiedV1 { data {title legacyText: content} }
+        ... on NgfDocumentCmWidgetStrengthsAndWeaknessesV1 { data {title strengths {value} weaknesses {value}} }
+        ... on NgfDocumentCmWidgetVideoV2 { data {title videoUrl} }
+        ... on Poe2DocumentUgWidgetEquipmentV1 { data {title equipmentNotes: description {value} equipmentSubtitle: subTitle {value}} }
+        ... on Poe2DocumentUgWidgetSkillGemsV1 { data {title skillNotes: description {value} skillSubtitle: subTitle {value}} }
+        ... on Poe2DocumentUgWidgetPassiveTreeV1 { data {title passiveNotes: description {value} passiveSubtitle: subTitle {value}} }
+        ... on Poe2DocumentUgWidgetAtlasTreeV1 { data {title atlasNotes: description {value} atlasSubtitle: subTitle {value}} }
     }
-    data {name pobCode buildVariants {values {
+    data {name pobCode lootFilter buildVariants {values {
         id passiveTree {
-            mainTree {selectedSlugs} ascendancyTree {selectedSlugs}
+            mainTree {selectedSlugs priorityList {slug name description}} ascendancyTree {selectedSlugs priorityList {slug name description}}
             set1Tree {selectedSlugs} set2Tree {selectedSlugs} attributeNodes {attribute nodeSlug}
+            jewels {jewelSlug nodeSlug prefixSlugs suffixSlugs}
         }
-        skillGems {gems {activeSkill {name gemSlug level} weaponSet subSkills {gemSlug}} priorityGems {gemSlug name}}
+        atlasTree {mainTree {selectedSlugs} breachTree {selectedSlugs} expeditionTree {selectedSlugs}
+            deliriumTree {selectedSlugs} ritualTree {selectedSlugs} bossTree {selectedSlugs} pinnacleBossTree {selectedSlugs} abyssalTree {selectedSlugs}}
+        skillGems {gems {activeSkill {name gemSlug level} weaponSet grantedByWeaponSet subSkills {gemSlug gemType parentActiveSkillGemSlug}}
+            priorityGems {gemSlug name description parentActiveSkillGemSlug}}
         equipment {
-            mainHand {set1 {commonItem {...Item}} set2 {commonItem {...Item}}}
-            offHand {set1 {commonItem {...Item}} set2 {commonItem {...Item}}}
-            helmet {commonItem {...Item}} body {commonItem {...Item}} gloves {commonItem {...Item}}
-            boots {commonItem {...Item}} amulet {commonItem {...Item}} belt {commonItem {...Item}}
+            mainHand {set1 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}} set2 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}}}
+            offHand {set1 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}} set2 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}}}
+            helmet {commonItem {...Item} runes {slug}} body {commonItem {...Item} runes {slug}} gloves {commonItem {...Item} runes {slug}}
+            boots {commonItem {...Item} runes {slug}} amulet {commonItem {...Item} anointment {slug}} belt {commonItem {...Item}}
             leftRing {commonItem {...Item}} rightRing {commonItem {...Item}} extraRing {commonItem {...Item}}
             flask1 {commonItem {...Item}} flask2 {commonItem {...Item}} charm1 {commonItem {...Item}}
             charm2 {commonItem {...Item}} charm3 {commonItem {...Item}}
+            priorityList {name slug description isExcluded notes {value}}
         }
     }}}
 }";
@@ -59,6 +81,10 @@ fragment Guide on Poe2UserGeneratedDocument {
 #[derive(Debug, Serialize)]
 pub struct Guide {
     pub title: String,
+    #[serde(rename = "fullGuide", skip_serializing_if = "Option::is_none")]
+    pub full_guide: Option<Variant>,
+    #[serde(rename = "fullGuideError", skip_serializing_if = "Option::is_none")]
+    pub full_guide_error: Option<String>,
     pub variants: Vec<Variant>,
     pub selected: usize,
 }
@@ -196,112 +222,29 @@ pub fn load(url: &str) -> Result<Guide> {
     let request = serde_json::to_vec(&link.request())?;
     let response = public_json(ENDPOINT, Some(&request), "25")?;
     let doc = &response["data"]["poe2"]["documents"]["guide"]["data"];
-    let needs_bases = doc["status"] == "PUBLISHED"
-        && doc["type"] == "builds"
-        && list(&doc["data"]["buildVariants"]["values"])
-            .iter()
-            .any(|row| {
-                SLOTS
-                    .iter()
-                    .filter_map(|(path, _)| row["equipment"].pointer(path))
-                    .any(|slot| {
-                        let item = &slot["commonItem"];
-                        item["isUnique"] == true && published_base(item).is_none()
-                    })
-            });
-    // All guide variants share the same catalogue. A failure in this optional lookup
-    // leaves the original item recommendation in Notes and is retried on a later import.
-    static BASES: OnceLock<BTreeMap<String, BTreeSet<String>>> = OnceLock::new();
-    if needs_bases && BASES.get().is_none() {
-        if let Ok(data) = public_json(ITEM_CATALOGUE, None, "3") {
-            let bases = unique_bases(&data);
-            if !bases.is_empty() {
-                let _ = BASES.set(bases);
-            }
-        }
-    }
-    convert(&link, &response, BASES.get())
+    let bases = catalogue::resolve(doc);
+    let linked_code = text(&doc["data"]["pobCode"])
+        .and_then(|s| Url::parse(s).ok())
+        .filter(|u| {
+            doc["status"] == "PUBLISHED"
+                && doc["type"] == "builds"
+                && matches!(u.host_str(), Some("pobb.in" | "poe.ninja" | "maxroll.gg"))
+        })
+        .and_then(|url| super::guides::load_shared_pob(&url).ok())
+        .and_then(|guide| guide.full_guide.map(|variant| variant.code));
+    convert_with_author(&link, &response, Some(&bases), linked_code)
 }
 
 fn public_json(endpoint: &'static str, request: Option<&[u8]>, seconds: &str) -> Result<Value> {
-    // Store the bounded response in a private temporary file. Curl writes only the HTTP
-    // status to stdout, so a login or challenge page can never be parsed as build data.
-    let body = tempfile::NamedTempFile::new().context("Could not prepare the guide download.")?;
-    #[cfg(windows)]
-    let mut curl = {
-        use std::os::windows::process::CommandExt;
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        let mut cmd = Command::new(
-            std::path::Path::new(&root)
-                .join("System32")
-                .join("curl.exe"),
-        );
-        cmd.creation_flags(0x08000000);
-        cmd
-    };
-    #[cfg(not(windows))]
-    let mut curl = Command::new("/usr/bin/curl");
-    curl.args([
-        "--disable",
-        "--silent",
-        "--proto",
-        "=https",
-        "--connect-timeout",
-        "5",
-        "--max-time",
+    let url = Url::parse(endpoint)?;
+    let body = super::guides::download(
+        &url,
+        &[url.host_str().context("Missing publisher host.")?],
+        request,
+        MAX_BODY as usize,
         seconds,
-        "--max-filesize",
-        &MAX_BODY.to_string(),
-        "--user-agent",
-        concat!("OverExile/", env!("CARGO_PKG_VERSION")),
-    ]);
-    if request.is_some() {
-        curl.args([
-            "--header",
-            "Content-Type: application/json",
-            "--data-binary",
-            "@-",
-        ]);
-    }
-    let mut child = curl
-        .arg("--output")
-        .arg(body.path())
-        .args(["--write-out", "%{http_code}", endpoint])
-        .stdin(if request.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("Could not start curl to load the public Mobalytics guide.")?;
-    let write = match request {
-        Some(bytes) => child
-            .stdin
-            .take()
-            .context("Could not send the guide request.")?
-            .write_all(bytes),
-        None => Ok(()),
-    };
-    let result = child
-        .wait_with_output()
-        .context("Could not finish the guide request.")?;
-    let status = std::str::from_utf8(&result.stdout).unwrap_or_default();
-    match status {
-        "401" | "403" | "429" => {
-            bail!("Mobalytics restricted this guide request. Try again later.")
-        }
-        "404" => bail!("The published Mobalytics guide could not be found."),
-        "200" => {}
-        _ => bail!("Could not reach the public Mobalytics guide service. Try again later."),
-    }
-    ensure!(
-        result.status.success() && write.is_ok() && body.as_file().metadata()?.len() <= MAX_BODY,
-        "The Mobalytics guide was too large or its transfer was interrupted."
-    );
-    serde_json::from_reader(body.reopen()?)
-        .context("The server did not return published game data.")
+    )?;
+    serde_json::from_str(&body).context("The server did not return published game data.")
 }
 
 fn list(value: &Value) -> &[Value] {
@@ -316,7 +259,7 @@ fn title(value: &Value) -> Option<&str> {
     text(value).filter(|s| s.len() <= 512 && !s.chars().any(char::is_control))
 }
 
-type UniqueBases = BTreeMap<String, BTreeSet<String>>;
+pub(crate) type UniqueBases = BTreeMap<String, BTreeSet<String>>;
 
 fn unique_bases(data: &Value) -> UniqueBases {
     let mut bases = UniqueBases::new();
@@ -341,7 +284,17 @@ fn published_base(item: &Value) -> Option<String> {
     title(&trade["query"]["type"]).map(str::to_owned)
 }
 
+#[cfg(test)]
 fn convert(link: &Link, response: &Value, bases: Option<&UniqueBases>) -> Result<Guide> {
+    convert_with_author(link, response, bases, None)
+}
+
+fn convert_with_author(
+    link: &Link,
+    response: &Value,
+    bases: Option<&UniqueBases>,
+    linked_code: Option<String>,
+) -> Result<Guide> {
     ensure!(
         list(&response["errors"]).is_empty(),
         "Mobalytics could not supply this published guide."
@@ -362,10 +315,8 @@ fn convert(link: &Link, response: &Value, bases: Option<&UniqueBases>) -> Result
 
     let mut metadata = BTreeMap::new();
     let mut order = Vec::new();
-    let mut notes = String::new();
     for widget in list(&doc["content"]) {
-        let fields = &widget["data"];
-        for row in list(&fields["childrenVariants"]) {
+        for row in list(&widget["data"]["childrenVariants"]) {
             if let Some(id) = text(&row["id"]) {
                 ensure!(
                     metadata.insert(id, row).is_none(),
@@ -373,13 +324,6 @@ fn convert(link: &Link, response: &Value, bases: Option<&UniqueBases>) -> Result
                 );
                 order.push(id);
             }
-        }
-        let prose = lexical_text(&fields["richText"]["value"]);
-        if !prose.is_empty() && notes.len() < MAX_PROSE {
-            if let Some(heading) = title(&fields["title"]) {
-                writeln!(notes, "{heading}")?;
-            }
-            writeln!(notes, "{prose}\n")?;
         }
     }
     let mut by_id = BTreeMap::new();
@@ -395,97 +339,122 @@ fn convert(link: &Link, response: &Value, bases: Option<&UniqueBases>) -> Result
             order.push(id);
         }
     }
-    // A guide-level author export describes the whole build. Never substitute it for an
-    // individual variant in a multi-variant guide.
-    let authored = text(&data["pobCode"]).and_then(valid_pob);
+    ensure!(
+        order.len() <= MAX_VARIANTS,
+        "This guide has too many variants to import."
+    );
+    let sections = notes::Sections::new(doc);
+    let mut shared_notes = sections.shared(doc, &metadata, &link.canonical);
+    let authored = linked_code.or_else(|| text(&data["pobCode"]).and_then(valid_pob));
+    if authored.is_none() {
+        if let Some(value) = text(&data["pobCode"]).filter(|s| Url::parse(s).is_err()) {
+            write!(
+                shared_notes,
+                "\n\nAuthor’s published PoB code (unreadable)\n{value}"
+            )?;
+        }
+    }
     if rows.is_empty() {
         ensure!(
             link.variant.is_none(),
             "The linked guide variant is unavailable."
         );
         let code = authored.context("This guide has no supported public build data.")?;
-        return Ok(Guide {
-            title: name.to_owned(),
-            variants: vec![Variant {
+        for id in &order {
+            let info = metadata[id];
+            let stage_notes = sections.variant(info, &Value::Null);
+            if !stage_notes.trim().is_empty() {
+                write!(
+                    shared_notes,
+                    "\n\n{}\n{stage_notes}",
+                    title(&info["title"]).unwrap_or(id)
+                )?;
+            }
+        }
+        let full = author::append_notes(&code, &shared_notes);
+        return Ok(make_guide(
+            name,
+            full,
+            vec![Variant {
                 name: name.to_owned(),
                 code,
             }],
-            selected: 0,
-        });
+            0,
+        ));
     }
-    let mut variants = Vec::new();
-    let mut ids = Vec::new();
-    let mut total = 0usize;
-    for id in order {
-        let Some(row) = by_id.remove(id) else {
-            continue;
-        };
+
+    let mut stages = Vec::new();
+    let mut names = BTreeSet::new();
+    for (index, id) in order.into_iter().enumerate() {
         let info = metadata.get(id).copied().unwrap_or(&Value::Null);
+        let row = by_id.get(id).copied().unwrap_or(&Value::Null);
         let label = title(&info["title"]).map(str::to_owned).unwrap_or_else(|| {
             if rows.len() == 1 {
                 name.to_owned()
             } else {
-                format!("Variant {}", variants.len() + 1)
+                format!("Variant {}", index + 1)
             }
         });
-        let code = if let Some(authored) = authored.as_ref().filter(|_| rows.len() == 1) {
-            authored.clone()
-        } else {
-            let variant_notes = lexical_text(&info["description"]["value"]);
-            let export_name = if rows.len() == 1 || name == label {
-                name.to_owned()
-            } else {
-                format!("{name} — {label}")
-            };
-            let mut prose = format!("{variant_notes}\n{notes}");
-            if prose.len() > MAX_PROSE {
-                let end = prose
-                    .char_indices()
-                    .take_while(|(i, _)| *i <= MAX_PROSE)
-                    .last()
-                    .map_or(0, |(i, _)| i);
-                prose.truncate(end);
-                prose.push_str("…\nSee the source guide for the remaining notes.");
+        // Exact-set linking in the native planner requires distinct, matching names.
+        let mut unique = label.clone();
+        for suffix in 2.. {
+            if names.insert(unique.to_lowercase()) {
+                break;
             }
-            let Some(code) = build_code(
-                doc,
-                row,
-                &export_name,
-                &format!("{}\n\n{}", link.canonical, prose),
-                bases,
-            )?
-            else {
-                continue;
-            };
-            code
-        };
-        total += code.len() + label.len();
-        ensure!(
-            total <= MAX_CODES,
-            "This guide has too much build data to import."
-        );
-        variants.push(Variant { name: label, code });
-        ids.push(id);
+            unique = format!("{label} ({suffix})");
+        }
+        let detail = sections.variant(info, row);
+        stages.push(read_stage(doc, row, id, unique, detail, bases)?);
     }
-    ensure!(
-        !variants.is_empty(),
-        "This guide has no supported public build data."
-    );
-    let selected = match link.variant.as_deref() {
-        Some(wanted) => ids
+    let selected_stage = match link.variant.as_deref() {
+        Some(id) => stages
             .iter()
-            .position(|id| *id == wanted)
+            .position(|stage| stage.id == id)
             .context("The linked variant is no longer in this guide.")?,
-        None => ids
+        None => stages
             .iter()
-            .position(|id| *id == "default-variant")
+            .position(|stage| stage.id == "default-variant")
             .unwrap_or(0),
     };
-    Ok(Guide {
+    match authored.as_deref() {
+        Some(code) => {
+            sets::from_stages_with_author(name, &shared_notes, &stages, selected_stage, Some(code))
+        }
+        None => sets::from_stages(name, &shared_notes, &stages, selected_stage),
+    }
+}
+
+fn full_code(xml: &str) -> Result<String> {
+    ensure!(
+        xml.len() <= MAX_BODY as usize,
+        "The complete guide exceeds the 8 MiB native export limit."
+    );
+    let code = compress_xml(xml)?;
+    ensure!(
+        code.len() <= MAX_CODES,
+        "The complete guide exceeds the 2 MiB compressed export limit."
+    );
+    Ok(code)
+}
+
+fn make_guide(name: &str, full: Result<String>, variants: Vec<Variant>, selected: usize) -> Guide {
+    let (full_guide, full_guide_error) = match full {
+        Ok(code) => (
+            Some(Variant {
+                name: name.to_owned(),
+                code,
+            }),
+            None,
+        ),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    Guide {
         title: name.to_owned(),
+        full_guide,
+        full_guide_error,
         variants,
         selected,
-    })
+    }
 }
 
 fn lexical_text(value: &Value) -> String {
@@ -493,8 +462,26 @@ fn lexical_text(value: &Value) -> String {
         if let Some(s) = node["text"].as_str() {
             out.push_str(s);
         }
+        if node["type"] == "static-data-widget" {
+            if let Some(label) = text(&node["label"]).or_else(|| text(&node["id"])) {
+                out.push_str(label);
+            }
+            if let Some(url) = text(&node["link"]) {
+                if let Ok(url) = Url::parse("https://mobalytics.gg").and_then(|base| base.join(url))
+                {
+                    write!(out, " ({url})").unwrap();
+                }
+            }
+        }
         for child in list(&node["children"]) {
             append(child, out);
+        }
+        if node["type"] == "link" || node["type"] == "autolink" {
+            if let Some(url) = text(&node["url"]) {
+                if !out.ends_with(url) {
+                    write!(out, " ({url})").unwrap();
+                }
+            }
         }
         if matches!(
             node["type"].as_str(),
@@ -507,33 +494,16 @@ fn lexical_text(value: &Value) -> String {
     if let Some(s) = value.as_str() {
         out.push_str(s);
     } else {
-        append(&value["root"], &mut out);
+        append(value.get("root").unwrap_or(value), &mut out);
     }
     out.trim().to_owned()
 }
 
 fn valid_pob(code: &str) -> Option<String> {
-    if code.len() > MAX_XML {
-        return None;
-    }
-    let decoded = decode_base64(code).ok()?;
-    let mut xml = String::new();
-    ZlibDecoder::new(decoded.as_slice())
-        .take((MAX_XML + 1) as u64)
-        .read_to_string(&mut xml)
-        .ok()?;
-    if xml.len() > MAX_XML || xml.contains("<!") {
-        return None;
-    }
-    let mut root = xml.trim_start();
-    if root.starts_with("<?xml ") {
-        root = root.split_once("?>")?.1.trim_start();
-    }
-    (root.starts_with("<PathOfBuilding2>") && root.trim_end().ends_with("</PathOfBuilding2>"))
-        .then(|| code.to_owned())
+    author::document(code).ok().map(|_| code.to_owned())
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -663,15 +633,10 @@ fn ids(values: &BTreeSet<u32>) -> String {
         .join(",")
 }
 
-fn build_code(
-    doc: &Value,
-    row: &Value,
-    display: &str,
-    notes: &str,
-    bases: Option<&UniqueBases>,
-) -> Result<Option<String>> {
-    let class_tag =
-        tag(doc, "class").context("The published guide does not identify a character class.")?;
+pub(crate) fn class_attributes(
+    class_tag: &str,
+    ascendancy: Option<&str>,
+) -> Result<(String, String)> {
     let (class_index, class) = CLASSES
         .iter()
         .enumerate()
@@ -679,7 +644,9 @@ fn build_code(
         .with_context(|| {
             format!("The planner importer does not yet support the {class_tag} class.")
         })?;
-    let (asc_index, asc_name, asc_internal) = match tag(doc, "ascendancy") {
+    let (asc_index, asc_name, asc_internal) = match ascendancy
+        .filter(|name| !name.eq_ignore_ascii_case("None"))
+    {
         Some(name) => {
             let compact = name.replace(' ', "");
             let (index, &(label, internal)) = class.branches.iter().enumerate()
@@ -689,6 +656,21 @@ fn build_code(
         }
         None => (0, "None", ""),
     };
+    Ok((format!("className=\"{}\" ascendClassName=\"{}\"",class.name,asc_name),
+        format!("classId=\"{}\" classInternalId=\"{}\" ascendClassId=\"{}\" ascendancyInternalId=\"{}\"",class_index+1,class.game_id,asc_index,asc_internal)))
+}
+
+pub(crate) fn read_stage(
+    doc: &Value,
+    row: &Value,
+    id: &str,
+    name: String,
+    mut notes: String,
+    bases: Option<&UniqueBases>,
+) -> Result<Stage> {
+    let class_tag =
+        tag(doc, "class").context("The published guide does not identify a character class.")?;
+    let (build_attributes, spec_class) = class_attributes(class_tag, tag(doc, "ascendancy"))?;
     let tree = &row["passiveTree"];
     let shared = tree_nodes(tree, "mainTree")?;
     let ascendancy = tree_nodes(tree, "ascendancyTree")?;
@@ -699,8 +681,7 @@ fn build_code(
         .flatten()
         .copied()
         .collect();
-    let mut xml = format!("<PathOfBuilding2><Build targetVersion=\"0_1\" buildName=\"{}\" className=\"{}\" ascendClassName=\"{}\"/><Tree activeSpec=\"1\"><Spec title=\"{}\" classId=\"{}\" classInternalId=\"{}\" ascendClassId=\"{}\" ascendancyInternalId=\"{}\" nodes=\"{}\"",
-        escape(display), class.name, asc_name, escape(display), class_index + 1, class.game_id, asc_index, asc_internal, ids(&all));
+    let mut xml = format!(" {spec_class} nodes=\"{}\"", ids(&all));
     if let Some((major, minor)) = tag(doc, "patch")
         .and_then(|s| s.split_whitespace().next())
         .and_then(|s| s.split_once('.'))
@@ -737,19 +718,29 @@ fn build_code(
         }
         xml.push_str("/></Overrides>");
     }
-    xml.push_str("</Spec></Tree>");
-    let mut notes = notes.to_owned();
-    let skill_count = append_skills(&mut xml, &row["skillGems"], &mut notes)?;
-    let item_count = append_items(&mut xml, &row["equipment"], &mut notes, bases)?;
-    if all.is_empty() && skill_count == 0 && item_count == 0 {
-        return Ok(None);
-    }
-    write!(
-        xml,
-        "<Notes>{}</Notes></PathOfBuilding2>",
-        escape(notes.trim())
-    )?;
-    compress(&xml).map(Some)
+    xml.push_str("</Spec>");
+    let mut skill_groups = String::new();
+    let skills = append_skills(&mut skill_groups, &row["skillGems"], &mut notes)?;
+    let items = items::read(&row["equipment"], &mut notes, bases)?;
+    let mut extra_items = Vec::new();
+    let jewels = items::jewels(tree, &mut extra_items)?;
+    let has_build_data = !all.is_empty()
+        || skills != 0
+        || !items.is_empty()
+        || !jewels.is_empty()
+        || !extra_items.is_empty();
+    Ok(Stage {
+        id: id.to_owned(),
+        name,
+        build_attributes,
+        spec: xml,
+        skill_groups,
+        items,
+        extra_items,
+        jewels,
+        notes,
+        has_build_data,
+    })
 }
 
 fn compress(xml: &str) -> Result<String> {
@@ -757,6 +748,10 @@ fn compress(xml: &str) -> Result<String> {
         xml.len() <= MAX_XML,
         "This guide variant is too large to import."
     );
+    compress_xml(xml)
+}
+
+fn compress_xml(xml: &str) -> Result<String> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(xml.as_bytes())?;
     Ok(URL_SAFE.encode(encoder.finish()?))
@@ -777,18 +772,25 @@ fn append_skills(xml: &mut String, skills: &Value, notes: &mut String) -> Result
             names.insert(slug, name);
         }
     }
-    xml.push_str("<Skills activeSkillSet=\"1\"><SkillSet id=\"1\">");
     let mut count = 0;
     for group in groups {
         let active = &group["activeSkill"];
-        let Some(name) =
-            title(&active["name"]).or_else(|| names.get(text(&active["gemSlug"])?).copied())
-        else {
+        let Some(name) = title(&active["name"]).map(str::to_owned).or_else(|| {
+            let slug = text(&active["gemSlug"])?;
+            Some(
+                names
+                    .get(slug)
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| display_slug(slug)),
+            )
+        }) else {
             continue;
         };
-        let set = text(&group["weaponSet"]).unwrap_or_default();
+        let set = text(&group["weaponSet"])
+            .or_else(|| text(&group["grantedByWeaponSet"]))
+            .unwrap_or_default();
         write!(xml, "<Skill enabled=\"true\" mainActiveSkill=\"1\" set1=\"{}\" set2=\"{}\" label=\"{}\"><Gem enabled=\"true\" nameSpec=\"{}\"",
-            !matches!(set, "set2" | "2"), !matches!(set, "set1" | "1"), escape(name), escape(name))?;
+            !matches!(set, "set2" | "2"), !matches!(set, "set1" | "1"), escape(&name), escape(&name))?;
         if let Some(level) = active["level"].as_u64().filter(|n| (1..=100).contains(n)) {
             write!(xml, " level=\"{level}\"")?;
         }
@@ -802,21 +804,49 @@ fn append_skills(xml: &mut String, skills: &Value, notes: &mut String) -> Result
             let Some(slug) = text(&support["gemSlug"]) else {
                 continue;
             };
-            if let Some(display) = names.get(slug) {
-                write!(
-                    xml,
-                    "<Gem enabled=\"true\" nameSpec=\"{}\"/>",
-                    escape(display)
-                )?;
-            } else {
-                writeln!(notes, "\n{name} support listed by Mobalytics: {slug}")?;
-            }
+            let display = match names.get(slug) {
+                Some(label) => (*label).to_owned(),
+                None => {
+                    writeln!(notes, "\n{name} linked gem — {slug}")?;
+                    display_slug(slug)
+                }
+            };
+            write!(
+                xml,
+                "<Gem enabled=\"true\" nameSpec=\"{}\"/>",
+                escape(&display)
+            )?;
         }
         xml.push_str("</Skill>");
         count += 1;
     }
-    xml.push_str("</SkillSet></Skills>");
     Ok(count)
+}
+
+fn display_slug(slug: &str) -> String {
+    slug.split('-')
+        .filter(|word| !word.is_empty())
+        .enumerate()
+        .map(|(index, word)| {
+            if matches!(word, "i" | "ii" | "iii" | "iv" | "v" | "vi") {
+                return word.to_uppercase();
+            }
+            if index > 0
+                && matches!(
+                    word,
+                    "of" | "the" | "on" | "to" | "and" | "for" | "in" | "at"
+                )
+            {
+                return word.to_owned();
+            }
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 const SLOTS: &[(&str, &str)] = &[
@@ -839,77 +869,6 @@ const SLOTS: &[(&str, &str)] = &[
     ("/charm2", "Charm 2"),
     ("/charm3", "Charm 3"),
 ];
-
-fn append_items(
-    xml: &mut String,
-    equipment: &Value,
-    notes: &mut String,
-    bases: Option<&UniqueBases>,
-) -> Result<usize> {
-    let mut slots = String::new();
-    let mut count = 0;
-    xml.push_str("<Items activeItemSet=\"1\">");
-    for &(path, slot) in SLOTS {
-        let Some(item) = equipment
-            .pointer(path)
-            .and_then(|entry| entry.get("commonItem"))
-        else {
-            continue;
-        };
-        let Some(name) = title(&item["name"]) else {
-            continue;
-        };
-        let descriptions = |field: &str| {
-            list(&item[field])
-                .iter()
-                .filter_map(|d| text(&d["description"]))
-                .flat_map(str::lines)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-        };
-        let implicit = descriptions("implicitDescriptions");
-        let explicit = descriptions("explicitDescriptions");
-        let mut raw = if item["isUnique"] == true {
-            // An optional, first-party trade filter may include the exact base type.
-            // A name alone cannot establish a unique's base. Preserve it and its mods in Notes.
-            let supplied = published_base(item);
-            let base = supplied.as_deref().or_else(|| {
-                let options = bases?.get(name)?;
-                (options.len() == 1)
-                    .then(|| options.first().map(String::as_str))
-                    .flatten()
-            });
-            let Some(base) = base else {
-                writeln!(notes, "\n{slot} — {name} (unique)")?;
-                for line in implicit.iter().chain(&explicit) {
-                    writeln!(notes, "{line}")?;
-                }
-                continue;
-            };
-            format!("Rarity: UNIQUE\n{name}\n{base}\n")
-        } else if explicit.is_empty() {
-            format!("Rarity: NORMAL\n{name}\n")
-        } else {
-            // This is a PoB template for the published base and rolls. Mobalytics supplies
-            // no generated rare name or item level, so use the base as its display label.
-            format!("Rarity: RARE\n{name}\n{name}\n")
-        };
-        writeln!(raw, "Implicits: {}", implicit.len())?;
-        for line in implicit.iter().chain(&explicit) {
-            writeln!(raw, "{line}")?;
-        }
-        count += 1;
-        write!(
-            xml,
-            "<Item id=\"{count}\">{}</Item>",
-            escape(raw.trim_end())
-        )?;
-        write!(slots, "<Slot name=\"{slot}\" itemId=\"{count}\"/>")?;
-    }
-    write!(xml, "<ItemSet id=\"1\">{slots}</ItemSet></Items>")?;
-    Ok(count)
-}
 
 #[cfg(test)]
 mod tests {
@@ -1102,5 +1061,201 @@ mod tests {
         document(&mut duplicate)["data"]["buildVariants"]["values"][1]["id"] =
             json!("default-variant");
         assert!(convert(&link, &duplicate, None).is_err());
+    }
+    #[test]
+    fn full_guide_links_every_named_tree_skill_item_and_config_set_in_source_order() {
+        let mut response = published();
+        let doc = document(&mut response);
+        doc["data"]["buildVariants"]["values"][1]["equipment"] = json!({
+            "mainHand":{"set1":{"commonItem":{"name":"Second-stage Staff","isUnique":false}}}
+        });
+        let guide = convert(&Link::parse(GUIDE).unwrap(), &response, None).unwrap();
+        let payload = serde_json::to_value(guide).unwrap();
+        assert_eq!(payload["fullGuide"]["name"], "Plant & Flame");
+        let all = xml(payload["fullGuide"]["code"]
+            .as_str()
+            .expect("complete guide code"));
+        for label in ["Later", "Act 1"] {
+            assert_eq!(
+                all.matches(&format!(r#"title="{label}""#)).count(),
+                4,
+                "{label}"
+            );
+        }
+        for active in [
+            "activeSpec",
+            "activeItemSet",
+            "activeSkillSet",
+            "activeConfigSet",
+        ] {
+            assert!(all.contains(&format!(r#"{active}="2""#)), "{active}");
+        }
+        let a = all.find("Second-stage Staff").unwrap();
+        let b = all.find("Attuned Wand").unwrap();
+        assert!(a < b);
+        assert_eq!(all.matches("<Item id=\"1\"").count(), 1);
+        assert!(
+            all.contains(r#"<Slot name="Weapon 1" itemId="2"/>"#),
+            "{all}"
+        );
+        assert_eq!(all.matches("Use the wand.").count(), 1);
+        assert!(all.contains("Plant &lt;seed&gt; &amp; cast."));
+        assert_eq!(payload["variants"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn full_guide_keeps_note_only_stages_and_late_rich_text_sections() {
+        let mut response = published();
+        let doc = document(&mut response);
+        doc["data"]["buildVariants"]["values"][1] = json!({"id":"second"});
+        let content = doc["content"].as_array_mut().unwrap();
+        content.push(
+            json!({"data":{"title":"Long section","richText":{"value":"guide ".repeat(2000)}}}),
+        );
+        content.push(json!({"data":{"title":"Last section","richText":{"value":{"root":{"children":[
+            {"type":"paragraph","children":[{"type":"text","text":"Socket "},{"type":"static-data-widget","label":"Thunderstorm"}]}
+        ]}}}}}));
+        let guide = convert(&Link::parse(GUIDE).unwrap(), &response, None).unwrap();
+        let payload = serde_json::to_value(guide).unwrap();
+        let all = xml(payload["fullGuide"]["code"]
+            .as_str()
+            .expect("complete guide code"));
+        assert_eq!(all.matches(r#"title="Later""#).count(), 4);
+        assert!(all.contains("Socket Thunderstorm"));
+        assert!(all.contains("Last section"));
+    }
+
+    #[test]
+    fn binds_each_widget_to_its_stage_and_preserves_gems_runes_jewels_and_affixes() {
+        let mut response = published();
+        let doc = document(&mut response);
+        doc["content"][0]["data"]["childrenVariants"][1]["childrenIds"] = json!(["section"]);
+        let widgets = doc["content"].as_array_mut().unwrap();
+        widgets.push(json!({"id":"section","data":{"childrenIds":["gear","section"]}}));
+        widgets.push(json!({"id":"gear","data":{"title":"Equipment guide","equipmentNotes":{"value":"Slot advice for Act 1."}}}));
+        widgets.push(json!({"id":"pros","data":{"title":"Pros and cons","strengths":{"value":"Fast"},"weaknesses":{"value":"Fragile"}}}));
+        let row = &mut doc["data"]["buildVariants"]["values"][0];
+        row["passiveTree"]["jewels"] = json!([
+            {"nodeSlug":"node-19","jewelSlug":"ruby","prefixSlugs":["JewelMeleeDamage"]},
+            {"nodeSlug":"node-","jewelSlug":"sapphire","suffixSlugs":["JewelCastSpeed"]}]);
+        row["equipment"]["mainHand"]["set1"]["runes"] =
+            json!([{"slug":"soulcore-runeenhance"},{"slug":"greater-iron-rune"}]);
+        row["equipment"]["mainHand"]["set1"]["commonItem"]["stats"] =
+            json!([{"name":"Item Level","value":"45"}]);
+        row["equipment"]["mainHand"]["set1"]["commonItem"]["prefixes"] =
+            json!([{"slug":"SpellDamage1","mustHave":true}]);
+        row["skillGems"]["gems"][0]["subSkills"] =
+            json!([{"gemSlug":"upheaval-i"},{"gemSlug":"bone-cage","gemType":"ACTIVE"}]);
+        let g = convert(&Link::parse(GUIDE).unwrap(), &response, None).unwrap();
+        let out = xml(&g.full_guide.unwrap().code);
+        for expected in [
+            "Strengths\nFast",
+            "Weaknesses\nFragile",
+            "Prefix: SpellDamage1 (required)",
+            "Prefix: JewelMeleeDamage",
+            "Suffix: JewelCastSpeed",
+            "Skill enabled=",
+            "nameSpec=\"Bone Cage\"",
+            "Item Level: 45\nSockets: S S\nRune: Iron Rune\nRune: Greater Iron Rune",
+        ] {
+            assert!(out.contains(expected), "{expected}");
+        }
+        let parsed = xmltree::Element::parse(out.as_bytes()).unwrap();
+        let trees = parsed.get_child("Tree").unwrap();
+        let spec = trees
+            .children
+            .iter()
+            .filter_map(xmltree::XMLNode::as_element)
+            .find(|e| e.attributes["title"] == "Act 1")
+            .unwrap();
+        assert_eq!(
+            spec.get_child("Sockets")
+                .unwrap()
+                .get_child("Socket")
+                .unwrap()
+                .attributes["nodeId"],
+            "19"
+        );
+        assert_eq!(out.matches("<Socket nodeId=").count(), 1);
+        assert_eq!(out.matches("Slot advice for Act 1.").count(), 1);
+        assert!(!xml(&g.variants[0].code).contains("Slot advice for Act 1."));
+    }
+
+    #[test]
+    fn full_import_keeps_author_settings_and_remaps_item_and_socket_ids() {
+        let mut response = published();
+        let doc = document(&mut response);
+        let main = r#"<?xml version="1.0"?>
+<PathOfBuilding2><Build className="Druid"/><Tree><Spec nodes="17"/></Tree>
+<Items><Item id="12">Original item</Item><Slot name="Boots" itemId="12"/></Items>
+<Skills><Skill label="Original skill"/></Skills><Config><Input name="conditionMoving" boolean="true"/></Config>
+<Notes>Original author notes</Notes><Calcs foo="keep"/></PathOfBuilding2>"#;
+        doc["data"]["pobCode"] = json!(compress(main).unwrap());
+        doc["data"]["buildVariants"]["values"][0]["passiveTree"]["jewels"] =
+            json!([{"nodeSlug":"node-19","jewelSlug":"ruby"}]);
+        let g = convert(&Link::parse(GUIDE).unwrap(), &response, None).unwrap();
+        let full = author::document(&g.full_guide.unwrap().code).unwrap();
+        let children = |name: &str| full.get_child(name).unwrap();
+        assert!(children("Calcs").attributes.contains_key("foo"));
+        assert!(children("Notes")
+            .get_text()
+            .unwrap()
+            .contains("Original author notes"));
+        assert_eq!(children("Tree").attributes["activeSpec"], "3");
+        assert_eq!(
+            children("Items")
+                .get_child("ItemSet")
+                .unwrap()
+                .get_child("Slot")
+                .unwrap()
+                .attributes["itemId"],
+            "12"
+        );
+        assert!(children("Skills")
+            .get_child("SkillSet")
+            .unwrap()
+            .get_child("Skill")
+            .is_some());
+        assert_eq!(
+            children("Config")
+                .get_child("ConfigSet")
+                .unwrap()
+                .get_child("Input")
+                .unwrap()
+                .attributes["boolean"],
+            "true"
+        );
+        let socket = children("Tree")
+            .children
+            .iter()
+            .filter_map(xmltree::XMLNode::as_element)
+            .find_map(|s| s.get_child("Sockets"))
+            .unwrap()
+            .get_child("Socket")
+            .unwrap();
+        let id = &socket.attributes["itemId"];
+        assert_ne!(id, "12");
+        assert!(children("Items")
+            .children
+            .iter()
+            .filter_map(xmltree::XMLNode::as_element)
+            .any(|e| e.name == "Item"
+                && e.attributes.get("id") == Some(id)
+                && e.get_text().unwrap().contains("Ruby")));
+    }
+
+    #[test]
+    fn returns_single_builds_with_a_full_export_error_when_complete_notes_exceed_limit() {
+        let mut response = published();
+        let doc = document(&mut response);
+        let variants = &mut doc["content"][0]["data"]["childrenVariants"];
+        for row in variants.as_array_mut().unwrap() {
+            row["description"] = json!({"value":"x".repeat(4*1024*1024)});
+        }
+        let guide = convert(&Link::parse(GUIDE).unwrap(), &response, None).unwrap();
+        assert!(guide.full_guide.is_none());
+        assert!(guide.full_guide_error.unwrap().contains("8 MiB"));
+        assert_eq!(guide.variants.len(), 2);
+        assert!(xml(&guide.variants[1].code).contains("Further notes are in the published guide."));
     }
 }
