@@ -53,6 +53,8 @@ For Actual allocation, select **Classic** in Solved Exile's appearance settings 
 | No highlight | Matching or unverified allocation, by default. |
 | Coral ring | Passive-tree search result. |
 
+Hover a highlighted, unallocated passive to see Solved Exile’s node tooltip. Click the node as usual to allocate it in PoE2. If OverExile cannot match the passive to the site’s card, the game tooltip stays visible.
+
 Select the **OverExile** version button in the upper-right bar to open its section below **Notes** in **Config**. Use **Show allocated** to show or hide matching nodes and paths.
 
 Under **Highlight colors**, select a swatch to adjust its red, green, and blue values, or enter a six-digit hex color. OverExile saves each color in its planner profile. Select **Reset colors** to restore the defaults.

@@ -89,6 +89,34 @@ impl Capture {
         }
         Ok(fallback)
     }
+    pub fn pointer_in_game(&self, target: &GameTarget) -> Option<[f64; 2]> {
+        #[cfg(target_os = "windows")]
+        let (x, y) = {
+            use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+            let mut point = POINT::default();
+            // Read the screen cursor in the same coordinates as the captured window.
+            if unsafe { GetCursorPos(&mut point) } == 0 {
+                return None;
+            }
+            (f64::from(point.x), f64::from(point.y))
+        };
+        #[cfg(target_os = "macos")]
+        let (x, y) = {
+            use core_graphics::{
+                event::CGEvent,
+                event_source::{CGEventSource, CGEventSourceStateID},
+            };
+            let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok()?;
+            let point = CGEvent::new(source).ok()?.location();
+            (point.x, point.y)
+        };
+        let view = target.viewport;
+        Some([
+            (x - f64::from(view.x)) / f64::from(view.width),
+            (y - f64::from(view.y)) / f64::from(view.height),
+        ])
+    }
+
     pub fn capture_sampled(&self, target: GameTarget, sample: u32) -> Result<GameFrame> {
         let mut frame = self.capture(target)?;
         frame.image = sampled_image(frame.image, sample);

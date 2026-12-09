@@ -158,6 +158,8 @@ struct FrameUpdate {
     captured_at: Instant,
     size: (u32, u32),
     surface: TreeSurface,
+    // Fraction of the game window, sampled only while a native tree tooltip is visible.
+    tooltip_pointer: Option<[f64; 2]>,
     registration: Option<Registration>,
     nodes: Vec<VisibleNode>,
     // Confirmed allocation endpoints retained beyond the visible icon
@@ -176,6 +178,7 @@ impl FrameUpdate {
             captured_at: Instant::now(),
             size: (0, 0),
             surface: TreeSurface::default(),
+            tooltip_pointer: None,
             registration: None,
             nodes: Vec::new(),
             known_endpoints: Vec::new(),
@@ -801,6 +804,7 @@ fn start_capture(
                     captured_at: now,
                     size,
                     surface,
+                    tooltip_pointer: None,
                     registration: None,
                     nodes: Vec::new(),
                     known_endpoints: Vec::new(),
@@ -882,7 +886,16 @@ fn start_capture(
                 if registration.is_some() {
                     tracked_frames = tracked_frames.saturating_add(1);
                 }
+                let tooltip_pointer = if frame.target.focused
+                    && registration.is_some()
+                    && surface.tooltip_bounds(1., 1.).is_some()
+                {
+                    c.pointer_in_game(&frame.target)
+                } else {
+                    None
+                };
                 Ok(FrameUpdate {
+                    tooltip_pointer,
                     target: Some(frame.target),
                     tree,
                     game_panel,
@@ -1260,7 +1273,7 @@ fn run_session() -> Result<SessionEnd> {
         .with_visible(options.planner_only && !options.start_paused)
         .with_transparent(!options.planner_only)
         .with_focused(false)
-        .with_resizable(options.planner_only);
+        .with_resizable(options.planner_only || cfg!(target_os = "linux"));
     #[cfg(target_os = "linux")]
     {
         use tao::platform::unix::WindowBuilderExtUnix;

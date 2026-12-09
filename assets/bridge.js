@@ -39,6 +39,7 @@
   const POE1_DISABLED_REASON = 'PoE1 support not available in OverExile yet';
   const TREE_TOOLS = '[data-tree-hud-band] > [data-tree-hud-tools-col]';
   const INSPECTOR_TOGGLE = '[data-testid="desk-toggle-inspector"]';
+  const TREE_NODE_TIP = '[data-testid="tree-node-tooltip"][data-node]';
   const SITE_HINT = '#se-hint[data-testid="se-hint"][role="tooltip"][data-shown]';
   // The live PoE2 travel-node chooser is a site-owned body portal with
   // these test IDs and a dialog role. Recognize the concrete surface even
@@ -632,6 +633,17 @@ html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) main.desk
   background: transparent !important; pointer-events: none !important; z-index: -4 !important;
 }
 html:not(:is([data-overexile-mode="game"],[data-overexile-mode="planning"])) [data-overexile-markers] { display: none !important; }
+/* The planner renders its own card, including guide notes and calculated stats.
+   Its opaque backing covers the native tooltip and never takes mouse input. */
+html[data-overexile-mode="game"] ${TREE_NODE_TIP} { visibility: hidden !important; }
+html[data-overexile-mode="game"] ${TREE_NODE_TIP}[data-overexile-node-tip]:not([data-left]) {
+  visibility: visible !important; pointer-events: none !important; position: fixed !important;
+  box-sizing: border-box !important; background-color: #16171c !important;
+  border-radius: 0 !important; opacity: 1 !important; transform: none !important;
+  left: var(--oe-tip-x) !important; top: var(--oe-tip-y) !important;
+  min-width: var(--oe-tip-width) !important; min-height: var(--oe-tip-height) !important;
+  max-height: 100vh !important;
+}
 [data-overexile-plan-hit] {
   display: none !important; position: fixed !important; z-index: 5 !important;
   background: transparent !important; pointer-events: none !important;
@@ -976,6 +988,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
   let projectionCanvas, maskCanvas;
   let planTargets = [], planGeneration = -1, planTargetsAt = 0;
   let planPointerDown = null;
+  let gameTooltip = null;
   let siteSnapshots = [];
   let siteFrameCounter = Date.now() * 1024 + Math.floor(Math.random()*1024);
   let markerBuildKey = '';
@@ -2469,6 +2482,88 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     finally {schedule();}
   }
 
+  function releaseGameTooltip() {
+    if (!gameTooltip) return;
+    const {stage,card}=gameTooltip;
+    gameTooltip=null;
+    card?.removeAttribute('data-overexile-node-tip');
+    if (stage.isConnected) {
+      // React derives onMouseLeave from mouseout. Only touch the stage
+      // on which this bridge dispatched a button-free hover.
+      stage.dispatchEvent(new win.MouseEvent('mouseout',{bubbles:true,relatedTarget:null}));
+      stage.dispatchEvent(new win.MouseEvent('mouseleave'));
+    }
+  }
+
+  function setGameTooltip(data,sourceRevision) {
+    if (data==null) {releaseGameTooltip();schedule();return true;}
+    const viewport=[win.innerWidth,win.innerHeight];
+    const validPair=(a,length)=>Array.isArray(a)&&a.length===length&&a.every(Number.isFinite);
+    if (!liveRoute()||effectiveMode!=='game'||cameraSync||revision!==sourceRevision||
+        !validNode(data.id)||!validPair(data.bounds,4)) return false;
+    const [l,t,r,b]=data.bounds;
+    if (l<0||t<0||r>viewport[0]||b>viewport[1]||l>=r||t>=b||r-l>viewport[0]*.8) return false;
+    const stage=doc.querySelector('#tabpanel-tree [data-testid="tree-input-surface"]');
+    if (!stage||stage.getAttribute('data-tree-input-inert')==='true') return false;
+    // The site's normal desktop renderer exposes its own coordinates by ID,
+    // including nodes outside the visible planner camera. Older renderers can
+    // use the native camera estimate. The rendered card must confirm the ID.
+    let point=data.site;
+    try {
+      const target=win.__seTreeDebug?.getNodeTarget?.(String(data.id));
+      if (String(target?.id)===String(data.id)&&[target.x,target.y].every(Number.isFinite))
+        point=[target.x,target.y];
+    } catch (_) { /* The site can replace its renderer between frames. */ }
+    if (!validPair(point,2)||point.some(n=>Math.abs(n)>65536)) {
+      releaseGameTooltip();schedule();return false;
+    }
+    const [x,y]=point.map(Math.round);
+    const changed=!gameTooltip||gameTooltip.id!==data.id||gameTooltip.stage!==stage||
+      gameTooltip.site[0]!==x||gameTooltip.site[1]!==y;
+    if (changed) {
+      releaseGameTooltip();
+      gameTooltip={id:data.id,stage,site:[x,y],revision,card:null};
+    }
+    gameTooltip.bounds=[l,t,r,b];
+    gameTooltip.anchor=validPair(data.anchor,2)?data.anchor:null;
+    gameTooltip.expires=Date.now()+1000;
+    if (changed||!gameTooltip.card?.isConnected) dispatchPointer(stage,'mousemove',x,y,0);
+    schedule();
+    return true;
+  }
+
+  function gameTooltipRect(viewport) {
+    if (!gameTooltip) return null;
+    if (effectiveMode!=='game'||cameraSync||gameTooltip.revision!==revision||
+        !gameTooltip.stage.isConnected||Date.now()>=gameTooltip.expires) {
+      releaseGameTooltip();
+      return null;
+    }
+    // A stale camera can hover a different node with the same display name.
+    // Only expose a desktop portal that the site identifies by the exact ID.
+    const card=doc.querySelector(TREE_NODE_TIP+'[data-node="'+gameTooltip.id+'"]:not([data-left])');
+    if (gameTooltip.card!==card) {
+      gameTooltip.card?.removeAttribute('data-overexile-node-tip');
+      gameTooltip.card=card;
+    }
+    if (!rawRect(card)||card.hidden||card.style.visibility==='hidden') return null;
+    const [l,t,r,b]=gameTooltip.bounds;
+    setCss(card,'--oe-tip-width',(Math.ceil(r)-Math.floor(l))+'px');
+    setCss(card,'--oe-tip-height',(Math.ceil(b)-Math.floor(t))+'px');
+    setAttr(card,'data-overexile-node-tip','');
+    const size=card.getBoundingClientRect();
+    // Grow on the far side of the native tooltip so the passive remains visible.
+    const place=(start,end,length,limit,anchor)=>{
+      const extent=Math.ceil(length);
+      const origin=anchor>=end?Math.ceil(end)-extent:Math.floor(start);
+      return Math.max(0,Math.min(origin,limit-extent));
+    };
+    const anchor=gameTooltip.anchor;
+    setCss(card,'--oe-tip-x',place(l,r,size.width,viewport[0],anchor?.[0])+'px');
+    setCss(card,'--oe-tip-y',place(t,b,size.height,viewport[1],anchor?.[1])+'px');
+    return box(card,viewport);
+  }
+
   function setPlanTargets(targets,sourceRevision,frame_generation) {
     if (!Array.isArray(targets)) return false;
     if (!targets.length) {planTargets=[];planTargetsAt=0;return true;}
@@ -3505,6 +3600,8 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     // not itself invalidate a previously verified capture or projection.
     // A pointerless tooltip changes only the native visual crop. It is
     // posted immediately but must not discard a verified renderer frame.
+    const nodeCard=gameTooltipRect(viewport);
+    if (nodeCard && visiblePanels.length<MAX_REGIONS) visiblePanels=[...visiblePanels,nodeCard];
     const message = {type: 'snapshot', ...state, panel_rects:visiblePanels, revision,
       ...(cameraSync&&!cameraSync.awaitingTree&&mode==='game'?{camera_sync:cameraSync.id}:{})};
     const serialized = JSON.stringify(message);
@@ -3524,7 +3621,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
   }
 
   Object.defineProperty(win, '__overexile', {
-    value: Object.freeze({setMode,setGamePanel,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch,
+    value: Object.freeze({setMode,setGamePanel,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch,
       receiveMobalytics:payload=>guideImport?.receive(payload)}),
     configurable: false, enumerable: false
   });

@@ -1442,6 +1442,57 @@ tooltip_checks=[
     ("tooltip-only changes preserve the already verified renderer frame",LAYOUT+"t.tipFrameUnchanged=api.captureTree(640,t.tipFrame)?.unchanged===true;",tooltip_hidden),
 ]
 
+
+def game_node_card(shown, above_node=False):
+    def check(state):
+        t = state["layoutTest"]
+        snap = state["s"]
+        assert snap["revision"] == t["gameTipRevision"] and snap["rects"] == t["gameTipInput"]
+        assert state["siteClicks"] == t["gameTipClicks"], "hover must not allocate a passive"
+        covers = any(r["x"] <= 420.8 and r["y"] <= 260.9 and r["x"]+r["width"] >= 644.5
+                     and r["y"]+r["height"] >= 345.8 for r in snap["panel_rects"])
+        assert covers == shown, (shown, snap["panel_rects"])
+        if above_node:
+            assert any(r["x"] <= 420.8 and r["x"]+r["width"] >= 644.5
+                       and r["y"] <= 260.9 and 345.8 <= r["y"]+r["height"] < 355
+                       for r in snap["panel_rects"]), "the larger card covered the hovered node"
+        if shown:
+            assert t["siteMouse"] == [599, 300, 0], t
+    return check
+
+tooltip_checks += [
+    ("the matching site node card covers the native tooltip without taking game input", LAYOUT_SETUP+"""
+      t.gameTipRevision=snapshot().revision;t.gameTipInput=snapshot().rects;t.gameTipClicks=window.siteClicks.slice();
+      const stage=document.querySelector('[data-testid="tree-input-surface"]');
+      window.fixtureGameTipMove=e=>{
+        t.siteMouse=[e.clientX,e.clientY,e.buttons];
+        let card=document.querySelector('[data-testid="tree-node-tooltip"]');
+        if(!card){card=document.createElement('div');card.dataset.testid='tree-node-tooltip';
+          card.style.cssText='position:fixed;left:800px;top:50px;width:180px;height:64px;pointer-events:none';
+          card.innerHTML='<div class="tt-frame tt-tree-tooltip">Fixture passive stats</div>';document.body.append(card);}
+        card.dataset.node='11';
+      };
+      stage.addEventListener('mousemove',window.fixtureGameTipMove);
+      api.setGameTooltip?.({id:11,site:[599,300],bounds:[420.8,260.9,644.5,345.8]},t.gameTipRevision);
+    """,game_node_card(True)),
+    ("another node's site card never covers the game tooltip",LAYOUT+"""
+      api.setGameTooltip?.({id:19,site:[600,300],bounds:[420.8,260.9,644.5,345.8]},t.gameTipRevision);
+    """,game_node_card(False)),
+    ("the site locates its own node when its camera differs from the game",LAYOUT+"""
+      window.__seTreeDebug={getNodeTarget:id=>String(id)==='11'?{id:'11',x:599,y:300}:null};
+      api.setGameTooltip?.({id:11,site:null,bounds:[420.8,260.9,644.5,345.8]},t.gameTipRevision);
+    """,game_node_card(True)),
+    ("a taller site card opens away from the hovered game node",LAYOUT+"""
+      document.querySelector('[data-overexile-node-tip]').style.height='180px';
+      api.setGameTooltip?.({id:11,site:null,anchor:[550,355],bounds:[420.8,260.9,644.5,345.8]},t.gameTipRevision);
+    """,game_node_card(True, above_node=True)),
+    ("leaving the passive restores the native visual and input regions",LAYOUT+"""
+      api.setGameTooltip?.(null,t.gameTipRevision);delete window.__seTreeDebug;
+      document.querySelector('[data-testid="tree-input-surface"]').removeEventListener('mousemove',window.fixtureGameTipMove);
+      document.querySelector('[data-testid="tree-node-tooltip"]')?.remove();
+    """,game_node_card(False)),
+]
+
 def assert_layout_collapsed(state):
     assert state["s"]["mode"]=="collapsed" and len(state["s"]["rects"])==1 and state["restoreVisible"],state
 
