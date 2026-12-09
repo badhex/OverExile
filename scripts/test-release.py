@@ -327,6 +327,34 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(files["overexile-updater.exe"],
                          (self.build / "overexile-updater.exe").read_bytes())
 
+    def windows_loader_in_cargo_output(self, build_dir):
+        args = self.package_args("windows-x86_64")
+        loader = self.build / "build" / build_dir / "out" / "x64" / "WebView2Loader.dll"
+        loader.parent.mkdir(parents=True)
+        loader.write_bytes(args.webview2_loader.read_bytes())
+        args.webview2_loader = None
+        return args, loader
+
+    def test_windows_loader_discovery_legacy_cargo_layout(self):
+        args, loader = self.windows_loader_in_cargo_output("webview2-com-sys-0123456789abcdef")
+        with patch.object(pack.subprocess, "run", side_effect=self.native_smoke):
+            pack.package(args)
+        self.assertEqual(self.archive_files(args)["WebView2Loader.dll"], loader.read_bytes())
+
+    def test_windows_loader_discovery_current_cargo_layout(self):
+        args, loader = self.windows_loader_in_cargo_output("webview2-com-sys/0123456789abcdef")
+        with patch.object(pack.subprocess, "run", side_effect=self.native_smoke):
+            pack.package(args)
+        self.assertEqual(self.archive_files(args)["WebView2Loader.dll"], loader.read_bytes())
+
+    def test_windows_discovered_loader_requires_pinned_digest(self):
+        args, loader = self.windows_loader_in_cargo_output("webview2-com-sys/0123456789abcdef")
+        loader.write_bytes(loader.read_bytes() + b"different SDK")
+        with patch.object(pack.subprocess, "run", side_effect=self.native_smoke):
+            with self.assertRaisesRegex(ValueError, "differs from the licensed SDK"):
+                pack.package(args)
+        self.assertFalse(self.archive_path(args).exists())
+
     def test_missing_updater_rejected(self):
         args = self.package_args("linux-x86_64", missing_updater=True)
         with patch.object(pack.subprocess, "run", side_effect=self.native_smoke):

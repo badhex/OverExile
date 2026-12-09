@@ -322,6 +322,31 @@ impl Extractor<'_> {
                             "invalid macOS wrapper document"
                         );
                     }
+                    Some(folder @ ("docs" | "assets")) => {
+                        // The packager includes an offline README and its
+                        // public guides/branding beside the signed app.
+                        // Admit only those exact files, never additional
+                        // code or arbitrary trees outside the bundle.
+                        match components.next() {
+                            None => ensure!(directory, "invalid macOS public document folder"),
+                            Some(file) => ensure!(
+                                matches!(
+                                    (folder, file),
+                                    ("docs", "development.md" | "user-guide.md")
+                                        | (
+                                            "assets",
+                                            "README.md"
+                                                | "overexile-icon.svg"
+                                                | "overexile-banner.svg"
+                                                | "buy-me-a-coffee.png"
+                                                | "overexile-live-node-power.png"
+                                        )
+                                ) && components.next().is_none()
+                                    && !directory,
+                                "unexpected public document outside macOS application bundle"
+                            ),
+                        }
+                    }
                     _ => anyhow::bail!("unexpected file outside macOS application bundle"),
                 }
             } else {
@@ -459,10 +484,30 @@ mod tests {
             };
             zip_folder(&source, &prefix, &mut writer);
             if platform.is_mac() {
+                // The release packager includes these public files beside
+                // the signed app so its README works offline. Exercise both
+                // explicit directory records (ditto) and implied directories.
                 writer
-                    .start_file(format!("{wrapper}/README.md"), SimpleFileOptions::default())
+                    .add_directory(format!("{wrapper}/docs/"), SimpleFileOptions::default())
                     .unwrap();
-                writer.write_all(b"external README").unwrap();
+                for name in [
+                    "README.md",
+                    "LICENSE",
+                    "RUNTIME.md",
+                    "docs/development.md",
+                    "docs/user-guide.md",
+                    "assets/README.md",
+                    "assets/overexile-icon.svg",
+                    "assets/overexile-banner.svg",
+                    "assets/buy-me-a-coffee.png",
+                    "assets/overexile-live-node-power.png",
+                    "browser-import/README.md",
+                ] {
+                    writer
+                        .start_file(format!("{wrapper}/{name}"), SimpleFileOptions::default())
+                        .unwrap();
+                    writer.write_all(b"external public document").unwrap();
+                }
                 writer
                     .start_file(
                         format!("__MACOSX/{wrapper}/._README.md"),
@@ -484,7 +529,40 @@ mod tests {
             );
             if platform.is_mac() {
                 assert!(!root.join("README.md").exists());
+                assert!(!root.join("assets").exists());
+                assert_eq!(
+                    fs::read(root.parent().unwrap().join("docs/user-guide.md")).unwrap(),
+                    b"external public document"
+                );
             }
+        }
+    }
+
+    #[test]
+    fn mac_wrapper_public_folders_only_admit_known_document_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let wrapper = "overexile-v2.0.0-macos-arm64";
+        let extractor = Extractor {
+            root: temp.path(),
+            wrapper,
+            platform: Platform::MacosArm64,
+            names: BTreeMap::new(),
+            expanded: 0,
+        };
+        for (name, directory) in [
+            ("docs/unlisted.md", false),
+            ("assets/unlisted.png", false),
+            ("docs", false),
+            ("assets", false),
+            ("docs/user-guide.md", true),
+            ("assets/README.md", true),
+        ] {
+            assert!(
+                extractor
+                    .check_layout(&format!("{wrapper}/{name}"), directory)
+                    .is_err(),
+                "unexpected wrapper entry {name}"
+            );
         }
     }
 
