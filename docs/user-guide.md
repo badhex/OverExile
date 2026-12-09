@@ -81,6 +81,8 @@ To open a planner build file, select **File** in the planner's import panel. Cho
 
 To import a public PoE2 guide, open **Builds → Import → Import a guide**. The **?** lists supported sites and link types. Paste the URL and select **Load guide**. Select **Import full guide as one build** to keep all published stages together, or choose a **Build variant** and select **Import selected variant**. Use Solved Exile’s **Save** to keep the new build. Switch stages with the build’s loadout selector. The build’s **Notes** include guide-wide advice and notes labeled by stage.
 
+The importer accepts Mobalytics, Maxroll, PoE2 Vault, PoE Vault, PoEBuilds.cc and RaidDex guides, plus pobb.in and poe.ninja PoE2 build shares. On PoE Vault and PoEBuilds.cc, choose a guide page that links a supported build or planner. PoE2 Vault’s suggested passive names appear in Notes when the author has only published recommendations.
+
 When a guide leaves the base type of a unique item ambiguous, the importer keeps its slot, name, and modifiers in the build’s Notes.
 
 For Chrome, Chromium, Edge, Opera, or a different Firefox profile, use the [browser export companion](../browser-import/README.md):

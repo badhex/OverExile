@@ -7,8 +7,9 @@ use std::sync::OnceLock;
 use url::Url;
 
 mod transport;
-pub(crate) use transport::{download, get_text};
+pub(crate) use transport::{download, get_text, get_text_limit};
 mod linked;
+mod maxroll;
 mod pob;
 mod raiddex;
 mod vault;
@@ -46,6 +47,8 @@ pub fn load(input: &str) -> Result<Guide> {
     match s.id {
         "mobalytics" => mobalytics::load(input),
         "pobb" | "ninja" => load_shared_pob(&url),
+        "maxroll" if url.path().starts_with("/poe2/pob/") => load_shared_pob(&url),
+        "maxroll" => maxroll::load(&url),
         "vault" => vault::load(&url),
         "raid" => raiddex::load(&url),
         "poevault" | "poebuilds" => linked::load(&url),
@@ -61,6 +64,7 @@ pub(crate) fn load_shared_pob(url: &Url) -> Result<Guide> {
         ("ninja", ["", "poe2", "pob", id] | ["", "poe2", "pob", "raw", id]) => {
             (*id, "https://poe.ninja/poe2/pob/raw/", "")
         }
+        ("maxroll", ["", "poe2", "pob", id]) => (*id, "https://maxroll.gg/poe2/api/pob/", ""),
         _ => bail!("Paste a Path of Building 2 share URL for an individual build."),
     };
     ensure!(slug(id), "This build share has an invalid ID.");

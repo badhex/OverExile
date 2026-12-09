@@ -1,5 +1,6 @@
 [
   {"id":"mobalytics","name":"Mobalytics","hosts":["mobalytics.gg","www.mobalytics.gg"],"help":"Published PoE 2 build guides and their variants."},
+  {"id":"maxroll","name":"Maxroll","hosts":["maxroll.gg","www.maxroll.gg"],"help":"PoE 2 build guides, planners and Path of Building shares."},
   {"id":"vault","name":"PoE2 Vault","hosts":["poe2vault.com","www.poe2vault.com"],"help":"Individual PoE 2 build guides with published recommendations."},
   {"id":"poevault","name":"PoE Vault","hosts":["poe-vault.com","www.poe-vault.com"],"help":"PoE 2 guide articles that publish a supported build or planner link."},
   {"id":"poebuilds","name":"PoEBuilds.cc","hosts":["poebuilds.cc","www.poebuilds.cc"],"help":"PoE 2 build detail pages with a supported planner or build link."},
