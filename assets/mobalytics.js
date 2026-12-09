@@ -1,7 +1,8 @@
 // Extend the site's existing Import sheet. Let Solved Exile parse the
-// selected export through the same file input it uses for a local PoB build.
+// guide or individual variant through its normal local PoB build importer.
 function createMobalyticsImport(win, post) {
   const doc = win.document;
+  const sources = typeof guideSources === 'undefined' ? [] : guideSources;
   const pasteSection = '[data-testid="import-paste-section"]';
   let current = null;
 
@@ -22,8 +23,10 @@ function createMobalyticsImport(win, post) {
     win.clearTimeout(state.timeout);
     state.request = null;
     state.variants = [];
+    state.fullGuide = null;
     state.result.hidden = true;
     state.load.disabled = false;
+    state.url.removeAttribute('aria-invalid');
     state.status.textContent = '';
   }
 
@@ -33,10 +36,10 @@ function createMobalyticsImport(win, post) {
     const value = state.url.value.trim();
     let parsed;
     try { parsed = new win.URL(value); } catch (_) { /* Show the URL guidance below. */ }
-    if (!parsed || parsed.protocol !== 'https:' ||
-        !['mobalytics.gg','www.mobalytics.gg'].includes(parsed.hostname) ||
-        parsed.username || parsed.password || parsed.port || !parsed.pathname.includes('/poe-2/')) {
-      state.status.textContent = 'Enter a Mobalytics PoE 2 build guide URL.';
+    if (!parsed || parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port ||
+        !sources.some(source => source.hosts.includes(parsed.hostname))) {
+      state.status.textContent = 'Enter an HTTPS guide URL from a supported site.';
+      state.url.setAttribute('aria-invalid', 'true');
       state.url.focus();
       return;
     }
@@ -56,11 +59,11 @@ function createMobalyticsImport(win, post) {
     }, 90000);
   }
 
-  function importVariant(state, event) {
-    if (!event.isTrusted || !connected(state) || state.create.disabled) return;
-    const variant = state.variants[state.variant.selectedIndex];
-    if (!variant) return;
-    state.create.disabled = true;
+  function importBuild(state, event, full) {
+    if (!event.isTrusted || !connected(state) || state.result.hidden || state.create.disabled) return;
+    const build = full ? state.fullGuide : state.variants[state.variant.selectedIndex];
+    if (!build) return;
+    state.create.disabled = state.importFull.disabled = true;
     const request = state.request;
     const fileSelector = 'input[type=file][data-testid="build-import-file-input"]';
     if (!state.sheet.querySelector(fileSelector))
@@ -76,21 +79,23 @@ function createMobalyticsImport(win, post) {
       try {
         if (!input || input.disabled) throw new Error();
         const files = new win.DataTransfer();
-        const name = (state.title + ' - ' + variant.name).replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 150);
-        files.items.add(new win.File([variant.code], (name || 'Mobalytics guide') + '.txt', {type:'text/plain'}));
+        const title = full ? build.name || state.title :
+          build.name === state.title ? state.title : state.title + ' - ' + build.name;
+        const name = title.replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 150);
+        files.items.add(new win.File([build.code], (name || 'Build guide') + '.txt', {type:'text/plain'}));
         input.files = files.files;
         input.dispatchEvent(new win.Event('change', {bubbles:true}));
         state.status.textContent = 'Sent to Solved Exile. Save the new build to keep it.';
       } catch (_) {
         state.status.textContent = 'The planner could not open its build importer. Reopen Import and try again.';
       }
-      state.create.disabled = false;
+      state.create.disabled = state.importFull.disabled = false;
     }
     deliver();
   }
 
   function mount(enabled) {
-    const anchor = enabled && doc.querySelector('[data-testid="observatory"] ' + pasteSection);
+    const anchor = enabled && sources.length && doc.querySelector('[data-testid="observatory"] ' + pasteSection);
     if (anchor && current?.anchor === anchor && current.root.isConnected) return;
     if (current) {
       reset(current);
@@ -100,9 +105,41 @@ function createMobalyticsImport(win, post) {
     if (!anchor) return;
     const root = doc.createElement('details');
     root.setAttribute('data-overexile-guide', '');
-    const summary = element('summary', 'Import a Mobalytics guide', root);
+    const summary = element('summary', 'Import a guide', root);
     const content = element('div', '', root);
-    const urlLabel = element('label', 'Guide URL', content);
+    const urlHeading = element('div', '', content);
+    urlHeading.dataset.overexileGuideField = '';
+    const urlLabel = element('label', 'Guide URL', urlHeading);
+    const help = element('button', '?', urlHeading);
+    help.type = 'button';
+    help.dataset.overexileGuideHelp = '';
+    help.setAttribute('aria-label', 'Supported guide sites');
+    help.title = 'Supported guide sites';
+    const helpRegion = element('section', '', content);
+    helpRegion.id = 'overexile-guide-sources';
+    helpRegion.tabIndex = 0;
+    const helpHeading = element('strong', 'Supported guide sites', helpRegion);
+    helpHeading.id = 'overexile-guide-sources-title';
+    helpRegion.setAttribute('aria-labelledby', helpHeading.id);
+    help.setAttribute('aria-controls', helpRegion.id);
+    const sites = element('dl', '', helpRegion);
+    for (const source of sources) {
+      element('dt', source.name, sites);
+      element('dd', source.help, sites);
+    }
+    function showHelp(open) {
+      helpRegion.hidden = !open;
+      help.setAttribute('aria-expanded', String(open));
+    }
+    showHelp(false);
+    help.addEventListener('click', () => showHelp(helpRegion.hidden));
+    root.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || helpRegion.hidden) return;
+      event.preventDefault();
+      event.stopPropagation();
+      showHelp(false);
+      help.focus();
+    });
     const urlRow = element('div', '', content);
     const url = element('input', '', urlRow);
     url.id = 'overexile-guide-url';
@@ -111,13 +148,17 @@ function createMobalyticsImport(win, post) {
     url.maxLength = 4096;
     url.autocomplete = 'off';
     url.spellcheck = false;
-    url.placeholder = 'https://mobalytics.gg/poe-2/…';
+    url.placeholder = 'https://…';
     const loadButton = element('button', 'Load guide', urlRow);
     loadButton.type = 'button';
     loadButton.dataset.overexileGuideLoad = '';
     const result = element('div', '', content);
     result.hidden = true;
     const heading = element('strong', '', result);
+    const importFull = element('button', 'Import full guide as one build', result);
+    importFull.type = 'button';
+    importFull.dataset.overexileGuideFull = '';
+    importFull.hidden = true;
     const label = element('label', 'Build variant', result);
     const choiceRow = element('div', '', result);
     const variant = element('select', '', choiceRow);
@@ -127,18 +168,22 @@ function createMobalyticsImport(win, post) {
     create.type = 'button';
     create.dataset.overexileGuideCreate = '';
     const status = element('p', '', content);
+    status.id = 'overexile-guide-status';
     status.setAttribute('role','status');
+    url.setAttribute('aria-describedby', status.id);
     const state = {root, anchor, sheet:anchor.closest('[data-testid="observatory"]'), path:win.location.pathname,
-      url, load:loadButton, result, heading, variant, create, status, variants:[], request:null, timeout:0};
+      url, load:loadButton, result, heading, variant, create, importFull, status,
+      variants:[], fullGuide:null, request:null, timeout:0};
     current = state;
     url.addEventListener('input', () => reset(state));
     url.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.isComposing) {event.preventDefault();load(state, event);}
     });
     loadButton.addEventListener('click', event => load(state, event));
-    create.addEventListener('click', event => importVariant(state, event));
+    create.addEventListener('click', event => importBuild(state, event, false));
+    importFull.addEventListener('click', event => importBuild(state, event, true));
     root.addEventListener('toggle', () => {
-      if (!root.open) reset(state);
+      if (!root.open) {reset(state);showHelp(false);}
       else if (doc.activeElement === summary) url.focus();
     });
     anchor.after(root);
@@ -153,15 +198,18 @@ function createMobalyticsImport(win, post) {
       state.status.textContent = payload.error || 'This guide has no importable build variants.';
       return;
     }
-    state.title = payload.title || 'Mobalytics guide';
+    state.title = payload.title || 'Build guide';
+    state.fullGuide = typeof payload.fullGuide?.code === 'string' && payload.fullGuide.code ? payload.fullGuide : null;
     state.variants = payload.variants;
     state.heading.textContent = state.title;
     state.variant.replaceChildren();
     for (const item of state.variants) element('option', item.name, state.variant);
     state.variant.selectedIndex = Number.isInteger(payload.selected) && state.variants[payload.selected] ? payload.selected : 0;
     state.result.hidden = false;
-    state.create.disabled = false;
-    state.status.textContent = '';
+    state.importFull.hidden = !state.fullGuide;
+    state.create.textContent = state.fullGuide ? 'Import selected variant' : 'Import as new build';
+    state.create.disabled = state.importFull.disabled = false;
+    state.status.textContent = !state.fullGuide && typeof payload.fullGuideError === 'string' ? payload.fullGuideError : '';
   }
   return {mount, receive};
 }

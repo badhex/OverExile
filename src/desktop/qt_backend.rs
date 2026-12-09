@@ -226,7 +226,7 @@ pub(super) fn run(
     updates: &mut UpdateManager,
     startup_ack: &mut Option<StartupAck>,
     realm: &mut RealmPreference,
-) -> Result<()> {
+) -> Result<SessionEnd> {
     let (events_send, events) = mpsc::channel();
     let mut helper = Helper::start(&helper_path, events_send)?;
     let mut tray = create_tray();
@@ -288,6 +288,7 @@ pub(super) fn run(
     let mut native_dialog = false;
     let mut search_hotkey_enabled = false;
     let mut site_layout = overlay::SiteLayoutGate::default();
+    let mut guide_presentation = GuidePresentation::default();
     let mut last_layout = None::<(Vec<Rect>, Vec<Rect>, Option<Mode>)>;
     let mut last_snapshot = Instant::now();
     let mut status = String::new();
@@ -305,12 +306,13 @@ pub(super) fn run(
     let mut presented_max = Duration::ZERO;
     let mut last_present_log = Instant::now();
 
-    eprintln!("KDE native overlay running. Open the PoE2 passive tree.");
+    eprintln!("KDE native overlay running. Open PoE2 Passives, Inventory or Skills.");
     loop {
         let mut dirty = false;
         while let Ok(event) = events.try_recv() {
             match event.get("kind").and_then(Value::as_str).unwrap_or("") {
                 "initialized" => acknowledge_startup(startup_ack),
+                "reload-accepted" => return Ok(SessionEnd::Reload),
                 "closed" | "eof" => {
                     eprintln!(
                         "KDE host reported {}",
@@ -321,11 +323,11 @@ pub(super) fn run(
                             if !exit.success() {
                                 bail!("KDE overlay host exited: {exit}");
                             }
-                            return Ok(());
+                            return Ok(SessionEnd::Quit);
                         }
                         thread::sleep(Duration::from_millis(20));
                     }
-                    return Ok(());
+                    return Ok(SessionEnd::Quit);
                 }
                 "authentication" => {
                     authenticating = event
@@ -406,6 +408,7 @@ pub(super) fn run(
                     }
                 }
                 "navigation" => {
+                    guide_presentation = GuidePresentation::default();
                     updates.rotate_toolbar_offer();
                     last_update_offer = None;
                     site_layout.reset();
@@ -503,7 +506,12 @@ pub(super) fn run(
                         continue;
                     };
                     match message {
-                        Message::Close => return Ok(()),
+                        Message::Close => return Ok(SessionEnd::Quit),
+                        Message::Reload => {
+                            if visible && ready && !authenticating && !native_dialog {
+                                helper.send(json!({"cmd":"request-reload"}))?;
+                            }
+                        }
                         Message::ReportBug => {
                             if visible && !authenticating && !native_dialog {
                                 open_external(BUG_REPORT_URL);
@@ -516,7 +524,7 @@ pub(super) fn run(
                         }
                         Message::InstallUpdate { token } => {
                             let activity = Activity {
-                                tree_open: frame.tree,
+                                game_screen_open: frame.screen_open(),
                                 overlay_visible: visible
                                     && ready
                                     && snapshot.as_ref().is_some_and(|s| s.mode != Mode::Collapsed),
@@ -529,7 +537,7 @@ pub(super) fn run(
                             };
                             if updates.restart_from_toolbar(&token, activity) {
                                 let _ = helper.send(json!({"cmd":"show","visible":false}));
-                                return Ok(());
+                                return Ok(SessionEnd::Quit);
                             }
                         }
                         Message::Hide => {
@@ -641,7 +649,7 @@ pub(super) fn run(
         }
         let (present, target_focus, locked) = current_target(&target_monitor, &frame);
         let mut activity = Activity {
-            tree_open: frame.tree,
+            game_screen_open: frame.screen_open(),
             overlay_visible: visible,
             planner_only: false,
             authenticating,
@@ -686,7 +694,7 @@ pub(super) fn run(
                     }
                     TrayControl::Quit => {
                         let _ = helper.send(json!({"cmd":"show","visible":false}));
-                        return Ok(());
+                        return Ok(SessionEnd::Quit);
                     }
                     TrayControl::None => {}
                 }
@@ -694,19 +702,35 @@ pub(super) fn run(
         }
         if updates.restart(false, activity) {
             let _ = helper.send(json!({"cmd":"show","visible":false}));
-            return Ok(());
+            return Ok(SessionEnd::Quit);
         }
         let game_focused = target_focus;
         let target_focus = target_focus || options.preview || !options.focus_only;
         let desired = gate.update(
             frame.captured_at,
             present,
-            frame.tree,
+            frame.screen_open(),
             target_focus,
             focus && visible,
             locked,
         );
-        let page_ready = site_layout.established()
+        let (guide_script, matching_panel) = guide_presentation.synchronize(
+            frame.game_panel,
+            snapshot.as_ref(),
+            last_snapshot,
+            Instant::now(),
+        );
+        if let Some(script) = guide_script {
+            if !matching_panel {
+                helper.regions(&[], &[], None)?;
+                helper.send(json!({"cmd":"ready","ready":false}))?;
+                last_layout = None;
+                ready = false;
+            }
+            helper.script(script)?;
+        }
+        let page_ready = matching_panel
+            && site_layout.established()
             && geometry_ack
             && last_snapshot >= configured_at
             && last_snapshot.elapsed() < Duration::from_secs(5)
@@ -830,10 +854,12 @@ pub(super) fn run(
             presented_max = Duration::ZERO;
             render_total = 0.;
         }
-        let next_status = if let Some(text) = planning.status() {
+        let next_status = if let Some(panel) = frame.game_panel {
+            panel.status()
+        } else if let Some(text) = planning.status() {
             text
         } else if !frame.tree {
-            "Waiting for passive tree"
+            "Waiting for Passives, Inventory or Skills"
         } else if snapshot.as_ref().is_some_and(|s| s.mode == Mode::Collapsed) {
             "Overlay hidden · Show OverExile to restore"
         } else if selection.is_none() {
@@ -876,7 +902,7 @@ pub(super) fn run(
             status = next_status.to_owned();
         }
         let state = format!(
-            "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} power={} scoring={} build={}",
+            "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} power={} scoring={} build={}",
             frame.target.is_some(),
             frame.tree,
             game_focused,
@@ -884,6 +910,7 @@ pub(super) fn run(
             ready,
             frame.registration.is_some(),
             snapshot.as_ref().map(|s| s.mode),
+            frame.game_panel.map(|p| p.kind),
             snapshot.as_ref().and_then(|s|s.node_power_key.as_deref()).filter(|s|!s.is_empty()).unwrap_or("off"),
             snapshot.as_ref().is_some_and(|s|s.node_power_loading),
             selection
@@ -899,7 +926,7 @@ pub(super) fn run(
             if !exit.success() {
                 bail!("KDE overlay host exited: {exit}");
             }
-            return Ok(());
+            return Ok(SessionEnd::Quit);
         }
         // A newly captured camera frame wakes the controller immediately.
         // Keep the short timeout for independent website IPC and visibility

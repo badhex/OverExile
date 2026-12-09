@@ -82,6 +82,8 @@ OVEREXILE_TEST_FOCUS_STALL=1 native/kde-overlay/test_fullscreen_focus.sh
 native/kde-overlay/test_clipboard_focus.sh
 native/kde-overlay/test_clipboard_focus.sh --planner-windows
 native/kde-overlay/test_clipboard_focus.sh --mobalytics-guide
+native/kde-overlay/test_clipboard_focus.sh --full-guide-import
+native/kde-overlay/test_clipboard_focus.sh --game-panel-guides
 native/kde-overlay/test_clipboard_focus.sh --authentication-return
 ```
 
@@ -112,6 +114,7 @@ Use `scripts/package-release.py package` to create a local test archive. Supply 
 | `src/build.rs`, `src/build/browser_bundle.rs` | Browser imports, passive data, native guide, and export-file validation. |
 | `browser-import/` | User-triggered, origin-limited WebExtension exporter. |
 | `src/vision.rs`, `src/vision/power.rs` | Tree recognition, registration, allocation evidence, and Node power geometry. |
+| `src/vision/panels.rs`, `src/desktop/game_screen.rs` | Inventory and Skills recognition, guide placement, and ordering of open game screens. |
 | `src/overlay.rs` | IPC validation, input regions, and visibility rules. |
 | `assets/bridge.js` | Solved Exile overlay adapter. |
 | `src/platform/` | Desktop capture and native input/focus integration. |

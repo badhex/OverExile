@@ -18,7 +18,7 @@ pub(super) const RELEASES_URL: &str = "https://github.com/badhex/OverExile/relea
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Activity {
-    pub tree_open: bool,
+    pub game_screen_open: bool,
     pub overlay_visible: bool,
     pub planner_only: bool,
     pub authenticating: bool,
@@ -34,7 +34,7 @@ fn restart_allowed(explicit: bool, automatic: bool, activity: Activity) -> bool 
         && !activity.locked
         && (explicit
             || (automatic
-                && !activity.tree_open
+                && !activity.game_screen_open
                 && !activity.overlay_visible
                 && !activity.planner_only
                 && !activity.unsaved_build))
@@ -70,7 +70,7 @@ fn check_due(automatic: bool, busy: bool, prepared: bool, now: Instant, next: In
     automatic && !busy && !prepared && now >= next
 }
 
-fn relaunch_args(args: &[String]) -> Vec<String> {
+pub(super) fn relaunch_args(args: &[String]) -> Vec<String> {
     let mut result = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -477,7 +477,7 @@ mod tests {
         };
         let active = Activity {
             overlay_visible: true,
-            tree_open: true,
+            game_screen_open: true,
             ..Activity::default()
         };
         assert!(toolbar_request_allowed(Some(&offer), &offer.token, active));
@@ -525,7 +525,7 @@ mod tests {
         assert!(!restart_allowed(false, false, idle));
         for active in [
             Activity {
-                tree_open: true,
+                game_screen_open: true,
                 ..idle
             },
             Activity {
@@ -560,7 +560,7 @@ mod tests {
     #[test]
     fn explicit_restart_can_override_idle_policy_but_not_dialogs_or_lock() {
         let active = Activity {
-            tree_open: true,
+            game_screen_open: true,
             overlay_visible: true,
             planner_only: true,
             ..Activity::default()

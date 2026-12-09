@@ -24,6 +24,7 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gtk, Gdk, WebKit2, GLib
 
 BRIDGE = Path(__file__).resolve().parents[1] / "assets" / "bridge.js"
+GUIDE_SOURCES = json.loads(BRIDGE.with_name("guide-sources.json").read_text())
 FIXTURE = """<!doctype html><html>
 <head><style>
  html,body{margin:0;width:100%;height:100%;background:#171819}
@@ -244,6 +245,7 @@ capture = """(() => {
  const configLink=document.querySelector('[data-overexile-config-link]');
  const updateButton=document.querySelector('[data-overexile-update-ready]');
  const versionButton=document.querySelector('[data-overexile-version]');
+ const reload=document.querySelector('[data-overexile-reload]');
  const versionBanner=document.querySelector('[data-testid=ptr-promo-banner],[data-testid=ptr-active-banner]');
  const reportBug=document.querySelector('[data-overexile-report-bug]');
  const header=document.querySelector('header.desk-toolbar');
@@ -276,7 +278,9 @@ capture = """(() => {
  const hudTop=hudRect&&document.elementFromPoint(hudRect.x+hudRect.width/2,hudRect.y+hudRect.height/2);
  const planMessage=window.messages.filter(m=>m.type==='plan-node').at(-1);
  const pngSize=url=>{if(!url)return null;const s=atob(url.slice(url.indexOf(',')+1));const u32=n=>((s.charCodeAt(n)*256+s.charCodeAt(n+1))*256+s.charCodeAt(n+2))*256+s.charCodeAt(n+3);return [u32(16),u32(20)];};
- return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),
+ return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),gameGuide:window.inspectGameGuide?.(),
+   mobalytics:window.inspectMobalytics?.(),
+   savedFailure:window.inspectSavedFailure?.(), realmChoice:window.inspectRealmChoice?.(),
    htmlBg:getComputedStyle(document.documentElement).backgroundColor,
    canvasVisibility:getComputedStyle(document.querySelector('.se-tree-bleed-canvas')).visibility,
    toolbarVisibility:getComputedStyle(document.querySelector('.desk-toolbar')).visibility,
@@ -343,6 +347,9 @@ capture = """(() => {
    switchDeskView:modes?.getAttribute('data-desk-view'),singleSwitch:modes?.matches('button[role=switch]') && !modes.querySelector('button'),
    compareRect:r(compare),sectionVisible:realVisible(options),triggerCount:document.querySelectorAll('[data-overexile-trigger]').length,
    updateVisible:realVisible(updateButton),updateHit:realHit(updateButton),updateRect:r(updateButton),
+   reload:{adjacent:!!reload&&versionButton?.nextElementSibling===reload,hit:realHit(reload),rect:r(reload),
+     count:document.querySelectorAll('[data-overexile-reload]').length,name:reload?.getAttribute('aria-label'),
+     requests:window.messages.filter(m=>m.type==='reload').length},
    versionText:versionButton?.textContent,versionHit:realHit(versionButton),versionRect:r(versionButton),
    versionCount:document.querySelectorAll('[data-overexile-version]').length,versionNested:!!versionButton?.parentElement?.closest('button,a'),
    versionBannerRect:r(versionBanner),versionBesideBanner:!!versionBanner?.parentElement?.contains(versionButton),
@@ -1486,9 +1493,13 @@ def update_collapsed(state):
     assert not state["updateVisible"] and not state["updateLeaks"],state
     assert state["updateRequests"]==[UPDATE_REQUEST],state
 
+# With the permanent Reload button, this width fits the normal controls
+# on one row but still requires a second row for a staged update.
+UPDATE_TEST_WIDTH = 1120
+
 def update_narrow(state, ready):
     game(state)
-    assert state["s"]["viewport"][0]==1090,state
+    assert state["s"]["viewport"][0]==UPDATE_TEST_WIDTH,state
     if ready:
         update_ready(state,[UPDATE_REQUEST])
         assert state["headerWrap"]=="true",state
@@ -1516,7 +1527,15 @@ def ptr_banner(state, height):
         assert covers(state["s"]["panel_rects"], x, y),state
     assert not covers(state["s"]["rects"], viewport[0]/2, 300),state
 
+def reload_location(state):
+    button=state["reload"]
+    assert button["count"]==1 and button["adjacent"] and button["hit"],"Reload must be clickable beside OverExile"
+    assert button["name"]=="Reload OverExile",button
+    x,y,w,h=button["rect"]
+    assert 16<=w<=32 and covers(state["s"]["rects"],x+w/2,y+h/2) and covers(state["s"]["panel_rects"],x+w/2,y+h/2),button
+
 def version_location(state, collapsed=False):
+    reload_location(state)
     assert state["versionText"]=="OverExile v4.12.3-dev.2" and state["versionCount"]==1,state
     assert state["versionHit"] and state["versionBesideBanner"] and not state["versionNested"],state
     x,y,w,h=state["versionRect"]
@@ -1525,6 +1544,10 @@ def version_location(state, collapsed=False):
     if collapsed:
         assert bx+bw <= x+1,state
     assert covers(state["s"]["rects"],x+w/2,y+h/2),state
+
+def expect_reload(state, count):
+    reload_location(state)
+    assert state["reload"]["requests"]==count,state["reload"]
 
 version_checks=[
     ("running app version sits beside the site's release controls", """
@@ -1537,6 +1560,9 @@ version_checks=[
      banner.style.cssText='height:37px;display:flex;width:100%';
      banner.innerHTML='<span style="flex:1">1.0 PTR · Rev 8</span><div style="display:flex;align-items:center;gap:3px"><button data-testid="ptr-changelog-button">What’s new (Rev 8)</button><button data-testid="ptr-banner-toggle">Collapse</button></div>';
      document.querySelector('.desk-shell').before(banner);""",version_location),
+    ("a synthetic reload click leaves the overlay running",
+     "document.querySelector('[data-overexile-reload]').click()",lambda s:expect_reload(s,0)),
+    ("a user click beside the version requests one native reload", "@reload-click",lambda s:expect_reload(s,1)),
     ("version button opens the same native Config section", "document.querySelector('[data-overexile-version]').click()",config_section),
     ("a collapsed site revision remains clickable alongside its separate app version", TREE_TOGGLE+""";
      const old=document.querySelector('[data-testid=ptr-active-banner]'),b=document.createElement('button');
@@ -1547,6 +1573,7 @@ version_checks=[
 ]
 
 def version_fallback(state):
+    reload_location(state)
     assert state["versionCount"]==1 and state["versionHit"] and not state["versionNested"],state
     x,y,w,h=state["versionRect"]
     hx,hy,hw,hh=state["headerRect"]
@@ -1571,7 +1598,7 @@ update_checks=[
      const save=document.createElement('button');
      save.setAttribute('data-testid','desk-save');
      save.innerHTML='<span class="desk-tb-save-dot"></span><span>Save</span>';
-     document.querySelector('header.desk-toolbar').append(save);
+     document.querySelector('header.desk-toolbar .desk-tb-l').append(save);
     """,lambda s:update_dirty(s,True)),
     ("saving removes the unsaved-work state",
      "document.querySelector('[data-testid=desk-save] .desk-tb-save-dot').remove()",lambda s:update_dirty(s,False)),
@@ -1593,7 +1620,7 @@ update_checks=[
     ("header remount preserves one usable ready update next to the tree switch", """
      const header=document.querySelector('header.desk-toolbar');
      const rebuilt=header.cloneNode(true);
-     rebuilt.querySelectorAll('[data-overexile-version],[data-overexile-update-ready],[data-overexile-mode-switch]').forEach(e=>e.remove());
+     rebuilt.querySelectorAll('[data-overexile-version-controls],[data-overexile-update-ready],[data-overexile-mode-switch]').forEach(e=>e.remove());
      header.replaceWith(rebuilt);
     """,update_ready),
     ("real pointer click posts only the ready capability", "@update-ready-click",update_clicked),
@@ -1870,7 +1897,7 @@ source_selection_checks = [
      const save=document.createElement('button');save.setAttribute('data-source-plan-fixture','');
      save.setAttribute('data-testid','desk-save');save.setAttribute('data-tone','quiet');
      save.setAttribute('aria-disabled','true');save.textContent='Saved';
-     document.querySelector('header.desk-toolbar').append(save);
+     document.querySelector('header.desk-toolbar .desk-tb-l').append(save);
     """,lambda s:saved_source_plan_selected(s,"b_cloud","Generated current skill title")),
     ("a new unnamed draft with matching counters must not inherit an older generated title's guide", """
      const save=document.querySelector('[data-testid=desk-save]');
@@ -2060,7 +2087,322 @@ edge_clip_checks = [
      +SEARCH_SNAPSHOT+".revision,904)",edge_hidden),
 ]
 
-if "--edge-clip-only" in sys.argv:
+GUIDE_SETUP = """
+document.querySelector('[data-testid=observatory]')?.remove();
+const main=document.querySelector('main.desk-work'), items=document.querySelector('#tabpanel-items');
+const scroll=document.createElement('div');scroll.id='guide-scroll';
+scroll.style.cssText='position:absolute;top:60px;left:20px;width:200px;height:116px;overflow-y:auto';
+for(let n=0;n<12;n++){
+  const row=document.createElement('div');row.dataset.testid='items-text-slot-Fixture'+n;
+  row.style.cssText='height:34px;margin-bottom:12px;background:#213044';
+  const b=document.createElement('button');b.id='guide-item-'+n;b.textContent='Fixture boots '+n;row.append(b);scroll.append(row);
+}
+items.append(scroll);
+const button=document.createElement('button');button.id='tab-skills';button.dataset.deskView='skills';
+button.setAttribute('role','tab');button.textContent='Skills';document.querySelector('nav.desk-seg').append(button);
+const skills=document.createElement('div');skills.id='tabpanel-skills';skills.hidden=true;
+skills.innerHTML='<section data-testid="skills-group-0" style="width:180px;margin:32px"><button id="guide-skill" data-picker-anchor="0:0">Fixture skill</button></section>';
+main.append(skills);
+const detail=document.createElement('div');detail.dataset.testid='inspector-gem';
+detail.innerHTML='<div style="height:42px"><button id="guide-gem-level">Gem level</button></div>';document.querySelector('.desk-insp').append(detail);
+document.addEventListener('click',e=>{
+ const tab=e.target.closest('button[data-desk-view]');if(!tab)return;
+ skills.hidden=tab!==button;
+ if(tab===button){main.dataset.deskTab='skills';items.hidden=true;document.querySelector('#tabpanel-tree').hidden=true;}
+});
+const draft=document.createElement('textarea');draft.value='Unsaved planner note';draft.id='guide-draft';
+document.querySelector('#tabpanel-config').append(draft);
+document.querySelector('#tab-config').click();
+window.inspectGameGuide=()=>{
+ const toggle=document.querySelector('[data-overexile-guide-toggle]'),s=window.messages.filter(m=>m.type==='snapshot').at(-1);
+ const box=e=>{const r=e?.getBoundingClientRect();return r&&[r.x,r.y,r.width,r.height]};
+ const hit=(x,y,k)=>s[k].some(r=>r.x<=x&&x<r.x+r.width&&r.y<=y&&y<r.y+r.height);
+ const sc=box(scroll),buttonHit=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+   return [hit(x,y,'rects'),e.contains(document.elementFromPoint(x,y))];};
+ return {toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
+   disabled:toggle?.disabled,gear:buttonHit('guide-item-'+(scroll.scrollTop?5:0)),skill:buttonHit('guide-skill'),
+   detail:buttonHit('guide-gem-level'),back:!!document.querySelector('[data-overexile-guide-back][data-overexile-guide-part]'),
+   gap:sc&&['rects','panel_rects'].map(k=>hit(sc[0]+58,sc[1]+40,k)),tab:main.dataset.deskTab,
+   oldRow:buttonHit('guide-item-0'),draft:draft.value,restored:window.restorationGuard};
+};
+"""
+
+def guide_launcher(state,kind):
+    guide,s=state["gameGuide"],state["s"]
+    assert (s["mode"],s["tree"],s["interactive"],s["game_panel"])==("guide",False,True,kind),s
+    assert len(s["rects"])==1 and s["rects"]==s["panel_rects"] and guide["open"]=="false",guide
+    x,y,w,h=guide["toggle"]
+    assert covers(s["rects"],x+w/2,y+h/2) and not covers(s["rects"],550,370),s
+    return guide
+
+def guide_items(state):
+    guide=state["gameGuide"]
+    assert guide["open"]=="true" and guide["tab"]=="items" and guide["gear"]==[True,True], guide
+    assert guide["gap"]==[False,False] and not covers(state["s"]["rects"],900,450),guide
+
+def guide_skills(state):
+    guide=state["gameGuide"]
+    assert guide["open"]=="true" and guide["tab"]=="skills" and guide["skill"]==[True,True], guide
+    assert not covers(state["s"]["rects"],160,450),state["s"]
+
+def guide_restored(state):
+    guide=state["gameGuide"]
+    assert state["s"]["mode"]=="planner" and guide["tab"]=="config" and guide["draft"]=="Unsaved planner note",guide
+    assert guide["restored"]==["guide",0],guide
+
+def guide_details(state):
+    guide=state["gameGuide"]
+    assert guide["back"] and guide["detail"]==[True,True] and guide["skill"]!=[True,True], guide
+
+TOGGLE_GUIDE="document.querySelector('[data-overexile-guide-toggle]').click()"
+game_guide_checks=[
+    ("game Inventory starts with only its anchored guide launcher",
+     GUIDE_SETUP+"window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54],edge:.65})",
+     lambda s:guide_launcher(s,"inventory")),
+    ("Items controls are clickable while inter-row space and game inventory are exposed",TOGGLE_GUIDE,guide_items),
+    ("scroll clips old item rows and measures the real visible row",
+     "document.querySelector('#guide-scroll').scrollTop=230",guide_items),
+    ("switching to game Skills discards the Inventory surfaces",
+     "window.__overexile.setGamePanel({kind:'skills',anchor:[.025,.16],edge:.35})",lambda s:guide_launcher(s,"skills")),
+    ("the website's actual Skills card responds inside the clear viewport",TOGGLE_GUIDE,guide_skills),
+    ("a selected gem opens its site Inspector inside the available width",
+     "document.querySelector('#guide-skill').click()",guide_details),
+    ("the Inspector Back button restores the gem list before a context change",
+     "document.querySelector('[data-overexile-guide-back]').click()",guide_skills),
+    ("panel close keeps asynchronous tab restoration out of native input", """
+     document.addEventListener('click',function delay(e){
+       if(e.target.id!=='tab-config')return;e.stopImmediatePropagation();document.removeEventListener('click',delay,true);
+       setTimeout(()=>document.querySelector('#tab-config').click(),90);
+     },true);
+     window.__overexile.setGamePanel(null);
+     const pending=window.messages.filter(m=>m.type==='snapshot').at(-1);
+     window.restorationGuard=[pending.mode,pending.rects.length];
+     """,guide_restored),
+    ("an unrelated open planner dialog retains its draft and tab", """
+     document.querySelector('#dialoghost').hidden=false;
+     window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54]});
+     """+TOGGLE_GUIDE,
+     lambda s:(guide_launcher(s,"inventory"),assert_dialog_preserved(s))),
+    ("physical reopen after the dialog starts collapsed",
+     "window.__overexile.setGamePanel(null);document.querySelector('#dialoghost').hidden=true;"
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54]})",lambda s:guide_launcher(s,"inventory")),
+]
+
+def assert_dialog_preserved(state):
+    guide=state["gameGuide"]
+    assert guide["disabled"] and "dialog" in guide["name"] and guide["tab"]=="config",guide
+
+MOBA_SETUP = """
+window.__overexile.setGamePanel(null);
+document.querySelector('[data-testid="observatory"]')?.remove();
+const sheet=document.createElement('div');sheet.dataset.testid='observatory';sheet.setAttribute('role','dialog');
+sheet.style.cssText='position:fixed;z-index:320;top:80px;left:230px;width:490px;background:#273443;padding:18px';
+sheet.innerHTML='<section data-testid="import-paste-section"><button data-testid="import-paste-toggle">Paste a build</button></section>';
+document.body.append(sheet);
+window.guideFiles=[];
+sheet.querySelector('button').addEventListener('click',()=>setTimeout(()=>{
+ if(sheet.querySelector('input[type=file]'))return;
+ const f=document.createElement('input');f.type='file';f.dataset.testid='build-import-file-input';
+ f.addEventListener('change',async()=>{window.guideFiles.push([f.files[0].name,await f.files[0].text()])});
+ sheet.append(f);
+},70));
+window.mobaReply=(extra={})=>{
+ const request=window.messages.filter(m=>m.type==='mobalytics-load').at(-1).request;
+ window.__overexile.receiveMobalytics({request,title:'Campaign guide',selected:1,
+   variants:[{name:'Early',code:'EARLY'},{name:'Endgame',code:'LATE'}],...extra});
+};
+window.inspectMobalytics=()=>{
+ const root=sheet.querySelector('[data-overexile-guide]'),full=root?.querySelector('[data-overexile-guide-full]');
+ const picked=root?.querySelector('#overexile-guide-variant');
+ const help=root?.querySelector('[data-overexile-guide-help]'),helpRegion=help&&document.getElementById(help.getAttribute('aria-controls'));
+ const messages=window.messages.filter(m=>m.type==='mobalytics-load');
+ return {mounted:!!root,requests:messages.length,lastUrl:messages.at(-1)?.url,summary:root?.querySelector('summary')?.textContent,
+   invalid:root?.querySelector('input[type=url]')?.getAttribute('aria-invalid'),helpName:help?.getAttribute('aria-label'),
+   helpOpen:help?.getAttribute('aria-expanded'),helpVisible:!!helpRegion?.getClientRects().length,helpFocus:document.activeElement===help,
+   sources:helpRegion&&[...helpRegion.querySelectorAll('dt')].map(e=>[e.textContent,e.nextElementSibling.textContent]),
+   full:!!full?.getClientRects().length,choice:picked?.selectedIndex,
+   single:root?.querySelector('[data-overexile-guide-create]')?.textContent,status:root?.querySelector('[role=status]')?.textContent,
+   files:window.guideFiles};
+};
+"""
+
+def moba_expect(**fields):
+    def check(state):
+        result=state["mobalytics"]
+        assert all(result.get(k)==v for k,v in fields.items()),result
+    return check
+
+mobalytics_checks=[
+    ("the website's Import sheet mounts the guide importer",MOBA_SETUP,
+     moba_expect(mounted=True,summary="Import a guide",helpName="Supported guide sites")),
+    ("opening a guide starts with no previously loaded export", """
+     const root=document.querySelector('[data-overexile-guide]');root.open=true;
+     root.querySelector('input[type=url]').value='https://mobalytics.gg/poe-2/builds/fixture';
+     """,moba_expect(full=False,files=[])),
+    ("guide help starts collapsed and is keyboard-focusable",
+     "document.querySelector('[data-overexile-guide-help]').focus()",
+     moba_expect(helpOpen="false",helpVisible=False,helpFocus=True)),
+    ("Enter shows all supported sites and their import capabilities","@guide-help-key",
+     moba_expect(helpOpen="true",helpVisible=True,sources=[[s["name"],s["help"]] for s in GUIDE_SOURCES])),
+    ("Escape closes help and returns focus to the question button","@guide-help-escape",
+     moba_expect(helpOpen="false",helpVisible=False,helpFocus=True)),
+    ("a trusted click requests the guide","@moba-load",moba_expect(requests=1)),
+    ("a full guide exposes both import actions while retaining the linked variant",
+     "window.mobaReply({fullGuide:{name:'Campaign guide',code:'FULL'}})",moba_expect(full=True,choice=1,single="Import selected variant")),
+    ("the complete guide is delivered as exactly one file through the real file input",
+     "@moba-full",moba_expect(files=[["Campaign guide.txt","FULL"]])),
+    ("the separate variant action delivers only the selected build",
+     "@moba-single",moba_expect(files=[["Campaign guide.txt","FULL"],["Campaign guide - Endgame.txt","LATE"]])),
+    ("reloading clears the old complete export","@moba-load",moba_expect(full=False,requests=2)),
+    ("an oversized full guide leaves single imports available with the native explanation",
+     "window.mobaReply({fullGuideError:'Full guide exceeds the import size limit.'})",
+     moba_expect(full=False,single="Import as new build",status="Full guide exceeds the import size limit.")),
+    ("a subsequent guide starts a new request","@moba-load",moba_expect(requests=3)),
+    ("legacy single-variant replies work without a full-guide warning","window.mobaReply()",
+     moba_expect(full=False,choice=1,single="Import as new build",status="")),
+]
+guide_test_hosts=[host for source in GUIDE_SOURCES for host in source["hosts"]]
+for index,host in enumerate(guide_test_hosts, start=4):
+    sample_url=f"https://{host}/example-guide"
+    mobalytics_checks.append((f"the guide importer accepts the published host {host}","@guide-url:"+sample_url,
+                              moba_expect(requests=index,lastUrl=sample_url,invalid=None),100))
+for url in ("https://mobalytics.gg.example.invalid/build", "http://mobalytics.gg/build", "https://user@mobalytics.gg/build"):
+    mobalytics_checks.append((f"invalid guide address stays in the import sheet ({url})","@guide-url:"+url,
+                              moba_expect(requests=3+len(guide_test_hosts),invalid="true",
+                                          status="Enter an HTTPS guide URL from a supported site."),100))
+
+SAVED_FAILURE_SETUP = """
+window.__overexile.setGamePanel(null);
+document.querySelector('[data-testid=observatory]')?.remove();
+const sheet=document.createElement('div');sheet.dataset.testid='observatory';sheet.setAttribute('role','dialog');
+sheet.innerHTML='<button data-testid="builds-import">Import</button><button data-testid="observatory-close">Close</button><section data-testid="builds-list"></section>';
+document.body.append(sheet);
+window.savedActions=[];
+for(const key of ['local:a','cloud:b']){
+ const row=document.createElement('div');row.dataset.testid='builds-row';row.dataset.buildKey=key;
+ row.innerHTML='<button data-testid="builds-load">Twin guide</button><button data-testid="builds-row-more">More</button>';
+ row.firstElementChild.onclick=()=>window.savedActions.push('open '+key);
+ row.lastElementChild.onclick=()=>{
+  const menu=document.createElement('div');menu.setAttribute('role','menu');
+  menu.innerHTML='<button data-testid="builds-versions">Versions</button>';sheet.append(menu);
+  menu.firstElementChild.onclick=()=>{window.savedActions.push('versions '+key);menu.remove()};
+ };
+ sheet.lastElementChild.append(row);
+}
+sheet.firstElementChild.onclick=()=>window.savedActions.push('import');
+sheet.querySelector('[data-testid=observatory-close]').onclick=()=>{window.savedActions.push('close');sheet.remove()};
+window.savedToast=(name,expires=false)=>{
+ const toast=document.createElement('div');toast.dataset.testid='toast';toast.dataset.toastType='error';
+ toast.textContent=name?'Couldn’t load “'+name+'”':'Connect to open';document.body.append(toast);
+ if(expires)setTimeout(()=>toast.remove(),180);
+};
+window.savedAction=label=>[...sheet.querySelectorAll('[data-overexile-build-error] button')].find(e=>e.textContent===label)?.click();
+window.savedLoading=()=>{
+ const loading=document.createElement('div');loading.dataset.testid='observatory-loading';
+ loading.innerHTML='<p>Loading</p><p>Twin guide</p>';sheet.append(loading);
+ window.__overexile.setGamePanel(null);
+};
+window.savedSlow=()=>{
+ const now=Date.now;Date.now=()=>now()+8100;
+ try{window.__overexile.setGamePanel(null)}finally{Date.now=now}
+};
+window.inspectSavedFailure=()=>{
+ const notice=sheet.isConnected&&sheet.querySelector('[data-overexile-build-error]');
+ return {row:notice?.previousElementSibling?.dataset.buildKey||null,actions:window.savedActions,
+  message:notice?notice.querySelector('[role=alert]').textContent:'',toast:!!document.querySelector('[data-testid=toast]'),
+  waiting:!!document.querySelector('[data-overexile-build-wait]'),open:sheet.isConnected};
+};
+window.savedToast('Twin guide');sheet.querySelector('[data-build-key="cloud:b"] [data-testid=builds-load]').click();
+"""
+
+def saved_failure(**fields):
+    def check(snapshot):
+        state=snapshot["savedFailure"]
+        assert all(state.get(key)==value for key,value in fields.items()),state
+    return check
+
+saved_build_checks=[
+    ("a saved-row open ignores prior errors even when two builds share a title",
+     SAVED_FAILURE_SETUP,saved_failure(row=None,actions=["open cloud:b"])),
+    ("a different operation's error leaves the saved row alone",
+     "document.querySelector('[data-testid=toast]').remove();window.savedToast('Other guide',true)",saved_failure(row=None,toast=False)),
+    ("the real load failure stays next to its exact cloud row after its toast expires",
+     "window.savedToast('Twin guide',true)",saved_failure(row="cloud:b",toast=False)),
+    ("Versions opens that same saved build’s native history",
+     "window.savedAction('Versions')",saved_failure(row="cloud:b",actions=["open cloud:b","versions cloud:b"])),
+    ("Retry reopens the same row and clears its old error",
+     "window.savedAction('Retry')",saved_failure(row=None,actions=["open cloud:b","versions cloud:b","open cloud:b"])),
+    ("a second failure leaves the original code import available",
+     "window.savedToast('Twin guide',true)",saved_failure(row="cloud:b")),
+    ("Import invokes the planner’s build import",
+     "window.savedAction('Import')",saved_failure(actions=["open cloud:b","versions cloud:b","open cloud:b","import"])),
+    ("selecting a different saved row discards the previous failure",
+     "document.querySelector('[data-build-key=\"local:a\"] [data-testid=builds-load]').click()",saved_failure(row=None)),
+    ("a generic connection error cannot attach to a device build","window.savedToast(null,true)",saved_failure(row=None)),
+    ("a disconnected cold cloud build keeps its own error after the toast expires",
+     "document.querySelector('[data-build-key=\"cloud:b\"] [data-testid=builds-load]').click();window.savedToast(null,true)",
+     saved_failure(row="cloud:b",toast=False,message="Solved Exile couldn’t retrieve “Twin guide”. Check your connection and try again.")),
+    ("there is no duplicate retry while the cloud request is in flight",
+     "window.savedAction('Retry');window.savedLoading()",saved_failure(row=None,waiting=False)),
+    ("a long cloud read provides the planner’s own close action","window.savedSlow()",saved_failure(waiting=True)),
+    ("finishing the native open clears the wait alongside its loading mask",
+     "document.querySelector('[data-testid=observatory-loading]').remove()",saved_failure(row=None,waiting=False)),
+    ("closing a subsequent slow read delegates to the planner",
+     "document.querySelector('[data-build-key=\"cloud:b\"] [data-testid=builds-load]').click();window.savedLoading();window.savedSlow();document.querySelector('[data-overexile-build-wait] button').click()",
+     saved_failure(row=None,waiting=False,open=False)),
+]
+
+# Solved Exile mounts each sheet in a sibling body portal. Its modal manager
+# gives pointer and keyboard ownership to the portal with the higher z-index.
+REALM_CHOICE_SETUP = """
+document.querySelector('[data-testid=observatory]')?.remove();
+function portal(z,inner) {
+  const host=document.createElement('div');
+  host.setAttribute('data-modal-action-host','');
+  host.style.cssText='position:fixed;inset:0;display:grid;place-items:center;z-index:'+z;
+  host.innerHTML=inner;document.body.append(host);
+  return host;
+}
+const library=portal(210,'<div role="dialog" data-testid="observatory"><button>My builds</button></div>');
+const prompt=portal(200,'<div role="dialog"><button data-testid="ptr-choice-open-live">Switch to Live</button></div>');
+const choice=prompt.querySelector('button');
+window.inspectRealmChoice=()=>{
+  const rect=choice.getBoundingClientRect();
+  return {reachable:document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)===choice,
+    priority:Number(getComputedStyle(prompt).zIndex)>Number(getComputedStyle(library).zIndex),
+    normal:getComputedStyle(prompt).zIndex==='200'};
+};
+window.closeRealmLibrary=()=>library.remove();
+"""
+
+def realm_choice(**expected):
+    def check(snapshot):
+        actual=snapshot["realmChoice"]
+        assert all(actual[k]==v for k,v in expected.items()),actual
+    return check
+
+realm_choice_checks=[
+    ("the right-hand Open reports a failure on its currently selected row",
+     SAVED_FAILURE_SETUP+"""
+     sheet.querySelector('[data-build-key="local:a"]').setAttribute('aria-selected','true');
+     const open=document.createElement('button');open.dataset.testid='builds-detail-open';
+     open.textContent='Open';sheet.append(open);open.click();window.savedToast('Twin guide',true);
+     """,saved_failure(row="local:a")),
+    ("the realm prompt receives the click above My builds", REALM_CHOICE_SETUP,
+     realm_choice(reachable=True,priority=True)),
+    ("a realm prompt outside My builds keeps the site's normal layer","window.closeRealmLibrary()",
+     realm_choice(reachable=True,normal=True)),
+]
+
+if "--realm-choice-only" in sys.argv:
+    checks=realm_choice_checks
+elif "--saved-builds-only" in sys.argv:
+    checks=saved_build_checks+realm_choice_checks
+elif "--mobalytics-only" in sys.argv:
+    checks=mobalytics_checks
+elif "--game-guides-only" in sys.argv:
+    checks=game_guide_checks
+elif "--edge-clip-only" in sys.argv:
     checks=edge_clip_checks
 elif "--source-selection-only" in sys.argv:
     checks=source_selection_checks
@@ -2083,7 +2425,7 @@ elif "--camera-sync-only" in sys.argv:
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
@@ -2110,7 +2452,8 @@ manager.add_script(WebKit2.UserScript.new(
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))
 manager.add_script(WebKit2.UserScript.new(
-    BRIDGE.read_text(), WebKit2.UserContentInjectedFrames.TOP_FRAME,
+    "(()=>{const guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+BRIDGE.with_name("mobalytics.js").read_text()+"\n"+
+    BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))
 app.add(view)
@@ -2140,7 +2483,7 @@ def trusted_input(action,point=None):
     xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
     x11.XFlush.argtypes=[ctypes.c_void_p]
     x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
-    if action in ("@trusted-key","@import-paste-key"):
+    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape"):
         x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
         x11.XKeysymToKeycode.restype=ctypes.c_uint
         xtst.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
@@ -2155,7 +2498,8 @@ def trusted_input(action,point=None):
                 assert xtst.XTestFakeKeyEvent(dpy,code,pressed,0)
         else:
             view.grab_focus()
-            key=x11.XKeysymToKeycode(dpy,0xFFC5) # F8, unused by the fixture
+            keysym={"@guide-help-key":0xff0d,"@guide-help-escape":0xff1b}.get(action,0xFFC5)
+            key=x11.XKeysymToKeycode(dpy,keysym)
             assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
             assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
     else:
@@ -2196,10 +2540,15 @@ def check(index):
         GLib.timeout_add(delay[0] if delay else 400, after_wait)
 
     if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width"):
-        app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":1090}[action],740)
+        app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":UPDATE_TEST_WIDTH}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click","@report-bug-click"):
-        selector={"@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR}[action]
+    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single") or action.startswith("@guide-url:"):
+        setup=""
+        if action.startswith("@guide-url:"):
+            setup="const url=document.querySelector('#overexile-guide-url');url.value="+json.dumps(action.removeprefix("@guide-url:"))+";url.dispatchEvent(new Event('input',{bubbles:true}));"
+            action="@moba-load"
+        selector={"@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,
+                  "@moba-load":"[data-overexile-guide-load]","@moba-full":"[data-overexile-guide-full]","@moba-single":"[data-overexile-guide-create]"}[action]
         def located(v,result):
             try:
                 point=json.loads(v.evaluate_javascript_finish(result).to_string())
@@ -2207,7 +2556,7 @@ def check(index):
             except Exception as exc:
                 return fail(exc)
             view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-        view.evaluate_javascript("(()=>{const r=document.querySelector("+json.dumps(selector)+").getBoundingClientRect();return JSON.stringify([r.x+r.width/2,r.y+r.height/2]);})()",-1,None,None,None,located)
+        view.evaluate_javascript("(()=>{"+setup+"const r=document.querySelector("+json.dumps(selector)+").getBoundingClientRect();return JSON.stringify([r.x+r.width/2,r.y+r.height/2]);})()",-1,None,None,None,located)
     elif action=="@import-open-then-other":
         def located(v,result):
             try:
@@ -2221,7 +2570,7 @@ def check(index):
             except Exception as exc:
                 return fail(exc)
         view.evaluate_javascript("(()=>{const p=e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]};return JSON.stringify([p(document.querySelector("+json.dumps(IMPORT_TOGGLE)+")),p(document.querySelector('#fixture-import-other'))]);})()",-1,None,None,None,located)
-    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key"):
+    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape"):
         trusted_input(action)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
     else:
@@ -2235,7 +2584,8 @@ def loaded(v, event):
 
 
 view.connect("load-changed", loaded)
-GLib.timeout_add_seconds(120, lambda: fail(RuntimeError("WebKit fixture timed out")))
+scheduled_waits = sum(case[3] if len(case) > 3 else 400 for case in checks)
+GLib.timeout_add_seconds(max(120, math.ceil(scheduled_waits / 1000) + 35), lambda: fail(RuntimeError("WebKit fixture timed out")))
 view.load_html(FIXTURE, "https://app.solvedexile.com/poe2")
 Gtk.main()
 if errors:

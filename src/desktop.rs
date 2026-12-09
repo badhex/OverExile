@@ -8,9 +8,11 @@ use overexile::{
 };
 use serde_json::Value;
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{mpsc, Arc, Condvar, Mutex},
     thread,
     time::{Duration, Instant},
@@ -25,6 +27,7 @@ use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
 mod auth_window;
 mod camera;
+mod game_screen;
 mod guide_import;
 mod motion;
 mod planning;
@@ -34,6 +37,7 @@ mod realm;
 mod search_hotkey;
 mod tray;
 mod update_manager;
+use game_screen::{GamePanel, GuidePresentation, ScreenHistory};
 use guide_import::GuideImport;
 use planning::{HostCommand, PlanningState};
 use realm::{Realm, RealmPreference};
@@ -44,6 +48,9 @@ const TREE_URL: &str = "https://raw.githubusercontent.com/grindinggear/poe2-skil
 const TREE_FILE: &str = "poe2-0.5.5.json";
 const PLANNER_BRIDGE: &str = concat!(
     "(() => {\n",
+    "const guideSources = ",
+    include_str!("../assets/guide-sources.json"),
+    ";\n",
     include_str!("../assets/mobalytics.js"),
     "\n",
     include_str!("../assets/bridge.js"),
@@ -147,6 +154,7 @@ impl Options {
 struct FrameUpdate {
     target: Option<GameTarget>,
     tree: bool,
+    game_panel: Option<GamePanel>,
     captured_at: Instant,
     size: (u32, u32),
     surface: TreeSurface,
@@ -164,6 +172,7 @@ impl FrameUpdate {
         Self {
             target: None,
             tree: false,
+            game_panel: None,
             captured_at: Instant::now(),
             size: (0, 0),
             surface: TreeSurface::default(),
@@ -173,6 +182,10 @@ impl FrameUpdate {
             active_links: BTreeSet::new(),
             locked,
         }
+    }
+
+    fn screen_open(&self) -> bool {
+        self.tree || self.game_panel.is_some()
     }
 }
 #[derive(Default)]
@@ -269,6 +282,7 @@ fn current_target(monitor: &TargetMonitor, frame: &FrameUpdate) -> (bool, bool, 
 enum UserEvent {
     Website(Message),
     PageReset,
+    ReloadAccepted,
     Authentication(String),
     Evaluation(u64, Value),
     FrameReady,
@@ -287,7 +301,7 @@ fn search_shortcut_active(
 ) -> bool {
     visible
         && ready
-        && mode.is_some_and(|m| m != Mode::Collapsed)
+        && matches!(mode, Some(Mode::Game | Mode::Planning | Mode::Planner))
         && (game_focused || overlay_focused)
 }
 fn data_dir(options: &Options) -> Result<PathBuf> {
@@ -519,7 +533,7 @@ fn tray_state(
     } else if activity.overlay_visible {
         "Loading planner"
     } else {
-        "Waiting for passive tree"
+        "Waiting for Passives, Inventory or Skills"
     };
     TrayState {
         paused: gate.paused(),
@@ -572,6 +586,17 @@ fn handle_tray_action(
     }
 }
 
+// Wry has no cross-platform request-close action. Leaving for a local page
+// lets the browser run the planner's beforeunload prompt, even offline.
+const RELOAD_PAGE: &str = "about:blank#overexile-reload";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReloadNavigation {
+    Idle,
+    Requested,
+    Leaving,
+}
+
 fn webview(
     window: &Window,
     context: &mut WebContext,
@@ -579,6 +604,7 @@ fn webview(
     import: String,
     planner_only: bool,
     planner_url: &str,
+    reload: Rc<Cell<ReloadNavigation>>,
 ) -> Result<WebView> {
     let planner_init = if planner_only {
         "window.__overexileStartMode='planner';"
@@ -591,6 +617,7 @@ fn webview(
         channel_script(&channel, !planner_only),
         PLANNER_BRIDGE
     );
+    let reload_finished = Rc::clone(&reload);
     let reset_proxy = proxy.clone();
     let auth_proxy = proxy.clone();
     let auth_popup_proxy = proxy.clone();
@@ -605,9 +632,15 @@ fn webview(
         .with_clipboard(true)
         .with_initialization_script_for_main_only(script, true)
         .with_on_page_load_handler(move |event, url| {
-            if overlay::is_site_url(&url) {
+            if url == RELOAD_PAGE
+                && matches!(event, wry::PageLoadEvent::Finished)
+                && reload_finished.replace(ReloadNavigation::Idle) == ReloadNavigation::Leaving
+            {
+                let _ = reset_proxy.send_event(UserEvent::ReloadAccepted);
+            } else if overlay::is_site_url(&url) {
                 let label = match event {
                     wry::PageLoadEvent::Started => {
+                        reload_finished.set(ReloadNavigation::Idle);
                         let _ = reset_proxy.send_event(UserEvent::PageReset);
                         "loading"
                     }
@@ -625,6 +658,13 @@ fn webview(
             }
         })
         .with_navigation_handler(move |url| {
+            if url == RELOAD_PAGE {
+                if reload.get() != ReloadNavigation::Requested {
+                    return false;
+                }
+                reload.set(ReloadNavigation::Leaving);
+                return true;
+            }
             if overlay::is_site_url(&url) {
                 true
             } else {
@@ -675,6 +715,8 @@ fn start_capture(
         let mut tracker = None::<vision::QuickTracker>;
         let mut previous = None::<Registration>;
         let mut previous_target = None::<(u64, Viewport)>;
+        let mut screens = ScreenHistory::default();
+        let mut panel_tracker = vision::GuidePanelTracker::default();
         let positions: HashMap<_, _> = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
         let mut acquisition = motion::RegistrationWorker::new(world.clone());
         let mut comparison = motion::ComparisonWorker::new(world.clone(), edges);
@@ -713,7 +755,11 @@ fn start_capture(
                 }
                 let c = capture.as_ref().unwrap();
                 let key = (target.id, target.viewport);
+                if previous_target.map(|(id, _)| id) != Some(target.id) {
+                    screens = ScreenHistory::default();
+                }
                 if previous_target != Some(key) {
+                    panel_tracker = vision::GuidePanelTracker::default();
                     tracker = None;
                     previous = None;
                     acquisition.reset();
@@ -734,8 +780,9 @@ fn start_capture(
                 capture_cost = capture_started.elapsed();
                 let now = Instant::now();
                 let tracking_started = Instant::now();
-                let detected = vision::passive_tree_surface(&frame.image);
-                let tree = detected.is_some();
+                let panels = panel_tracker.detect(&frame.image);
+                let detected = vision::passive_tree_surface_with_panels(&frame.image, panels);
+                let (tree, game_panel) = screens.observe(detected.is_some(), panels);
                 let surface = detected.unwrap_or_default();
                 let fast = if tree {
                     tracker
@@ -750,6 +797,7 @@ fn start_capture(
                 let empty = || FrameUpdate {
                     target: Some(frame.target.clone()),
                     tree,
+                    game_panel,
                     captured_at: now,
                     size,
                     surface,
@@ -837,6 +885,7 @@ fn start_capture(
                 Ok(FrameUpdate {
                     target: Some(frame.target),
                     tree,
+                    game_panel,
                     captured_at: now,
                     size,
                     surface,
@@ -877,7 +926,13 @@ fn start_capture(
                 // including when the game/window is no longer visible.
                 let _ = acquisition.take_ready();
             }
-            let live = frame.tree;
+            let interval = if frame.tree {
+                Duration::from_millis(10)
+            } else if frame.game_panel.is_some() {
+                Duration::from_millis(90)
+            } else {
+                Duration::from_millis(250)
+            };
             if fast_frame && frame.registration.is_some() {
                 fast_samples = fast_samples.saturating_add(1);
                 capture_total += capture_cost;
@@ -904,11 +959,6 @@ fn start_capture(
                 tracking_total = Duration::ZERO;
                 publish_total = Duration::ZERO;
             }
-            let interval = if live {
-                Duration::from_millis(10)
-            } else {
-                Duration::from_millis(400)
-            };
             let remaining = remaining_frame_time(interval, started.elapsed());
             if !remaining.is_zero() {
                 thread::sleep(remaining);
@@ -1014,7 +1064,35 @@ fn acknowledge_startup(ack: &mut Option<StartupAck>) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionEnd {
+    Quit,
+    Reload,
+}
+
 pub fn run() -> Result<()> {
+    // A running dev binary can be replaced on disk before the user clicks Reload.
+    let executable = std::env::current_exe();
+    if run_session()? == SessionEnd::Reload {
+        let mut command =
+            std::process::Command::new(executable.context("locate OverExile for reload")?);
+        command.args(update_manager::relaunch_args(
+            &std::env::args().skip(1).collect::<Vec<_>>(),
+        ));
+        eprintln!("Reopening OverExile.");
+        #[cfg(unix)]
+        {
+            // Keep the same foreground process when launched by a service or terminal.
+            use std::os::unix::process::CommandExt;
+            return Err(command.exec()).context("reopen OverExile");
+        }
+        #[cfg(windows)]
+        command.spawn().context("reopen OverExile")?;
+    }
+    Ok(())
+}
+
+fn run_session() -> Result<SessionEnd> {
     // Consume the worker's private capability before starting browser,
     // native helper, or network child processes.
     let mut startup_ack = StartupAck::from_env();
@@ -1030,7 +1108,13 @@ pub fn run() -> Result<()> {
             frame.image.height(),
             vision::is_passive_tree(&frame.image)
         );
-        return Ok(());
+        let panels = vision::guide_panels(&frame.image);
+        println!(
+            "Inventory: {} · Skills: {}",
+            panels.inventory.is_some(),
+            panels.skills.is_some()
+        );
+        return Ok(SessionEnd::Quit);
     }
     let dir = data_dir(&options)?;
     // Hold both the profile and managed-install locks before any slow
@@ -1108,7 +1192,7 @@ pub fn run() -> Result<()> {
             graph.is_some(),
             guide_dir.is_some()
         );
-        return Ok(());
+        return Ok(SessionEnd::Quit);
     }
 
     let (instance_lock, mut updates) = runtime.context("missing desktop session")?;
@@ -1193,6 +1277,7 @@ pub fn run() -> Result<()> {
     let eval_proxy = event_loop.create_proxy();
     let mut search_hotkey =
         search_hotkey::SearchHotkey::new(event_loop.create_proxy(), !options.planner_only);
+    let reload = Rc::new(Cell::new(ReloadNavigation::Idle));
     let view = webview(
         &window,
         &mut context,
@@ -1200,6 +1285,7 @@ pub fn run() -> Result<()> {
         import_script(&import, options.reimport, options.browser_bundle.is_some())?,
         options.planner_only,
         realm.url(),
+        Rc::clone(&reload),
     )?;
     let world: Arc<Vec<WorldNode>> = Arc::new(
         graph
@@ -1249,6 +1335,7 @@ pub fn run() -> Result<()> {
     let mut last_regions = Vec::<Rect>::new();
     let mut guide_sync = GuideSync::new();
     let mut guide_import = GuideImport::default();
+    let mut guide_presentation = GuidePresentation::default();
     let mut last_status = String::new();
 
     let mut last_log = String::new();
@@ -1261,10 +1348,11 @@ pub fn run() -> Result<()> {
     let mut tray: Option<Tray> = None;
     let mut last_tray_refresh = Instant::now() - Duration::from_secs(1);
     let mut last_update_offer: Option<Option<UpdateOffer>> = None;
-    eprintln!("OverExile running. Open the passive tree to show the overlay.");
+    eprintln!("OverExile running. Open Passives, Inventory or Skills to show the overlay.");
     // Return once on shutdown so the browser/profile/native menu objects
     // are destroyed before the update worker acquires the install lock.
     use tao::platform::run_return::EventLoopExtRunReturn;
+    let mut session_end = SessionEnd::Quit;
     let exit_code = event_loop.run_return(|event, target, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(10));
         match event {
@@ -1337,6 +1425,7 @@ pub fn run() -> Result<()> {
             }
             Event::UserEvent(UserEvent::PageReset) => {
                 search_hotkey.set_active(false);
+                guide_presentation = GuidePresentation::default();
                 updates.rotate_toolbar_offer();
                 last_update_offer = None;
                 site_layout.reset();
@@ -1363,7 +1452,7 @@ pub fn run() -> Result<()> {
             }
             Event::UserEvent(UserEvent::Website(Message::InstallUpdate { token })) => {
                 let activity = Activity {
-                    tree_open: frame.tree,
+                    game_screen_open: frame.screen_open(),
                     overlay_visible: visible && (page_ready || options.planner_only)
                         && snapshot.as_ref().is_some_and(|s| s.mode != Mode::Collapsed),
                     planner_only: options.planner_only,
@@ -1383,6 +1472,19 @@ pub fn run() -> Result<()> {
                     invalidate_planning(&view, &mut planning, snapshot.as_ref());
                     *flow = ControlFlow::Exit;
                 }
+            }
+            Event::UserEvent(UserEvent::Website(Message::Reload)) => {
+                if visible && (page_ready || options.planner_only) && authentication.is_none() {
+                    reload.set(ReloadNavigation::Requested);
+                    if let Err(error) = view.load_url(RELOAD_PAGE) {
+                        reload.set(ReloadNavigation::Idle);
+                        eprintln!("Could not reload OverExile: {error}");
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::ReloadAccepted) => {
+                session_end = SessionEnd::Reload;
+                *flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::Website(Message::Close)) => {
                 *flow = ControlFlow::Exit;
@@ -1471,7 +1573,7 @@ pub fn run() -> Result<()> {
                     frame_dirty = true;
                 }
                 let mut activity = Activity {
-                    tree_open: frame.tree,
+                    game_screen_open: frame.screen_open(),
                     overlay_visible: visible,
                     planner_only: options.planner_only,
                     authenticating: authentication.is_some(),
@@ -1570,7 +1672,7 @@ pub fn run() -> Result<()> {
                     let desired = visibility.update(
                         frame.captured_at,
                         present,
-                        frame.tree,
+                        frame.screen_open(),
                         active,
                         overlay_focus,
                         locked,
@@ -1589,7 +1691,18 @@ pub fn run() -> Result<()> {
                         last_regions.clear();
                         frame_dirty = true;
                     }
-                    let ready = site_layout.established() && configured.is_some()
+                    let (guide_script, matching_panel) = guide_presentation.synchronize(
+                        frame.game_panel, snapshot.as_ref(), last_snapshot_at, Instant::now());
+                    if let Some(script) = guide_script {
+                        if !matching_panel {
+                            native.apply_input(&window, &[]);
+                            native.set_ready(&window, false);
+                            last_regions.clear();
+                            page_ready = false;
+                        }
+                        let _ = view.evaluate_script(&script);
+                    }
+                    let ready = matching_panel && site_layout.established() && configured.is_some()
                         && last_snapshot_at >= configured_at
                         && last_snapshot_at.elapsed() < Duration::from_secs(5)
                         && snapshot
@@ -1630,7 +1743,7 @@ pub fn run() -> Result<()> {
                         last_regions = regions;
                     }
                     let log = format!(
-                        "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} build={}",
+                        "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} build={}",
                         frame.target.is_some(),
                         frame.tree,
                         game_focused,
@@ -1638,6 +1751,7 @@ pub fn run() -> Result<()> {
                         page_ready,
                         frame.registration.is_some(),
                         snapshot.as_ref().map(|s|s.mode),
+                        frame.game_panel.map(|p| p.kind),
                         selection.as_ref().map(|s| s.nodes.len()).unwrap_or(0)
                     );
                     if log != last_log {
@@ -1679,8 +1793,9 @@ pub fn run() -> Result<()> {
                         }
                     }
                 }
-                let status=if let Some(text)=planning.status(){text}
-                    else if !frame.tree&&!options.planner_only{"Waiting for passive tree"}
+                let status=if let Some(panel)=frame.game_panel { panel.status() }
+                    else if let Some(text)=planning.status(){text}
+                    else if !frame.tree&&!options.planner_only{"Waiting for Passives, Inventory or Skills"}
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Collapsed){"Overlay hidden · Show OverExile to restore"}
                     else if selection.is_none(){"Waiting for the current planner build"}
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Planner){"Full website planner"}
@@ -1723,7 +1838,7 @@ pub fn run() -> Result<()> {
     if exit_code != 0 {
         bail!("Desktop event loop exited with status {exit_code}");
     }
-    Ok(())
+    Ok(session_end)
 }
 
 #[cfg(test)]
@@ -1731,6 +1846,13 @@ mod tests {
     use super::*;
     #[test]
     fn search_shortcut_only_consumes_keys_in_an_open_focused_overlay() {
+        assert!(!search_shortcut_active(
+            true,
+            true,
+            Some(Mode::Guide),
+            true,
+            false
+        ));
         assert!(search_shortcut_active(
             true,
             true,

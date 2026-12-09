@@ -23,10 +23,11 @@ OverExile brings the live [Solved Exile planner](https://app.solvedexile.com/) i
 ## Features
 
 - **Live planner:** Solved Exile's calculations, build selector, inspector, history, notes, items, and skills.
+- Compare gear and skill gems alongside your build. Open PoE2’s Inventory or Skills panel and use its guide toggle. Click through empty space to keep playing.
 - **Actual allocation:** click-through guidance on the in-game passive tree. Cyan marks missing allocations; red marks incorrect allocations.
 - **Planning:** edit builds in the complete Solved Exile planner. Switch back to Actual allocation without moving the game camera.
 - **Tree tracking:** automatic pan and zoom alignment, Node power for DPS, Defence, and Both, plus node search highlights.
-- **Build import:** use saved builds from Firefox, Chrome, Chromium, Edge, and Opera.
+- Import a public PoE2 guide as one build with switchable loadouts, or import one variant. You can also import saved builds from Firefox, Chrome, Chromium, Edge, and Opera.
 - **Desktop integration:** tray controls and verified automatic updates.
 
 OverExile uses rendered game pixels and public tree data. It does not read game memory, inject code into the game, or automate gameplay.

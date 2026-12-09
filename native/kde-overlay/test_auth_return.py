@@ -72,7 +72,7 @@ def local_provider(tmp):
         f'{flags} --no-proxy-server --host-resolver-rules="{rules}" --ignore-certificate-errors-spki-list={pin}'))
 
 
-def exercise(evaluate, wait_for, window, click, show_main):
+def exercise(evaluate, wait_for, window, click, show_main, request_reload, reload_accepted):
     """window(title) returns the visible client's x, y, width and height."""
     planner = '"OverExile"'
     provider = f"OverExile sign-in — https://{PROVIDER}"
@@ -125,6 +125,17 @@ def exercise(evaluate, wait_for, window, click, show_main):
     press(planner, 80, 26)
     wait_for(lambda: evaluate("window.edits") == 1, "The refreshed planner received no native input")
     print("PASS automatic completion waits for Leave and restores the refreshed planner", flush=True)
+
+    document = evaluate("window.documentId")
+    request_reload()
+    press(question, -148, -29)
+    wait_for(lambda: not window(question), "Stay left the reload confirmation open")
+    assert not reload_accepted() and evaluate("window.documentId") == document
+    assert evaluate("window.edits") == 1
+    request_reload()
+    press(question, -58, -29)
+    wait_for(reload_accepted, "Leave did not authorize the native overlay restart")
+    print("PASS toolbar reload preserves the draft on Stay and restarts on Leave", flush=True)
 
 
 def kwin_windows(root, host_pid):

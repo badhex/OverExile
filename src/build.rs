@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use tempfile::{NamedTempFile, TempDir};
 
 mod browser_bundle;
+pub mod guides;
 pub mod mobalytics;
 pub use browser_bundle::import_browser_bundle;
 

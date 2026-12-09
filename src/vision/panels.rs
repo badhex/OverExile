@@ -1,0 +1,776 @@
+use image::RgbImage;
+
+/// Bottom-left launcher anchor and the panel's edge toward the game, in window fractions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GuidePanelPosition {
+    pub anchor: [f64; 2],
+    pub edge: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GuidePanels {
+    pub inventory: Option<GuidePanelPosition>,
+    pub skills: Option<GuidePanelPosition>,
+}
+
+/// Locate the Inventory and Skills side windows in the mouse-and-keyboard game UI.
+pub fn guide_panels(image: &RgbImage) -> GuidePanels {
+    GuidePanelTracker::default().detect(image)
+}
+
+/// Recheck exposed inventory landmarks at their last measured position on each capture.
+#[derive(Default)]
+pub struct GuidePanelTracker {
+    inventory: Option<Frame>,
+    size: (u32, u32),
+}
+
+impl GuidePanelTracker {
+    pub fn detect(&mut self, image: &RgbImage) -> GuidePanels {
+        let size = image.dimensions();
+        if self.size != size {
+            self.inventory = None;
+            self.size = size;
+        }
+        if size.0 < 160 || size.1 < 120 {
+            return GuidePanels::default();
+        }
+        self.inventory = self
+            .inventory
+            .filter(|&frame| inventory_still_visible(image, frame))
+            .or_else(|| {
+                locate(image, Side::Inventory, |frame| {
+                    inventory_below_header(image, frame).then_some(frame)
+                })
+            })
+            .or_else(|| inventory_under_tooltip(image));
+        GuidePanels {
+            inventory: self.inventory.map(|frame| frame.items_launcher(image)),
+            skills: locate(image, Side::Skills, |frame| skills_position(image, frame)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Inventory,
+    Skills,
+}
+
+/// Horizontal extent of the native frame and the height of its close button.
+#[derive(Clone, Copy)]
+struct Frame {
+    left: f64,
+    width: f64,
+    close_y: f64,
+}
+
+impl Frame {
+    fn x(self, fraction: f64) -> f64 {
+        self.left + self.width * fraction
+    }
+
+    fn y(self, offset: f64) -> f64 {
+        self.close_y + self.width * offset
+    }
+
+    fn position(self, image: &RgbImage, anchor_x: f64, y: u32, edge: f64) -> GuidePanelPosition {
+        GuidePanelPosition {
+            anchor: [
+                self.x(anchor_x) / f64::from(image.width()),
+                f64::from(y) / f64::from(image.height()),
+            ],
+            edge: self.x(edge).clamp(0., f64::from(image.width())) / f64::from(image.width()),
+        }
+    }
+
+    fn items_launcher(self, image: &RgbImage) -> GuidePanelPosition {
+        // The backpack starts 0.777 panel widths below the close button.
+        // Keep a small gap even when a tooltip hides the first row.
+        self.position(image, 0.025, in_bounds(self.y(0.759), image.height()), 0.)
+    }
+}
+
+fn gold([r, g, b]: [u8; 3]) -> bool {
+    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+    r >= 108 && g >= 80 && r >= g && g > b + 14 && 100 * r < 158 * g
+}
+
+fn close_red([r, g, b]: [u8; 3]) -> bool {
+    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+    r >= 54 && r > g + 28 && r > b + 24 && 100 * g < 70 * r
+}
+
+fn in_bounds(value: f64, extent: u32) -> u32 {
+    value.round().clamp(0., f64::from(extent - 1)) as u32
+}
+
+// Both windows use a wide gold title plate and a small red close button on
+// its right. The measured distance between them provides the native UI scale,
+// including when the capture is subsampled or the UI is inset on ultrawide.
+fn frame_at(image: &RgbImage, side: Side, first: u32, last: u32, y: u32) -> Option<Frame> {
+    let (w, h) = image.dimensions();
+    let span = f64::from(last - first);
+    let center = f64::from(first) + span / 2.;
+    let step = (span / 85.).round().max(1.) as usize;
+    let top = in_bounds(f64::from(y) - 0.13 * span, h);
+    let bottom = in_bounds(f64::from(y) + 0.13 * span, h);
+    let start = in_bounds(center + 0.91 * span, w);
+    let end = in_bounds(center + 1.52 * span, w);
+    let mut count = 0;
+    let (mut sum_x, mut sum_y) = (0., 0.);
+    let (mut first_red, mut last_red) = (start, start);
+    let button_width = |first, last| f64::from(last - first) <= span * 0.16;
+    // The search can extend past the native panel into the animated world.
+    // Keep the close button separate from any red object beyond its border.
+    for x in (start..=end).step_by(step) {
+        if count > 0 && x - last_red > 3 * step as u32 {
+            if count >= 3 && button_width(first_red, last_red) {
+                break;
+            }
+            (count, sum_x, sum_y) = (0, 0., 0.);
+        }
+        for row in (top..=bottom).step_by(step) {
+            if close_red(image.get_pixel(x, row).0) {
+                if count == 0 {
+                    first_red = x;
+                }
+                last_red = x;
+                sum_x += f64::from(x);
+                sum_y += f64::from(row);
+                count += 1;
+            }
+        }
+    }
+    if count < 3 || !button_width(first_red, last_red) {
+        return None;
+    }
+    let (close_x, close_y) = (sum_x / f64::from(count), sum_y / f64::from(count));
+    let offset = close_x - center;
+
+    // Use the middle of the plaque at the close button's height. Trim the
+    // decorated ends. Dark title lettering can interrupt the center.
+    let start = in_bounds(center - 0.55 * offset, w);
+    let end = in_bounds(center + 0.55 * offset, w);
+    let rows = [-0.014, 0., 0.014].map(|d| in_bounds(close_y + d * offset, h));
+    let columns: Vec<u32> = (start..=end)
+        .step_by(step)
+        .filter(|&x| {
+            rows.iter()
+                .filter(|&&row| gold(image.get_pixel(x, row).0))
+                .count()
+                >= 2
+        })
+        .collect();
+    if (columns.len() * step) as f64 <= offset * 0.47 {
+        return None;
+    }
+    let trim = columns.len() / 20;
+    let center = (f64::from(columns[trim]) + f64::from(columns[columns.len() - 1 - trim])) / 2.;
+    let width = (close_x - center) * 2.24;
+    if !(0.30 * f64::from(h)..=1.05 * f64::from(h)).contains(&width) {
+        return None;
+    }
+    let left = center - 0.5 * width;
+    let right = center + 0.5 * width;
+    let (left, width) = match side {
+        Side::Skills if left.abs() <= 0.018 * width => (0., 2. * center),
+        Side::Inventory if (right - f64::from(w)).abs() <= 0.018 * width => {
+            let width = 2. * (f64::from(w) - center);
+            (f64::from(w) - width, width)
+        }
+        _ => (left, width),
+    };
+    // Ignore an incomplete menu at the edge of a video or a desktop capture.
+    (left >= -1. && left + width <= f64::from(w) + 1.).then_some(Frame {
+        left,
+        width,
+        close_y,
+    })
+}
+
+fn locate<T>(image: &RgbImage, side: Side, identify: impl Fn(Frame) -> Option<T>) -> Option<T> {
+    let (w, h) = image.dimensions();
+    let (start, end) = match side {
+        Side::Skills => (0, w / 2),
+        Side::Inventory => (w / 2, w),
+    };
+    let step = (h / 300).max(1);
+    let mut previous: Option<Frame> = None;
+    for y in (0..h * 14 / 100).step_by(step as usize) {
+        let (mut first, mut last, mut hits) = (start, start, 0);
+        for x in (start..end).step_by(step as usize).chain([end]) {
+            if x < end && gold(image.get_pixel(x, y).0) {
+                if hits == 0 {
+                    first = x;
+                }
+                hits += 1;
+                last = x;
+                continue;
+            }
+            if hits == 0 || (x < end && x - last < (h / 115).max(step * 3)) {
+                continue;
+            }
+            let span = last - first;
+            let center = f64::from(first) + f64::from(span) / 2.;
+            let dense = hits * step * 100 >= span * 63;
+            hits = 0;
+            if !(h * 11 / 100..=h * 39 / 100).contains(&span)
+                || !dense
+                || previous.is_some_and(|f| {
+                    (center - f.x(0.5)).abs() < 0.12 * f.width
+                        && (f64::from(y) - f.close_y).abs() < 0.05 * f.width
+                })
+            {
+                continue;
+            }
+            if let Some(frame) = frame_at(image, side, first, last, y) {
+                if let Some(found) = identify(frame) {
+                    return Some(found);
+                }
+                previous = Some(frame);
+            }
+        }
+    }
+    None
+}
+
+// A thin bronze rail rises sharply above or below its darker surroundings.
+// Sample all heights (the rail can be one pixel thick after capture) but just
+// 21 columns across the panel. Items or a hover can interrupt the rail.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rail {
+    Rim,
+    Divider,
+    ThinDivider,
+}
+
+struct Rails<'a> {
+    image: &'a RgbImage,
+    columns: [u32; 21],
+    depth: u32,
+    kind: Rail,
+}
+
+impl<'a> Rails<'a> {
+    fn new(image: &'a RgbImage, frame: Frame) -> Self {
+        Self::across(image, frame, 0.1, 0.9)
+    }
+
+    fn across(image: &'a RgbImage, frame: Frame, start: f64, end: f64) -> Self {
+        let depth = (frame.width * 0.0045).round().max(1.) as u32;
+        Self {
+            image,
+            columns: std::array::from_fn(|i| {
+                in_bounds(
+                    frame.x(start + (end - start) * i as f64 / 20.),
+                    image.width(),
+                )
+            }),
+            depth,
+            kind: Rail::Rim,
+        }
+    }
+
+    fn hits(&self, y: u32) -> usize {
+        let image = self.image;
+        if y < self.depth || y + self.depth >= image.height() {
+            return 0;
+        }
+        let (minimum, contrast) = match self.kind {
+            Rail::Rim if self.depth == 1 => (20, 9),
+            Rail::Rim => (32, 14),
+            _ => (14, 7),
+        };
+        self.columns
+            .iter()
+            .filter(|&&x| {
+                let [r, g, b] = image.get_pixel(x, y).0.map(i16::from);
+                if r < minimum || r + 3 < g || g + 2 < b || r < b + 4 {
+                    return false;
+                }
+                let above = image.get_pixel(x, y - self.depth)[0];
+                let below = image.get_pixel(x, y + self.depth)[0];
+                let neighbor = if self.kind == Rail::ThinDivider {
+                    above.max(below)
+                } else {
+                    above.min(below)
+                };
+                r >= i16::from(neighbor) + contrast
+            })
+            .count()
+    }
+
+    fn near(&self, y: f64, tolerance: f64, needed: usize) -> Option<u32> {
+        let top = in_bounds(y - tolerance, self.image.height());
+        let bottom = in_bounds(y + tolerance, self.image.height());
+        let center = in_bounds(y, self.image.height());
+        (top..=bottom)
+            .map(|row| (row, self.hits(row)))
+            .filter(|&(_, score)| score >= needed)
+            .max_by_key(|&(row, score)| (score, std::cmp::Reverse(row.abs_diff(center))))
+            .map(|(row, _)| row)
+    }
+}
+
+fn helmet_haloes(image: &RgbImage, frame: Frame) -> usize {
+    [0.345, 0.654]
+        .into_iter()
+        .filter(|&cx| {
+            let mut gold_samples = 0;
+            for i in 0..7 {
+                for j in 0..5 {
+                    let x = in_bounds(frame.x(cx - 0.037 + 0.012 * f64::from(i)), image.width());
+                    let y = in_bounds(frame.y(0.08 + 0.013 * f64::from(j)), image.height());
+                    gold_samples += usize::from(gold(image.get_pixel(x, y).0));
+                }
+            }
+            gold_samples >= 8
+        })
+        .count()
+}
+
+fn mana_blue([r, g, b]: [u8; 3]) -> bool {
+    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+    b >= 50 && b > r + 32 && 100 * b > 125 * g
+}
+
+fn flask_visible(image: &RgbImage, frame: Frame, center: f64, color: fn([u8; 3]) -> bool) -> bool {
+    let mut hits = 0;
+    for dx in [-0.014, 0., 0.014] {
+        let x = in_bounds(frame.x(center + dx), image.width());
+        for dy in [0.674, 0.695, 0.712] {
+            let y = in_bounds(frame.y(dy), image.height());
+            hits += usize::from(color(image.get_pixel(x, y).0));
+        }
+    }
+    hits >= 3
+}
+
+fn flasks(image: &RgbImage, frame: Frame) -> usize {
+    usize::from(flask_visible(image, frame, 0.303, close_red))
+        + usize::from(flask_visible(image, frame, 0.697, mana_blue))
+}
+
+fn inventory_below_header(image: &RgbImage, frame: Frame) -> bool {
+    // The title and close button have already fixed the frame. Its paired
+    // helmet artwork or an ornament and a flask survive a covered backpack.
+    let haloes = helmet_haloes(image, frame);
+    if haloes == 2 {
+        return true;
+    }
+    let flasks = flasks(image, frame);
+    let equipment = haloes == 1 && flasks >= 1;
+    equipment
+        || ((haloes == 1 || flasks == 2) && exposed_backpack(image, frame, Rail::Divider).is_some())
+}
+
+// Recheck the last measured frame in its actual location, including on
+// ultrawide displays. Never retain it solely because it was open before.
+fn inventory_still_visible(image: &RgbImage, frame: Frame) -> bool {
+    let equipment = helmet_haloes(image, frame) + flasks(image, frame);
+    equipment >= 3 || (equipment > 0 && exposed_backpack(image, frame, Rail::Rim).is_some())
+}
+
+fn backpack(mut rails: Rails<'_>, frame: Frame, detail: Rail) -> Option<(u32, u32)> {
+    let top = rails.near(frame.y(0.777), 0.020 * frame.width, 12)?;
+    let bottom = rails.near(
+        f64::from(top) + 0.405 * frame.width,
+        0.019 * frame.width,
+        12,
+    )?;
+    if detail == Rail::Rim {
+        return Some((top, bottom));
+    }
+    // After confirming both outer rims, match the thinner internal seams.
+    // Half-resolution captures can retain only the darker edge of a seam.
+    rails.kind = detail;
+    let needed = if detail == Rail::ThinDivider { 13 } else { 10 };
+    let dividers = (1..5)
+        .filter(|&i| {
+            let y = f64::from(top) + (0.008 + 0.079 * f64::from(i)) * frame.width;
+            rails.near(y, 0.012 * frame.width, needed).is_some()
+        })
+        .take(3)
+        .count();
+    (dividers == 3).then_some((top, bottom))
+}
+
+// A tall tooltip can cover over half the bag. Check both rims and the
+// any required dividers on the same exposed part of the grid.
+fn exposed_backpack(image: &RgbImage, frame: Frame, detail: Rail) -> Option<(u32, u32)> {
+    [(0.06, 0.31), (0.69, 0.94), (0.37, 0.63)]
+        .into_iter()
+        .find_map(|(start, end)| backpack(Rails::across(image, frame, start, end), frame, detail))
+}
+
+// A visible flask or the right edge fixes the candidate's horizontal position.
+// The backpack rims measure the UI scale independently of the flask height.
+fn inventory_at_landmark(image: &RgbImage, width: f64, x: f64, fraction: f64) -> Option<Frame> {
+    let w = f64::from(image.width());
+    let frame = Frame {
+        left: x - fraction * width,
+        width,
+        close_y: 0.102 * width,
+    };
+    let visible_flasks = flasks(image, frame);
+    if visible_flasks == 0 || (visible_flasks == 1 && helmet_haloes(image, frame) == 0) {
+        return None;
+    }
+    // Away from the screen edge, reject broad stripes in the world: an
+    // interior seam must rise above both neighbors across most of the strip.
+    let detail = if fraction == 1. {
+        Rail::Divider
+    } else {
+        Rail::ThinDivider
+    };
+    let (top, bottom) = exposed_backpack(image, frame, detail)?;
+    let width = (f64::from(top) + f64::from(bottom)) / (0.879 + 1.284);
+    (width <= w).then(|| Frame {
+        left: (x - fraction * width).clamp(0., w - width),
+        width,
+        close_y: 0.102 * width,
+    })
+}
+
+// A tooltip can hide the title and close button before the first capture.
+// Check the usual right dock, then the exposed flask on either side of an
+// inset inventory. A colour run by itself never establishes a panel.
+fn inventory_under_tooltip(image: &RgbImage) -> Option<Frame> {
+    let (w, h) = image.dimensions();
+    let widths = (h * 4 / 100..h * 11 / 100)
+        .step_by((h / 850).max(1) as usize)
+        .map(|y| f64::from(y) / 0.102)
+        .filter(|&width| width <= f64::from(w));
+    for width in widths.clone() {
+        if let Some(frame) = inventory_at_landmark(image, width, f64::from(w), 1.) {
+            return Some(frame);
+        }
+    }
+    for width in widths {
+        let y = in_bounds(0.797 * width, h);
+        let step = (0.012 * width).round().max(1.) as u32;
+        for (fraction, color) in [
+            (0.303, close_red as fn([u8; 3]) -> bool),
+            (0.697, mana_blue),
+        ] {
+            let start = in_bounds(f64::from(w) * 0.5 + (fraction - 0.5) * width, w);
+            let end = in_bounds(f64::from(w) - (1. - fraction) * width, w);
+            let mut run = None;
+            for x in (start..=end).step_by(step as usize).chain([end + 1]) {
+                if x <= end && color(image.get_pixel(x, y).0) {
+                    let (first, _) = run.unwrap_or((x, x));
+                    run = Some((first, x));
+                } else if let Some((first, last)) = run.take() {
+                    if f64::from(last - first) <= 0.075 * width {
+                        let center = (f64::from(first) + f64::from(last)) * 0.5;
+                        if let Some(frame) = inventory_at_landmark(image, width, center, fraction) {
+                            return Some(frame);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn skills_position(image: &RgbImage, frame: Frame) -> Option<GuidePanelPosition> {
+    let rails = Rails::new(image, frame);
+    // Two raised rules enclose Support Gem Capacity. Below that fixed
+    // strip, equally spaced skill cards scroll independently of the title.
+    rails.near(frame.y(0.039), 0.012 * frame.width, 14)?;
+    let list = rails.near(frame.y(0.132), 0.014 * frame.width, 14)?;
+    let pitch = 0.223 * frame.width;
+    let end = in_bounds(f64::from(list) + 2.5 * pitch, image.height());
+    let repeated = (list + rails.depth..end).any(|y| {
+        rails.hits(y) >= 13
+            && rails
+                .near(f64::from(y) + pitch, 0.012 * frame.width, 13)
+                .is_some()
+            && rails
+                .near(f64::from(y) + 2. * pitch, 0.019 * frame.width, 13)
+                .is_some()
+    });
+    repeated.then(|| frame.position(image, 0.077, list, 1.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgb;
+
+    // Draw only the structural landmarks of a 333 px native panel. Nothing
+    // in the scene behind the panel identifies the passive tree.
+    const BRASS: Rgb<u8> = Rgb([92, 75, 50]);
+
+    fn rect(image: &mut RgbImage, x: u32, y: u32, w: u32, h: u32, color: Rgb<u8>) {
+        for row in y..y + h {
+            for col in x..x + w {
+                image.put_pixel(col, row, color);
+            }
+        }
+    }
+
+    fn header(image: &mut RgbImage, left: u32) {
+        rect(image, left, 0, 333, 433, Rgb([17, 16, 14]));
+        rect(image, left + 104, 27, 124, 15, Rgb([229, 199, 131]));
+        rect(image, left + 309, 29, 10, 10, Rgb([137, 31, 12]));
+    }
+
+    fn inventory(image: &mut RgbImage, left: u32) {
+        header(image, left);
+        // The equipment artwork has gold haloes flanking the helmet.
+        for x in [114, 217] {
+            rect(image, left + x - 8, 63, 16, 12, Rgb([176, 148, 82]));
+        }
+        for y in [292, 295, 321, 348, 374, 400, 427] {
+            rect(image, left + 8, y, 317, 2, BRASS);
+        }
+        for col in 0..=12 {
+            rect(image, left + 8 + col * 26, 295, 1, 132, BRASS);
+        }
+    }
+
+    fn skills(image: &mut RgbImage, left: u32, scroll: u32) {
+        header(image, left);
+        for y in [45, 47, 74, 78] {
+            rect(image, left + 5, y, 323, 2, BRASS);
+        }
+        for row in 0..5 {
+            let top = 91 + row * 74 - scroll;
+            for y in [top, top + 26, top + 63] {
+                if (81..425).contains(&y) {
+                    rect(image, left + 25, y, 283, 2, BRASS);
+                }
+            }
+        }
+    }
+
+    fn check_position(
+        position: Option<GuidePanelPosition>,
+        dimensions: (u32, u32),
+        anchor: [f64; 2],
+        edge: f64,
+        tolerance: f64,
+    ) {
+        let position = position.expect("visible native panel");
+        let (w, h) = (f64::from(dimensions.0), f64::from(dimensions.1));
+        let observed = [
+            position.anchor[0] * w,
+            position.anchor[1] * h,
+            position.edge * w,
+        ];
+        for (got, want) in observed.into_iter().zip([anchor[0], anchor[1], edge]) {
+            assert!(
+                (got - want).abs() <= tolerance,
+                "got {observed:?}, expected {anchor:?} edge {edge}"
+            );
+        }
+    }
+
+    const SAMPLING: [(u32, u32, u32); 5] = [(1, 0, 0), (2, 0, 0), (2, 1, 0), (2, 0, 1), (2, 1, 1)];
+
+    fn sampled(image: &RgbImage, step: u32, dx: u32, dy: u32) -> RgbImage {
+        RgbImage::from_fn(
+            (image.width() - dx).div_ceil(step),
+            (image.height() - dy).div_ceil(step),
+            |x, y| *image.get_pixel(x * step + dx, y * step + dy),
+        )
+    }
+
+    fn inventory_with_flasks(image: &mut RgbImage, left: u32) {
+        inventory(image, left);
+        rect(image, left + 95, 254, 13, 19, Rgb([152, 25, 20]));
+        rect(image, left + 225, 255, 14, 20, Rgb([22, 57, 157]));
+        for y in [321, 348, 374, 400] {
+            rect(image, left + 8, y + 1, 317, 1, Rgb([26, 21, 13]));
+        }
+    }
+
+    #[test]
+    fn inventory_tooltips_leave_the_items_guide_at_the_same_grid_corner() {
+        let left = 627;
+        let mut base = RgbImage::new(960, 540);
+        inventory_with_flasks(&mut base, left);
+        for (label, x, y, w, h) in [
+            ("backpack", 0, 284, 333, 148),
+            ("flasks and top bag rows", 0, 186, 333, 174),
+            ("title and close button", 0, 0, 333, 103),
+            ("left half including title", 0, 0, 196, 430),
+            ("right half including close button", 137, 0, 196, 430),
+        ] {
+            let mut covered = base.clone();
+            rect(&mut covered, left + x, y, w, h, Rgb([16, 13, 18]));
+            for (step, dx, dy) in SAMPLING {
+                let found = guide_panels(&sampled(&covered, step, dx, dy));
+                assert!(
+                    found.inventory.is_some(),
+                    "lost inventory under {label}, sample {step} ({dx},{dy})"
+                );
+                check_position(found.inventory, base.dimensions(), [635., 287.], 627., 6.);
+            }
+        }
+    }
+
+    #[test]
+    fn items_launcher_leaves_space_above_the_first_backpack_row() {
+        let mut image = RgbImage::new(960, 540);
+        inventory(&mut image, 627);
+        let found = guide_panels(&image).inventory.unwrap();
+        let clearance = 292. - found.anchor[1] * 540.;
+        assert!(
+            (4.0..=9.0).contains(&clearance),
+            "clearance was {clearance}px at this UI scale"
+        );
+    }
+
+    #[test]
+    fn an_inset_inventory_stays_open_under_a_tooltip_and_closes_with_the_game_panel() {
+        let mut clear = RgbImage::new(1280, 540);
+        skills(&mut clear, 19, 0);
+        let closed = clear.clone();
+        inventory_with_flasks(&mut clear, 900);
+        let mut covered = clear.clone();
+        rect(&mut covered, 900, 0, 333, 153, Rgb([16, 13, 18]));
+        for (step, dx, dy) in SAMPLING {
+            let mut tracker = GuidePanelTracker::default();
+            let start = tracker.detect(&sampled(&clear, step, dx, dy));
+            assert!(start.skills.is_some() && start.inventory.is_some());
+            for _ in 0..4 {
+                let hovered = tracker.detect(&sampled(&covered, step, dx, dy));
+                assert_eq!(
+                    hovered, start,
+                    "tooltip moved or closed the inset inventory"
+                );
+            }
+            let remaining = tracker.detect(&sampled(&closed, step, dx, dy));
+            assert_eq!(remaining.skills, start.skills);
+            assert!(remaining.inventory.is_none());
+        }
+    }
+
+    #[test]
+    fn an_inset_inventory_can_open_with_the_item_tooltip_already_visible() {
+        let mut image = RgbImage::new(1280, 540);
+        inventory_with_flasks(&mut image, 900);
+        // Only the left-hand ornament, life flask and left part of the bag
+        // remain visible. The panel is inset and the close button is hidden.
+        rect(&mut image, 1037, 0, 196, 430, Rgb([16, 13, 18]));
+        for (step, dx, dy) in SAMPLING {
+            let found = guide_panels(&sampled(&image, step, dx, dy));
+            check_position(found.inventory, image.dimensions(), [908., 287.], 900., 6.);
+        }
+    }
+
+    #[test]
+    fn searching_for_an_inset_inventory_rejects_broad_bands_in_the_game_world() {
+        let left = 900;
+        let mut image = RgbImage::new(1280, 540);
+        inventory_with_flasks(&mut image, left);
+        rect(&mut image, left, 0, 333, 48, Rgb([12, 13, 15]));
+        rect(&mut image, left, 285, 333, 148, Rgb([17, 16, 14]));
+        for y in [292, 321, 348, 374, 400, 427] {
+            rect(&mut image, left + 8, y, 317, 6, BRASS);
+        }
+        assert!(guide_panels(&image).inventory.is_none());
+    }
+
+    #[test]
+    fn locates_both_panels_independently_of_the_screen_center_and_scroll_position() {
+        // Inset both frames horizontally and make the window ultrawide.
+        let mut frame = RgbImage::from_pixel(1280, 540, Rgb([40, 51, 38]));
+        inventory(&mut frame, 900);
+        for scroll in [0, 31] {
+            skills(&mut frame, 19, scroll);
+            for (step, dx, dy) in SAMPLING {
+                let found = guide_panels(&sampled(&frame, step, dx, dy));
+                check_position(found.skills, frame.dimensions(), [44., 78.], 352., 5.);
+                check_position(found.inventory, frame.dimensions(), [908., 287.], 900., 5.);
+            }
+        }
+    }
+
+    #[test]
+    fn inventory_hover_can_hide_the_title_and_helmet_while_the_backpack_stays_visible() {
+        let mut frame = RgbImage::new(960, 540);
+        inventory(&mut frame, 627);
+        rect(&mut frame, 627, 14, 248, 125, Rgb([5, 5, 6]));
+        rect(&mut frame, 722, 254, 13, 19, Rgb([152, 25, 20]));
+        rect(&mut frame, 852, 255, 14, 20, Rgb([22, 57, 157]));
+        for (step, dx, dy) in SAMPLING {
+            let panels = guide_panels(&sampled(&frame, step, dx, dy));
+            check_position(panels.inventory, frame.dimensions(), [635., 287.], 627., 6.);
+        }
+
+        // The close button and a pair of coloured objects alone are insufficient.
+        rect(&mut frame, 628, 286, 331, 144, Rgb([18, 20, 17]));
+        assert_eq!(guide_panels(&frame), GuidePanels::default());
+    }
+
+    #[test]
+    fn skills_close_button_is_recognized_next_to_red_objects_in_the_game_world() {
+        let mut frame = RgbImage::new(960, 540);
+        skills(&mut frame, 0, 0);
+        rect(&mut frame, 335, 22, 6, 24, Rgb([130, 52, 12]));
+        for (step, dx, dy) in SAMPLING {
+            let panels = guide_panels(&sampled(&frame, step, dx, dy));
+            check_position(panels.skills, frame.dimensions(), [25., 78.], 333., 5.);
+        }
+    }
+
+    #[test]
+    fn skills_survives_dim_or_occluded_first_rows() {
+        let mut frame = RgbImage::new(960, 540);
+        skills(&mut frame, 0, 0);
+        rect(&mut frame, 25, 81, 283, 156, Rgb([19, 17, 15]));
+        for (step, dx, dy) in SAMPLING {
+            let panels = guide_panels(&sampled(&frame, step, dx, dy));
+            check_position(panels.skills, frame.dimensions(), [25., 78.], 333., 5.);
+        }
+    }
+
+    #[test]
+    fn a_shared_game_window_header_or_a_grid_alone_cannot_identify_either_panel() {
+        let mut frame = RgbImage::new(960, 540);
+        // A stash on the left and a different panel on the right.
+        inventory(&mut frame, 0);
+        skills(&mut frame, 627, 0);
+        assert_eq!(guide_panels(&frame), GuidePanels::default());
+        // A correctly positioned grid needs the distinct equipment artwork.
+        inventory(&mut frame, 627);
+        rect(&mut frame, 627, 51, 333, 40, Rgb([25, 23, 20]));
+        assert_eq!(guide_panels(&frame), GuidePanels::default());
+        // A tooltip or world texture with repeated rules lacks a native title.
+        skills(&mut frame, 0, 0);
+        inventory(&mut frame, 627);
+        rect(&mut frame, 0, 0, 960, 43, Rgb([6, 8, 15]));
+        assert_eq!(guide_panels(&frame), GuidePanels::default());
+        assert_eq!(guide_panels(&RgbImage::new(0, 0)), GuidePanels::default());
+    }
+
+    #[test]
+    #[ignore = "requires OVEREXILE_GUIDE_INVENTORY_IMAGE and OVEREXILE_GUIDE_SKILLS_IMAGE"]
+    fn replay_real_panel_captures() {
+        for (env, inventory_open) in [
+            ("OVEREXILE_GUIDE_INVENTORY_IMAGE", true),
+            ("OVEREXILE_GUIDE_SKILLS_IMAGE", false),
+        ] {
+            let frame = image::open(std::env::var(env).unwrap())
+                .unwrap()
+                .into_rgb8();
+            for (step, dx, dy) in SAMPLING {
+                let input = sampled(&frame, step, dx, dy);
+                let start = std::time::Instant::now();
+                let panels = guide_panels(&input);
+                eprintln!(
+                    "{env} {:?} phase ({dx}, {dy}): {panels:?} in {:?}",
+                    input.dimensions(),
+                    start.elapsed()
+                );
+                assert_eq!(panels.inventory.is_some(), inventory_open);
+                assert_eq!(panels.skills.is_some(), !inventory_open);
+            }
+        }
+    }
+}

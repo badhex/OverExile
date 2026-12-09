@@ -63,6 +63,14 @@ pub enum Mode {
     Planning,
     Planner,
     Collapsed,
+    Guide,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GuideKind {
+    Inventory,
+    Skills,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -107,6 +115,9 @@ impl From<serde_json::Value> for HighlightColors {
 pub struct Snapshot {
     pub mode: Mode,
     pub tree: bool,
+    /// Native game panel whose launcher and guide own these rectangles.
+    #[serde(default)]
+    pub game_panel: Option<GuideKind>,
     /// A usable site-owned dialog or non-tree pane, as opposed to a
     /// loading skeleton. It can establish a fresh browser surface.
     #[serde(default)]
@@ -189,7 +200,7 @@ impl SiteLayoutGate {
     pub fn observe(&mut self, snapshot: &Snapshot) -> bool {
         self.established |= snapshot.tree
             || snapshot.mode == Mode::Collapsed
-            || (snapshot.mode == Mode::Planner && snapshot.interactive);
+            || (matches!(snapshot.mode, Mode::Planner | Mode::Guide) && snapshot.interactive);
         self.established
     }
 
@@ -208,6 +219,7 @@ pub enum Message {
     Snapshot(Snapshot),
     Hide,
     Close,
+    Reload,
     #[serde(rename = "report-bug")]
     ReportBug,
     #[serde(rename = "mobalytics-load")]
@@ -250,6 +262,25 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         }
     }
     if let Message::Snapshot(s) = &message {
+        if (s.mode == Mode::Guide) != s.game_panel.is_some() {
+            return None;
+        }
+        if s.mode == Mode::Guide {
+            let [w, h] = s.viewport?;
+            if s.tree
+                || !s.interactive
+                || !w.is_finite()
+                || !h.is_finite()
+                || w <= 0.
+                || h <= 0.
+                || s.rects
+                    .iter()
+                    .chain(&s.panel_rects)
+                    .any(|r| r.width >= 0.8 * w && r.height >= 0.8 * h)
+            {
+                return None;
+            }
+        }
         if s.camera_sync.is_some_and(|id| {
             id == 0
                 || id > 9_007_199_254_740_991
@@ -355,8 +386,7 @@ impl Visibility {
     pub fn hide_until_next_tree(&mut self) {
         self.hidden_for_tree = true;
     }
-    /// A tray pause is independent of the site's temporary Hide control.
-    /// Closing and reopening the tree cannot silently resume it.
+    /// A tray pause persists across changes of game screen.
     pub fn pause(&mut self) {
         self.paused = true;
     }
@@ -371,17 +401,17 @@ impl Visibility {
         &mut self,
         captured_at: Instant,
         target_present: bool,
-        tree_visible: bool,
+        screen_visible: bool,
         target_focused: bool,
         overlay_focused: bool,
         locked: bool,
     ) -> bool {
-        if !tree_visible || !target_present {
+        if !screen_visible || !target_present {
             self.hidden_for_tree = false;
         }
         captured_at.elapsed() < VISIBILITY_TTL
             && target_present
-            && tree_visible
+            && screen_visible
             && (target_focused || overlay_focused)
             && !self.hidden_for_tree
             && !self.paused
@@ -405,6 +435,31 @@ pub struct Marker {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn game_guides_establish_their_own_layout_and_cannot_claim_the_entire_window() {
+        let mut message = serde_json::json!({
+            "type":"snapshot", "mode":"guide", "game_panel":"inventory", "tree":false,
+            "interactive":true, "viewport":[1280,720],
+            "rects":[{"x":850,"y":365,"width":64,"height":24}]
+        });
+        let Some(Message::Snapshot(snapshot)) = parse_message(SITE, &message.to_string()) else {
+            panic!("standalone inventory launcher");
+        };
+        assert!(SiteLayoutGate::default().observe(&snapshot));
+        assert_eq!(snapshot.game_panel, Some(GuideKind::Inventory));
+        assert!(
+            !snapshot.transparent(),
+            "a guide must not request native tree marks"
+        );
+        assert!(snapshot.regions(1280., 720.)[0].contains(875., 375.));
+        assert!(!snapshot.regions(1280., 720.)[0].contains(780., 420.));
+        message["panel_rects"] = serde_json::json!([{"x":0,"y":0,"width":1280,"height":720}]);
+        assert!(parse_message(SITE, &message.to_string()).is_none());
+        message["panel_rects"] = serde_json::json!([]);
+        message["mode"] = "planner".into();
+        assert!(parse_message(SITE, &message.to_string()).is_none());
+    }
 
     #[test]
     fn guide_load_requests_are_authenticated_and_bounded() {
@@ -443,6 +498,18 @@ mod tests {
         assert!(parse_message(SITE, &snapshot("x".repeat(257), vec![])).is_none());
         assert!(parse_message(SITE, &snapshot("life".into(), vec![1; 6001])).is_none());
         assert!(parse_message(SITE, &snapshot("life".into(), vec![0])).is_none());
+    }
+
+    #[test]
+    fn reload_button_uses_the_current_planner_channel() {
+        let channel = "a".repeat(64);
+        let body = serde_json::json!({"type":"reload","channel":channel}).to_string();
+        assert!(matches!(
+            parse_authenticated_message(SITE, &body, &channel),
+            Some(Message::Reload)
+        ));
+        assert!(parse_authenticated_message(SITE, &body, &"b".repeat(64)).is_none());
+        assert!(parse_authenticated_message("https://example.com/", &body, &channel).is_none());
     }
 
     #[test]
@@ -619,6 +686,7 @@ mod tests {
     #[test]
     fn initial_loading_frame_cannot_become_an_opaque_overlay() {
         let snapshot = |mode, tree| Snapshot {
+            game_panel: None,
             mode,
             tree,
             interactive: false,

@@ -52,6 +52,8 @@ change_property = signature(x11, 'XChangeProperty', integer, ptr, ulong, ulong, 
                             integer, integer, ptr, integer)
 map_window = signature(x11, 'XMapWindow', integer, ptr, ulong)
 flush = signature(x11, 'XFlush', integer, ptr)
+select_input = signature(x11, 'XSelectInput', integer, ptr, ulong, C.c_long)
+check_window_event = signature(x11, 'XCheckWindowEvent', integer, ptr, ulong, C.c_long, ptr)
 send_event = signature(x11, 'XSendEvent', integer, ptr, ulong, integer, C.c_long, ptr)
 set_focus = signature(x11, 'XSetInputFocus', integer, ptr, ulong, integer, ulong)
 keysym = signature(x11, 'XStringToKeysym', ulong, C.c_char_p)
@@ -66,8 +68,15 @@ class ClientMessage(C.Structure):
                 ('window', ulong), ('message_type', ulong), ('format', integer), ('data', C.c_long * 5)]
 
 
+class ButtonEvent(C.Structure):
+    _fields_ = [('type', integer), ('serial', ulong), ('send_event', integer), ('display', ptr),
+                ('window', ulong), ('root', ulong), ('subwindow', ulong), ('time', ulong),
+                ('x', integer), ('y', integer), ('x_root', integer), ('y_root', integer),
+                ('state', C.c_uint), ('button', C.c_uint), ('same_screen', integer)]
+
+
 class Event(C.Union):
-    _fields_ = [('message', ClientMessage), ('pad', C.c_long * 24)]
+    _fields_ = [('message', ClientMessage), ('button', ButtonEvent), ('pad', C.c_long * 24)]
 
 
 display = open_display(None)
@@ -129,16 +138,34 @@ def wait_until(test, label, timeout=8):
     raise AssertionError(label)
 
 
-def trusted_click(rect):
-    x, y, w, h = rect
-    px, py = round(x + w / 2), round(y + h / 2)
+def move_pointer(px, py):
     assert 0 <= px < 2560 and 0 <= py < 1440
     assert motion(outer, -1, xoff + px, yoff + py, 0)
-    flush(outer); time.sleep(.08)
+    flush(outer)
+
+
+def trusted_click(rect):
+    x, y, w, h = rect
+    move_pointer(round(x + w / 2), round(y + h / 2))
+    time.sleep(.08)
     assert button(outer, 1, 1, 0)
     flush(outer); time.sleep(.06)
     assert button(outer, 1, 0, 0)
     flush(outer)
+
+
+def click_game(x, y):
+    # A ButtonPress on this private XWayland window independently confirms
+    # delivery through both native overlay surfaces at the requested pixel.
+    mask = 1 << 2
+    event = Event()
+    select_input(display, game, mask)
+    while check_window_event(display, game, mask, C.byref(event)):
+        pass
+    trusted_click((x, y, 0, 0))
+    wait_until(lambda: check_window_event(display, game, mask, C.byref(event)),
+               f'Native game did not receive the click at {(x, y)}')
+    assert (event.button.button, event.button.x_root, event.button.y_root) == (1, x, y)
 
 
 def keys(*names):
@@ -174,6 +201,7 @@ events, lock = queue.Queue(), threading.Lock()
 host_actions = []
 latest, layout, loaded, native_focus, native_dialog_active = None, None, False, False, False
 navigation_count = 0
+reload_accepted = threading.Event()
 
 
 def send(cmd, **args):
@@ -186,6 +214,7 @@ def reader():
     global latest, layout, loaded, native_focus, native_dialog_active, navigation_count
     for line in host.stdout:
         event = json.loads(line)
+        if event.get('kind') == 'reload-accepted': reload_accepted.set()
         if event.get('kind') == 'navigation':
             navigation_count += 1
             latest = layout = None
@@ -351,7 +380,31 @@ def mobalytics_import():
         code = Path('tests/fixtures/planner-file-import.txt').read_text().strip()
         guide = {'title':'Private guide', 'selected':0, 'variants':[
             {'name':'Leveling', 'code':code}, {'name':'Endgame', 'code':code}]}
+        if os.getenv('OE_TEST_MOBALYTICS_GUIDE') == 'full':
+            xml = Path('tests/fixtures/full-guide.xml').read_bytes()
+            guide['fullGuide'] = {'name':'Campaign guide', 'code':base64.urlsafe_b64encode(zlib.compress(xml)).decode()}
     reply(dict(guide, request=host_actions[-1]['request']))
+    if os.getenv('OE_TEST_MOBALYTICS_GUIDE') == 'full':
+        raw=guide['fullGuide']['code']
+        full=ET.fromstring(zlib.decompress(base64.urlsafe_b64decode(raw+'===')))
+        specs=full.findall('./Tree/Spec')
+        labels=[spec.get('title') for spec in specs]
+        assert len(labels)>1 and all(labels)
+        selected=int(full.find('Tree').get('activeSpec','1'))-1
+        click('[data-overexile-guide-full]')
+        picker='[data-testid="build-loadout-name"]'
+        wait_until(lambda: rect(picker) and labels[selected] in evaluate(
+            'document.querySelector('+json.dumps(picker)+').textContent'), 'Full guide did not select its active loadout',30)
+        click(picker)
+        options=evaluate("""[...document.querySelectorAll('[data-testid^="build-loadout-option-exact:"]')]
+          .filter(e=>e.getBoundingClientRect().width).map(e=>e.dataset.testid.slice('build-loadout-option-exact:'.length))""")
+        assert options==labels,(options,labels)
+        target=0 if selected else len(labels)-1
+        click('[data-testid='+json.dumps('build-loadout-option-exact:'+labels[target],ensure_ascii=False)+']')
+        wait_until(lambda: labels[target] in evaluate('document.querySelector('+json.dumps(picker)+').textContent'),
+                   'Changing the imported loadout did not update the planner')
+        print('FULL GUIDE imported one build with',len(labels),'selectable loadouts',flush=True)
+        return
     variant = '#overexile-guide-variant'
     wait_until(lambda: rect(variant), 'Published guide variants did not appear')
     click(variant)
@@ -857,6 +910,15 @@ def planner_windows():
     full('My builds')
     control('browse-place-library')
     full('Library')
+    def library_locked():
+        return evaluate("""(() => {
+          const poe1=document.querySelector('[data-testid=library-build-game-poe1]');
+          const poe2=document.querySelector('[data-testid=library-build-game-poe2]');
+          return poe1?.disabled && !poe2?.disabled && poe2?.getAttribute('aria-pressed')==='true';
+        })()""")
+    wait_until(library_locked, 'Library did not select and lock PoE2')
+    trusted_click(wait_until(lambda: rect(testid('library-build-game-poe1')), 'Missing PoE1 filter'))
+    assert library_locked()
     control('builds-import')
     for action in ('folder-import-choose', 'folder-import-files'):
         if not rect(testid(action)):
@@ -1030,12 +1092,17 @@ try:
             send('regions', mode='planner', rects=[{'x':0,'y':0,'width':2560,'height':1440}])
         show_auth_planner()
         exercise_auth(evaluate, wait_until, kwin_windows(root, host.pid),
-                      lambda x,y: trusted_click((x-1,y-1,2,2)), show_auth_planner)
+                      lambda x,y: trusted_click((x-1,y-1,2,2)), show_auth_planner,
+                      lambda: send("request-reload"), reload_accepted.is_set)
         raise SystemExit(0)
-    copy_from_external_source(tokens[0])
     script = "window.__overexileStartMode='game';window.__overexileChannel='" + 'b' * 64 + "';\n"
+    if os.getenv('OE_TEST_GAME_PANEL_GUIDES'):
+        from test_game_panel_guides import exercise, local_build_script
+        script += local_build_script()
+    else:
+        copy_from_external_source(tokens[0])
     script += 'window.__overexileVersion=' + json.dumps(package_version) + ';\n'
-    script += '(() => {\n' + Path('assets/mobalytics.js').read_text() + '\n' + Path('assets/bridge.js').read_text() + '\n})();'
+    script += '(() => {\nconst guideSources=' + Path('assets/guide-sources.json').read_text() + ';\n' + Path('assets/mobalytics.js').read_text() + '\n' + Path('assets/bridge.js').read_text() + '\n})();'
     script += '\nwindow.__privatePastes=[];document.addEventListener("paste",e=>{' \
               'if(e.target.matches(' + json.dumps(field) + '))window.__privatePastes.push({' \
               'trusted:e.isTrusted,fixture:' + json.dumps(tokens) + '.includes(e.clipboardData?.getData("text/plain"))});},true);'
@@ -1044,6 +1111,10 @@ try:
     send('show', visible=True)
     wait_until(lambda: loaded and layout is not None and latest.get('tree'), 'Actual planner did not load', 35)
     send('ready', ready=True)
+    if os.getenv('OE_TEST_GAME_PANEL_GUIDES'):
+        exercise(evaluate=evaluate, snapshot=lambda: latest, wait_until=wait_until, rect=rect, click=click,
+                 move_pointer=move_pointer, click_game=click_game, screenshot=private_screenshot, root=root)
+        raise SystemExit(0)
     welcome_game = '[data-testid="first-run-game-poe1"]'
     if rect(welcome_game):
         assert evaluate('document.querySelector("[data-overexile-mode-switch]")?.getAttribute("aria-checked")') == 'true'

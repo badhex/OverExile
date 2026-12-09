@@ -31,7 +31,13 @@ For build instructions and development tools, see the [development guide](develo
 3. Select a build in Solved Exile's **Builds** menu.
 4. Use the tree toggle on the toolbar to switch between **Game tree** and **Planner**. The overlay starts on **Game tree**.
 
-The overlay appears when it detects the passive tree. It stays visible when focus moves to another monitor. Closing the tree or minimizing the game hides it. Opening the native Character or Inventory window leaves the overlay visible and clips highlights to the exposed tree.
+OverExile follows the most recently opened game screen among Passives, Inventory, and Skills. Closing that screen returns to the previous one if it is still open. Closing all three or minimizing the game hides the overlay.
+
+### Compare items and skills
+
+In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just above the grid on the left. The selected build’s Items section opens near the middle of the game window. In **Skills**, select **Skills guide** just above the first skill row.
+
+Use the guide controls to inspect gear or gems. Click through the transparent spaces to interact with PoE2 and use the toggle again to put the guide away.
 
 ### Actual allocation and Planning
 
@@ -67,13 +73,17 @@ On KDE Wayland, the overlay follows the PoE2 window. Other windows, desktop pane
 
 ## Saved builds and sign-in
 
+Open **Builds → My builds** to switch between saved builds. When you open a Live build from the PTR, choose **Switch to 0.5 Live** to open the original or **Open copy in 1.0 PTR** to work in the test realm. For a slow account build, **Close My builds** returns to the planner. If a build fails to open, the message beside its name stays visible. Choose **Retry** to open it again, **Versions** to check its history, or **Import** if you have the original code or file.
+
 ### Import builds
 
 The first launch can import the local Firefox build library and restore its active build. If necessary, select your saved build from **Builds**. Live and PTR each keep their own planner state. OverExile remembers the last selected realm.
 
 To open a planner build file, select **File** in the planner's import panel. Choose the file to import it, or cancel to return to the same panel.
 
-To import a public Mobalytics PoE 2 guide, open **Builds → Import → Import a Mobalytics guide**. Paste the guide URL and select **Load guide**. Choose a build variant, select **Import as new build**, then use Solved Exile’s **Save** to keep it in your library.
+To import a public PoE2 guide, open **Builds → Import → Import a guide**. The **?** lists supported sites and link types. Paste the URL and select **Load guide**. Select **Import full guide as one build** to keep all published stages together, or choose a **Build variant** and select **Import selected variant**. Use Solved Exile’s **Save** to keep the new build. Switch stages with the build’s loadout selector. The build’s **Notes** include guide-wide advice and notes labeled by stage.
+
+The importer accepts Mobalytics, Maxroll, PoE2 Vault, PoE Vault, PoEBuilds.cc and RaidDex guides, plus pobb.in and poe.ninja PoE2 build shares. On PoE Vault and PoEBuilds.cc, choose a guide page that links a supported build or planner. PoE2 Vault’s suggested passive names appear in Notes when the author has only published recommendations.
 
 When a guide leaves the base type of a unique item ambiguous, the importer keeps its slot, name, and modifiers in the build’s Notes.
 

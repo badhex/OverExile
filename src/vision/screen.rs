@@ -637,6 +637,13 @@ pub fn is_passive_tree(image: &RgbImage) -> bool {
 }
 
 pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
+    passive_tree_surface_with_panels(image, super::guide_panels(image))
+}
+
+pub fn passive_tree_surface_with_panels(
+    image: &RgbImage,
+    panels: super::GuidePanels,
+) -> Option<TreeSurface> {
     let (w, h) = image.dimensions();
     if w < 320 || h < 220 || w < h / 2 {
         return None;
@@ -659,8 +666,14 @@ pub fn passive_tree_surface(image: &RgbImage) -> Option<TreeSurface> {
     ];
     let [gold, left, right] = heading_rects.map(|rect| frac(rect, warm_gold));
     let heading = gold >= 0.24 && left <= gold * 0.45 && right <= gold * 0.45;
-    let left_panel = side_panel_edge(image, true);
-    let right_panel = side_panel_edge(image, false);
+    // A single-pixel bronze frame can fall between sampled pixels. The
+    // inventory grid or skill rows also establish which tree controls are
+    // covered. The exposed strip must still pass the passive-screen checks.
+    let margin = 0.012 * hf / wf;
+    let left_panel =
+        side_panel_edge(image, true).or_else(|| panels.skills.map(|p| (p.edge + margin).min(1.)));
+    let right_panel = side_panel_edge(image, false)
+        .or_else(|| panels.inventory.map(|p| (p.edge - margin).max(0.)));
     let surface =
         TreeSurface::from_width_fractions(left_panel.unwrap_or(0.0), right_panel.unwrap_or(1.0))?;
     let (l, r) = surface.bounds(wf);
