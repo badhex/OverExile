@@ -279,7 +279,7 @@ capture = """(() => {
  const pngSize=url=>{if(!url)return null;const s=atob(url.slice(url.indexOf(',')+1));const u32=n=>((s.charCodeAt(n)*256+s.charCodeAt(n+1))*256+s.charCodeAt(n+2))*256+s.charCodeAt(n+3);return [u32(16),u32(20)];};
  return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),gameGuide:window.inspectGameGuide?.(),
    mobalytics:window.inspectMobalytics?.(),
-   savedFailure:window.inspectSavedFailure?.(),
+   savedFailure:window.inspectSavedFailure?.(), realmChoice:window.inspectRealmChoice?.(),
    htmlBg:getComputedStyle(document.documentElement).backgroundColor,
    canvasVisibility:getComputedStyle(document.querySelector('.se-tree-bleed-canvas')).visibility,
    toolbarVisibility:getComputedStyle(document.querySelector('.desk-toolbar')).visibility,
@@ -2328,8 +2328,52 @@ saved_build_checks=[
      saved_failure(row=None,waiting=False,open=False)),
 ]
 
-if "--saved-builds-only" in sys.argv:
-    checks=saved_build_checks
+# Solved Exile mounts each sheet in a sibling body portal. Its modal manager
+# gives pointer and keyboard ownership to the portal with the higher z-index.
+REALM_CHOICE_SETUP = """
+document.querySelector('[data-testid=observatory]')?.remove();
+function portal(z,inner) {
+  const host=document.createElement('div');
+  host.setAttribute('data-modal-action-host','');
+  host.style.cssText='position:fixed;inset:0;display:grid;place-items:center;z-index:'+z;
+  host.innerHTML=inner;document.body.append(host);
+  return host;
+}
+const library=portal(210,'<div role="dialog" data-testid="observatory"><button>My builds</button></div>');
+const prompt=portal(200,'<div role="dialog"><button data-testid="ptr-choice-open-live">Switch to Live</button></div>');
+const choice=prompt.querySelector('button');
+window.inspectRealmChoice=()=>{
+  const rect=choice.getBoundingClientRect();
+  return {reachable:document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)===choice,
+    priority:Number(getComputedStyle(prompt).zIndex)>Number(getComputedStyle(library).zIndex),
+    normal:getComputedStyle(prompt).zIndex==='200'};
+};
+window.closeRealmLibrary=()=>library.remove();
+"""
+
+def realm_choice(**expected):
+    def check(snapshot):
+        actual=snapshot["realmChoice"]
+        assert all(actual[k]==v for k,v in expected.items()),actual
+    return check
+
+realm_choice_checks=[
+    ("the right-hand Open reports a failure on its currently selected row",
+     SAVED_FAILURE_SETUP+"""
+     sheet.querySelector('[data-build-key="local:a"]').setAttribute('aria-selected','true');
+     const open=document.createElement('button');open.dataset.testid='builds-detail-open';
+     open.textContent='Open';sheet.append(open);open.click();window.savedToast('Twin guide',true);
+     """,saved_failure(row="local:a")),
+    ("the realm prompt receives the click above My builds", REALM_CHOICE_SETUP,
+     realm_choice(reachable=True,priority=True)),
+    ("a realm prompt outside My builds keeps the site's normal layer","window.closeRealmLibrary()",
+     realm_choice(reachable=True,normal=True)),
+]
+
+if "--realm-choice-only" in sys.argv:
+    checks=realm_choice_checks
+elif "--saved-builds-only" in sys.argv:
+    checks=saved_build_checks+realm_choice_checks
 elif "--mobalytics-only" in sys.argv:
     checks=mobalytics_checks
 elif "--game-guides-only" in sys.argv:
@@ -2357,7 +2401,7 @@ elif "--camera-sync-only" in sys.argv:
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},

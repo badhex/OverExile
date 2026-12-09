@@ -565,6 +565,11 @@
 [data-overexile-guide] :focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 [data-overexile-guide] [hidden], [data-overexile-guide] [role=status]:empty { display: none; }
 [data-overexile-guide] [role=status] { margin: 7px 0 0; }
+/* My builds uses layer 210. Solved Exile gives focus and input to the
+   highest modal, so its nested Live/PTR choice must sit one layer higher. */
+body:has([data-testid="observatory"]) > [data-modal-action-host]:has(button[data-testid="ptr-choice-open-live"]) {
+  z-index: 211 !important;
+}
 [data-overexile-build-error] {
   padding: 8px 12px; margin: 0 0 6px; border-inline-start: 2px solid var(--negative,#da8378);
   background: var(--se-surface-solid,#24252a); color: var(--se-ink-2,inherit);
@@ -3181,14 +3186,16 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
   }
 
   function rememberSavedOpen(event) {
-    const control=event.target.closest?.('[data-testid="builds-load"], [data-testid="builds-row-open"], [data-testid="builds-row"]');
+    const control=event.target.closest?.('[data-testid="builds-load"], [data-testid="builds-row-open"], [data-testid="builds-detail-open"], [data-testid="builds-row"]');
     if (!control) return;
     const menuOpen=control.dataset.testid==='builds-row-open';
-    const row=control.closest('[data-testid="builds-row"]') || (menuOpen?savedOpen?.row:null);
+    const detailOpen=control.dataset.testid==='builds-detail-open';
+    const row=detailOpen ? control.closest(IMPORT_PANEL)?.querySelector('[data-testid="builds-row"][aria-selected="true"]') :
+      control.closest('[data-testid="builds-row"]') || (menuOpen?savedOpen?.row:null);
     if (!row || !row.closest(IMPORT_PANEL)) return;
     const load=row.querySelector('button[data-testid="builds-load"]');
     if (!load || !load.textContent.trim()) return;
-    const attempted=control===load || menuOpen;
+    const attempted=control===load || menuOpen || detailOpen;
     if (savedOpen?.row!==row || attempted) {
       savedOpen?.notice?.remove();
       savedOpen={row,load,attempted,key:row.dataset.buildKey,started:0,
