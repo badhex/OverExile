@@ -2178,8 +2178,8 @@ mod tests {
     fn confirmed_hidden_endpoints_keep_exposed_paths_and_partial_glows() {
         let graph = TreeGraph::from_json(
             r#"{"tree":"Default","nodes":{
-              "1":{"id":"one","name":"One","x":200,"y":540,"out":[2]},
-              "2":{"id":"two","name":"Two","x":200,"y":620},
+              "1":{"id":"one","name":"One","x":144,"y":637,"out":[2]},
+              "2":{"id":"two","name":"Two","x":144,"y":669},
               "3":{"id":"three","name":"Three","x":500,"y":720,"out":[4,5]},
               "4":{"id":"four","name":"Four","x":500,"y":780},
               "5":{"id":"five","name":"Five","x":500,"y":900},
@@ -2259,7 +2259,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .any(|n| n["kind"] == "incorrect" && n["x"] == 200. && n["y"] == 620.));
+            .any(|n| n["kind"] == "incorrect" && n["x"] == 144. && n["y"] == 669.));
         assert!(p["nodes"]
             .as_array()
             .unwrap()
@@ -2275,7 +2275,7 @@ mod tests {
             .unwrap()
             .iter()
             .any(|path| path["kind"] == "incorrect"
-                && path["points"] == json!([[200., 540.], [200., 620.]])));
+                && path["points"] == json!([[144., 637.], [144., 669.]])));
         assert!(p["paths"]
             .as_array()
             .unwrap()
@@ -2283,11 +2283,11 @@ mod tests {
             .any(|path| path["kind"] == "missing"
                 && path["points"] == json!([[500., 720.], [500., 780.]])));
         assert!(
-            exposed_at(&p, 200., 550.) && !exposed_at(&p, 200., 590.),
-            "red stroke keeps visible segment above bottom corner HUD"
+            exposed_at(&p, 144., 647.) && !exposed_at(&p, 144., 666.),
+            "red stroke reaches the upper shoulder of the life globe"
         );
         assert!(
-            exposed_at(&p, 215., 620.),
+            exposed_at(&p, 164., 669.),
             "part of a HUD-clipped node glow remains exposed"
         );
         assert!(
@@ -2322,7 +2322,7 @@ mod tests {
             .iter()
             .any(|n| n["kind"] == "incorrect" && n["x"] == 240. && n["y"] == 550.));
         assert!(moved["paths"].as_array().unwrap().iter().any(
-            |p| p["kind"] == "incorrect" && p["points"] == json!([[200., 540.], [240., 550.]])
+            |p| p["kind"] == "incorrect" && p["points"] == json!([[144., 637.], [240., 550.]])
         ));
     }
 

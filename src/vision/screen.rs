@@ -1,7 +1,9 @@
 //! Identify the visible passive canvas, including native game side windows.
 //! All measurements use rendered colors and geometry, not game state.
-use super::{tree_area_above_hud, FALLBACK_HUD_TOP, LOWER_HUD_CORNER};
+use super::hud::Hud;
 use image::RgbImage;
+
+const FALLBACK_HUD_TOP: f64 = 0.965;
 
 /// Visible region of the game tree. Limits and transient tooltip occlusion
 /// are normalized so every sampled/pyramid level uses the same mask.
@@ -10,6 +12,7 @@ pub struct TreeSurface {
     left: f64,
     right: f64,
     experience_bar_top: f64,
+    hud: Hud,
     tooltip: Option<[f64; 4]>,
     projection_safe: bool,
 }
@@ -20,6 +23,7 @@ impl Default for TreeSurface {
             left: 0.0,
             right: 1.0,
             experience_bar_top: FALLBACK_HUD_TOP,
+            hud: Hud::default(),
             tooltip: None,
             projection_safe: true,
         }
@@ -123,7 +127,10 @@ impl TreeSurface {
         self.can_project()
             && x >= left + pad
             && x < right - pad
-            && tree_area_above_hud(x, y, width, height, pad, self.experience_bar_top)
+            && y >= pad
+            && y < height * self.experience_bar_top - pad
+            && !(y < 0.058 * height + pad && (x - width * 0.5).abs() < 0.34 * height)
+            && !self.hud.occludes(x, y, width, height, pad)
             && !self.tooltip_occludes(x, y, width, height, pad)
     }
 
@@ -151,28 +158,17 @@ impl TreeSurface {
         }
         let (left, right) = self.bounds(width);
         let mut regions = vec![[left, 0., right - left, height * self.experience_bar_top]];
-        // The same corner and fixed-control bounds as tree_area_above_hud, without evidence padding.
-        let corner = height * LOWER_HUD_CORNER;
-        let fixed = [
-            [0., height * FALLBACK_HUD_TOP, corner, height],
-            [width - corner, height * FALLBACK_HUD_TOP, corner, height],
-            [
-                width * 0.5 - height * 0.34,
-                0.,
-                height * 0.68,
-                height * 0.058,
-            ],
-            [width - height * 0.28, 0., height * 0.28, height * 0.27],
-            [0., height * 0.72, height * 0.26, height],
-            [width - height * 0.30, height * 0.72, height * 0.30, height],
-            [0., height * 0.845, height * 0.50, height],
-            [width - height * 0.49, height * 0.845, height * 0.49, height],
+        let title = [
+            width * 0.5 - height * 0.34,
+            0.,
+            height * 0.68,
+            height * 0.058,
         ];
         let tooltip = self
             .tooltip_bounds(width, height)
             .map(|[l, t, r, b]| [l, t, r - l, b - t]);
-        for cut in fixed
-            .into_iter()
+        for cut in std::iter::once(title)
+            .chain(self.hud.rects(width, height))
             .chain(tooltip)
             .chain(exclusions.iter().copied())
         {
@@ -557,6 +553,7 @@ fn experience_bar_top(image: &RgbImage) -> Option<f64> {
 
 fn mask_game_hud(image: &RgbImage, mut surface: TreeSurface) -> TreeSurface {
     surface.experience_bar_top = experience_bar_top(image).unwrap_or(FALLBACK_HUD_TOP);
+    surface.hud = Hud::measure(image);
     tooltip_bounds(image, surface)
         .and_then(|rect| surface.with_tooltip_fractions(rect))
         .unwrap_or(surface)
