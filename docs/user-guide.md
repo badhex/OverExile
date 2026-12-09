@@ -73,6 +73,8 @@ On KDE Wayland, the overlay follows the PoE2 window. Other windows, desktop pane
 
 ## Saved builds and sign-in
 
+Open **Builds → My builds** to switch between saved builds. For a slow account build, **Close My builds** returns to the planner. If a build fails to open, the message beside its name stays visible. Choose **Retry** to open it again, **Versions** to check its history, or **Import** if you have the original code or file.
+
 ### Import builds
 
 The first launch can import the local Firefox build library and restore its active build. If necessary, select your saved build from **Builds**. Live and PTR each keep their own planner state. OverExile remembers the last selected realm.

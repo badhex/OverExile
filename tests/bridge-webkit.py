@@ -279,6 +279,7 @@ capture = """(() => {
  const pngSize=url=>{if(!url)return null;const s=atob(url.slice(url.indexOf(',')+1));const u32=n=>((s.charCodeAt(n)*256+s.charCodeAt(n+1))*256+s.charCodeAt(n+2))*256+s.charCodeAt(n+3);return [u32(16),u32(20)];};
  return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),gameGuide:window.inspectGameGuide?.(),
    mobalytics:window.inspectMobalytics?.(),
+   savedFailure:window.inspectSavedFailure?.(),
    htmlBg:getComputedStyle(document.documentElement).backgroundColor,
    canvasVisibility:getComputedStyle(document.querySelector('.se-tree-bleed-canvas')).visibility,
    toolbarVisibility:getComputedStyle(document.querySelector('.desk-toolbar')).visibility,
@@ -2246,7 +2247,90 @@ for url in ("https://mobalytics.gg.example.invalid/build", "http://mobalytics.gg
                               moba_expect(requests=3+len(guide_test_hosts),invalid="true",
                                           status="Enter an HTTPS guide URL from a supported site."),100))
 
-if "--mobalytics-only" in sys.argv:
+SAVED_FAILURE_SETUP = """
+window.__overexile.setGamePanel(null);
+document.querySelector('[data-testid=observatory]')?.remove();
+const sheet=document.createElement('div');sheet.dataset.testid='observatory';sheet.setAttribute('role','dialog');
+sheet.innerHTML='<button data-testid="builds-import">Import</button><button data-testid="observatory-close">Close</button><section data-testid="builds-list"></section>';
+document.body.append(sheet);
+window.savedActions=[];
+for(const key of ['local:a','cloud:b']){
+ const row=document.createElement('div');row.dataset.testid='builds-row';row.dataset.buildKey=key;
+ row.innerHTML='<button data-testid="builds-load">Twin guide</button><button data-testid="builds-row-more">More</button>';
+ row.firstElementChild.onclick=()=>window.savedActions.push('open '+key);
+ row.lastElementChild.onclick=()=>{
+  const menu=document.createElement('div');menu.setAttribute('role','menu');
+  menu.innerHTML='<button data-testid="builds-versions">Versions</button>';sheet.append(menu);
+  menu.firstElementChild.onclick=()=>{window.savedActions.push('versions '+key);menu.remove()};
+ };
+ sheet.lastElementChild.append(row);
+}
+sheet.firstElementChild.onclick=()=>window.savedActions.push('import');
+sheet.querySelector('[data-testid=observatory-close]').onclick=()=>{window.savedActions.push('close');sheet.remove()};
+window.savedToast=(name,expires=false)=>{
+ const toast=document.createElement('div');toast.dataset.testid='toast';toast.dataset.toastType='error';
+ toast.textContent=name?'Couldn’t load “'+name+'”':'Connect to open';document.body.append(toast);
+ if(expires)setTimeout(()=>toast.remove(),180);
+};
+window.savedAction=label=>[...sheet.querySelectorAll('[data-overexile-build-error] button')].find(e=>e.textContent===label)?.click();
+window.savedLoading=()=>{
+ const loading=document.createElement('div');loading.dataset.testid='observatory-loading';
+ loading.innerHTML='<p>Loading</p><p>Twin guide</p>';sheet.append(loading);
+ window.__overexile.setGamePanel(null);
+};
+window.savedSlow=()=>{
+ const now=Date.now;Date.now=()=>now()+8100;
+ try{window.__overexile.setGamePanel(null)}finally{Date.now=now}
+};
+window.inspectSavedFailure=()=>{
+ const notice=sheet.isConnected&&sheet.querySelector('[data-overexile-build-error]');
+ return {row:notice?.previousElementSibling?.dataset.buildKey||null,actions:window.savedActions,
+  message:notice?notice.querySelector('[role=alert]').textContent:'',toast:!!document.querySelector('[data-testid=toast]'),
+  waiting:!!document.querySelector('[data-overexile-build-wait]'),open:sheet.isConnected};
+};
+window.savedToast('Twin guide');sheet.querySelector('[data-build-key="cloud:b"] [data-testid=builds-load]').click();
+"""
+
+def saved_failure(**fields):
+    def check(snapshot):
+        state=snapshot["savedFailure"]
+        assert all(state.get(key)==value for key,value in fields.items()),state
+    return check
+
+saved_build_checks=[
+    ("a saved-row open ignores prior errors even when two builds share a title",
+     SAVED_FAILURE_SETUP,saved_failure(row=None,actions=["open cloud:b"])),
+    ("a different operation's error leaves the saved row alone",
+     "document.querySelector('[data-testid=toast]').remove();window.savedToast('Other guide',true)",saved_failure(row=None,toast=False)),
+    ("the real load failure stays next to its exact cloud row after its toast expires",
+     "window.savedToast('Twin guide',true)",saved_failure(row="cloud:b",toast=False)),
+    ("Versions opens that same saved build’s native history",
+     "window.savedAction('Versions')",saved_failure(row="cloud:b",actions=["open cloud:b","versions cloud:b"])),
+    ("Retry reopens the same row and clears its old error",
+     "window.savedAction('Retry')",saved_failure(row=None,actions=["open cloud:b","versions cloud:b","open cloud:b"])),
+    ("a second failure leaves the original code import available",
+     "window.savedToast('Twin guide',true)",saved_failure(row="cloud:b")),
+    ("Import invokes the planner’s build import",
+     "window.savedAction('Import')",saved_failure(actions=["open cloud:b","versions cloud:b","open cloud:b","import"])),
+    ("selecting a different saved row discards the previous failure",
+     "document.querySelector('[data-build-key=\"local:a\"] [data-testid=builds-load]').click()",saved_failure(row=None)),
+    ("a generic connection error cannot attach to a device build","window.savedToast(null,true)",saved_failure(row=None)),
+    ("a disconnected cold cloud build keeps its own error after the toast expires",
+     "document.querySelector('[data-build-key=\"cloud:b\"] [data-testid=builds-load]').click();window.savedToast(null,true)",
+     saved_failure(row="cloud:b",toast=False,message="Solved Exile couldn’t retrieve “Twin guide”. Check your connection and try again.")),
+    ("there is no duplicate retry while the cloud request is in flight",
+     "window.savedAction('Retry');window.savedLoading()",saved_failure(row=None,waiting=False)),
+    ("a long cloud read provides the planner’s own close action","window.savedSlow()",saved_failure(waiting=True)),
+    ("finishing the native open clears the wait alongside its loading mask",
+     "document.querySelector('[data-testid=observatory-loading]').remove()",saved_failure(row=None,waiting=False)),
+    ("closing a subsequent slow read delegates to the planner",
+     "document.querySelector('[data-build-key=\"cloud:b\"] [data-testid=builds-load]').click();window.savedLoading();window.savedSlow();document.querySelector('[data-overexile-build-wait] button').click()",
+     saved_failure(row=None,waiting=False,open=False)),
+]
+
+if "--saved-builds-only" in sys.argv:
+    checks=saved_build_checks
+elif "--mobalytics-only" in sys.argv:
     checks=mobalytics_checks
 elif "--game-guides-only" in sys.argv:
     checks=game_guide_checks
@@ -2273,7 +2357,7 @@ elif "--camera-sync-only" in sys.argv:
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},

@@ -565,6 +565,16 @@
 [data-overexile-guide] :focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 [data-overexile-guide] [hidden], [data-overexile-guide] [role=status]:empty { display: none; }
 [data-overexile-guide] [role=status] { margin: 7px 0 0; }
+[data-overexile-build-error] {
+  padding: 8px 12px; margin: 0 0 6px; border-inline-start: 2px solid var(--negative,#da8378);
+  background: var(--se-surface-solid,#24252a); color: var(--se-ink-2,inherit);
+}
+[data-overexile-build-error] p, [data-overexile-build-wait] p { margin: 0 0 5px; }
+[data-overexile-build-wait] { text-align: center; }
+[data-overexile-build-error] button, [data-overexile-build-wait] button {
+  padding: 3px 8px; margin-inline-end: 6px; border: 1px solid var(--border-card,#595662);
+  border-radius: 3px; color: inherit; font: inherit; cursor: pointer;
+}
 /* Suppress only the embedded page shell's entrance, not site dialogs,
    tooltips, or other functional animations. */
 body > .animate-shell-in, [data-build-root].animate-shell-in {
@@ -967,6 +977,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
   let scheduled = false;
   let timerStarted = false;
   let restore = null;
+  let savedOpen = null;
   let searchFocusRequest = null;
   let importFocusRequest = null;
   let cameraSync = null;
@@ -3169,6 +3180,93 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     } catch (_) { /* Site remains usable when storage is unavailable. */ }
   }
 
+  function rememberSavedOpen(event) {
+    const control=event.target.closest?.('[data-testid="builds-load"], [data-testid="builds-row-open"], [data-testid="builds-row"]');
+    if (!control) return;
+    const menuOpen=control.dataset.testid==='builds-row-open';
+    const row=control.closest('[data-testid="builds-row"]') || (menuOpen?savedOpen?.row:null);
+    if (!row || !row.closest(IMPORT_PANEL)) return;
+    const load=row.querySelector('button[data-testid="builds-load"]');
+    if (!load || !load.textContent.trim()) return;
+    const attempted=control===load || menuOpen;
+    if (savedOpen?.row!==row || attempted) {
+      savedOpen?.notice?.remove();
+      savedOpen={row,load,attempted,key:row.dataset.buildKey,started:0,
+        seen:new Set(doc.querySelectorAll('[data-testid="toast"][data-toast-type="error"]'))};
+    }
+  }
+
+  function savedOpenAction(container,label,run) {
+    const button=doc.createElement('button');
+    button.type='button';button.textContent=label;
+    button.addEventListener('click',run);
+    container.append(button);
+  }
+
+  function showSavedOpenError() {
+    const state=savedOpen;
+    if (!state) return;
+    const sheet=state.row.closest(IMPORT_PANEL);
+    if (!state.row.isConnected || state.key!==state.row.dataset.buildKey || !sheet) {
+      state.notice?.remove();
+      savedOpen=null;
+      return;
+    }
+    const name=state.load.textContent.trim();
+    const loading=sheet.querySelector('[data-testid="observatory-loading"]');
+    if (loading) {
+      if (loading.querySelector('p:last-of-type')?.textContent.trim()===name) state.attempted=true;
+      if (!state.attempted) return;
+      if (!state.started) state.started=Date.now();
+      if (Date.now()-state.started>=8000 && !loading.querySelector('[data-overexile-build-wait]')) {
+        const wait=doc.createElement('div');
+        wait.setAttribute('data-overexile-build-wait','');
+        const text=doc.createElement('p');
+        text.setAttribute('role','status');
+        text.textContent='Still waiting for Solved Exile to open this build.';
+        wait.append(text);
+        // Closing My builds invalidates a pending cloud read in the planner. Its
+        // own close handler also protects any evaluation already applying.
+        const close=sheet.querySelector('button[data-testid="observatory-close"]');
+        if (close) savedOpenAction(wait,'Close My builds',()=>close.click());
+        loading.append(wait);
+      }
+      return;
+    }
+    if (!state.attempted || state.notice) return;
+    const cloud=state.key?.startsWith('cloud:');
+    const toast=[...doc.querySelectorAll('[data-testid="toast"][data-toast-type="error"]')].find(e=> {
+      if (state.seen.has(e)) return false;
+      const message=e.textContent.trim();
+      return (cloud && message==='Connect to open') ||
+        (message.includes('“'+name+'”') && /couldn[’']t load|could not load/i.test(message));
+    });
+    if (!toast) return;
+    // Keep the site's failed-open result beside the exact saved row after
+    // its transient toast expires. The planner still owns every action.
+    const notice=doc.createElement('div');
+    notice.setAttribute('data-overexile-build-error','');
+    const message=doc.createElement('p');
+    message.setAttribute('role','alert');
+    message.textContent=toast.textContent.trim()==='Connect to open'?
+      'Solved Exile couldn’t retrieve “'+name+'”. Check your connection and try again.':
+      toast.textContent.trim()+'. Try again, open a saved version, or import the original build code.';
+    notice.append(message);
+    savedOpenAction(notice,'Retry',()=>state.load.click());
+    const more=state.row.querySelector('button[data-testid="builds-row-more"]');
+    if (more) savedOpenAction(notice,'Versions',()=>{
+      more.click();
+      win.requestAnimationFrame(()=>{
+        if (savedOpen===state && sheet.isConnected)
+          doc.querySelector('[role="menu"] [data-testid="builds-versions"]')?.click();
+      });
+    });
+    const openImport=sheet.querySelector('button[data-testid="builds-import"]');
+    if (openImport) savedOpenAction(notice,'Import',()=>openImport.click());
+    state.notice=notice;
+    state.row.after(notice);
+  }
+
   function finishRestore(clear) {
     if (clear && restore) clearPending(restore.id);
     restore = null;
@@ -3229,6 +3327,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     scheduled = false;
     matchLibraryGame();
     if (!ensureElements()) return;
+    showSavedOpenError();
     guideImport?.mount(liveRoute() && preferredMode !== 'collapsed');
     disablePoe1();
     const viewport = [win.innerWidth, win.innerHeight];
@@ -3478,6 +3577,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     for (const type of ['pointerdown','click','auxclick','contextmenu','keydown','keyup'])
       doc.addEventListener(type,blockPoe1,{capture:true,passive:false});
     doc.addEventListener('click',focusBuildImport,{capture:true,passive:true});
+    doc.addEventListener('click',rememberSavedOpen,{capture:true,passive:true});
     doc.addEventListener('click',event=>{
       if (guidePane?.contains(event.target) && event.target.closest(
         '[data-testid^="items-text-row-"], [data-testid^="items-doll-slot-"], [data-picker-anchor]')) {
