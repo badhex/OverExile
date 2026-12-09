@@ -16,7 +16,7 @@ Install a C/C++ compiler, CMake, pkg-config, and curl. The Rust WebView backend 
 ./scripts/run.sh
 ```
 
-For other distributions, install the equivalent development packages through the official package manager. The KDE host requires Qt 6.8 or newer with Quick, QML, WebEngineQuick, WebChannel, LayerShellQt, and KDE GlobalAccel (Ubuntu: `libkf6globalaccel-dev`). Install the QtQuick, QtWebEngine, and QtWebChannel QML runtime modules. On Ubuntu, their packages are `qml6-module-qtquick`, `qml6-module-qtwebengine`, and `qml6-module-qtwebchannel`.
+For other distributions, install the equivalent development packages through the official package manager. The KDE host requires Qt 6.8 or newer with Quick, QML, WebEngineQuick, WebChannel, LayerShellQt, and KDE GlobalAccel (Ubuntu: `libkf6globalaccel-dev`). Install the QtQuick, QtWebEngine, and QtWebChannel QML runtime modules. On Ubuntu, their packages are `qml6-module-qtquick`, `qml6-module-qtwebengine`, and `qml6-module-qtwebchannel`. Install `qml6-module-qtquick-controls`, `qml6-module-qtquick-dialogs`, and `qml6-module-qtquick-templates` for native file dialogs.
 
 The startup script selects the KDE host on KDE Wayland. Use `--backend qt` or `--backend gtk` to select a backend explicitly. See the [command-line options](user-guide.md#command-line-options) for other startup settings.
 

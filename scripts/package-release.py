@@ -93,6 +93,7 @@ sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 libgtk-layer-shell0 \\
   layer-shell-qt liblayershellqtinterface6 libkf6globalaccel6 \\
   qt6-wayland qt6-qpa-plugins qml6-module-qtquick \\
   qml6-module-qtquick-window qml6-module-qtqml-workerscript \\
+  qml6-module-qtquick-controls qml6-module-qtquick-dialogs qml6-module-qtquick-templates \\
   qml6-module-qtwebengine qml6-module-qtwebchannel \\
   curl libglib2.0-bin xdg-utils
 ```

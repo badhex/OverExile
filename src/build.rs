@@ -1974,23 +1974,32 @@ mod tests {
         let shm = path.with_file_name("data.sqlite-shm");
         conn.execute_batch("BEGIN IMMEDIATE").unwrap();
         insert(&conn, LIBRARY, "[]", false);
-        let before = [
-            fs::read(&path).unwrap(),
-            fs::read(&wal).unwrap(),
-            fs::read(&shm).unwrap(),
-        ];
+        let read_db_and_wal = || [fs::read(&path).unwrap(), fs::read(&wal).unwrap()];
+        let before = read_db_and_wal();
+        let shm_stamp = file_stamp(&shm).unwrap().unwrap();
+        // Windows enforces SQLite's exclusive WAL-index byte-range lock,
+        // so reading the entire SHM file during this transaction fails.
+        #[cfg(not(windows))]
+        let before_shm = fs::read(&shm).unwrap();
+        let (snapshot_dir, snapshot) = snapshot_database(&path).unwrap();
+        assert!(!snapshot.with_file_name("data.sqlite-shm").exists());
+        drop(snapshot_dir);
         let imported = import_firefox(Some(profile.path())).unwrap();
         assert_eq!(imported[&history], value);
         assert_eq!(imported[LIBRARY], builds);
-        assert_eq!(
-            before,
-            [
-                fs::read(&path).unwrap(),
-                fs::read(&wal).unwrap(),
-                fs::read(&shm).unwrap()
-            ]
-        );
+        assert_eq!(before, read_db_and_wal());
+        assert_eq!(shm_stamp, file_stamp(&shm).unwrap().unwrap());
+        #[cfg(not(windows))]
+        assert_eq!(before_shm, fs::read(&shm).unwrap());
         conn.execute_batch("ROLLBACK").unwrap();
+
+        // With the writer still open but its exclusive lock released,
+        // check all three files byte-for-byte on every platform as well.
+        let before = read_db_and_wal();
+        let before_shm = fs::read(&shm).unwrap();
+        assert_eq!(imported, import_firefox(Some(profile.path())).unwrap());
+        assert_eq!(before, read_db_and_wal());
+        assert_eq!(before_shm, fs::read(&shm).unwrap());
     }
 
     #[test]
