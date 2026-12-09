@@ -3,7 +3,7 @@ use super::{get_text, slug, source, Guide, Variant};
 use crate::build::mobalytics::author;
 use anyhow::{bail, ensure, Context, Result};
 use scraper::{ElementRef, Html, Selector};
-use std::fmt::Write as _;
+use std::{collections::HashSet, fmt::Write as _};
 use url::Url;
 
 fn css(s: &str) -> Selector {
@@ -117,36 +117,86 @@ pub(super) fn load(url: &Url) -> Result<Guide> {
     };
     ensure!(valid, "Choose an individual PoE2 build detail page.");
     let article = read(url, &get_text(url, &publisher.hosts)?, publisher.id)?;
+    resolve(article, publisher.id, |url| super::load(url.as_str()))
+}
+
+fn is_share(url: &Url) -> bool {
+    source(url).is_ok_and(|s| {
+        matches!(s.id, "ninja" | "pobb")
+            || (s.id == "maxroll" && url.path().starts_with("/poe2/pob/"))
+    })
+}
+
+fn resolve(
+    article: Article,
+    publisher: &str,
+    mut load: impl FnMut(&Url) -> Result<Guide>,
+) -> Result<Guide> {
     let mut targets = article.links;
-    // Index detail cards often link the same author's article and its PoB mirror.
-    // Prefer the article, which also carries all its notes and progression.
-    if publisher.id == "poebuilds" {
-        targets.sort_by_key(|(_, u)| {
-            source(u).map_or(2, |s| usize::from(matches!(s.id, "ninja" | "pobb")))
-        });
-        let mut errors = Vec::new();
-        for (_, target) in targets {
-            match super::load(target.as_str()) {
-                Ok(mut guide) => {
-                    append(&mut guide, &article.title, &article.notes)?;
-                    return Ok(guide);
+    if publisher == "poebuilds" {
+        // An index card often links both an article and that article's raw PoB.
+        targets.sort_by_key(|(_, u)| is_share(u));
+    }
+    let mut cited_shares = HashSet::new();
+    let mut names = HashSet::new();
+    let mut builds = Vec::new();
+    let mut errors = Vec::new();
+    for (label, target) in targets {
+        if cited_shares.contains(&target) {
+            continue;
+        }
+        let guide = match load(&target) {
+            Ok(guide) => guide,
+            Err(error) if publisher == "poebuilds" => {
+                errors.push(format!("{label} ({target}): {error}"));
+                continue;
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("Could not import the linked build {label}."))
+            }
+        };
+        if publisher == "poebuilds" && !is_share(&target) {
+            if let Some(full) = &guide.full_guide {
+                let document = author::document(&full.code)?;
+                if let Some(notes) = document
+                    .get_child("Notes")
+                    .and_then(xmltree::Element::get_text)
+                {
+                    for url in notes
+                        .split_whitespace()
+                        .filter_map(|t| Url::parse(t).ok())
+                        .filter(is_share)
+                    {
+                        cited_shares.insert(url);
+                    }
                 }
-                Err(e) => errors.push(e.to_string()),
             }
         }
-        bail!(
-            "The links on this PoEBuilds.cc page could not be imported. {}",
-            errors.join(" ")
-        );
-    }
-    let mut builds = Vec::new();
-    for (label, target) in targets {
-        let guide = super::load(target.as_str())
-            .with_context(|| format!("Could not import the linked build {label}."))?;
+        // Index cards label their shares by host. Give each setup the source
+        // build name or share ID so two links to the same host stay selectable.
+        let label = if label.is_empty() || source(&target)?.hosts.contains(&label.as_str()) {
+            guide.title.clone()
+        } else {
+            label
+        };
+        let base = label;
+        let mut label = base.clone();
+        for suffix in 2.. {
+            if names.insert(label.to_lowercase()) {
+                break;
+            }
+            label = format!("{base} ({suffix})");
+        }
         builds.push((label, guide));
     }
     let mut entries = builds.into_iter();
-    let (first_label, mut guide) = entries.next().context("No published build links.")?;
+    let Some((first_label, mut guide)) = entries.next() else {
+        bail!(
+            "The links on this page could not be imported. {}",
+            errors.join(" ")
+        );
+    };
     for (label, linked) in entries {
         let first = guide
             .full_guide
@@ -181,7 +231,7 @@ pub(super) fn load(url: &Url) -> Result<Guide> {
         }
         let mut xml = Vec::new();
         doc.write(&mut xml)?;
-        first.code = author::combine(&first.code, std::str::from_utf8(&xml)?)?;
+        first.code = author::combine(&first.code, std::str::from_utf8(&xml)?, &first_label)?;
         if guide.variants.len() == 1 && first_label != label {
             guide.variants[0].name = first_label.clone();
         }
@@ -202,7 +252,11 @@ pub(super) fn load(url: &Url) -> Result<Guide> {
             "The linked guide exports exceed the import limit."
         );
     }
-    append(&mut guide, &article.title, &article.notes)?;
+    let mut notes = article.notes;
+    if !errors.is_empty() {
+        write!(notes, "\n\nUnavailable build links\n{}", errors.join("\n"))?;
+    }
+    append(&mut guide, &article.title, &notes)?;
     Ok(guide)
 }
 
@@ -210,7 +264,14 @@ fn append(guide: &mut Guide, title: &str, notes: &str) -> Result<()> {
     guide.title = title.to_owned();
     if let Some(full) = &mut guide.full_guide {
         full.name = title.to_owned();
-        full.code = author::append_notes(&full.code, notes)?;
+        let mut document = author::document(&full.code)?;
+        if let Some(build) = document.get_mut_child("Build") {
+            build
+                .attributes
+                .insert("buildName".into(), title.to_owned());
+        }
+        author::add_notes(&mut document, notes);
+        full.code = author::write_code(&document)?;
     }
     for v in &mut guide.variants {
         v.code = author::append_notes(&v.code, notes)?;
@@ -221,6 +282,79 @@ fn append(guide: &mut Guide, title: &str, notes: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retains_distinct_video_shares_and_skips_a_raw_mirror_already_in_the_article() {
+        let mirror = "https://pobb.in/first";
+        let planner = "https://maxroll.gg/poe2/planner/example";
+        let other = "https://pobb.in/other";
+        let page = Article {
+            title: "Campaign progression".into(),
+            notes: "Author's video notes".into(),
+            links: vec![
+                ("pobb.in".into(), Url::parse(mirror).unwrap()),
+                ("Maxroll".into(), Url::parse(planner).unwrap()),
+                ("pobb.in".into(), Url::parse(other).unwrap()),
+            ],
+        };
+        let mut loaded = Vec::new();
+        let combined = resolve(page, "poebuilds", |u| {
+            loaded.push(u.as_str().to_owned());
+            let (name, id, note) = if u.as_str() == planner {
+                ("Starter", "12", mirror)
+            } else {
+                ("Mapping", "45", other)
+            };
+            let xml = format!(r#"<PathOfBuilding2><Build buildName="{name}"/><Tree activeSpec="1"><Spec nodes="{id}"/></Tree><Items activeItemSet="1"><Item id="1">{name} boots</Item><ItemSet id="1"><Slot name="Boots" itemId="1"/></ItemSet></Items><Skills activeSkillSet="1"><SkillSet id="1"/></Skills><Config activeConfigSet="1"><ConfigSet id="1"/></Config></PathOfBuilding2>"#);
+            let doc = xmltree::Element::parse(xml.as_bytes())?;
+            super::super::pob::from_code(name, &author::write_code(&doc)?, note)
+        }).unwrap();
+        assert_eq!(loaded, [planner, other]);
+        assert_eq!(
+            combined
+                .variants
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Maxroll", "Mapping"]
+        );
+        let xml = author::document(&combined.full_guide.unwrap().code).unwrap();
+        assert_eq!(
+            xml.get_child("Build").unwrap().attributes["buildName"],
+            "Campaign progression"
+        );
+        for (section, kind) in [
+            ("Tree", "Spec"),
+            ("Items", "ItemSet"),
+            ("Skills", "SkillSet"),
+            ("Config", "ConfigSet"),
+        ] {
+            let sets = xml
+                .get_child(section)
+                .unwrap()
+                .children
+                .iter()
+                .filter_map(xmltree::XMLNode::as_element)
+                .filter(|e| e.name == kind)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                sets.iter()
+                    .map(|e| e.attributes["title"].as_str())
+                    .collect::<Vec<_>>(),
+                ["Maxroll", "Mapping"]
+            );
+            if section == "Items" {
+                assert_eq!(sets[0].get_child("Slot").unwrap().attributes["itemId"], "1");
+                assert_eq!(sets[1].get_child("Slot").unwrap().attributes["itemId"], "2");
+            }
+        }
+        assert!(xml
+            .get_child("Notes")
+            .unwrap()
+            .get_text()
+            .unwrap()
+            .contains("Author's video notes"));
+    }
+
     #[test]
     fn detail_links_belong_to_the_requested_video() {
         let page = r#"<main><h1>Chosen build</h1><div class="build-card"><a class="build-card-title" href="https://www.youtube.com/watch?v=chosen">Chosen</a><a class="build-card-tag--ext" href="https://pobb.in/current">PoB</a></div>

@@ -190,7 +190,7 @@ pub(super) fn from_stages_with_author(
         }
     }
     let full = build_xml(stages, selected, name, &full_notes).and_then(|xml| match authored {
-        Some(code) => author::combine(code, &xml),
+        Some(code) => author::combine(code, &xml, "Author’s main build"),
         None => full_code(&xml),
     });
     Ok(make_guide(name, full, variants, single_selected))

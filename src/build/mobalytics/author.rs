@@ -13,7 +13,7 @@ pub(crate) fn document(code: &str) -> Result<Element> {
         .context("The publisher did not provide a Path of Building 2 export.")?;
     let mut xml = String::new();
     ZlibDecoder::new(data.as_slice())
-        .take((MAX_BODY + 1) as u64)
+        .take(MAX_BODY + 1)
         .read_to_string(&mut xml)?;
     ensure!(
         xml.len() <= MAX_BODY as usize && !xml.contains("<!DOCTYPE") && !xml.contains("<!ENTITY"),
@@ -103,7 +103,7 @@ fn offset(element: &mut Element, key: &str, delta: usize) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn combine(code: &str, published: &str) -> Result<String> {
+pub(crate) fn combine(code: &str, published: &str, base_label: &str) -> Result<String> {
     let mut main = document(code)?;
     let guide = Element::parse(published.as_bytes())?;
     if let Some(name) = guide
@@ -131,12 +131,12 @@ pub(crate) fn combine(code: &str, published: &str) -> Result<String> {
         .filter_map(|s| s.attributes.get("title"))
         .map(|s| s.to_lowercase())
         .collect();
-    let mut main_name = String::from("Author’s main build");
+    let mut main_name = base_label.to_owned();
     for number in 2.. {
         if !reserved.contains(&main_name.to_lowercase()) {
             break;
         }
-        main_name = format!("Author’s main build ({number})");
+        main_name = format!("{base_label} ({number})");
     }
     let max_item = main
         .get_child("Items")
