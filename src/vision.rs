@@ -1,3 +1,5 @@
+mod panels;
+pub use panels::{guide_panels, GuidePanelPosition, GuidePanels};
 mod power;
 pub use power::register_power_image;
 mod quick;
@@ -43,7 +45,9 @@ pub struct VisibleNode {
 }
 
 mod screen;
-pub use screen::{is_passive_tree, passive_tree_surface, TreeSurface};
+pub use screen::{
+    is_passive_tree, passive_tree_surface, passive_tree_surface_with_panels, TreeSurface,
+};
 
 #[derive(Clone, Copy, Debug)]
 struct Point {
@@ -3668,6 +3672,36 @@ mod tests {
         for y in 0..h {
             im.put_pixel(border, y, Rgb([65, 50, 32]));
         }
+    }
+
+    #[test]
+    fn inventory_evidence_preserves_an_open_passive_tree_when_sampling_misses_its_frame() {
+        let mut image = scene(1280, 720);
+        paint_side_window(&mut image, false);
+        let edge = 1280 - (720.0_f64 * 0.615).round() as u32;
+        for y in 0..720 {
+            image.put_pixel(edge, y, Rgb([21, 17, 13]));
+        }
+        for y in 10..23 {
+            for x in 10..23 {
+                image.put_pixel(x, y, Rgb([64, 172, 201]));
+            }
+        }
+        let panels = GuidePanels {
+            inventory: Some(GuidePanelPosition {
+                anchor: [0.67, 0.54],
+                edge: f64::from(edge) / 1280.,
+            }),
+            skills: None,
+        };
+        assert!(passive_tree_surface_with_panels(&image, GuidePanels::default()).is_none());
+        assert!(passive_tree_surface_with_panels(&image, panels).is_some());
+        for x in 520..760 {
+            for y in 0..35 {
+                image.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        assert!(passive_tree_surface_with_panels(&image, panels).is_none());
     }
 
     #[test]

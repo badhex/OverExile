@@ -1,0 +1,245 @@
+use overexile::{
+    overlay::{GuideKind, Mode, Snapshot},
+    vision::GuidePanels,
+};
+use serde::Serialize;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(super) struct GamePanel {
+    pub kind: GuideKind,
+    /// Bottom-left of the launcher in normalized game-window coordinates.
+    pub anchor: [f64; 2],
+    /// Inner edge of the game panel, in the same horizontal coordinates.
+    pub edge: f64,
+}
+
+impl GamePanel {
+    fn moved_from(self, previous: Self, viewport: [f64; 2]) -> bool {
+        // The animated Skills border can move the measured inner edge by up
+        // to 12 px at 1440p while the launcher remains in the same place.
+        let [width, height] = viewport;
+        (self.anchor[0] - previous.anchor[0]).abs() * width > 4.
+            || (self.anchor[1] - previous.anchor[1]).abs() * height > 4.
+            || (self.edge - previous.edge).abs() * width > 12.
+    }
+
+    pub fn status(self) -> &'static str {
+        match self.kind {
+            GuideKind::Inventory => "Inventory · Items guide",
+            GuideKind::Skills => "Skills guide",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    Passives,
+    Guide(GuideKind),
+}
+
+/// Remember opening order on the capture thread, before the latest-frame
+/// mailbox can coalesce an intermediate frame seen by the game.
+#[derive(Default)]
+pub(super) struct ScreenHistory {
+    open: Vec<Screen>,
+}
+
+impl ScreenHistory {
+    pub fn observe(&mut self, passives: bool, panels: GuidePanels) -> (bool, Option<GamePanel>) {
+        use GuideKind::{Inventory, Skills};
+        use Screen::{Guide, Passives};
+        let visible = |screen: Screen| match screen {
+            Passives => passives,
+            Guide(Inventory) => panels.inventory.is_some(),
+            Guide(Skills) => panels.skills.is_some(),
+        };
+        self.open.retain(|screen| visible(*screen));
+        // If the first capture already contains several screens there is no
+        // observed opening order. Prefer a side panel in that one case.
+        for screen in [Passives, Guide(Inventory), Guide(Skills)] {
+            if visible(screen) && !self.open.contains(&screen) {
+                self.open.push(screen);
+            }
+        }
+        let game_panel = match self.open.last() {
+            Some(Guide(kind)) => {
+                let position = match kind {
+                    Inventory => panels.inventory,
+                    Skills => panels.skills,
+                };
+                position.map(|position| GamePanel {
+                    kind: *kind,
+                    anchor: position.anchor,
+                    edge: position.edge,
+                })
+            }
+            _ => None,
+        };
+        (self.open.last() == Some(&Passives), game_panel)
+    }
+}
+
+/// Wait for a fresh matching browser layout before installing its native
+/// input mask. A full planner snapshot can arrive while a side panel opens.
+#[derive(Default)]
+pub(super) struct GuidePresentation {
+    panel: Option<GamePanel>,
+    changed_at: Option<Instant>,
+    last_sent: Option<Instant>,
+}
+
+impl GuidePresentation {
+    pub fn synchronize(
+        &mut self,
+        panel: Option<GamePanel>,
+        snapshot: Option<&Snapshot>,
+        received_at: Instant,
+        now: Instant,
+    ) -> (Option<String>, bool) {
+        let changed = panel.map(|p| p.kind) != self.panel.map(|p| p.kind);
+        let moved = self.panel.zip(panel).is_some_and(|(previous, current)| {
+            let viewport = snapshot.and_then(|s| s.viewport).unwrap_or([1920., 1080.]);
+            current.moved_from(previous, viewport)
+        });
+        if changed {
+            self.changed_at = Some(now);
+        }
+        if changed || moved {
+            self.panel = panel;
+        }
+        let matches = snapshot.is_some_and(|s| {
+            s.game_panel == panel.map(|p| p.kind) && (s.mode == Mode::Guide) == panel.is_some()
+        }) && self.changed_at.is_none_or(|at| received_at >= at);
+        let retry = !matches
+            && snapshot.is_some()
+            && self
+                .last_sent
+                .is_none_or(|at| now.duration_since(at) >= Duration::from_millis(500));
+        if changed || moved || retry {
+            self.last_sent = Some(now);
+            let argument = serde_json::json!(self.panel);
+            return (
+                Some(format!("window.__overexile?.setGamePanel({argument})")),
+                matches && !changed,
+            );
+        }
+        (None, matches)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopening_a_game_screen_takes_precedence_and_closing_it_restores_the_previous_one() {
+        let mut history = ScreenHistory::default();
+        use overexile::vision::GuidePanelPosition;
+        let inventory = Some(GuidePanelPosition {
+            anchor: [0.66, 0.54],
+            edge: 0.65,
+        });
+        let skills = Some(GuidePanelPosition {
+            anchor: [0.03, 0.16],
+            edge: 0.35,
+        });
+        let mut observe = |passives, inventory, skills| {
+            let (tree, guide) = history.observe(passives, GuidePanels { inventory, skills });
+            (tree, guide.map(|p| p.kind))
+        };
+        use GuideKind::{Inventory, Skills};
+        assert_eq!(observe(true, None, None), (true, None));
+        assert_eq!(observe(true, inventory, None), (false, Some(Inventory)));
+        assert_eq!(observe(true, inventory, skills), (false, Some(Skills)));
+        assert_eq!(observe(false, inventory, skills), (false, Some(Skills)));
+        assert_eq!(observe(true, inventory, skills), (true, None));
+        assert_eq!(observe(false, inventory, skills), (false, Some(Skills)));
+        assert_eq!(observe(false, inventory, None), (false, Some(Inventory)));
+        assert_eq!(observe(false, None, None), (false, None));
+        assert_eq!(observe(false, None, skills), (false, Some(Skills)));
+    }
+
+    #[test]
+    fn a_moving_panel_keeps_its_live_input_mask_and_filters_capture_jitter() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(50);
+        let skills: Snapshot = serde_json::from_value(serde_json::json!({
+            "mode":"guide","game_panel":"skills","tree":false,"viewport":[2560,1440]
+        }))
+        .unwrap();
+        let first = GamePanel {
+            kind: GuideKind::Skills,
+            anchor: [0.026709375, 0.14444444444444443],
+            edge: 0.346875,
+        };
+        let mut state = GuidePresentation::default();
+        assert!(!state.synchronize(Some(first), None, now, now).1);
+        let jitter = GamePanel {
+            anchor: [0.02646875, 0.14305555555555555],
+            edge: 0.34375,
+            ..first
+        };
+        assert_eq!(
+            state.synchronize(Some(jitter), Some(&skills), later, later),
+            (None, true)
+        );
+        let moved = GamePanel {
+            anchor: [0.04, 0.18],
+            ..first
+        };
+        let (update, ready) = state.synchronize(Some(moved), Some(&skills), later, later);
+        assert!(update.is_some() && ready);
+        assert_eq!(
+            state.synchronize(Some(moved), Some(&skills), later, later),
+            (None, true)
+        );
+    }
+
+    #[test]
+    fn stale_full_window_or_outgoing_guide_masks_are_never_reused() {
+        let now = Instant::now();
+        let later = |ms| now + Duration::from_millis(ms);
+        let standard: Snapshot =
+            serde_json::from_value(serde_json::json!({"mode":"planner","tree":false})).unwrap();
+        let skills: Snapshot = serde_json::from_value(
+            serde_json::json!({"mode":"guide","game_panel":"skills","tree":false}),
+        )
+        .unwrap();
+        let panel = Some(GamePanel {
+            kind: GuideKind::Skills,
+            anchor: [0.03, 0.16],
+            edge: 0.35,
+        });
+        let mut presentation = GuidePresentation::default();
+        assert_eq!(
+            presentation.synchronize(None, Some(&standard), now, now),
+            (None, true)
+        );
+        let (command, ready) = presentation.synchronize(panel, Some(&standard), now, later(10));
+        assert!(command.unwrap().contains(r#""kind":"skills""#) && !ready);
+        assert_eq!(
+            presentation.synchronize(panel, Some(&standard), later(15), later(20)),
+            (None, false)
+        );
+        assert_eq!(
+            presentation.synchronize(panel, Some(&skills), later(25), later(30)),
+            (None, true)
+        );
+        assert!(
+            !presentation
+                .synchronize(None, Some(&skills), later(25), later(40))
+                .1
+        );
+        assert!(
+            !presentation
+                .synchronize(None, Some(&standard), now, later(45))
+                .1
+        );
+        assert!(
+            presentation
+                .synchronize(None, Some(&standard), later(50), later(55))
+                .1
+        );
+    }
+}

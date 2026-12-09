@@ -90,7 +90,7 @@ def main(executable, managed=False, qt=False):
                          lambda: ack_path.is_file() and ack_path.read_text() == ack_token)
                 wait_for("initially paused planner", lambda: not mapped())
                 click("Show / resume")
-            resumed = "Overlay: Waiting for passive tree" if qt else "Overlay: Standalone planner"
+            resumed = "Overlay: Waiting for Passives, Inventory or Skills" if qt else "Overlay: Standalone planner"
             row(resumed)
             if not qt:
                 wait_for("visible isolated planner", mapped)

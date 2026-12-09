@@ -2067,6 +2067,7 @@ mod tests {
                 .unwrap();
                 let snapshot: Snapshot=serde_json::from_value(json!({"mode":"game","tree":true,"revision":1,"viewport":[dims.0,dims.1],"show_allocated":kind=="completed"})).unwrap();
                 let frame = FrameUpdate {
+                    game_panel: None,
                     target: None,
                     tree: true,
                     captured_at: Instant::now(),
@@ -2205,6 +2206,7 @@ mod tests {
             }
         };
         let mut frame = FrameUpdate {
+            game_panel: None,
             target: None,
             tree: true,
             captured_at: Instant::now(),
@@ -2364,6 +2366,7 @@ mod tests {
         // Repeated matching IDs are not repeated rings.
         nodes.push(*nodes.iter().find(|n| n.id == 10).unwrap());
         let frame = FrameUpdate {
+            game_panel: None,
             target: None,
             tree: true,
             captured_at: Instant::now(),
@@ -2432,6 +2435,7 @@ mod tests {
         })
         .collect();
         let frame = FrameUpdate {
+            game_panel: None,
             target: None,
             tree: true,
             captured_at: Instant::now(),
@@ -3029,6 +3033,7 @@ mod tests {
             confidence: 1.,
         };
         let mut frame = FrameUpdate {
+            game_panel: None,
             target: None,
             tree: true,
             captured_at: Instant::now(),
@@ -3217,6 +3222,7 @@ mod tests {
             .collect();
         let dims = (f64::from(raw.width()), f64::from(raw.height()));
         let frame = FrameUpdate {
+            game_panel: None,
             target: None,
             tree: true,
             captured_at: Instant::now(),
@@ -3229,6 +3235,7 @@ mod tests {
             locked: false,
         };
         let snapshot = Snapshot {
+            game_panel: None,
             mode: Mode::Game,
             tree: true,
             interactive: false,
@@ -3313,6 +3320,7 @@ mod tests {
         }))
         .unwrap();
         let frame = FrameUpdate {
+            game_panel: None,
             target: None,
             tree: true,
             captured_at: Instant::now(),
@@ -3343,6 +3351,7 @@ mod tests {
             locked: false,
         };
         let snapshot = Snapshot {
+            game_panel: None,
             mode: Mode::Game,
             tree: true,
             interactive: false,
@@ -3621,6 +3630,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            game_panel: None,
             target: None,
             tree: true,
             captured_at: Instant::now(),
@@ -3733,6 +3743,7 @@ mod tests {
         });
         state.rendered_signature = Some((1, 0, 1, 1, 1, 1, 0, 0));
         let snapshot = Snapshot {
+            game_panel: None,
             mode: Mode::Collapsed,
             tree: false,
             interactive: false,
@@ -3788,6 +3799,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            game_panel: None,
             target: None,
             tree: true,
             captured_at: Instant::now(),

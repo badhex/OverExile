@@ -288,6 +288,7 @@ pub(super) fn run(
     let mut native_dialog = false;
     let mut search_hotkey_enabled = false;
     let mut site_layout = overlay::SiteLayoutGate::default();
+    let mut guide_presentation = GuidePresentation::default();
     let mut last_layout = None::<(Vec<Rect>, Vec<Rect>, Option<Mode>)>;
     let mut last_snapshot = Instant::now();
     let mut status = String::new();
@@ -305,7 +306,7 @@ pub(super) fn run(
     let mut presented_max = Duration::ZERO;
     let mut last_present_log = Instant::now();
 
-    eprintln!("KDE native overlay running. Open the PoE2 passive tree.");
+    eprintln!("KDE native overlay running. Open PoE2 Passives, Inventory or Skills.");
     loop {
         let mut dirty = false;
         while let Ok(event) = events.try_recv() {
@@ -406,6 +407,7 @@ pub(super) fn run(
                     }
                 }
                 "navigation" => {
+                    guide_presentation = GuidePresentation::default();
                     updates.rotate_toolbar_offer();
                     last_update_offer = None;
                     site_layout.reset();
@@ -516,7 +518,7 @@ pub(super) fn run(
                         }
                         Message::InstallUpdate { token } => {
                             let activity = Activity {
-                                tree_open: frame.tree,
+                                game_screen_open: frame.screen_open(),
                                 overlay_visible: visible
                                     && ready
                                     && snapshot.as_ref().is_some_and(|s| s.mode != Mode::Collapsed),
@@ -641,7 +643,7 @@ pub(super) fn run(
         }
         let (present, target_focus, locked) = current_target(&target_monitor, &frame);
         let mut activity = Activity {
-            tree_open: frame.tree,
+            game_screen_open: frame.screen_open(),
             overlay_visible: visible,
             planner_only: false,
             authenticating,
@@ -701,12 +703,28 @@ pub(super) fn run(
         let desired = gate.update(
             frame.captured_at,
             present,
-            frame.tree,
+            frame.screen_open(),
             target_focus,
             focus && visible,
             locked,
         );
-        let page_ready = site_layout.established()
+        let (guide_script, matching_panel) = guide_presentation.synchronize(
+            frame.game_panel,
+            snapshot.as_ref(),
+            last_snapshot,
+            Instant::now(),
+        );
+        if let Some(script) = guide_script {
+            if !matching_panel {
+                helper.regions(&[], &[], None)?;
+                helper.send(json!({"cmd":"ready","ready":false}))?;
+                last_layout = None;
+                ready = false;
+            }
+            helper.script(script)?;
+        }
+        let page_ready = matching_panel
+            && site_layout.established()
             && geometry_ack
             && last_snapshot >= configured_at
             && last_snapshot.elapsed() < Duration::from_secs(5)
@@ -830,10 +848,12 @@ pub(super) fn run(
             presented_max = Duration::ZERO;
             render_total = 0.;
         }
-        let next_status = if let Some(text) = planning.status() {
+        let next_status = if let Some(panel) = frame.game_panel {
+            panel.status()
+        } else if let Some(text) = planning.status() {
             text
         } else if !frame.tree {
-            "Waiting for passive tree"
+            "Waiting for Passives, Inventory or Skills"
         } else if snapshot.as_ref().is_some_and(|s| s.mode == Mode::Collapsed) {
             "Overlay hidden · Show OverExile to restore"
         } else if selection.is_none() {
@@ -876,7 +896,7 @@ pub(super) fn run(
             status = next_status.to_owned();
         }
         let state = format!(
-            "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} power={} scoring={} build={}",
+            "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} power={} scoring={} build={}",
             frame.target.is_some(),
             frame.tree,
             game_focused,
@@ -884,6 +904,7 @@ pub(super) fn run(
             ready,
             frame.registration.is_some(),
             snapshot.as_ref().map(|s| s.mode),
+            frame.game_panel.map(|p| p.kind),
             snapshot.as_ref().and_then(|s|s.node_power_key.as_deref()).filter(|s|!s.is_empty()).unwrap_or("off"),
             snapshot.as_ref().is_some_and(|s|s.node_power_loading),
             selection

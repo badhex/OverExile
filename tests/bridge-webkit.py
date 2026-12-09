@@ -276,7 +276,7 @@ capture = """(() => {
  const hudTop=hudRect&&document.elementFromPoint(hudRect.x+hudRect.width/2,hudRect.y+hudRect.height/2);
  const planMessage=window.messages.filter(m=>m.type==='plan-node').at(-1);
  const pngSize=url=>{if(!url)return null;const s=atob(url.slice(url.indexOf(',')+1));const u32=n=>((s.charCodeAt(n)*256+s.charCodeAt(n+1))*256+s.charCodeAt(n+2))*256+s.charCodeAt(n+3);return [u32(16),u32(20)];};
- return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),
+ return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),gameGuide:window.inspectGameGuide?.(),
    htmlBg:getComputedStyle(document.documentElement).backgroundColor,
    canvasVisibility:getComputedStyle(document.querySelector('.se-tree-bleed-canvas')).visibility,
    toolbarVisibility:getComputedStyle(document.querySelector('.desk-toolbar')).visibility,
@@ -2060,7 +2060,114 @@ edge_clip_checks = [
      +SEARCH_SNAPSHOT+".revision,904)",edge_hidden),
 ]
 
-if "--edge-clip-only" in sys.argv:
+GUIDE_SETUP = """
+document.querySelector('[data-testid=observatory]')?.remove();
+const main=document.querySelector('main.desk-work'), items=document.querySelector('#tabpanel-items');
+const scroll=document.createElement('div');scroll.id='guide-scroll';
+scroll.style.cssText='position:absolute;top:60px;left:20px;width:200px;height:116px;overflow-y:auto';
+for(let n=0;n<12;n++){
+  const row=document.createElement('div');row.dataset.testid='items-text-slot-Fixture'+n;
+  row.style.cssText='height:34px;margin-bottom:12px;background:#213044';
+  const b=document.createElement('button');b.id='guide-item-'+n;b.textContent='Fixture boots '+n;row.append(b);scroll.append(row);
+}
+items.append(scroll);
+const button=document.createElement('button');button.id='tab-skills';button.dataset.deskView='skills';
+button.setAttribute('role','tab');button.textContent='Skills';document.querySelector('nav.desk-seg').append(button);
+const skills=document.createElement('div');skills.id='tabpanel-skills';skills.hidden=true;
+skills.innerHTML='<section data-testid="skills-group-0" style="width:180px;margin:32px"><button id="guide-skill" data-picker-anchor="0:0">Fixture skill</button></section>';
+main.append(skills);
+const detail=document.createElement('div');detail.dataset.testid='inspector-gem';
+detail.innerHTML='<div style="height:42px"><button id="guide-gem-level">Gem level</button></div>';document.querySelector('.desk-insp').append(detail);
+document.addEventListener('click',e=>{
+ const tab=e.target.closest('button[data-desk-view]');if(!tab)return;
+ skills.hidden=tab!==button;
+ if(tab===button){main.dataset.deskTab='skills';items.hidden=true;document.querySelector('#tabpanel-tree').hidden=true;}
+});
+const draft=document.createElement('textarea');draft.value='Unsaved planner note';draft.id='guide-draft';
+document.querySelector('#tabpanel-config').append(draft);
+document.querySelector('#tab-config').click();
+window.inspectGameGuide=()=>{
+ const toggle=document.querySelector('[data-overexile-guide-toggle]'),s=window.messages.filter(m=>m.type==='snapshot').at(-1);
+ const box=e=>{const r=e?.getBoundingClientRect();return r&&[r.x,r.y,r.width,r.height]};
+ const hit=(x,y,k)=>s[k].some(r=>r.x<=x&&x<r.x+r.width&&r.y<=y&&y<r.y+r.height);
+ const sc=box(scroll),buttonHit=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+   return [hit(x,y,'rects'),e.contains(document.elementFromPoint(x,y))];};
+ return {toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
+   disabled:toggle?.disabled,gear:buttonHit('guide-item-'+(scroll.scrollTop?5:0)),skill:buttonHit('guide-skill'),
+   detail:buttonHit('guide-gem-level'),back:!!document.querySelector('[data-overexile-guide-back][data-overexile-guide-part]'),
+   gap:sc&&['rects','panel_rects'].map(k=>hit(sc[0]+58,sc[1]+40,k)),tab:main.dataset.deskTab,
+   oldRow:buttonHit('guide-item-0'),draft:draft.value,restored:window.restorationGuard};
+};
+"""
+
+def guide_launcher(state,kind):
+    guide,s=state["gameGuide"],state["s"]
+    assert (s["mode"],s["tree"],s["interactive"],s["game_panel"])==("guide",False,True,kind),s
+    assert len(s["rects"])==1 and s["rects"]==s["panel_rects"] and guide["open"]=="false",guide
+    x,y,w,h=guide["toggle"]
+    assert covers(s["rects"],x+w/2,y+h/2) and not covers(s["rects"],550,370),s
+    return guide
+
+def guide_items(state):
+    guide=state["gameGuide"]
+    assert guide["open"]=="true" and guide["tab"]=="items" and guide["gear"]==[True,True], guide
+    assert guide["gap"]==[False,False] and not covers(state["s"]["rects"],900,450),guide
+
+def guide_skills(state):
+    guide=state["gameGuide"]
+    assert guide["open"]=="true" and guide["tab"]=="skills" and guide["skill"]==[True,True], guide
+    assert not covers(state["s"]["rects"],160,450),state["s"]
+
+def guide_restored(state):
+    guide=state["gameGuide"]
+    assert state["s"]["mode"]=="planner" and guide["tab"]=="config" and guide["draft"]=="Unsaved planner note",guide
+    assert guide["restored"]==["guide",0],guide
+
+def guide_details(state):
+    guide=state["gameGuide"]
+    assert guide["back"] and guide["detail"]==[True,True] and guide["skill"]!=[True,True], guide
+
+TOGGLE_GUIDE="document.querySelector('[data-overexile-guide-toggle]').click()"
+game_guide_checks=[
+    ("game Inventory starts with only its anchored guide launcher",
+     GUIDE_SETUP+"window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54],edge:.65})",
+     lambda s:guide_launcher(s,"inventory")),
+    ("Items controls are clickable while inter-row space and game inventory are exposed",TOGGLE_GUIDE,guide_items),
+    ("scroll clips old item rows and measures the real visible row",
+     "document.querySelector('#guide-scroll').scrollTop=230",guide_items),
+    ("switching to game Skills discards the Inventory surfaces",
+     "window.__overexile.setGamePanel({kind:'skills',anchor:[.025,.16],edge:.35})",lambda s:guide_launcher(s,"skills")),
+    ("the website's actual Skills card responds inside the clear viewport",TOGGLE_GUIDE,guide_skills),
+    ("a selected gem opens its site Inspector inside the available width",
+     "document.querySelector('#guide-skill').click()",guide_details),
+    ("the Inspector Back button restores the gem list before a context change",
+     "document.querySelector('[data-overexile-guide-back]').click()",guide_skills),
+    ("panel close keeps asynchronous tab restoration out of native input", """
+     document.addEventListener('click',function delay(e){
+       if(e.target.id!=='tab-config')return;e.stopImmediatePropagation();document.removeEventListener('click',delay,true);
+       setTimeout(()=>document.querySelector('#tab-config').click(),90);
+     },true);
+     window.__overexile.setGamePanel(null);
+     const pending=window.messages.filter(m=>m.type==='snapshot').at(-1);
+     window.restorationGuard=[pending.mode,pending.rects.length];
+     """,guide_restored),
+    ("an unrelated open planner dialog retains its draft and tab", """
+     document.querySelector('#dialoghost').hidden=false;
+     window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54]});
+     """+TOGGLE_GUIDE,
+     lambda s:(guide_launcher(s,"inventory"),assert_dialog_preserved(s))),
+    ("physical reopen after the dialog starts collapsed",
+     "window.__overexile.setGamePanel(null);document.querySelector('#dialoghost').hidden=true;"
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54]})",lambda s:guide_launcher(s,"inventory")),
+]
+
+def assert_dialog_preserved(state):
+    guide=state["gameGuide"]
+    assert guide["disabled"] and "dialog" in guide["name"] and guide["tab"]=="config",guide
+
+if "--game-guides-only" in sys.argv:
+    checks=game_guide_checks
+elif "--edge-clip-only" in sys.argv:
     checks=edge_clip_checks
 elif "--source-selection-only" in sys.argv:
     checks=source_selection_checks
@@ -2083,7 +2190,7 @@ elif "--camera-sync-only" in sys.argv:
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},

@@ -1,0 +1,32 @@
+<PathOfBuilding2>
+  <Build targetVersion="0_1" buildName="Guide fixture" level="2" className="Ranger" ascendClassName="None" mainSocketGroup="1"/>
+  <Tree activeSpec="1">
+    <Spec treeVersion="0_5" classInternalId="2" ascendClassId="0" nodes="50459,56651"/>
+  </Tree>
+  <Items activeItemSet="1">
+    <Item id="1">Rarity: RARE
+Quiet Tracks
+Rawhide Boots
+Implicits: 0
+10% increased Movement Speed</Item>
+    <Item id="2">Rarity: NORMAL
+Crude Bow
+Implicits: 0</Item>
+    <Item id="3">Rarity: NORMAL
+Shortbow
+Implicits: 0</Item>
+    <ItemSet id="1" title="Guide gear">
+      <Slot name="Weapon 1" itemId="2"/>
+      <Slot name="Weapon 1 Swap" itemId="3"/>
+      <Slot name="Boots" itemId="1"/>
+    </ItemSet>
+  </Items>
+  <Skills activeSkillSet="1">
+    <SkillSet id="1" title="Guide gems">
+      <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true" label="Lightning Arrow">
+        <Gem nameSpec="Lightning Arrow" enabled="true" level="2"/>
+        <Gem nameSpec="Scattershot" enabled="true" level="1"/>
+      </Skill>
+    </SkillSet>
+  </Skills>
+</PathOfBuilding2>

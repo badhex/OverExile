@@ -1,0 +1,259 @@
+"""Real SolvedExile Items and Skills guides on a private KWin/Xvfb seat."""
+import base64
+import json
+from pathlib import Path
+import time
+import zlib
+
+
+def local_build_script():
+    xml = Path('tests/fixtures/game-panel-guides.xml').read_bytes()
+    code = base64.urlsafe_b64encode(zlib.compress(xml)).decode()
+    row = {'id': 'b_guide_fixture', 'name': 'Guide fixture', 'code': code,
+           'createdAt': 1, 'savedAt': 1, 'summary': {'className': 'Ranger', 'level': 2}}
+    # The live site opens this device build through its normal Library button.
+    return ("localStorage.setItem('solved_exile_poe2_builds_v1',JSON.stringify(" + json.dumps([row]) + "));"
+            "localStorage.setItem('se:firstRunPromptDone','1');"
+            "localStorage.setItem('se_save_local_chosen','1');"
+            "localStorage.setItem('se:game','poe2');\n")
+
+
+def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click_game, screenshot, root):
+    width, height = 2560, 1440
+    game_color = (48, 64, 80)
+    toggle = 'button[data-overexile-guide-toggle]'
+    anchors = {'inventory': [.6621, .5417], 'skills': [.0266, .1625]}
+    active_tab = "document.querySelector('main.desk-work')?.dataset.deskTab"
+
+    def test_id(name):
+        return '[data-testid=' + json.dumps(name) + ']'
+
+    def state(mode, tree, kind=None):
+        def matching():
+            body = snapshot()
+            return body and body['mode'] == mode and body['tree'] is tree and body.get('game_panel') == kind
+        wait_until(matching, f'Expected mode={mode}, tree={tree}, game_panel={kind}')
+
+    def context(kind):
+        edges = {'inventory': .65, 'skills': .35}
+        data = {'kind': kind, 'anchor': anchors[kind], 'edge': edges[kind]} if kind else None
+        evaluate('window.__overexile.setGamePanel(' + json.dumps(data) + ')')
+
+    def covered(rectangles, x, y):
+        return any(r['x'] <= x < r['x'] + r['width'] and r['y'] <= y < r['y'] + r['height']
+                   for r in rectangles)
+
+    def passthrough(x, y, label):
+        # Move off the previous control first so its hover tooltip can clear.
+        move_pointer(x, y)
+        def clear():
+            body = snapshot()
+            return body and all(not covered(body[field], x, y) for field in ('rects', 'panel_rects'))
+        wait_until(clear, f'{label} is covered by a website crop or hit target at {(x, y)}')
+        wait_until(lambda: screenshot().getpixel((x, y)) == game_color,
+                   f'{label} hid the native game pixels at {(x,y)}')
+        click_game(x, y)
+
+    def closed(kind):
+        state('guide', False, kind)
+        tab = 'items' if kind == 'inventory' else 'skills'
+        selector = toggle + f'[aria-expanded=false][aria-controls="tabpanel-{tab}"]'
+        x, y, w, h = wait_until(lambda: rect(selector), f'{kind} toggle is missing')
+        ax, ay = anchors[kind]
+        assert abs(x - ax * width) <= 16 and abs(y + h - ay * height) <= 16, (kind, x, y, w, h)
+        assert evaluate('document.querySelectorAll(' + json.dumps(toggle) + ').length') == 1
+        passthrough(width // 2, height // 2, f'Game center with {kind} folded')
+
+        def only_toggle():
+            body = snapshot()
+            return all(covered(body[field], x + w/2, y + h/2) and all(
+                x-2 <= r['x'] and y-2 <= r['y'] and
+                r['x']+r['width'] <= x+w+2 and r['y']+r['height'] <= y+h+2
+                for r in body[field]) for field in ('rects', 'panel_rects'))
+        wait_until(only_toggle, f'Folded {kind} retained areas outside its toggle')
+
+    def open_guide(kind):
+        click(toggle + '[aria-expanded=false]')
+        state('guide', False, kind)
+        tab = 'items' if kind == 'inventory' else 'skills'
+        wait_until(lambda: rect(toggle + '[aria-expanded=true]') and evaluate(active_tab) == tab,
+                   f'{kind} toggle did not open the SolvedExile {tab} tab')
+
+    def checked_click(selector):
+        # Observe browser delivery independently from the XWayland fixture.
+        evaluate("""(() => {
+          window.__guideTrustedClick = false;
+          document.addEventListener('click', e => {
+            window.__guideTrustedClick = e.isTrusted && !!e.target.closest(SELECTOR);
+          }, {capture: true, once: true});
+        })()""".replace('SELECTOR', json.dumps(selector)))
+        click(selector)
+        wait_until(lambda: evaluate('window.__guideTrustedClick'), f'Trusted click missed {selector}')
+
+    def attr(selector, name):
+        return evaluate('document.querySelector(' + json.dumps(selector) + ')?.getAttribute(' +
+                        json.dumps(name) + ')')
+
+    def center(bounds):
+        x, y, w, h = bounds
+        return round(x + w / 2), round(y + h / 2)
+
+    def inspector(control, name, detail_control):
+        checked_click(control)
+        back = 'button[data-overexile-guide-back]'
+        details = 'document.querySelector("[data-overexile-guide-detail]")?.innerText'
+        wait_until(lambda: rect(back) and name in (evaluate(details) or ''), f'Missing {name} inspector')
+        bounds = wait_until(lambda: rect(test_id(detail_control)), f'Missing {name} inspector control')
+        point = center(bounds)
+        wait_until(lambda: all(covered(snapshot()[key], *point) for key in ('rects', 'panel_rects')),
+                   f'{name} inspector control has no native input or visual region')
+        # Qt WebEngine can retain a previous opaque button underneath a newly
+        # translucent Stash row. Mark the real Edit button with a distinctive
+        # color and observe the compositor output both before and after Back.
+        def marker_pixels():
+            x, y, w, h = bounds
+            patch = screenshot().crop(tuple(map(round, (x, y, x+w, y+h))))
+            return sum(n for n, (r, g, b) in patch.getcolors(patch.width * patch.height)
+                       if r > 190 and g < 70 and b > 140)
+        mark_edit = detail_control == 'inspector-item-edit'
+        if mark_edit:
+            assert marker_pixels() == 0
+            evaluate("""document.querySelector('[data-testid=inspector-item-edit]')
+                     .style.setProperty('background', '#ff00cc', 'important')""")
+            wait_until(lambda: marker_pixels() > 40, 'The real Edit button marker did not paint')
+        checked_click(back)
+        wait_until(lambda: not rect(back) and rect(control), f'Back did not return from {name} to its guide')
+        if mark_edit:
+            wait_until(lambda: marker_pixels() == 0, 'Inspector pixels remained over the selected Stash row')
+            evaluate("""document.querySelector('[data-testid=inspector-item-edit]')
+                     ?.style.removeProperty('background')""")
+
+    def gap(selector, label):
+        # Card IDs reflect build order. The site can lay out granted skills
+        # differently, so choose two adjacent cards by their actual geometry.
+        point = evaluate("""(() => {
+          const cards = [...document.querySelectorAll(SELECTOR)]
+            .map(e => e.closest('section')?.getBoundingClientRect()).filter(r => r?.width && r.height);
+          const gaps = [];
+          for (const a of cards) for (const b of cards) {
+            const top = Math.max(a.top,b.top), bottom = Math.min(a.bottom,b.bottom);
+            const left = Math.max(a.left,b.left), right = Math.min(a.right,b.right);
+            if (a.right+2 < b.left && top < bottom)
+              gaps.push({size:b.left-a.right, x:(a.right+b.left)/2, y:(top+bottom)/2});
+            if (a.bottom+2 < b.top && left < right)
+              gaps.push({size:b.top-a.bottom, x:(left+right)/2, y:(a.bottom+b.top)/2});
+          }
+          const gap = gaps.sort((a,b) => a.size-b.size).find(({x,y}) =>
+            x >= 0 && x < innerWidth && y >= 0 && y < innerHeight &&
+            !cards.some(r => r.left <= x && x < r.right && r.top <= y && y < r.bottom));
+          return gap && [gap.x, gap.y];
+        })()""".replace('SELECTOR', json.dumps(selector)))
+        assert point, f'The site has no visible {label} gap'
+        passthrough(*map(round, point), label)
+
+    click(test_id('desk-builds-button'))
+    click(test_id('browse-place-builds'))
+    click('[data-build-key="local:b_guide_fixture"] ' + test_id('builds-load'))
+    wait_until(lambda: (snapshot().get('build') or {}).get('nodes') == [56651],
+               'The real planner did not calculate the isolated Ranger build', 25)
+    state('game', True)
+    passthrough(width // 2, height // 2, 'Initial passive tree')
+    assert evaluate("typeof window.__overexile.setGamePanel === 'function'"), 'Guide context API is missing'
+
+    context('inventory')
+    closed('inventory')
+    open_guide('inventory')
+    boot = '#tabpanel-items ' + test_id('items-text-row-Boots')
+    wait_until(lambda: evaluate('document.querySelector(' + json.dumps(boot) + ")?.innerText.includes('Quiet Tracks')"),
+               'The Items guide did not show the equipped fixture boots')
+    doll = '#tabpanel-items ' + test_id('items-view-doll')
+    checked_click(doll)
+    wait_until(lambda: attr(doll, 'aria-pressed') == 'true', 'Paper doll did not switch on')
+    checked_click('#tabpanel-items ' + test_id('items-view-list'))
+    wait_until(lambda: rect(boot), 'The equipped list did not return')
+    gap('#tabpanel-items :is([data-testid=items-section-worn], [data-testid=items-section-stash])',
+        'Gap between Equipment and Stash')
+    old_boot = center(wait_until(lambda: rect(boot), 'The Boots row disappeared after the gap click'))
+    # Crossing from the game generates a Wayland pointer enter. Follow it
+    # with motion within the row, as a physical pointer does on hover.
+    move_pointer(old_boot[0] - 5, old_boot[1])
+    time.sleep(.08)
+    move_pointer(*old_boot)
+    tooltip = '[data-testid="item-hover-tooltip"][role="tooltip"]'
+    def hover_shown():
+        return evaluate("""(() => {
+          const t = document.querySelector(SELECTOR);
+          if (!t?.innerText.includes('Quiet Tracks') || getComputedStyle(t).pointerEvents !== 'none') return null;
+          const r = t.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 ? [r.x, r.y, r.width, r.height] : null;
+        })()""".replace('SELECTOR', json.dumps(tooltip)))
+    tip = wait_until(hover_shown, 'Hovering the equipped boots did not show their tooltip')
+    def tooltip_painted():
+        x, y, w, h = tip
+        body, frame = snapshot(), screenshot()
+        for px in range(round(x)+4, round(x+w)-4, 16):
+            for py in range(round(y)+4, round(y+h)-4, 16):
+                if (0 <= px < width and 0 <= py < height and covered(body['panel_rects'], px, py)
+                        and not covered(body['rects'], px, py) and frame.getpixel((px, py)) != game_color):
+                    return True
+        return False
+    wait_until(tooltip_painted, 'The native overlay did not paint the tooltip outside its input regions')
+    inspector(boot, 'Quiet Tracks', 'inspector-item-edit')
+    passthrough(2370, 1080, 'Native inventory')
+    screenshot().save(root / 'qa-guide-inventory.png')
+
+    # Changing game panels while Items is expanded must drop its previous
+    # native masks before the next guide receives any input.
+    context('skills')
+    closed('skills')
+    passthrough(*old_boot, 'Former equipped Boots row')
+    open_guide('skills')
+    gem = '#tabpanel-skills ' + test_id('skills-group-open-0')
+    wait_until(lambda: evaluate('document.querySelector(' + json.dumps(gem) + ")?.innerText.includes('Lightning Arrow')"),
+               'The Skills guide did not show the fixture gem')
+    support = '#tabpanel-skills ' + test_id('skills-text-gem-name-0-1')
+    assert evaluate('document.querySelector(' + json.dumps(support) + ")?.innerText.includes('Scattershot')")
+    weapon_set = '#tabpanel-skills ' + test_id('skills-group-ws-0-2')
+    assert attr(weapon_set, 'aria-pressed') == 'true'
+    checked_click(weapon_set)
+    wait_until(lambda: attr(weapon_set, 'aria-pressed') == 'false', 'Gem weapon-set selection did not change')
+    checked_click(weapon_set)
+    wait_until(lambda: attr(weapon_set, 'aria-pressed') == 'true', 'Gem weapon set was not restored')
+    gap('#tabpanel-skills [data-testid^="skills-group-open-"]', 'Gap between gem cards')
+    menu = '#tabpanel-skills ' + test_id('skills-card-menu-0')
+    checked_click(menu)
+    full_dps = '[role=menu] ' + test_id('skills-menu-fulldps-0')
+    wait_until(lambda: rect(full_dps), 'The skill group menu did not appear')
+    prior = attr(full_dps, 'aria-checked')
+    assert prior in ('true', 'false')
+    checked_click(full_dps)
+    wait_until(lambda: attr(full_dps, 'aria-checked') == ('false' if prior == 'true' else 'true'),
+               'The skill menu checkbox did not update')
+    checked_click(menu)
+    wait_until(lambda: not rect(full_dps), 'The skill menu did not close')
+    inspector(gem, 'Lightning Arrow', 'inspector-gem-level')
+    passthrough(260, 540, 'Native skills panel')
+    screenshot().save(root / 'qa-guide-skills.png')
+
+    click(toggle + '[aria-expanded=true]')
+    closed('skills')
+    context(None)
+    state('game', True)
+    assert evaluate(active_tab) == 'tree' and not rect(toggle)
+    passthrough(width // 2, height // 2, 'Restored passive tree')
+
+    # Preserve both the explicit full-planner preference and its previous
+    # site tab when the native panel disappears while its guide is expanded.
+    click('[data-overexile-mode-switch][aria-checked=true]')
+    click('header.desk-toolbar [data-desk-view=config]')
+    state('planner', False)
+    context('inventory')
+    closed('inventory')
+    open_guide('inventory')
+    context(None)
+    state('planner', False)
+    wait_until(lambda: evaluate(active_tab) == 'config' and not rect(toggle),
+               'Closing Inventory did not restore the prior Config tab')
+    whole = [{'x': 0, 'y': 0, 'width': width, 'height': height}]
+    assert snapshot()['rects'] == snapshot()['panel_rects'] == whole
+    print('GUIDES real Items and Skills controls, native click-through, and passive/planner restoration passed', flush=True)

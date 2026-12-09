@@ -31,7 +31,13 @@ For build instructions and development tools, see the [development guide](develo
 3. Select a build in Solved Exile's **Builds** menu.
 4. Use the tree toggle on the toolbar to switch between **Game tree** and **Planner**. The overlay starts on **Game tree**.
 
-The overlay appears when it detects the passive tree. It stays visible when focus moves to another monitor. Closing the tree or minimizing the game hides it. Opening the native Character or Inventory window leaves the overlay visible and clips highlights to the exposed tree.
+OverExile follows the most recently opened game screen among Passives, Inventory, and Skills. Closing that screen returns to the previous one if it is still open. Closing all three or minimizing the game hides the overlay.
+
+### Compare items and skills
+
+In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just above the grid on the left. The selected build’s Items section opens near the middle of the game window. In **Skills**, select **Skills guide** just above the first skill row.
+
+Use the guide controls to inspect gear or gems. Click through the transparent spaces to interact with PoE2 and use the toggle again to put the guide away.
 
 ### Actual allocation and Planning
 

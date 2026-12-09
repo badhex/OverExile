@@ -822,7 +822,7 @@ private:
                 cancelKeyboardFocus();
                 releaseHotkey(true);
             }
-            if (layoutChanged || visualRects.isEmpty()
+            if (layoutChanged || visualRects.isEmpty() || mode_ == QStringLiteral("guide")
                 || mode_ == QStringLiteral("planner") || mode_ == QStringLiteral("collapsed"))
                 clearProjection();
             applyRegions();
@@ -890,7 +890,7 @@ private:
     bool projectionEligible() const
     {
         return projection_ && !interactionBlocked() && visible_ && ready_ && visualInitialized_ && !lastVisualRegion_.isEmpty()
-            && mode_ != QStringLiteral("planner") && mode_ != QStringLiteral("collapsed");
+            && mode_ != QStringLiteral("planner") && mode_ != QStringLiteral("collapsed") && mode_ != QStringLiteral("guide");
     }
 
     void clearProjection(std::optional<quint64> generation = {})

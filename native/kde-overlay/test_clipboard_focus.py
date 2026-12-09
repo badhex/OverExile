@@ -52,6 +52,8 @@ change_property = signature(x11, 'XChangeProperty', integer, ptr, ulong, ulong, 
                             integer, integer, ptr, integer)
 map_window = signature(x11, 'XMapWindow', integer, ptr, ulong)
 flush = signature(x11, 'XFlush', integer, ptr)
+select_input = signature(x11, 'XSelectInput', integer, ptr, ulong, C.c_long)
+check_window_event = signature(x11, 'XCheckWindowEvent', integer, ptr, ulong, C.c_long, ptr)
 send_event = signature(x11, 'XSendEvent', integer, ptr, ulong, integer, C.c_long, ptr)
 set_focus = signature(x11, 'XSetInputFocus', integer, ptr, ulong, integer, ulong)
 keysym = signature(x11, 'XStringToKeysym', ulong, C.c_char_p)
@@ -66,8 +68,15 @@ class ClientMessage(C.Structure):
                 ('window', ulong), ('message_type', ulong), ('format', integer), ('data', C.c_long * 5)]
 
 
+class ButtonEvent(C.Structure):
+    _fields_ = [('type', integer), ('serial', ulong), ('send_event', integer), ('display', ptr),
+                ('window', ulong), ('root', ulong), ('subwindow', ulong), ('time', ulong),
+                ('x', integer), ('y', integer), ('x_root', integer), ('y_root', integer),
+                ('state', C.c_uint), ('button', C.c_uint), ('same_screen', integer)]
+
+
 class Event(C.Union):
-    _fields_ = [('message', ClientMessage), ('pad', C.c_long * 24)]
+    _fields_ = [('message', ClientMessage), ('button', ButtonEvent), ('pad', C.c_long * 24)]
 
 
 display = open_display(None)
@@ -129,16 +138,34 @@ def wait_until(test, label, timeout=8):
     raise AssertionError(label)
 
 
-def trusted_click(rect):
-    x, y, w, h = rect
-    px, py = round(x + w / 2), round(y + h / 2)
+def move_pointer(px, py):
     assert 0 <= px < 2560 and 0 <= py < 1440
     assert motion(outer, -1, xoff + px, yoff + py, 0)
-    flush(outer); time.sleep(.08)
+    flush(outer)
+
+
+def trusted_click(rect):
+    x, y, w, h = rect
+    move_pointer(round(x + w / 2), round(y + h / 2))
+    time.sleep(.08)
     assert button(outer, 1, 1, 0)
     flush(outer); time.sleep(.06)
     assert button(outer, 1, 0, 0)
     flush(outer)
+
+
+def click_game(x, y):
+    # A ButtonPress on this private XWayland window independently confirms
+    # delivery through both native overlay surfaces at the requested pixel.
+    mask = 1 << 2
+    event = Event()
+    select_input(display, game, mask)
+    while check_window_event(display, game, mask, C.byref(event)):
+        pass
+    trusted_click((x, y, 0, 0))
+    wait_until(lambda: check_window_event(display, game, mask, C.byref(event)),
+               f'Native game did not receive the click at {(x, y)}')
+    assert (event.button.button, event.button.x_root, event.button.y_root) == (1, x, y)
 
 
 def keys(*names):
@@ -1032,8 +1059,12 @@ try:
         exercise_auth(evaluate, wait_until, kwin_windows(root, host.pid),
                       lambda x,y: trusted_click((x-1,y-1,2,2)), show_auth_planner)
         raise SystemExit(0)
-    copy_from_external_source(tokens[0])
     script = "window.__overexileStartMode='game';window.__overexileChannel='" + 'b' * 64 + "';\n"
+    if os.getenv('OE_TEST_GAME_PANEL_GUIDES'):
+        from test_game_panel_guides import exercise, local_build_script
+        script += local_build_script()
+    else:
+        copy_from_external_source(tokens[0])
     script += 'window.__overexileVersion=' + json.dumps(package_version) + ';\n'
     script += '(() => {\n' + Path('assets/mobalytics.js').read_text() + '\n' + Path('assets/bridge.js').read_text() + '\n})();'
     script += '\nwindow.__privatePastes=[];document.addEventListener("paste",e=>{' \
@@ -1044,6 +1075,10 @@ try:
     send('show', visible=True)
     wait_until(lambda: loaded and layout is not None and latest.get('tree'), 'Actual planner did not load', 35)
     send('ready', ready=True)
+    if os.getenv('OE_TEST_GAME_PANEL_GUIDES'):
+        exercise(evaluate=evaluate, snapshot=lambda: latest, wait_until=wait_until, rect=rect, click=click,
+                 move_pointer=move_pointer, click_game=click_game, screenshot=private_screenshot, root=root)
+        raise SystemExit(0)
     welcome_game = '[data-testid="first-run-game-poe1"]'
     if rect(welcome_game):
         assert evaluate('document.querySelector("[data-overexile-mode-switch]")?.getAttribute("aria-checked")') == 'true'
