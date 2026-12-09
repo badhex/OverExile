@@ -10,6 +10,7 @@ mod transport;
 pub(crate) use transport::{download, get_text};
 mod linked;
 mod pob;
+mod raiddex;
 mod vault;
 pub(crate) use mobalytics::sets::{from_stages, Stage};
 
@@ -46,6 +47,7 @@ pub fn load(input: &str) -> Result<Guide> {
         "mobalytics" => mobalytics::load(input),
         "pobb" | "ninja" => load_shared_pob(&url),
         "vault" => vault::load(&url),
+        "raid" => raiddex::load(&url),
         "poevault" | "poebuilds" => linked::load(&url),
         _ => bail!("This publisher requires an individual PoE 2 build guide URL."),
     }

@@ -1,6 +1,7 @@
 //! Convert a published Mobalytics guide into a combined PoB2 loadout file and individual variants.
 pub(crate) mod author;
 mod catalogue;
+pub(crate) use catalogue::unique_base;
 mod items;
 mod notes;
 pub(crate) mod sets;
@@ -823,7 +824,7 @@ fn append_skills(xml: &mut String, skills: &Value, notes: &mut String) -> Result
     Ok(count)
 }
 
-fn display_slug(slug: &str) -> String {
+pub(crate) fn display_slug(slug: &str) -> String {
     slug.split('-')
         .filter(|word| !word.is_empty())
         .enumerate()

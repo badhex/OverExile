@@ -164,6 +164,15 @@ pub(super) fn resolve(doc: &Value) -> UniqueBases {
     result
 }
 
+/// Resolve an exact published unique used in a build with no first-party base field.
+pub(crate) fn unique_base(class: &str, name: &str) -> Option<String> {
+    let class = class.to_lowercase().replace(' ', "-");
+    let category = category(&class)?;
+    let known = fetch_category(category).ok()?;
+    let bases = known.get(name)?;
+    (bases.len() == 1).then(|| bases.first().cloned()).flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
