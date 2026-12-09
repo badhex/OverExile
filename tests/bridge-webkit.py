@@ -245,6 +245,7 @@ capture = """(() => {
  const configLink=document.querySelector('[data-overexile-config-link]');
  const updateButton=document.querySelector('[data-overexile-update-ready]');
  const versionButton=document.querySelector('[data-overexile-version]');
+ const reload=document.querySelector('[data-overexile-reload]');
  const versionBanner=document.querySelector('[data-testid=ptr-promo-banner],[data-testid=ptr-active-banner]');
  const reportBug=document.querySelector('[data-overexile-report-bug]');
  const header=document.querySelector('header.desk-toolbar');
@@ -346,6 +347,9 @@ capture = """(() => {
    switchDeskView:modes?.getAttribute('data-desk-view'),singleSwitch:modes?.matches('button[role=switch]') && !modes.querySelector('button'),
    compareRect:r(compare),sectionVisible:realVisible(options),triggerCount:document.querySelectorAll('[data-overexile-trigger]').length,
    updateVisible:realVisible(updateButton),updateHit:realHit(updateButton),updateRect:r(updateButton),
+   reload:{adjacent:!!reload&&versionButton?.nextElementSibling===reload,hit:realHit(reload),rect:r(reload),
+     count:document.querySelectorAll('[data-overexile-reload]').length,name:reload?.getAttribute('aria-label'),
+     requests:window.messages.filter(m=>m.type==='reload').length},
    versionText:versionButton?.textContent,versionHit:realHit(versionButton),versionRect:r(versionButton),
    versionCount:document.querySelectorAll('[data-overexile-version]').length,versionNested:!!versionButton?.parentElement?.closest('button,a'),
    versionBannerRect:r(versionBanner),versionBesideBanner:!!versionBanner?.parentElement?.contains(versionButton),
@@ -1489,9 +1493,13 @@ def update_collapsed(state):
     assert not state["updateVisible"] and not state["updateLeaks"],state
     assert state["updateRequests"]==[UPDATE_REQUEST],state
 
+# With the permanent Reload button, this width fits the normal controls
+# on one row but still requires a second row for a staged update.
+UPDATE_TEST_WIDTH = 1120
+
 def update_narrow(state, ready):
     game(state)
-    assert state["s"]["viewport"][0]==1090,state
+    assert state["s"]["viewport"][0]==UPDATE_TEST_WIDTH,state
     if ready:
         update_ready(state,[UPDATE_REQUEST])
         assert state["headerWrap"]=="true",state
@@ -1519,7 +1527,15 @@ def ptr_banner(state, height):
         assert covers(state["s"]["panel_rects"], x, y),state
     assert not covers(state["s"]["rects"], viewport[0]/2, 300),state
 
+def reload_location(state):
+    button=state["reload"]
+    assert button["count"]==1 and button["adjacent"] and button["hit"],"Reload must be clickable beside OverExile"
+    assert button["name"]=="Reload OverExile",button
+    x,y,w,h=button["rect"]
+    assert 16<=w<=32 and covers(state["s"]["rects"],x+w/2,y+h/2) and covers(state["s"]["panel_rects"],x+w/2,y+h/2),button
+
 def version_location(state, collapsed=False):
+    reload_location(state)
     assert state["versionText"]=="OverExile v4.12.3-dev.2" and state["versionCount"]==1,state
     assert state["versionHit"] and state["versionBesideBanner"] and not state["versionNested"],state
     x,y,w,h=state["versionRect"]
@@ -1528,6 +1544,10 @@ def version_location(state, collapsed=False):
     if collapsed:
         assert bx+bw <= x+1,state
     assert covers(state["s"]["rects"],x+w/2,y+h/2),state
+
+def expect_reload(state, count):
+    reload_location(state)
+    assert state["reload"]["requests"]==count,state["reload"]
 
 version_checks=[
     ("running app version sits beside the site's release controls", """
@@ -1540,6 +1560,9 @@ version_checks=[
      banner.style.cssText='height:37px;display:flex;width:100%';
      banner.innerHTML='<span style="flex:1">1.0 PTR · Rev 8</span><div style="display:flex;align-items:center;gap:3px"><button data-testid="ptr-changelog-button">What’s new (Rev 8)</button><button data-testid="ptr-banner-toggle">Collapse</button></div>';
      document.querySelector('.desk-shell').before(banner);""",version_location),
+    ("a synthetic reload click leaves the overlay running",
+     "document.querySelector('[data-overexile-reload]').click()",lambda s:expect_reload(s,0)),
+    ("a user click beside the version requests one native reload", "@reload-click",lambda s:expect_reload(s,1)),
     ("version button opens the same native Config section", "document.querySelector('[data-overexile-version]').click()",config_section),
     ("a collapsed site revision remains clickable alongside its separate app version", TREE_TOGGLE+""";
      const old=document.querySelector('[data-testid=ptr-active-banner]'),b=document.createElement('button');
@@ -1550,6 +1573,7 @@ version_checks=[
 ]
 
 def version_fallback(state):
+    reload_location(state)
     assert state["versionCount"]==1 and state["versionHit"] and not state["versionNested"],state
     x,y,w,h=state["versionRect"]
     hx,hy,hw,hh=state["headerRect"]
@@ -1574,7 +1598,7 @@ update_checks=[
      const save=document.createElement('button');
      save.setAttribute('data-testid','desk-save');
      save.innerHTML='<span class="desk-tb-save-dot"></span><span>Save</span>';
-     document.querySelector('header.desk-toolbar').append(save);
+     document.querySelector('header.desk-toolbar .desk-tb-l').append(save);
     """,lambda s:update_dirty(s,True)),
     ("saving removes the unsaved-work state",
      "document.querySelector('[data-testid=desk-save] .desk-tb-save-dot').remove()",lambda s:update_dirty(s,False)),
@@ -1596,7 +1620,7 @@ update_checks=[
     ("header remount preserves one usable ready update next to the tree switch", """
      const header=document.querySelector('header.desk-toolbar');
      const rebuilt=header.cloneNode(true);
-     rebuilt.querySelectorAll('[data-overexile-version],[data-overexile-update-ready],[data-overexile-mode-switch]').forEach(e=>e.remove());
+     rebuilt.querySelectorAll('[data-overexile-version-controls],[data-overexile-update-ready],[data-overexile-mode-switch]').forEach(e=>e.remove());
      header.replaceWith(rebuilt);
     """,update_ready),
     ("real pointer click posts only the ready capability", "@update-ready-click",update_clicked),
@@ -1873,7 +1897,7 @@ source_selection_checks = [
      const save=document.createElement('button');save.setAttribute('data-source-plan-fixture','');
      save.setAttribute('data-testid','desk-save');save.setAttribute('data-tone','quiet');
      save.setAttribute('aria-disabled','true');save.textContent='Saved';
-     document.querySelector('header.desk-toolbar').append(save);
+     document.querySelector('header.desk-toolbar .desk-tb-l').append(save);
     """,lambda s:saved_source_plan_selected(s,"b_cloud","Generated current skill title")),
     ("a new unnamed draft with matching counters must not inherit an older generated title's guide", """
      const save=document.querySelector('[data-testid=desk-save]');
@@ -2401,7 +2425,7 @@ elif "--camera-sync-only" in sys.argv:
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks)
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
@@ -2516,14 +2540,14 @@ def check(index):
         GLib.timeout_add(delay[0] if delay else 400, after_wait)
 
     if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width"):
-        app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":1090}[action],740)
+        app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":UPDATE_TEST_WIDTH}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single") or action.startswith("@guide-url:"):
+    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single") or action.startswith("@guide-url:"):
         setup=""
         if action.startswith("@guide-url:"):
             setup="const url=document.querySelector('#overexile-guide-url');url.value="+json.dumps(action.removeprefix("@guide-url:"))+";url.dispatchEvent(new Event('input',{bubbles:true}));"
             action="@moba-load"
-        selector={"@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,
+        selector={"@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,
                   "@moba-load":"[data-overexile-guide-load]","@moba-full":"[data-overexile-guide-full]","@moba-single":"[data-overexile-guide-create]"}[action]
         def located(v,result):
             try:

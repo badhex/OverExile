@@ -125,6 +125,7 @@ public slots:
     bool allowAuthenticationNavigation(const QUrl &destination, bool mainFrame);
     bool authenticationReturned(const QUrl &url);
     QString authenticationOrigin(const QUrl &url);
+    void reloadAccepted() { report({{"kind", "reload-accepted"}}); }
     void authenticationVisibility(bool active) { if (authentication) authentication(active); }
     void newWindowRequested(const QUrl &destination, bool userInitiated, const QUrl &current);
     void navigationStarted(const QUrl &destination, const QUrl &current);
@@ -773,7 +774,9 @@ private:
                 fail("expected init as the first command");
             return;
         }
-        if (cmd == QStringLiteral("configure")) {
+        if (cmd == QStringLiteral("request-reload")) {
+            invokeBrowser("nativeRequestReload");
+        } else if (cmd == QStringLiteral("configure")) {
             configure(object);
         } else if (cmd == QStringLiteral("show") && object.value("visible").isBool()) {
             visible_ = object.value("visible").toBool();

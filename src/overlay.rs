@@ -219,6 +219,7 @@ pub enum Message {
     Snapshot(Snapshot),
     Hide,
     Close,
+    Reload,
     #[serde(rename = "report-bug")]
     ReportBug,
     #[serde(rename = "mobalytics-load")]
@@ -497,6 +498,18 @@ mod tests {
         assert!(parse_message(SITE, &snapshot("x".repeat(257), vec![])).is_none());
         assert!(parse_message(SITE, &snapshot("life".into(), vec![1; 6001])).is_none());
         assert!(parse_message(SITE, &snapshot("life".into(), vec![0])).is_none());
+    }
+
+    #[test]
+    fn reload_button_uses_the_current_planner_channel() {
+        let channel = "a".repeat(64);
+        let body = serde_json::json!({"type":"reload","channel":channel}).to_string();
+        assert!(matches!(
+            parse_authenticated_message(SITE, &body, &channel),
+            Some(Message::Reload)
+        ));
+        assert!(parse_authenticated_message(SITE, &body, &"b".repeat(64)).is_none());
+        assert!(parse_authenticated_message("https://example.com/", &body, &channel).is_none());
     }
 
     #[test]

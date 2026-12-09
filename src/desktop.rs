@@ -8,9 +8,11 @@ use overexile::{
 };
 use serde_json::Value;
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{mpsc, Arc, Condvar, Mutex},
     thread,
     time::{Duration, Instant},
@@ -280,6 +282,7 @@ fn current_target(monitor: &TargetMonitor, frame: &FrameUpdate) -> (bool, bool, 
 enum UserEvent {
     Website(Message),
     PageReset,
+    ReloadAccepted,
     Authentication(String),
     Evaluation(u64, Value),
     FrameReady,
@@ -583,6 +586,17 @@ fn handle_tray_action(
     }
 }
 
+// Wry has no cross-platform request-close action. Leaving for a local page
+// lets the browser run the planner's beforeunload prompt, even offline.
+const RELOAD_PAGE: &str = "about:blank#overexile-reload";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReloadNavigation {
+    Idle,
+    Requested,
+    Leaving,
+}
+
 fn webview(
     window: &Window,
     context: &mut WebContext,
@@ -590,6 +604,7 @@ fn webview(
     import: String,
     planner_only: bool,
     planner_url: &str,
+    reload: Rc<Cell<ReloadNavigation>>,
 ) -> Result<WebView> {
     let planner_init = if planner_only {
         "window.__overexileStartMode='planner';"
@@ -602,6 +617,7 @@ fn webview(
         channel_script(&channel, !planner_only),
         PLANNER_BRIDGE
     );
+    let reload_finished = Rc::clone(&reload);
     let reset_proxy = proxy.clone();
     let auth_proxy = proxy.clone();
     let auth_popup_proxy = proxy.clone();
@@ -616,9 +632,15 @@ fn webview(
         .with_clipboard(true)
         .with_initialization_script_for_main_only(script, true)
         .with_on_page_load_handler(move |event, url| {
-            if overlay::is_site_url(&url) {
+            if url == RELOAD_PAGE
+                && matches!(event, wry::PageLoadEvent::Finished)
+                && reload_finished.replace(ReloadNavigation::Idle) == ReloadNavigation::Leaving
+            {
+                let _ = reset_proxy.send_event(UserEvent::ReloadAccepted);
+            } else if overlay::is_site_url(&url) {
                 let label = match event {
                     wry::PageLoadEvent::Started => {
+                        reload_finished.set(ReloadNavigation::Idle);
                         let _ = reset_proxy.send_event(UserEvent::PageReset);
                         "loading"
                     }
@@ -636,6 +658,13 @@ fn webview(
             }
         })
         .with_navigation_handler(move |url| {
+            if url == RELOAD_PAGE {
+                if reload.get() != ReloadNavigation::Requested {
+                    return false;
+                }
+                reload.set(ReloadNavigation::Leaving);
+                return true;
+            }
             if overlay::is_site_url(&url) {
                 true
             } else {
@@ -1033,7 +1062,35 @@ fn acknowledge_startup(ack: &mut Option<StartupAck>) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionEnd {
+    Quit,
+    Reload,
+}
+
 pub fn run() -> Result<()> {
+    // A running dev binary can be replaced on disk before the user clicks Reload.
+    let executable = std::env::current_exe();
+    if run_session()? == SessionEnd::Reload {
+        let mut command =
+            std::process::Command::new(executable.context("locate OverExile for reload")?);
+        command.args(update_manager::relaunch_args(
+            &std::env::args().skip(1).collect::<Vec<_>>(),
+        ));
+        eprintln!("Reopening OverExile.");
+        #[cfg(unix)]
+        {
+            // Keep the same foreground process when launched by a service or terminal.
+            use std::os::unix::process::CommandExt;
+            return Err(command.exec()).context("reopen OverExile");
+        }
+        #[cfg(windows)]
+        command.spawn().context("reopen OverExile")?;
+    }
+    Ok(())
+}
+
+fn run_session() -> Result<SessionEnd> {
     // Consume the worker's private capability before starting browser,
     // native helper, or network child processes.
     let mut startup_ack = StartupAck::from_env();
@@ -1055,7 +1112,7 @@ pub fn run() -> Result<()> {
             panels.inventory.is_some(),
             panels.skills.is_some()
         );
-        return Ok(());
+        return Ok(SessionEnd::Quit);
     }
     let dir = data_dir(&options)?;
     // Hold both the profile and managed-install locks before any slow
@@ -1133,7 +1190,7 @@ pub fn run() -> Result<()> {
             graph.is_some(),
             guide_dir.is_some()
         );
-        return Ok(());
+        return Ok(SessionEnd::Quit);
     }
 
     let (instance_lock, mut updates) = runtime.context("missing desktop session")?;
@@ -1218,6 +1275,7 @@ pub fn run() -> Result<()> {
     let eval_proxy = event_loop.create_proxy();
     let mut search_hotkey =
         search_hotkey::SearchHotkey::new(event_loop.create_proxy(), !options.planner_only);
+    let reload = Rc::new(Cell::new(ReloadNavigation::Idle));
     let view = webview(
         &window,
         &mut context,
@@ -1225,6 +1283,7 @@ pub fn run() -> Result<()> {
         import_script(&import, options.reimport, options.browser_bundle.is_some())?,
         options.planner_only,
         realm.url(),
+        Rc::clone(&reload),
     )?;
     let world: Arc<Vec<WorldNode>> = Arc::new(
         graph
@@ -1291,6 +1350,7 @@ pub fn run() -> Result<()> {
     // Return once on shutdown so the browser/profile/native menu objects
     // are destroyed before the update worker acquires the install lock.
     use tao::platform::run_return::EventLoopExtRunReturn;
+    let mut session_end = SessionEnd::Quit;
     let exit_code = event_loop.run_return(|event, target, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(10));
         match event {
@@ -1410,6 +1470,19 @@ pub fn run() -> Result<()> {
                     invalidate_planning(&view, &mut planning, snapshot.as_ref());
                     *flow = ControlFlow::Exit;
                 }
+            }
+            Event::UserEvent(UserEvent::Website(Message::Reload)) => {
+                if visible && (page_ready || options.planner_only) && authentication.is_none() {
+                    reload.set(ReloadNavigation::Requested);
+                    if let Err(error) = view.load_url(RELOAD_PAGE) {
+                        reload.set(ReloadNavigation::Idle);
+                        eprintln!("Could not reload OverExile: {error}");
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::ReloadAccepted) => {
+                session_end = SessionEnd::Reload;
+                *flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::Website(Message::Close)) => {
                 *flow = ControlFlow::Exit;
@@ -1763,7 +1836,7 @@ pub fn run() -> Result<()> {
     if exit_code != 0 {
         bail!("Desktop event loop exited with status {exit_code}");
     }
-    Ok(())
+    Ok(session_end)
 }
 
 #[cfg(test)]

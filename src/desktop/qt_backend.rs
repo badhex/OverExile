@@ -226,7 +226,7 @@ pub(super) fn run(
     updates: &mut UpdateManager,
     startup_ack: &mut Option<StartupAck>,
     realm: &mut RealmPreference,
-) -> Result<()> {
+) -> Result<SessionEnd> {
     let (events_send, events) = mpsc::channel();
     let mut helper = Helper::start(&helper_path, events_send)?;
     let mut tray = create_tray();
@@ -312,6 +312,7 @@ pub(super) fn run(
         while let Ok(event) = events.try_recv() {
             match event.get("kind").and_then(Value::as_str).unwrap_or("") {
                 "initialized" => acknowledge_startup(startup_ack),
+                "reload-accepted" => return Ok(SessionEnd::Reload),
                 "closed" | "eof" => {
                     eprintln!(
                         "KDE host reported {}",
@@ -322,11 +323,11 @@ pub(super) fn run(
                             if !exit.success() {
                                 bail!("KDE overlay host exited: {exit}");
                             }
-                            return Ok(());
+                            return Ok(SessionEnd::Quit);
                         }
                         thread::sleep(Duration::from_millis(20));
                     }
-                    return Ok(());
+                    return Ok(SessionEnd::Quit);
                 }
                 "authentication" => {
                     authenticating = event
@@ -505,7 +506,12 @@ pub(super) fn run(
                         continue;
                     };
                     match message {
-                        Message::Close => return Ok(()),
+                        Message::Close => return Ok(SessionEnd::Quit),
+                        Message::Reload => {
+                            if visible && ready && !authenticating && !native_dialog {
+                                helper.send(json!({"cmd":"request-reload"}))?;
+                            }
+                        }
                         Message::ReportBug => {
                             if visible && !authenticating && !native_dialog {
                                 open_external(BUG_REPORT_URL);
@@ -531,7 +537,7 @@ pub(super) fn run(
                             };
                             if updates.restart_from_toolbar(&token, activity) {
                                 let _ = helper.send(json!({"cmd":"show","visible":false}));
-                                return Ok(());
+                                return Ok(SessionEnd::Quit);
                             }
                         }
                         Message::Hide => {
@@ -688,7 +694,7 @@ pub(super) fn run(
                     }
                     TrayControl::Quit => {
                         let _ = helper.send(json!({"cmd":"show","visible":false}));
-                        return Ok(());
+                        return Ok(SessionEnd::Quit);
                     }
                     TrayControl::None => {}
                 }
@@ -696,7 +702,7 @@ pub(super) fn run(
         }
         if updates.restart(false, activity) {
             let _ = helper.send(json!({"cmd":"show","visible":false}));
-            return Ok(());
+            return Ok(SessionEnd::Quit);
         }
         let game_focused = target_focus;
         let target_focus = target_focus || options.preview || !options.focus_only;
@@ -920,7 +926,7 @@ pub(super) fn run(
             if !exit.success() {
                 bail!("KDE overlay host exited: {exit}");
             }
-            return Ok(());
+            return Ok(SessionEnd::Quit);
         }
         // A newly captured camera frame wakes the controller immediately.
         // Keep the short timeout for independent website IPC and visibility

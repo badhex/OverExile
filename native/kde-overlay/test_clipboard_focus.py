@@ -201,6 +201,7 @@ events, lock = queue.Queue(), threading.Lock()
 host_actions = []
 latest, layout, loaded, native_focus, native_dialog_active = None, None, False, False, False
 navigation_count = 0
+reload_accepted = threading.Event()
 
 
 def send(cmd, **args):
@@ -213,6 +214,7 @@ def reader():
     global latest, layout, loaded, native_focus, native_dialog_active, navigation_count
     for line in host.stdout:
         event = json.loads(line)
+        if event.get('kind') == 'reload-accepted': reload_accepted.set()
         if event.get('kind') == 'navigation':
             navigation_count += 1
             latest = layout = None
@@ -1090,7 +1092,8 @@ try:
             send('regions', mode='planner', rects=[{'x':0,'y':0,'width':2560,'height':1440}])
         show_auth_planner()
         exercise_auth(evaluate, wait_until, kwin_windows(root, host.pid),
-                      lambda x,y: trusted_click((x-1,y-1,2,2)), show_auth_planner)
+                      lambda x,y: trusted_click((x-1,y-1,2,2)), show_auth_planner,
+                      lambda: send("request-reload"), reload_accepted.is_set)
         raise SystemExit(0)
     script = "window.__overexileStartMode='game';window.__overexileChannel='" + 'b' * 64 + "';\n"
     if os.getenv('OE_TEST_GAME_PANEL_GUIDES'):

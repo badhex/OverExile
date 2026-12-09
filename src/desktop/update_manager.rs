@@ -70,7 +70,7 @@ fn check_due(automatic: bool, busy: bool, prepared: bool, now: Instant, next: In
     automatic && !busy && !prepared && now >= next
 }
 
-fn relaunch_args(args: &[String]) -> Vec<String> {
+pub(super) fn relaunch_args(args: &[String]) -> Vec<String> {
     let mut result = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {

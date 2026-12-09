@@ -658,7 +658,7 @@ html[data-overexile-camera-hold] [data-overexile-plan-piece] { cursor: wait !imp
   font: 12px/1.35 system-ui, sans-serif !important; pointer-events: auto !important;
 }
 html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: block !important; }
-[data-overexile-mode-switch], [data-overexile-version], [data-overexile-update-ready], [data-overexile-restore], [data-overexile-control] button {
+[data-overexile-mode-switch], [data-overexile-version], [data-overexile-reload], [data-overexile-update-ready], [data-overexile-restore], [data-overexile-control] button {
   box-sizing: border-box !important; margin: 0 !important; white-space: nowrap !important;
   color: var(--se-ink-2, var(--color-ink-secondary, ButtonText)) !important;
   background: var(--se-surface-solid, var(--panel-solid, ButtonFace)) !important;
@@ -681,6 +681,13 @@ html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: blo
 [data-overexile-update-ready] {
   border-color: var(--accent, var(--se-accent-ink, Highlight)) !important;
 }
+[data-overexile-version-controls] {
+  display: inline-flex; flex: none; align-items: center; gap: 3px;
+}
+[data-overexile-reload] {
+  display: inline-grid; place-items: center; flex: none; width: 24px; height: 22px;
+  padding: 0; font: 16px/1 system-ui, sans-serif !important;
+}
 [data-overexile-version] {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   max-width: 42vw; overflow: hidden; text-overflow: ellipsis;
@@ -690,7 +697,7 @@ html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: blo
   box-sizing: border-box !important; min-width: 0 !important;
   width: calc(100% - var(--oe-version-room)) !important;
 }
-[data-overexile-version="collapsed-strip"] { position: fixed; z-index: 3; }
+[data-overexile-version-controls]:has(> [data-overexile-version="collapsed-strip"]) { position: fixed; z-index: 3; }
 /* Extend the site's own two-row desk toolbar layout only when adding
    our button leaves insufficient space for its real side controls. */
 .desk-shell:has(> header.desk-toolbar[data-overexile-toolbar-wrap="true"]) {
@@ -704,7 +711,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   order: 1 !important; flex: 1 0 100% !important; justify-content: center !important;
   background: transparent !important; border-color: transparent !important;
 }
-[data-overexile-version]:hover, [data-overexile-update-ready]:hover, [data-overexile-control] button:hover {
+[data-overexile-version]:hover, [data-overexile-reload]:hover, [data-overexile-update-ready]:hover, [data-overexile-control] button:hover {
   background: var(--bg-hover, var(--se-surface-raised, ButtonFace)) !important;
 }
 [data-overexile-control] button[aria-pressed="true"] {
@@ -712,7 +719,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   border-color: var(--accent, var(--se-accent-ink, Highlight)) !important;
   color: var(--se-selected-ink, var(--color-ink, ButtonText)) !important;
 }
-[data-overexile-version]:focus-visible, [data-overexile-update-ready]:focus-visible, [data-overexile-control] button:focus-visible,
+[data-overexile-version]:focus-visible, [data-overexile-reload]:focus-visible, [data-overexile-update-ready]:focus-visible, [data-overexile-control] button:focus-visible,
 [data-overexile-restore]:focus-visible {
   outline: 2px solid var(--accent, Highlight) !important; outline-offset: 2px !important;
 }
@@ -950,7 +957,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
   let effectiveMode = 'planner';
   let controls, modeSwitch, configLink, statusNode, markerCanvas, markerContext, planHitLayer, showControl, cameraProgress, style;
   let updateButton, readyUpdate = null;
-  let versionButton, compactVersionStrip;
+  let versionControls, versionButton, compactVersionStrip;
   let configJump = null, configSelection = null, configArrivalTimer;
   let passiveTabUntil = 0;
   let highlightColors = {...DEFAULT_HIGHLIGHT_COLORS};
@@ -1290,7 +1297,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     for (const rect of hud) result.push(rect);
     addRect(result, updateButton, viewport);
     addRect(result, modeSwitch, viewport);
-    addRect(result, versionButton, viewport);
+    addRect(result, versionControls, viewport);
     addRect(result, cameraProgress, viewport);
     addRect(result, selectMenu?.menu, viewport);
     for (const element of doc.querySelectorAll(POPUP)) {
@@ -1953,7 +1960,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
   }
 
   function positionVersion(layout,viewport) {
-    if (!versionButton) return;
+    if (!versionControls) return;
     const banner=liveRoute() && [...doc.querySelectorAll('[data-testid="ptr-promo-banner"],[data-testid="ptr-active-banner"]')]
       .find(element=>visible(element,viewport));
     const compact=banner?.tagName==='BUTTON' ? banner : null;
@@ -1964,14 +1971,14 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     compactVersionStrip=compact;
     if (compact) {
       // The entire collapsed revision strip is a site button. Reserve
-      // space for a sibling so both remain independently clickable.
-      if (compact.nextElementSibling!==versionButton) compact.after(versionButton);
+      // space for the two adjacent overlay buttons without nesting them in the site button.
+      if (compact.nextElementSibling!==versionControls) compact.after(versionControls);
       setAttr(versionButton,'data-overexile-version','collapsed-strip');
-      const width=versionButton.offsetWidth,height=versionButton.offsetHeight;
+      const width=versionControls.offsetWidth,height=versionControls.offsetHeight;
       setCss(compact,'--oe-version-room',(width+6)+'px');
       setAttr(compact,'data-overexile-version-space','');
       const bounds=compact.getBoundingClientRect();
-      setPosition(versionButton,bounds.right+3,bounds.top+(bounds.height-height)/2);
+      setPosition(versionControls,bounds.right+3,bounds.top+(bounds.height-height)/2);
       return;
     }
     const toggle=banner?.querySelector?.('[data-testid="ptr-banner-toggle"]');
@@ -1979,12 +1986,12 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     const toolbar=layout.nostalgia ? doc.querySelector('[data-testid="pob-top-band"] [data-testid="pob-character-controls"]') :
       layout.header?.querySelector('.desk-tb-r');
     const row=toggle?.parentElement || siteRelease?.parentElement || (liveRoute() && visible(toolbar,viewport) && toolbar);
-    if (!row) {versionButton.remove();return;}
+    if (!row) {versionControls.remove();return;}
     setAttr(versionButton,'data-overexile-version',banner?'revision-strip':'toolbar');
-    versionButton.style.removeProperty('left');
-    versionButton.style.removeProperty('top');
-    if (toggle && toggle.previousElementSibling!==versionButton) toggle.before(versionButton);
-    else if (!toggle && versionButton.parentElement!==row) row.append(versionButton);
+    versionControls.style.removeProperty('left');
+    versionControls.style.removeProperty('top');
+    if (toggle && toggle.previousElementSibling!==versionControls) toggle.before(versionControls);
+    else if (!toggle && versionControls.parentElement!==row) row.append(versionControls);
   }
 
   function positionControls(layout, viewport) {
@@ -3077,12 +3084,27 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
       showControl.addEventListener('click',()=>setMode('game'));
       doc.body.appendChild(showControl);
     }
-    if (appVersion && !versionButton) {
+    if (appVersion && !versionControls) {
+      versionControls=doc.createElement('span');
+      versionControls.setAttribute('data-overexile-version-controls','');
       versionButton=doc.createElement('button');
       versionButton.type='button';versionButton.textContent='OverExile v'+appVersion;
       versionButton.title=versionButton.textContent+' · Open OverExile settings';
       versionButton.setAttribute('aria-controls','overexile-options');
       versionButton.addEventListener('click',event=>{event.stopPropagation();openConfig();});
+
+      const reload=doc.createElement('button');
+      reload.type='button';
+      reload.setAttribute('data-overexile-reload','');
+      reload.setAttribute('aria-label','Reload OverExile');
+      reload.title='Reload OverExile';
+      reload.textContent='↻';
+      reload.addEventListener('click',event=>{
+        event.stopPropagation();
+        if (event.isTrusted && liveRoute() && visible(reload,[win.innerWidth,win.innerHeight],true))
+          post({type:'reload'});
+      });
+      versionControls.append(versionButton,reload);
     }
     if (!modeSwitch) {
       modeSwitch=doc.createElement('button');

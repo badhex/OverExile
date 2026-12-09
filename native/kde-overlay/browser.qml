@@ -9,6 +9,12 @@ Item {
     property alias pageUrl: web.url
     property var visualRects: []
 
+    property bool reloadRequested: false
+    function nativeRequestReload() {
+        if (reloadRequested || authenticationActive) return
+        reloadRequested = true
+        web.triggerWebAction(WebEngineView.RequestClose)
+    }
     function nativeLoad(url) { web.url = url }
     function nativeRun(code) { web.runJavaScript(code, WebEngineScript.MainWorld) }
     function nativeEval(code, id) {
@@ -118,6 +124,12 @@ Item {
                 nativeControl.loadFinished(true, info.url)
             else if (info.status === WebEngineView.LoadFailedStatus || info.status === WebEngineView.LoadStoppedStatus)
                 nativeControl.loadFinished(false, info.url)
+        }
+        onWindowCloseRequested: {
+            if (root.reloadRequested) {
+                root.reloadRequested = false
+                nativeControl.reloadAccepted()
+            }
         }
         onRenderProcessTerminated: (status, code) => nativeControl.rendererTerminated()
 
@@ -271,7 +283,10 @@ Item {
             pending = null
             hide()
             if (leave) request.dialogAccept()
-            else request.dialogReject()
+            else {
+                root.reloadRequested = false
+                request.dialogReject()
+            }
         }
         onClosing: event => {
             event.accepted = false
