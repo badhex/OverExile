@@ -1590,11 +1590,16 @@ fn exposed_tooltip_rim(
     None
 }
 
-fn allocated_gold(rgb: [u8; 3]) -> bool {
+fn warm_rim_pixel(rgb: [u8; 3]) -> bool {
     let [r, g, b] = rgb.map(i32::from);
-    // The allocated metal frame is brighter and warmer than the inactive
-    // bronze frame. Do not accept white, blue, or red glyph brightness.
     r >= 92 && g >= 66 && r - g >= 9 && g - b >= 9 && r - b >= 30
+}
+
+fn gold_rim_pixel(rgb: [u8; 3]) -> bool {
+    let [r, g, b] = rgb.map(i32::from);
+    // With a point to spend, available nodes pulse copper. Their red-to-green
+    // drop exceeds their green-to-blue drop even when the rim brightens.
+    warm_rim_pixel(rgb) && g - b >= r - g
 }
 
 /// A bright annular glyph can sit inside an inactive bronze border.
@@ -1626,7 +1631,7 @@ fn inactive_enclosing_frame(
         let sample = |r: f64| sample_rgb(image, center.x + ux * r, center.y + uy * r);
         let outside = luminance(sample(beyond));
         let rim = [outer - width, outer - width * 0.5, outer];
-        gold += usize::from(rim.into_iter().any(|r| allocated_gold(sample(r))));
+        gold += usize::from(rim.into_iter().any(|r| warm_rim_pixel(sample(r))));
         muted += usize::from(rim.into_iter().any(|r| {
             let rgb = sample(r);
             let [red, green, blue] = rgb.map(i32::from);
@@ -1635,7 +1640,7 @@ fn inactive_enclosing_frame(
                 && red >= green - 2
                 && green >= blue
                 && red - blue >= 10
-                && !allocated_gold(rgb)
+                && !warm_rim_pixel(rgb)
                 && luminance(rgb) - outside >= 6
         }));
     }
@@ -1676,9 +1681,7 @@ fn allocated_icon_frame(
             let mut inner = 0;
             let mut quadrants = [0; 4];
             for (i, (ux, uy)) in RING_DIRECTIONS.into_iter().enumerate() {
-                let sample = |r: f64| {
-                    allocated_gold(sample_rgb(image, center.x + ux * r, center.y + uy * r))
-                };
+                let sample = |r: f64| sample_rgb(image, center.x + ux * r, center.y + uy * r);
                 // The frame has relief/shading and direct sampled pixels
                 // may land on either half of a thin rim. Require support
                 // across a narrow common annulus, not the whole icon disk.
@@ -1690,12 +1693,12 @@ fn allocated_icon_frame(
                     (radius + high) * 0.5,
                 ]
                 .into_iter()
-                .any(sample)
+                .any(|r| gold_rim_pixel(sample(r)))
                 {
                     count += 1;
                     quadrants[i / 4] += 1;
                 }
-                inner += usize::from(sample(radius * 0.56));
+                inner += usize::from(warm_rim_pixel(sample(radius * 0.56)));
                 // Most inactive icons have no gold support at this radius.
                 // Stop once even a recovery candidate is impossible.
                 if inner > 7 || count + 15 - i < 8 {
@@ -1816,7 +1819,7 @@ fn inactive_icon_frame(
                 let [r, g, b] = rgb.map(i32::from);
                 let hi = r.max(g).max(b);
                 let spread = hi - r.min(g).min(b);
-                hot |= allocated_gold(rgb);
+                hot |= warm_rim_pixel(rgb);
                 vivid |= hi >= 120 && (spread >= 50 || luminance(rgb) > 115);
                 // At far zoom the thin bronze rim antialiases to grey,
                 // especially around a blue emblem. Require contrast
@@ -1826,14 +1829,14 @@ fn inactive_icon_frame(
                     && r >= g - 8
                     && g >= b - 7
                     && r >= b - 9
-                    && !allocated_gold(rgb)
+                    && !warm_rim_pixel(rgb)
                     && luminance(rgb) - outside >= 5;
             }
             // A darker band inside an active gold frame is not
             // independent dim proof. Check the adjacent outer pixels too.
             for r in [radius + unit, beyond] {
                 let rgb = sample(r);
-                hot |= allocated_gold(rgb);
+                hot |= warm_rim_pixel(rgb);
                 vivid |= possible_active_pixel(rgb);
             }
             dim += usize::from(supported);
@@ -5773,6 +5776,52 @@ mod tests {
                 Allocation::Unallocated,
                 "weapon-set path offset {offset}"
             );
+        }
+    }
+
+    #[test]
+    fn poe2_available_node_pulse_never_proves_an_allocation() {
+        let nodes = [WorldNode {
+            id: 1,
+            x: 0.,
+            y: 0.,
+            neighbors: vec![],
+        }];
+        for scale in [0.072, 0.162] {
+            let reg = Registration {
+                scale,
+                tx: 400.4,
+                ty: 300.2,
+                confidence: 1.,
+            };
+            // A spendable point pulses copper around the unallocated icon.
+            // The same size gold frame can be a real jewel-granted allocation.
+            for (rim, allocated) in [
+                ([103, 75, 53], false),
+                ([132, 77, 39], false),
+                ([148, 90, 48], false),
+                ([125, 102, 65], true),
+            ] {
+                let mut image = scene(1280, 720);
+                paint_passive_frame(
+                    &mut image,
+                    (reg.tx, reg.ty),
+                    53. * scale,
+                    rim,
+                    [92, 118, 87],
+                );
+                let observed = visible_nodes(&image, &nodes, &reg);
+                assert_eq!(
+                    observed.len(),
+                    1,
+                    "unrecognized icon at {scale} with {rim:?}"
+                );
+                assert_eq!(
+                    observed[0].allocation == Allocation::Allocated,
+                    allocated,
+                    "rim {rim:?} at scale {scale}"
+                );
+            }
         }
     }
 
