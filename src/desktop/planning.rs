@@ -3760,7 +3760,9 @@ mod tests {
             .collect::<Vec<_>>();
         let edges = graph.edges.iter().map(WorldEdge::from).collect::<Vec<_>>();
         let reg = vision::register(&image, &world, None).expect("real game registration");
-        let nodes = vision::visible_nodes_with_edges(&image, &world, &edges, &reg);
+        let surface = vision::passive_tree_surface(&image).expect("open passive tree");
+        let scan =
+            vision::scan_tree_allocations(&image, &world, &edges, &reg, surface, Some(&graph));
         let missing: Vec<u32> = std::env::var("OVEREXILE_COMPARE_MISSING_ID")
             .unwrap()
             .split(',')
@@ -3777,11 +3779,17 @@ mod tests {
             tree: true,
             captured_at: Instant::now(),
             size: image.dimensions(),
-            surface: TreeSurface::default(),
+            surface,
             registration: Some(reg),
-            nodes,
+            nodes: scan.observations.into_iter().map(|o| o.node).collect(),
             known_endpoints: Vec::new(),
-            active_links: BTreeSet::new(),
+            active_links: scan
+                .links
+                .into_iter()
+                .filter_map(|(pair, evidence)| {
+                    (evidence == vision::LinkEvidence::Bright).then_some(pair)
+                })
+                .collect(),
             locked: false,
         };
         let snapshot = Snapshot {
