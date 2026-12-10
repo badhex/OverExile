@@ -97,7 +97,7 @@ def evaluate(script):
 
 def tab(name):
     assert evaluate("""(() => {
-      const header=document.querySelector('header.desk-toolbar');
+      const header=document.querySelector('header:is([data-testid=desk-toolbar],.desk-toolbar)');
       const candidates=[...header.querySelectorAll('button,a,[role=tab]')];
       const element=candidates.find(e=>e.textContent.trim()==="""+json.dumps(name)+""" && e.getBoundingClientRect().width>0);
       if(!element)return false;element.click();return true;

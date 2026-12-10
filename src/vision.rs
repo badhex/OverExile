@@ -44,6 +44,7 @@ pub struct VisibleNode {
     pub allocation: Allocation,
 }
 
+mod hud;
 mod screen;
 pub use screen::{
     is_passive_tree, passive_tree_surface, passive_tree_surface_with_panels, TreeSurface,
@@ -61,30 +62,8 @@ impl Point {
     }
 }
 
-const FALLBACK_HUD_TOP: f64 = 0.965;
-// The bottom corners flare inward where the two action bars meet the XP rail.
-const LOWER_HUD_CORNER: f64 = 0.54;
-
 fn tree_area(x: f64, y: f64, width: f64, height: f64, pad: f64) -> bool {
-    tree_area_above_hud(x, y, width, height, pad, FALLBACK_HUD_TOP)
-}
-
-fn tree_area_above_hud(x: f64, y: f64, width: f64, height: f64, pad: f64, hud_top: f64) -> bool {
-    // Ignore fixed controls on the passive screen. Coordinates and dimensions
-    // are measured in the same pixel space, irrespective of DPI.
-    x >= pad
-        && x < width - pad
-        && y >= pad
-        && y < height * hud_top - pad
-        && !(y >= height * FALLBACK_HUD_TOP - pad
-            && (x < height * LOWER_HUD_CORNER + pad
-                || x >= width - height * LOWER_HUD_CORNER - pad))
-        && !(y < 0.058 * height + pad && (x - width * 0.5).abs() < 0.34 * height)
-        && !(y < 0.27 * height + pad && x > width - 0.28 * height - pad)
-        && !(y > 0.72 * height - pad
-            && (x < 0.26 * height + pad || x > width - 0.30 * height - pad))
-        && !(y > 0.845 * height - pad
-            && (x < 0.50 * height + pad || x > width - 0.49 * height - pad))
+    TreeSurface::default().contains(x, y, width, height, pad)
 }
 
 /// Bounds check for a cached, independently verified node projection.
@@ -3482,7 +3461,12 @@ mod tests {
             for dx in 0..2 {
                 let clear =
                     RgbImage::from_fn(1280, 720, |x, y| *raw.get_pixel(2 * x + dx, 2 * y + dy));
-                assert!(passive_tree_surface(&clear).unwrap().can_project());
+                let surface = passive_tree_surface(&clear).unwrap();
+                assert!(surface.can_project());
+                assert!(
+                    surface.tooltip_bounds(1280., 720.).is_none(),
+                    "the weapon-set rows are not a tooltip at sampling phase ({dx}, {dy})"
+                );
                 let mut obscured = clear.clone();
                 hide_passive_title(&mut obscured);
                 let surface = passive_tree_surface(&obscured)
@@ -4042,6 +4026,160 @@ mod tests {
         assert!(!game_tree_content_position(1230.0, 90.0, 1280, 720));
         assert!(!game_tree_content_position(60.0, 680.0, 1280, 720));
         assert!(!game_tree_content_position(-2.0, 300.0, 1280, 720));
+    }
+
+    #[test]
+    fn upper_right_controls_follow_the_weapon_rows_and_visible_search_frame() {
+        let (w, h) = (1280, 720);
+        for scale in [0.8, 1.2] {
+            for search in [true, false] {
+                let mut image = scene(w, h);
+                for y in 0..250 {
+                    for x in w - 260..w {
+                        image.put_pixel(x, y, Rgb([10, 12, 16]));
+                    }
+                }
+                let mut panel = |top: f64, bottom: f64, inset: f64, rgb| {
+                    for y in (top * scale) as u32..(bottom * scale) as u32 {
+                        for x in w - (inset * scale) as u32..w {
+                            image.put_pixel(x, y, Rgb(rgb));
+                        }
+                    }
+                };
+                panel(7., 34., 168., [81, 64, 41]);
+                panel(42., 58., 163., [4, 4, 4]);
+                panel(69., 85., 163., [4, 4, 4]);
+                panel(91., 118., 168., [81, 64, 41]);
+                if search {
+                    panel(124., 178., 163., [49, 45, 40]);
+                }
+                let surface = passive_tree_surface(&image).expect("visible scaled controls");
+                let regions = surface.projection_regions(w.into(), h.into(), &[]);
+                for (inward, down, visible) in [
+                    (174., 48., true),
+                    (153., 48., false),
+                    (65., 150., !search),
+                    (65., 184., true),
+                ] {
+                    let (x, y) = (f64::from(w) - inward * scale, down * scale);
+                    assert_eq!(
+                        regions
+                            .iter()
+                            .any(|&[l, t, rw, rh]| x >= l && x < l + rw && y >= t && y < t + rh),
+                        visible,
+                        "scaled upper-right control at ({x}, {y}), search={search}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn upper_right_hud_clips_each_control_at_its_own_edge() {
+        for (w, h) in [(1280., 720.), (2560., 1440.), (3440., 1440.)] {
+            let surface = TreeSurface::default();
+            let regions = surface.projection_regions(w, h, &[]);
+            for (inward, down, visible) in [
+                (194., 18., true),
+                (181., 18., false), // information button
+                (170., 50., true),
+                (159., 50., false), // weapon-set rows
+                (174., 105., true),
+                (163., 105., false), // ascendancy points
+                (169., 149., true),
+                (158., 149., false), // search frame
+                (70., 182., true),
+                (70., 175., false), // lower edge of search
+            ] {
+                let x = w - inward * h / 720.;
+                let y = down * h / 720.;
+                assert_eq!(
+                    regions
+                        .iter()
+                        .any(|&[l, t, rw, rh]| x >= l && x < l + rw && y >= t && y < t + rh),
+                    visible,
+                    "control at ({x},{y}) in {w}×{h}"
+                );
+                assert_eq!(surface.contains(x, y, w, h, 0.), visible);
+            }
+        }
+    }
+
+    #[test]
+    fn resource_hud_leaves_labels_and_space_around_the_frames_exposed() {
+        for (w, h) in [(1280., 720.), (1920., 1080.), (3440., 1440.)] {
+            let surface = TreeSurface::default();
+            let regions = surface.projection_regions(w, h, &[]);
+            let unit = h / 720.;
+            // Measured on the 720-high mouse-and-keyboard HUD. Coordinates
+            // run inward from either side and upward from the bottom.
+            for (inward, up, visible) in [
+                (80., 161., true),  // Life/Shield and Mana/Spirit text
+                (125., 142., true), // outside the round shoulder
+                (230., 104., true), // just above the flask/skill bars
+                (355., 78., true),  // beside the carved ends of the bars
+                (80., 140., false), // top of the globe frame
+                (134., 112., false),
+                (230., 96., false), // solid bar
+                (343., 66., false), // bar ornament
+            ] {
+                let y = h - up * unit;
+                for x in [inward * unit, w - inward * unit] {
+                    let drawn = regions
+                        .iter()
+                        .any(|&[l, t, rw, rh]| x >= l && x < l + rw && y >= t && y < t + rh);
+                    assert_eq!(drawn, visible, "draw at ({x}, {y}) in {w}×{h}");
+                    assert_eq!(
+                        surface.contains(x, y, w, h, 0.),
+                        visible,
+                        "sample at ({x}, {y})"
+                    );
+                }
+            }
+            assert!(
+                !surface.contains(230. * unit, h - 104. * unit, w, h, 8. * unit),
+                "a sample that also covers the metal rail cannot verify an allocation"
+            );
+        }
+    }
+
+    #[test]
+    fn resource_hud_follows_scaled_inset_action_bars() {
+        let (w, h) = (1800, 720);
+        for (scale, inset) in [(0.8, 230.), (1.2, 108.)] {
+            let mut image = scene(w, h);
+            let rail = h - (100. * scale) as u32;
+            for y in rail..rail + (8. * scale) as u32 {
+                for x in (inset + 147. * scale) as u32..(inset + 315. * scale) as u32 {
+                    let color = if y == rail {
+                        [143, 124, 110]
+                    } else {
+                        [64, 54, 48]
+                    };
+                    image.put_pixel(x, y, Rgb(color));
+                    image.put_pixel(w - 1 - x, y, Rgb(color));
+                }
+            }
+            let surface = passive_tree_surface(&image).expect("visible passive tree");
+            let regions = surface.projection_regions(w.into(), h.into(), &[]);
+            for inward in [inset + 230. * scale, f64::from(w) - inset - 230. * scale] {
+                for (y, visible) in [(f64::from(rail) - 4., true), (f64::from(rail) + 3., false)] {
+                    assert_eq!(
+                        regions.iter().any(|&[l, t, rw, rh]| inward >= l
+                            && inward < l + rw
+                            && y >= t
+                            && y < t + rh),
+                        visible,
+                        "scaled bar at ({inward},{y})"
+                    );
+                    assert_eq!(surface.contains(inward, y, w.into(), h.into(), 0.), visible);
+                }
+            }
+            assert!(
+                surface.contains(20., 650., w.into(), h.into(), 0.),
+                "the margin outside an inset globe is visible tree"
+            );
+        }
     }
 
     #[test]

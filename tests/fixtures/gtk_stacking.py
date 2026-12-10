@@ -49,6 +49,11 @@ def named(title):
                 for key in ("_NET_WM_NAME", "WM_NAME"))), None)
 
 
+def client_size(window):
+    info = subprocess.check_output(["xwininfo", "-id", window, "-stats"], text=True)
+    return tuple(map(int, re.findall(r"^\s*(?:Width|Height): (\d+)$", info, re.M)))
+
+
 def owner(window):
     value = prop(window, "WM_TRANSIENT_FOR")
     if "not found" in value or "no such atom" in value:
@@ -83,6 +88,8 @@ try:
             stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         overlay = wait_for(lambda: named("OverExile"), "GTK overlay did not map on the synthetic tree", 25)
         assert owner(overlay) == game_id, "Overlay has no owner relationship to the game"
+        wait_for(lambda: client_size(overlay) == (game.winfo_width(), game.winfo_height()),
+                 "GTK tooltip coordinates do not match the game client size")
         assert "_NET_WM_STATE_ABOVE" not in prop(overlay, "_NET_WM_STATE"), "Overlay is globally above applications"
         assert stack().index(game_id) < stack().index(overlay), "Overlay is below its game"
         foreign = client("Private unrelated application")

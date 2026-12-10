@@ -161,6 +161,98 @@ struct Target {
     y: f64,
     r: f64,
 }
+#[derive(Debug, PartialEq, serde::Serialize)]
+struct GameTooltip {
+    id: u32,
+    site: Option<[f64; 2]>,
+    anchor: [f64; 2],
+    bounds: [f64; 4],
+}
+
+impl GameTooltip {
+    fn under_pointer(
+        frame: &FrameUpdate,
+        graph: &TreeGraph,
+        selection: Option<&BuildSelection>,
+        snapshot: &Snapshot,
+        dims: (f64, f64),
+        search: &HashSet<u32>,
+        camera: Option<Camera>,
+    ) -> Option<Self> {
+        let [px, py] = frame.tooltip_pointer?;
+        let bounds @ [left, top, right, bottom] = frame.surface.tooltip_bounds(dims.0, dims.1)?;
+        let reg = frame.registration?;
+        let (x, y) = (px * dims.0, py * dims.1);
+        if graph.tree_version != build::TREE_VERSION
+            || !frame.tree
+            || frame.game_panel.is_some()
+            || frame.locked
+            || !frame.target.as_ref().is_some_and(|t| t.focused)
+            || frame.captured_at.elapsed() > Duration::from_millis(450)
+            || frame.size.0 == 0
+            || frame.size.1 == 0
+            || !frame.surface.contains(x, y, dims.0, dims.1, 0.)
+            || snapshot.rects.iter().any(|r| r.contains(x, y))
+            || (x - x.clamp(left, right)).hypot(y - y.clamp(top, bottom)) > dims.1 * 0.09
+        {
+            return None;
+        }
+        let sx = dims.0 / f64::from(frame.size.0);
+        let sy = dims.1 / f64::from(frame.size.1);
+        let radius = (reg.scale * sx * 40.).clamp(5., 20.);
+        let mut nearest = None;
+        let mut first = f64::INFINITY;
+        let mut second = f64::INFINITY;
+        for n in &frame.nodes {
+            let distance = (n.x * sx - x).hypot(n.y * sy - y);
+            if distance > radius * 1.5 {
+                continue;
+            }
+            let Some(node) = graph.nodes.get(&n.id) else {
+                continue;
+            };
+            if distance > radius && !(node.is_keystone || node.is_notable) {
+                continue;
+            }
+            if distance < first {
+                second = first;
+                first = distance;
+                nearest = Some((n, node));
+            } else {
+                second = second.min(distance);
+            }
+        }
+        let (n, node) = nearest?;
+        if second - first <= 1.
+            || n.allocation != Allocation::Unallocated
+            || graph.main_tree_slot(n.id) != Some(n.id)
+            || !(search.contains(&n.id)
+                || selection
+                    .filter(|b| b.tree_version == graph.tree_version)
+                    .is_some_and(|b| {
+                        b.nodes
+                            .iter()
+                            .any(|&id| graph.main_tree_slot(id) == Some(n.id))
+                    }))
+        {
+            return None;
+        }
+        // This coordinate requests a hover only. The website must independently
+        // identify this exact node before its card can cover any game pixels.
+        Some(Self {
+            id: n.id,
+            site: camera.map(|c| {
+                [
+                    (node.x * c.scale + c.tx).round(),
+                    (node.y * c.scale + c.ty).round(),
+                ]
+            }),
+            anchor: [(n.x * sx).round(), (n.y * sy).round()],
+            bounds,
+        })
+    }
+}
+
 #[derive(Clone)]
 struct PendingEdit {
     id: u32,
@@ -251,6 +343,8 @@ pub(super) struct PlanningState {
     last_capture: Instant,
     next_capture: Instant,
     last_render: Instant,
+    game_tooltip: Option<GameTooltip>,
+    last_tooltip_send: Instant,
     // A discarded render key does not mean the native raster is gone.
     // Keep this state until sending a replacement or an explicit clear.
     projection_published: bool,
@@ -287,6 +381,8 @@ impl PlanningState {
             last_capture: now - Duration::from_secs(5),
             next_capture: now,
             last_render: now - Duration::from_secs(5),
+            game_tooltip: None,
+            last_tooltip_send: now,
             projection_published: false,
             rendered_signature: None,
             rendered_panels: Vec::new(),
@@ -401,6 +497,24 @@ impl PlanningState {
     }
     pub(super) fn mapped(&self) -> bool {
         self.map.is_some()
+    }
+    fn update_game_tooltip(
+        &mut self,
+        desired: Option<GameTooltip>,
+        revision: u64,
+        commands: &mut Vec<HostCommand>,
+    ) {
+        if desired == self.game_tooltip
+            && (desired.is_none() || self.last_tooltip_send.elapsed() < Duration::from_millis(350))
+        {
+            return;
+        }
+        commands.push(HostCommand::Script(format!(
+            "window.__overexile?.setGameTooltip({},{revision})",
+            serde_json::to_string(&desired).unwrap_or_else(|_| "null".into())
+        )));
+        self.game_tooltip = desired;
+        self.last_tooltip_send = Instant::now();
     }
     fn update_ascendancy_guide(
         &mut self,
@@ -913,6 +1027,31 @@ impl PlanningState {
         // This separate planned-branch reference needs neither a live
         // game camera nor a registered ascendancy wheel.
         self.update_ascendancy_guide(snapshot, selection, graph, ready, &mut commands);
+        let hover = snapshot
+            .filter(|s| {
+                ready
+                    && s.mode == Mode::Game
+                    && s.tree
+                    && s.camera_sync.is_none()
+                    && s.revision.is_some()
+                    && s.revision == self.revision
+            })
+            .and_then(|s| {
+                GameTooltip::under_pointer(
+                    frame,
+                    graph?,
+                    selection,
+                    s,
+                    dims,
+                    &self.search.ids,
+                    self.site_prior,
+                )
+            });
+        self.update_game_tooltip(
+            hover,
+            snapshot.and_then(|s| s.revision).unwrap_or(0),
+            &mut commands,
+        );
         if !ready || !frame.tree || frame.locked {
             if let Some(script) = self.cancel_camera_request(snapshot.and_then(|s| s.camera_sync)) {
                 commands.push(HostCommand::Script(script));
@@ -2067,6 +2206,7 @@ mod tests {
                 .unwrap();
                 let snapshot: Snapshot=serde_json::from_value(json!({"mode":"game","tree":true,"revision":1,"viewport":[dims.0,dims.1],"show_allocated":kind=="completed"})).unwrap();
                 let frame = FrameUpdate {
+                    tooltip_pointer: None,
                     game_panel: None,
                     target: None,
                     tree: true,
@@ -2178,8 +2318,8 @@ mod tests {
     fn confirmed_hidden_endpoints_keep_exposed_paths_and_partial_glows() {
         let graph = TreeGraph::from_json(
             r#"{"tree":"Default","nodes":{
-              "1":{"id":"one","name":"One","x":200,"y":540,"out":[2]},
-              "2":{"id":"two","name":"Two","x":200,"y":620},
+              "1":{"id":"one","name":"One","x":144,"y":637,"out":[2]},
+              "2":{"id":"two","name":"Two","x":144,"y":669},
               "3":{"id":"three","name":"Three","x":500,"y":720,"out":[4,5]},
               "4":{"id":"four","name":"Four","x":500,"y":780},
               "5":{"id":"five","name":"Five","x":500,"y":900},
@@ -2206,6 +2346,7 @@ mod tests {
             }
         };
         let mut frame = FrameUpdate {
+            tooltip_pointer: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -2259,7 +2400,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .any(|n| n["kind"] == "incorrect" && n["x"] == 200. && n["y"] == 620.));
+            .any(|n| n["kind"] == "incorrect" && n["x"] == 144. && n["y"] == 669.));
         assert!(p["nodes"]
             .as_array()
             .unwrap()
@@ -2275,7 +2416,7 @@ mod tests {
             .unwrap()
             .iter()
             .any(|path| path["kind"] == "incorrect"
-                && path["points"] == json!([[200., 540.], [200., 620.]])));
+                && path["points"] == json!([[144., 637.], [144., 669.]])));
         assert!(p["paths"]
             .as_array()
             .unwrap()
@@ -2283,11 +2424,11 @@ mod tests {
             .any(|path| path["kind"] == "missing"
                 && path["points"] == json!([[500., 720.], [500., 780.]])));
         assert!(
-            exposed_at(&p, 200., 550.) && !exposed_at(&p, 200., 590.),
-            "red stroke keeps visible segment above bottom corner HUD"
+            exposed_at(&p, 144., 647.) && !exposed_at(&p, 144., 666.),
+            "red stroke reaches the upper shoulder of the life globe"
         );
         assert!(
-            exposed_at(&p, 215., 620.),
+            exposed_at(&p, 164., 669.),
             "part of a HUD-clipped node glow remains exposed"
         );
         assert!(
@@ -2322,7 +2463,7 @@ mod tests {
             .iter()
             .any(|n| n["kind"] == "incorrect" && n["x"] == 240. && n["y"] == 550.));
         assert!(moved["paths"].as_array().unwrap().iter().any(
-            |p| p["kind"] == "incorrect" && p["points"] == json!([[200., 540.], [240., 550.]])
+            |p| p["kind"] == "incorrect" && p["points"] == json!([[144., 637.], [240., 550.]])
         ));
     }
 
@@ -2366,6 +2507,7 @@ mod tests {
         // Repeated matching IDs are not repeated rings.
         nodes.push(*nodes.iter().find(|n| n.id == 10).unwrap());
         let frame = FrameUpdate {
+            tooltip_pointer: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -2435,6 +2577,7 @@ mod tests {
         })
         .collect();
         let frame = FrameUpdate {
+            tooltip_pointer: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3006,6 +3149,138 @@ mod tests {
     }
 
     #[test]
+    fn game_tooltip_requires_a_current_unallocated_highlight_under_the_pointer() {
+        let graph = TreeGraph::from_json(
+            r#"{"tree":"Default","nodes":{
+            "11":{"id":"one","name":"One","x":500,"y":300},
+            "19":{"id":"other","name":"Other","x":650,"y":300}
+        }}"#,
+        )
+        .unwrap();
+        let build: BuildSelection = serde_json::from_value(json!({
+            "id":"fixture","name":"Fixture","tree_version":5,"nodes":[11]
+        }))
+        .unwrap();
+        let mut snapshot: Snapshot = serde_json::from_value(json!({
+            "mode":"game","tree":true,"revision":12,"viewport":[2000,1200]
+        }))
+        .unwrap();
+        let mut frame = FrameUpdate::absent(false);
+        frame.tree = true;
+        frame.size = (1000, 600);
+        frame.target = Some(GameTarget {
+            id: 1,
+            focused: true,
+            viewport: Viewport {
+                x: 0,
+                y: 0,
+                width: 2000,
+                height: 1200,
+            },
+        });
+        frame.surface = TreeSurface::default()
+            .with_tooltip_fractions([0.54, 0.23, 0.72, 0.48])
+            .unwrap();
+        frame.registration = Some(Registration {
+            scale: 1.,
+            tx: 0.,
+            ty: 0.,
+            confidence: 0.99,
+        });
+        frame.nodes = vec![
+            VisibleNode {
+                id: 11,
+                x: 500.,
+                y: 300.,
+                allocation: Allocation::Unallocated,
+            },
+            VisibleNode {
+                id: 19,
+                x: 650.,
+                y: 300.,
+                allocation: Allocation::Unallocated,
+            },
+        ];
+        frame.tooltip_pointer = Some([0.5, 0.5]);
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = Some(12);
+        state.site_prior = Some(Camera {
+            scale: 0.5,
+            tx: 20.,
+            ty: 30.,
+        });
+        let check = |state: &mut PlanningState, frame: &FrameUpdate, snapshot: &Snapshot| {
+            let out = state.tick(
+                Some(snapshot),
+                Some(&build),
+                Some(&graph),
+                frame,
+                (2000., 1200.),
+                true,
+                true,
+            );
+            out.into_iter()
+                .filter_map(|c| {
+                    if let HostCommand::Script(s) = c {
+                        Some(s)
+                    } else {
+                        None
+                    }
+                })
+                .find(|s| s.contains("setGameTooltip"))
+        };
+        let first = check(&mut state, &frame, &snapshot).expect("publish the site hover");
+        assert!(
+            first.contains(r#""id":11"#)
+                && first.contains(r#""anchor":[1000.0,600.0]"#)
+                && first.contains("[270.0,180.0]")
+                && first.contains("[1080.0,276.0,1440.0,576.0]"),
+            "{first}"
+        );
+        frame.nodes[0].allocation = Allocation::Allocated;
+        assert!(check(&mut state, &frame, &snapshot)
+            .unwrap()
+            .contains("null"));
+        frame.nodes[0].allocation = Allocation::Unknown;
+        assert!(check(&mut state, &frame, &snapshot).is_none());
+        frame.tooltip_pointer = Some([0.65, 0.5]);
+        assert!(check(&mut state, &frame, &snapshot).is_none());
+        frame.nodes[0].allocation = Allocation::Unallocated;
+        frame.tooltip_pointer = Some([0.5, 0.5]);
+        frame.nodes[1].x = 500.;
+        assert!(
+            check(&mut state, &frame, &snapshot).is_none(),
+            "coincident node"
+        );
+        frame.nodes[1].x = 650.;
+        snapshot.rects.push(Rect {
+            x: 980.,
+            y: 570.,
+            width: 40.,
+            height: 60.,
+        });
+        assert!(
+            check(&mut state, &frame, &snapshot).is_none(),
+            "site control"
+        );
+        snapshot.rects.clear();
+        assert!(check(&mut state, &frame, &snapshot)
+            .unwrap()
+            .contains(r#""id":11"#));
+        frame.surface = TreeSurface::default();
+        assert!(check(&mut state, &frame, &snapshot)
+            .unwrap()
+            .contains("null"));
+        frame.surface = TreeSurface::default()
+            .with_tooltip_fractions([0.54, 0.23, 0.72, 0.48])
+            .unwrap();
+        state.site_prior = None;
+        assert!(check(&mut state, &frame, &snapshot)
+            .expect("site can resolve its own camera")
+            .contains(r#""id":11"#));
+    }
+
+    #[test]
     fn native_tooltip_reclips_paths_node_search_and_power_without_camera_movement() {
         let graph = TreeGraph::from_json(
             r#"{"tree":"Default","nodes":{
@@ -3033,6 +3308,7 @@ mod tests {
             confidence: 1.,
         };
         let mut frame = FrameUpdate {
+            tooltip_pointer: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3222,6 +3498,7 @@ mod tests {
             .collect();
         let dims = (f64::from(raw.width()), f64::from(raw.height()));
         let frame = FrameUpdate {
+            tooltip_pointer: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3320,6 +3597,7 @@ mod tests {
         }))
         .unwrap();
         let frame = FrameUpdate {
+            tooltip_pointer: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3630,6 +3908,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            tooltip_pointer: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3799,6 +4078,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            tooltip_pointer: None,
             game_panel: None,
             target: None,
             tree: true,

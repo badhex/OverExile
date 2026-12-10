@@ -490,6 +490,21 @@ impl Capture {
         image
     }
 
+    pub fn pointer_in_game(&self, target: &GameTarget) -> Option<[f64; 2]> {
+        let reply = self
+            .connection
+            .query_pointer(target.id.try_into().ok()?)
+            .ok()?
+            .reply()
+            .ok()?;
+        reply.same_screen.then(|| {
+            [
+                f64::from(reply.win_x) / f64::from(target.viewport.width),
+                f64::from(reply.win_y) / f64::from(target.viewport.height),
+            ]
+        })
+    }
+
     pub fn capture(&self, target: GameTarget) -> Result<GameFrame> {
         self.capture_sampled(target, 1)
     }
@@ -707,7 +722,12 @@ impl NativeSurface {
     }
     pub fn configure(&self, window: &Window, viewport: Viewport) {
         window.set_outer_position(PhysicalPosition::new(viewport.x, viewport.y));
-        window.set_inner_size(PhysicalSize::new(viewport.width, viewport.height));
+        // Lock the GTK overlay to the game client. A non-resizable GTK window
+        // locks its first mapped size, which can differ from the game viewport.
+        let size = PhysicalSize::new(viewport.width, viewport.height);
+        window.set_min_inner_size(Some(size));
+        window.set_max_inner_size(Some(size));
+        window.set_inner_size(size);
     }
     pub fn apply_input(&self, window: &Window, regions: &[Rect]) {
         let Some(native) = window.gtk_window().window() else {

@@ -161,7 +161,7 @@ with tempfile.TemporaryDirectory(prefix="overexile-auth-test-") as folder:
         wait(lambda e:e.get("kind")=="authentication" and e.get("active") is False)
         time.sleep(.4)
         assert ev("window.__privateAuthDraft") == "unsaved planner edit", "Cancel replaced the unsaved planner"
-        wait_dom("!!document.querySelector('header.desk-toolbar')")
+        wait_dom("!!document.querySelector('header:is([data-testid=desk-toolbar],.desk-toolbar)')")
         print("PASS cancelling authentication returns to the live planner",flush=True)
         ev("window.removeEventListener('beforeunload',window.__privateDraftGuard);true")
         # A rejected navigation must not reset the visible document's readiness.

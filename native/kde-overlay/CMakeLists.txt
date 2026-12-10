@@ -42,3 +42,15 @@ find_program(NODE_EXECUTABLE node)
 if(NODE_EXECUTABLE)
     add_test(NAME native_kwin_focus_guard COMMAND "${NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_focus_guard.js")
 endif()
+
+# Exercise the shared browser bridge when the Linux WebKit test stack is installed.
+find_program(XVFB_RUN xvfb-run)
+find_program(WEBKIT_TEST_PYTHON python3 HINTS /usr/bin)
+if(XVFB_RUN AND WEBKIT_TEST_PYTHON)
+    execute_process(COMMAND "${WEBKIT_TEST_PYTHON}" -c "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1')"
+        RESULT_VARIABLE WEBKIT_TEST_STATUS ERROR_QUIET)
+    if(WEBKIT_TEST_STATUS EQUAL 0)
+        add_test(NAME bridge_toolbar_and_guides COMMAND "${XVFB_RUN}" -a "${WEBKIT_TEST_PYTHON}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/bridge-webkit.py" --current-toolbar-only)
+    endif()
+endif()
