@@ -820,6 +820,7 @@ private:
             regions_ = rects;
             visualRegions_ = visualRects;
             mode_ = mode;
+            guideFrame_ = mode == QStringLiteral("guide") ? object.value("guide_frame") : QJsonValue();
             if (mode_ == QStringLiteral("collapsed")) {
                 hotkeyRequested_ = false;
                 cancelKeyboardFocus();
@@ -1163,12 +1164,15 @@ private:
         if (!window_)
             return;
         QRegion input, visual;
+        QRect frame;
         if (ready_ && visible_ && !interactionBlocked() && (!shell_ || configured_)) {
             if (plannerOnly_) {
                 input = visual = QRegion(window_->rect());
             } else {
                 input = regionFromRects(regions_);
                 visual = regionFromRects(visualRegions_);
+                if (mode_ == QStringLiteral("guide") && guideFrame_.isObject())
+                    frame = regionFromRects(QJsonArray{guideFrame_}).boundingRect();
             }
         }
         // QRegion decomposes the union into disjoint rectangles. Crops must
@@ -1178,16 +1182,18 @@ private:
         if (visual.rectCount() > MaxCrops || (!plannerOnly_ && visual.isEmpty())) {
             visual = {};
             input = {};
+            frame = {};
             clearProjection();
         }
-        if (visual != lastVisualRegion_ || !visualInitialized_) {
+        if (visual != lastVisualRegion_ || frame != lastGuideFrame_ || !visualInitialized_) {
             QVariantList crops;
             for (const QRect &r : visual) {
                 crops.append(QVariantMap{{"x", r.x()}, {"y", r.y()},
                     {"width", r.width()}, {"height", r.height()}});
             }
-            invokeBrowser("nativeRegions", QVariant(crops));
+            invokeBrowser("nativeRegions", QVariantMap{{"crops", crops}, {"frame", frame}});
             lastVisualRegion_ = visual;
+            lastGuideFrame_ = frame;
             visualInitialized_ = true;
         }
 
@@ -1628,6 +1634,8 @@ private:
     overexile::ProjectionMailbox projectionMailbox_;
     LayerShellQt::Window *shell_ = nullptr;
     QJsonArray regions_, visualRegions_;
+    QJsonValue guideFrame_;
+    QRect lastGuideFrame_;
     QString mode_;
     QRegion lastVisualRegion_;
     bool visualInitialized_ = false;

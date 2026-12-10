@@ -233,9 +233,9 @@ def reader():
                 latest = body
                 # Forward actual measured regions, as the desktop controller
                 # does on every real website mode/dialog transition.
-                current = (body['rects'], body['panel_rects'], body['mode'])
+                current = (body['rects'], body['panel_rects'], body['mode'], body.get('guide_frame'))
                 if current != layout:
-                    try: send('regions', rects=current[0], visual_rects=current[1], mode=current[2])
+                    try: send('regions', rects=current[0], visual_rects=current[1], mode=current[2], guide_frame=current[3])
                     except (BrokenPipeError, ValueError): return
                     layout = current
         events.put(event)

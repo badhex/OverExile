@@ -898,8 +898,14 @@ html[data-overexile-mode="guide"], html[data-overexile-mode="guide"] body {
 html[data-overexile-mode="guide"] {
   background: var(--oe-guide-background, none) transparent !important;
 }
-html[data-overexile-mode="guide"] body :not([data-overexile-guide-part], [data-overexile-guide-part] *, [data-overexile-guide-toggle]) {
+html[data-overexile-mode="guide"] body :not([data-overexile-guide-part], [data-overexile-guide-part] *, [data-overexile-guide-toggle], [data-overexile-guide-frame]) {
   visibility: hidden !important; pointer-events: none !important;
+}
+[data-overexile-guide-frame] { display: none !important; }
+html[data-overexile-mode="guide"] [data-overexile-guide-frame]:not([hidden]) {
+  display: block !important; position: fixed; z-index: -1; box-sizing: border-box;
+  pointer-events: none !important; border: 1px solid rgba(176, 160, 123, .55); border-radius: 0;
+  background: rgba(18, 22, 30, .55) padding-box;
 }
 html[data-overexile-mode="guide"] :is(dialog, [popover])::backdrop {
   background: transparent !important; pointer-events: none !important;
@@ -908,6 +914,14 @@ html[data-overexile-mode="guide"] [data-overexile-guide-pane] {
   position: fixed !important; inset: var(--oe-guide-top) auto auto var(--oe-guide-left) !important;
   width: var(--oe-guide-width) !important; height: var(--oe-guide-height) !important;
   min-width: 0 !important; min-height: 0 !important; margin: 0 !important; overflow: auto !important;
+}
+/* These toolbars use a fixed height on the desktop site. Let the controls
+   wrap onto a second line when the guide is narrower than a planner tab. */
+[data-overexile-guide-pane] header:has([data-testid="items-view-list"], [data-testid="skills-add-group"]) {
+  height: auto !important; flex-wrap: wrap; row-gap: 4px; padding-block: 3px;
+}
+[data-overexile-guide-pane] header div:has(> [data-testid="library-paste-item"]) {
+  flex-wrap: wrap; max-width: 100%;
 }
 html[data-overexile-mode="guide"] :is(.ws-body,.ws-combo-slot):has([data-overexile-guide-pane]) {
   contain: none !important;
@@ -1008,7 +1022,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
   let inputPanelRects = [];
   let planPiecesKey = '';
   let selectMenu = null, pendingSelect = null;
-  let gamePanel = null, guideSession = null, guideToggle, guidePane, guideDetail, guideBack;
+  let gamePanel = null, guideSession = null, guideToggle, guidePane, guideDetail, guideBack, guideFrame;
   let guideParts = new Set();
 
   function post(message) {
@@ -1461,8 +1475,9 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
         !Array.isArray(value.anchor) || value.anchor.length!==2 ||
         !value.anchor.every(n=>Number.isFinite(n) && n>=0 && n<=1))) return false;
     if (gamePanel?.kind!==value?.kind) closeGameGuide();
+    const fraction=n=>Number.isFinite(n)&&n>=0&&n<=1?n:null;
     gamePanel=value && {kind:value.kind,anchor:[...value.anchor],
-      edge:Number.isFinite(value.edge)&&value.edge>=0&&value.edge<=1?value.edge:null};
+      edge:fraction(value.edge),oppositeEdge:fraction(value.opposite_edge)};
     if (gamePanel) clearCameraSync();
     update();
     return true;
@@ -1472,9 +1487,10 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     const [width,height]=viewport, inventory=gamePanel.kind==='inventory';
     const edge=gamePanel.edge!==null?gamePanel.edge*width:
       gamePanel.anchor[0]*width + (inventory?-.014:.57)*height;
-    const left=inventory?0:Math.ceil(Math.min(width,Math.max(0,edge)));
-    const right=inventory?Math.floor(Math.min(width,Math.max(0,edge))):width;
-    return {x:left,y:0,width:right-left,height};
+    const opposite=(gamePanel.oppositeEdge ?? (inventory?0:1))*width;
+    const left=Math.ceil(Math.max(0,Math.min(width,inventory?opposite:edge)));
+    const right=Math.floor(Math.max(0,Math.min(width,inventory?edge:opposite)));
+    return {x:left,y:0,width:Math.max(0,right-left),height};
   }
 
   function intersectGuideRect(a,b,clipX=true,clipY=true) {
@@ -1578,6 +1594,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     }
     if (!kind) {
       if (guideParts.size) setGuideParts(new Map());
+      guideFrame.hidden=true;
       return null;
     }
     const root=doc.documentElement;
@@ -1602,20 +1619,39 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
         Math.max(r.height,Math.min(h,gamePanel.anchor[1]*h)));
     }
     const safe=gamePanel?guideBounds(viewport):{x:0,y:0,width:0,height:0};
-    if (guidePane && safe.width>32) {
-      const width=Math.min(1080,safe.width-24), maxHeight=Math.min(860,Math.floor(viewport[1]*.82));
-      const left=Math.max(safe.x+12,Math.min(viewport[0]/2-width/2,safe.x+safe.width-width-12));
+    let frame=null;
+    if (guidePane && safe.width>48) {
+      const padding=8, gutter=12;
+      const center=gamePanel.oppositeEdge===null?viewport[0]/2:safe.x+safe.width/2;
+      // With one measured edge, leave matching space for an opposite pane
+      // when a readable guide can still fit at the center of the screen.
+      const centeredWidth=2*(Math.min(center-safe.x,safe.x+safe.width-center)-gutter);
+      const desiredWidth=Math.max(320,Math.min(Math.floor(viewport[0]/3),centeredWidth));
+      const frameWidth=Math.min(816,desiredWidth,safe.width-2*gutter);
+      const width=frameWidth-2*padding, maxHeight=Math.min(860,Math.floor(viewport[1]*.82))-2*padding;
+      const x=Math.round(Math.max(safe.x+gutter,Math.min(center-frameWidth/2,safe.x+safe.width-frameWidth-gutter)));
+      const left=x+padding;
       // Clicking a real item or gem updates the site's Inspector. Keep its
       // details on the game-free side and scroll its own content. On narrow
       // layouts the Back button returns to the list in the same space.
-      const detailWidth=guideDetail?Math.min(362,width):0, sideBySide=detailWidth && width>=790;
+      const sideBySide=!!guideDetail && width>=790;
+      const detailWidth=sideBySide?362:width;
       setCss(root,'--oe-guide-left',Math.round(left)+'px');
       setCss(root,'--oe-guide-width',(sideBySide?width-detailWidth-16:width)+'px');
       setCss(root,'--oe-guide-safe-width',safe.width+'px');
-      const skillContent=guidePane.querySelector('[data-testid="skills-orrery"] [data-skills-list]')?.parentElement;
-      const height=skillContent?Math.min(maxHeight,Math.max(80,skillContent.scrollHeight)):maxHeight;
+      const skillList=guidePane.querySelector('[data-testid="skills-orrery"] [data-skills-list]');
+      let height=maxHeight;
+      if (skillList && !guideDetail) {
+        const toolbarHeight=skillList.parentElement.getBoundingClientRect().top-guidePane.getBoundingClientRect().top;
+        height=Math.min(maxHeight,Math.max(80,Math.ceil(toolbarHeight+skillList.scrollHeight)));
+      }
+      const top=Math.round((viewport[1]-height)/2);
       setCss(root,'--oe-guide-height',height+'px');
-      setCss(root,'--oe-guide-top',Math.round((viewport[1]-height)/2)+'px');
+      setCss(root,'--oe-guide-top',top+'px');
+      frame={x,y:top-padding,width:frameWidth,height:height+2*padding};
+      setPosition(guideFrame,frame.x,frame.y);
+      setCss(guideFrame,'width',frame.width+'px');
+      setCss(guideFrame,'height',frame.height+'px');
       for (const element of !guideDetail || sideBySide ? guidePane.querySelectorAll(GUIDE_CONTENT) : []) {
         if (element.parentElement?.closest(GUIDE_CONTENT) || element.closest('[hidden], [inert]')) continue;
         const details=element.closest('details:not([open])');
@@ -1623,7 +1659,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
         parts.set(element,'content');
       }
       if (guideDetail) {
-        setCss(root,'--oe-detail-top',Math.round((viewport[1]-maxHeight)/2+34)+'px');
+        setCss(root,'--oe-detail-top',(top+34)+'px');
         setCss(root,'--oe-detail-left',Math.round(left+width-detailWidth)+'px');
         setCss(root,'--oe-detail-width',detailWidth+'px');
         setCss(root,'--oe-detail-height',(maxHeight-34)+'px');
@@ -1638,6 +1674,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
         parts.set(element,element.matches('[role="tooltip"]')?'tip':'portal');
       }
     }
+    guideFrame.hidden=!frame;
     setGuideParts(parts);
     const measured=measureGuide(viewport,safe,parts);
     // The selected site's item row is a translucent blue tint, normally
@@ -1647,7 +1684,9 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     const backgrounds=measured.visual.map(r=>'linear-gradient('+surface+','+surface+') '+
       r.x+'px '+r.y+'px / '+r.width+'px '+r.height+'px no-repeat fixed');
     setCss(root,'--oe-guide-background',backgrounds.join(',') || 'none');
-    return {kind,...measured};
+    // Qt paints the frame beneath the measured browser crops. Expanding the
+    // WebEngine texture itself would expose stale opaque pixels in the gaps.
+    return {kind,frame,...measured};
   }
 
   function dropdownSelect(target,viewport=[win.innerWidth,win.innerHeight]) {
@@ -3162,6 +3201,13 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
       });
     }
     if (!guideToggle.isConnected) doc.body.appendChild(guideToggle);
+    if (!guideFrame) {
+      guideFrame=doc.createElement('div');
+      guideFrame.setAttribute('data-overexile-guide-frame','');
+      guideFrame.setAttribute('aria-hidden','true');
+      guideFrame.hidden=true;
+    }
+    if (!guideFrame.isConnected) doc.body.prepend(guideFrame);
     if (!guideBack) {
       guideBack=doc.createElement('button');
       guideBack.type='button';
@@ -3608,7 +3654,8 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     const planner_dirty=!!ui&&!!doc.querySelector(DESK_HEADER+' [data-testid="desk-save"] .desk-tb-save-dot');
     const planner_ptr=ui?realmPrefix(win.location.pathname)===PTR_PREFIX:undefined;
     const state = {mode, tree: !guide&&mode!=='collapsed'&&layout.tree, interactive:guide?true:mode!=='collapsed'&&layout.interactive,
-      ...(guide?{game_panel:guide.kind}:{}), show_allocated:showAllocated, highlight_colors:highlightColors,
+      ...(guide?{game_panel:guide.kind}:{}), ...(guide?.frame?{guide_frame:guide.frame}:{}),
+      show_allocated:showAllocated, highlight_colors:highlightColors,
       ...readNodePower(viewport),search_query,search_ids,planner_dirty,planner_ptr,rects,panel_rects:inputPanels,build,viewport};
     const stateKey = JSON.stringify(state);
     if (stateKey !== lastStateKey) {
@@ -3694,7 +3741,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
         record.target !== controls && !controls.contains(record.target) &&
         !modeSwitch.contains(record.target) && record.target !== configLink &&
         record.target !== updateButton && !updateButton.contains(record.target) &&
-        record.target !== markerCanvas && record.target !== planHitLayer && record.target !== showControl && record.target !== cameraProgress && record.target!==guideToggle &&
+        record.target !== markerCanvas && record.target !== planHitLayer && record.target !== showControl && record.target !== cameraProgress && record.target!==guideToggle && record.target!==guideFrame &&
         !planHitLayer.contains(record.target) && record.target !== style &&
         !['data-overexile-mode','data-overexile-camera-hold','data-overexile-guide-part','data-overexile-guide-pane'].includes(record.attributeName))) schedule();
     }).observe(doc.documentElement, {subtree: true, childList: true, attributes: true, characterData: true});

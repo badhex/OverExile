@@ -145,8 +145,14 @@ impl Helper {
     fn script(&mut self, script: String) -> Result<()> {
         self.send(json!({"cmd":"script","script":script}))
     }
-    fn regions(&mut self, rects: &[Rect], visual_rects: &[Rect], mode: Option<Mode>) -> Result<()> {
-        self.send(json!({"cmd":"regions","rects":rects,"visual_rects":visual_rects,"mode":mode}))
+    fn regions(
+        &mut self,
+        rects: &[Rect],
+        visual_rects: &[Rect],
+        mode: Option<Mode>,
+        guide_frame: Option<Rect>,
+    ) -> Result<()> {
+        self.send(json!({"cmd":"regions","rects":rects,"visual_rects":visual_rects,"mode":mode,"guide_frame":guide_frame}))
     }
     fn planning_command(&mut self, command: HostCommand) -> Result<()> {
         match command {
@@ -289,7 +295,7 @@ pub(super) fn run(
     let mut search_hotkey_enabled = false;
     let mut site_layout = overlay::SiteLayoutGate::default();
     let mut guide_presentation = GuidePresentation::default();
-    let mut last_layout = None::<(Vec<Rect>, Vec<Rect>, Option<Mode>)>;
+    let mut last_layout = None;
     let mut last_snapshot = Instant::now();
     let mut status = String::new();
     let mut log = String::new();
@@ -424,7 +430,7 @@ pub(super) fn run(
                     last_layout = None;
                     dirty = true;
                     helper.clear_projection()?;
-                    helper.regions(&[], &[], None)?;
+                    helper.regions(&[], &[], None, None)?;
                     helper.send(json!({"cmd":"ready","ready":false}))?;
                     ready = false;
                 }
@@ -632,7 +638,7 @@ pub(super) fn run(
                     helper.script(script)?;
                 }
                 helper.clear_projection()?;
-                helper.regions(&[], &[], None)?;
+                helper.regions(&[], &[], None, None)?;
                 helper.send(
                     json!({"cmd":"configure","target_id":target.id,"x":target.viewport.x,"y":target.viewport.y,
                     "width":target.viewport.width,"height":target.viewport.height}),
@@ -722,7 +728,7 @@ pub(super) fn run(
         );
         if let Some(script) = guide_script {
             if !matching_panel {
-                helper.regions(&[], &[], None)?;
+                helper.regions(&[], &[], None, None)?;
                 helper.send(json!({"cmd":"ready","ready":false}))?;
                 last_layout = None;
                 ready = false;
@@ -750,7 +756,7 @@ pub(super) fn run(
                     helper.script(script)?;
                 }
                 helper.clear_projection()?;
-                helper.regions(&[], &[], None)?;
+                helper.regions(&[], &[], None, None)?;
                 focus = false;
                 native_focus = false;
             } else {
@@ -775,11 +781,14 @@ pub(super) fn run(
                     s.regions(dims.0, dims.1),
                     s.panel_regions(dims.0, dims.1),
                     Some(s.mode),
+                    s.guide_frame
+                        .filter(|_| s.mode == Mode::Guide && s.game_panel.is_some())
+                        .and_then(|r| r.clipped(dims.0, dims.1)),
                 )
             })
             .unwrap_or_default();
         if last_layout.as_ref() != Some(&layout) {
-            helper.regions(&layout.0, &layout.1, layout.2)?;
+            helper.regions(&layout.0, &layout.1, layout.2, layout.3)?;
             last_layout = Some(layout);
             dirty = true;
         }

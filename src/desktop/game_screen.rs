@@ -12,6 +12,9 @@ pub(super) struct GamePanel {
     pub anchor: [f64; 2],
     /// Inner edge of the game panel, in the same horizontal coordinates.
     pub edge: f64,
+    /// Inner edge of the other side panel, while both are visible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opposite_edge: Option<f64>,
 }
 
 impl GamePanel {
@@ -22,6 +25,10 @@ impl GamePanel {
         (self.anchor[0] - previous.anchor[0]).abs() * width > 4.
             || (self.anchor[1] - previous.anchor[1]).abs() * height > 4.
             || (self.edge - previous.edge).abs() * width > 12.
+            || match (self.opposite_edge, previous.opposite_edge) {
+                (Some(a), Some(b)) => (a - b).abs() * width > 12.,
+                (a, b) => a != b,
+            }
     }
 
     pub fn status(self) -> &'static str {
@@ -64,14 +71,15 @@ impl ScreenHistory {
         }
         let game_panel = match self.open.last() {
             Some(Guide(kind)) => {
-                let position = match kind {
-                    Inventory => panels.inventory,
-                    Skills => panels.skills,
+                let (position, opposite) = match kind {
+                    Inventory => (panels.inventory, panels.skills),
+                    Skills => (panels.skills, panels.inventory),
                 };
                 position.map(|position| GamePanel {
                     kind: *kind,
                     anchor: position.anchor,
                     edge: position.edge,
+                    opposite_edge: opposite.map(|p| p.edge),
                 })
             }
             _ => None,
@@ -133,6 +141,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_open_guide_receives_both_measured_panel_edges_and_loses_the_closed_edge() {
+        use overexile::vision::GuidePanelPosition;
+        let inventory = Some(GuidePanelPosition {
+            anchor: [0.70, 0.54],
+            edge: 0.68,
+        });
+        let skills = Some(GuidePanelPosition {
+            anchor: [0.03, 0.16],
+            edge: 0.32,
+        });
+        let inventory_only = GuidePanels {
+            inventory,
+            skills: None,
+        };
+        let skills_only = GuidePanels {
+            inventory: None,
+            skills,
+        };
+        for (first, remaining, expected_kind, active, opposite) in [
+            (inventory_only, skills_only, "skills", 0.32, 0.68),
+            (skills_only, inventory_only, "inventory", 0.68, 0.32),
+        ] {
+            let mut history = ScreenHistory::default();
+            history.observe(false, first);
+            let (_, guide) = history.observe(false, GuidePanels { inventory, skills });
+            let payload = serde_json::to_value(guide.unwrap()).unwrap();
+            assert_eq!(payload["kind"], expected_kind);
+            assert_eq!(payload["edge"], active);
+            assert_eq!(payload["opposite_edge"], opposite);
+            let (_, guide) = history.observe(false, remaining);
+            let payload = serde_json::to_value(guide.unwrap()).unwrap();
+            assert_eq!(payload["kind"], expected_kind);
+            assert!(payload.get("opposite_edge").is_none());
+        }
+    }
+
+    #[test]
     fn reopening_a_game_screen_takes_precedence_and_closing_it_restores_the_previous_one() {
         let mut history = ScreenHistory::default();
         use overexile::vision::GuidePanelPosition;
@@ -172,6 +217,7 @@ mod tests {
             kind: GuideKind::Skills,
             anchor: [0.026709375, 0.14444444444444443],
             edge: 0.346875,
+            opposite_edge: None,
         };
         let mut state = GuidePresentation::default();
         assert!(!state.synchronize(Some(first), None, now, now).1);
@@ -194,6 +240,20 @@ mod tests {
             state.synchronize(Some(moved), Some(&skills), later, later),
             (None, true)
         );
+        for (edge, changed) in [
+            (Some(0.68), true),
+            (Some(0.681), false),
+            (Some(0.64), true),
+            (None, true),
+        ] {
+            let panel = GamePanel {
+                opposite_edge: edge,
+                ..moved
+            };
+            let (update, ready) = state.synchronize(Some(panel), Some(&skills), later, later);
+            assert!(ready);
+            assert_eq!(update.is_some(), changed);
+        }
     }
 
     #[test]
@@ -210,6 +270,7 @@ mod tests {
             kind: GuideKind::Skills,
             anchor: [0.03, 0.16],
             edge: 0.35,
+            opposite_edge: None,
         });
         let mut presentation = GuidePresentation::default();
         assert_eq!(

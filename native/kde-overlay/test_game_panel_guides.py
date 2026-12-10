@@ -34,9 +34,11 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
             return body and body['mode'] == mode and body['tree'] is tree and body.get('game_panel') == kind
         wait_until(matching, f'Expected mode={mode}, tree={tree}, game_panel={kind}')
 
-    def context(kind):
+    def context(kind, opposite_edge=None):
         edges = {'inventory': .65, 'skills': .35}
         data = {'kind': kind, 'anchor': anchors[kind], 'edge': edges[kind]} if kind else None
+        if opposite_edge is not None:
+            data['opposite_edge'] = opposite_edge
         evaluate('window.__overexile.setGamePanel(' + json.dumps(data) + ')')
 
     def covered(rectangles, x, y):
@@ -48,11 +50,53 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
         move_pointer(x, y)
         def clear():
             body = snapshot()
-            return body and all(not covered(body[field], x, y) for field in ('rects', 'panel_rects'))
-        wait_until(clear, f'{label} is covered by a website crop or hit target at {(x, y)}')
+            return (body and all(not covered(body[field], x, y) for field in ('rects', 'panel_rects'))
+                    and not (body.get('guide_frame') and covered([body['guide_frame']], x, y)))
+        wait_until(clear, f'{label} is covered by the guide at {(x, y)}')
         wait_until(lambda: screenshot().getpixel((x, y)) == game_color,
                    f'{label} hid the native game pixels at {(x,y)}')
         click_game(x, y)
+
+    def tinted_gap(x, y, label):
+        move_pointer(x, y)
+        def empty():
+            body = snapshot()
+            return (body.get('guide_frame') and covered([body['guide_frame']], x, y)
+                    and not covered(body['panel_rects'], x, y) and not covered(body['rects'], x, y))
+        wait_until(empty, f'{label} did not pass input through its backdrop at {(x,y)}')
+        rgba = evaluate(r"""getComputedStyle(document.querySelector('[data-overexile-guide-frame]'))
+                            .backgroundColor.match(/[\d.]+/g).map(Number)""")
+        assert len(rgba) == 4 and 0 < rgba[3] < 1, rgba
+        expected = [round(game*(1-rgba[3]) + tint*rgba[3]) for game, tint in zip(game_color, rgba)]
+        try:
+            wait_until(lambda: all(abs(a-b) <= 2 for a,b in zip(screenshot().getpixel((x,y)),expected)),
+                       f'{label} did not blend the guide with the game at {(x,y)}')
+        except AssertionError:
+            capture = screenshot()
+            capture.save(root / 'qa-guide-blend-failure.png')
+            print(f'GUIDES {label} at {(x,y)} expected {expected}, got {capture.getpixel((x,y))}',flush=True)
+            raise
+        click_game(x, y)
+
+    def centered_frame(kind):
+        previous = None
+        def settled():
+            nonlocal previous
+            frame = snapshot().get('guide_frame')
+            bounds = evaluate("""(() => {
+                const frame=document.querySelector('[data-overexile-guide-frame]:not([hidden])');
+                if (!frame) return null;
+                const r=frame.getBoundingClientRect(); return [r.x,r.y,r.width,r.height];
+            })()""")
+            native = frame and [frame[k] for k in ('x','y','width','height')]
+            stable = bounds and bounds == native and bounds == previous
+            previous = bounds
+            return bounds if stable else None
+        x,y,w,h = wait_until(settled, f'{kind} backdrop did not settle')
+        assert .35*width < x < x+w < .65*width and abs(x+w/2-width/2) < 2, (x,w)
+        assert evaluate("getComputedStyle(document.querySelector('[data-overexile-guide-frame]')).borderRadius") == '0px'
+        tinted_gap(round(x+3),round(y+3),f'{kind} inner corner')
+        passthrough(round(x-4),round(y+3),f'Outside {kind} frame')
 
     def closed(kind):
         state('guide', False, kind)
@@ -66,7 +110,7 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
 
         def only_toggle():
             body = snapshot()
-            return all(covered(body[field], x + w/2, y + h/2) and all(
+            return not body.get('guide_frame') and all(covered(body[field], x + w/2, y + h/2) and all(
                 x-2 <= r['x'] and y-2 <= r['y'] and
                 r['x']+r['width'] <= x+w+2 and r['y']+r['height'] <= y+h+2
                 for r in body[field]) for field in ('rects', 'panel_rects'))
@@ -97,6 +141,15 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     def center(bounds):
         x, y, w, h = bounds
         return round(x + w / 2), round(y + h / 2)
+
+    def visible_control(selector):
+        bounds = rect(selector)
+        if not bounds:
+            return False
+        x,y,w,h = bounds
+        body = snapshot()
+        return all(covered(body[key], px, py) for key in ('rects','panel_rects')
+                   for px in (x+2,x+w-2) for py in (y+2,y+h-2))
 
     def inspector(control, name, detail_control):
         checked_click(control)
@@ -129,11 +182,12 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
                      ?.style.removeProperty('background')""")
 
     def gap(selector, label):
-        # Card IDs reflect build order. The site can lay out granted skills
-        # differently, so choose two adjacent cards by their actual geometry.
+        # Equipment and Stash can sit in different columns or on either side
+        # of other gear sections. Pick a visible gap between adjacent cards.
         point = evaluate("""(() => {
-          const cards = [...document.querySelectorAll(SELECTOR)]
-            .map(e => e.closest('section')?.getBoundingClientRect()).filter(r => r?.width && r.height);
+          const frame = document.querySelector('[data-overexile-guide-frame]').getBoundingClientRect();
+          const cards = [...new Set([...document.querySelectorAll(SELECTOR)].map(e => e.closest('section')))]
+            .filter(Boolean).map(e => e.getBoundingClientRect()).filter(r => r.width && r.height);
           const gaps = [];
           for (const a of cards) for (const b of cards) {
             const top = Math.max(a.top,b.top), bottom = Math.min(a.bottom,b.bottom);
@@ -144,12 +198,12 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
               gaps.push({size:b.top-a.bottom, x:(left+right)/2, y:(a.bottom+b.top)/2});
           }
           const gap = gaps.sort((a,b) => a.size-b.size).find(({x,y}) =>
-            x >= 0 && x < innerWidth && y >= 0 && y < innerHeight &&
+            x > frame.left && x < frame.right && y > frame.top && y < frame.bottom &&
             !cards.some(r => r.left <= x && x < r.right && r.top <= y && y < r.bottom));
           return gap && [gap.x, gap.y];
         })()""".replace('SELECTOR', json.dumps(selector)))
         assert point, f'The site has no visible {label} gap'
-        passthrough(*map(round, point), label)
+        tinted_gap(*map(round, point), label)
 
     click(test_id('desk-builds-button'))
     click(test_id('browse-place-builds'))
@@ -160,19 +214,23 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     passthrough(width // 2, height // 2, 'Initial passive tree')
     assert evaluate("typeof window.__overexile.setGamePanel === 'function'"), 'Guide context API is missing'
 
-    context('inventory')
+    context('inventory', opposite_edge=.35)
     closed('inventory')
     open_guide('inventory')
     boot = '#tabpanel-items ' + test_id('items-text-row-Boots')
-    wait_until(lambda: evaluate('document.querySelector(' + json.dumps(boot) + ")?.innerText.includes('Quiet Tracks')"),
+    wait_until(lambda: rect(boot) and evaluate('document.querySelector(' + json.dumps(boot) + ")?.innerText.includes('Quiet Tracks')"),
                'The Items guide did not show the equipped fixture boots')
+    centered_frame('Inventory')
+    context('inventory', opposite_edge=.44)
+    wait_until(lambda: snapshot()['guide_frame']['width'] < 530, 'Items did not narrow with the side panels')
+    wait_until(lambda: visible_control(test_id('library-paste-item')), 'Wrapped item toolbar clipped its Paste button')
+    context('inventory', opposite_edge=.35)
     doll = '#tabpanel-items ' + test_id('items-view-doll')
     checked_click(doll)
     wait_until(lambda: attr(doll, 'aria-pressed') == 'true', 'Paper doll did not switch on')
     checked_click('#tabpanel-items ' + test_id('items-view-list'))
     wait_until(lambda: rect(boot), 'The equipped list did not return')
-    gap('#tabpanel-items :is([data-testid=items-section-worn], [data-testid=items-section-stash])',
-        'Gap between Equipment and Stash')
+    gap('#tabpanel-items [data-testid^="items-section-"]', 'Gap between gear sections')
     old_boot = center(wait_until(lambda: rect(boot), 'The Boots row disappeared after the gap click'))
     # Crossing from the game generates a Wayland pointer enter. Follow it
     # with motion within the row, as a physical pointer does on hover.
@@ -204,13 +262,18 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
 
     # Changing game panels while Items is expanded must drop its previous
     # native masks before the next guide receives any input.
-    context('skills')
+    context('skills', opposite_edge=.65)
     closed('skills')
     passthrough(*old_boot, 'Former equipped Boots row')
     open_guide('skills')
     gem = '#tabpanel-skills ' + test_id('skills-group-open-0')
-    wait_until(lambda: evaluate('document.querySelector(' + json.dumps(gem) + ")?.innerText.includes('Lightning Arrow')"),
+    wait_until(lambda: rect(gem) and evaluate('document.querySelector(' + json.dumps(gem) + ")?.innerText.includes('Lightning Arrow')"),
                'The Skills guide did not show the fixture gem')
+    centered_frame('Skills')
+    wait_until(lambda: evaluate("""(() => {
+        const list = document.querySelector('[data-testid=skills-orrery] [data-skills-list]')?.parentElement;
+        return list && list.scrollHeight <= list.clientHeight + 1;
+    })()"""), 'The short skill list did not fit below its toolbar')
     support = '#tabpanel-skills ' + test_id('skills-text-gem-name-0-1')
     assert evaluate('document.querySelector(' + json.dumps(support) + ")?.innerText.includes('Scattershot')")
     weapon_set = '#tabpanel-skills ' + test_id('skills-group-ws-0-2')

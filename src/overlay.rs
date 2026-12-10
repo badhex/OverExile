@@ -118,6 +118,9 @@ pub struct Snapshot {
     /// Native game panel whose launcher and guide own these rectangles.
     #[serde(default)]
     pub game_panel: Option<GuideKind>,
+    /// Visual-only background beneath the guide's browser controls.
+    #[serde(default)]
+    pub guide_frame: Option<Rect>,
     /// A usable site-owned dialog or non-tree pane, as opposed to a
     /// loading skeleton. It can establish a fresh browser surface.
     #[serde(default)]
@@ -303,6 +306,7 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         if s.rects
             .iter()
             .chain(s.panel_rects.iter())
+            .chain(s.guide_frame.iter())
             .any(|r| ![r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite()))
         {
             return None;
@@ -702,6 +706,7 @@ mod tests {
             camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
+            guide_frame: None,
             build: None,
             viewport: Some([2560., 1440.]),
             revision: Some(1),

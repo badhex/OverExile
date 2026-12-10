@@ -8,6 +8,7 @@ Item {
     id: root
     property alias pageUrl: web.url
     property var visualRects: []
+    property rect guideFrameRect: Qt.rect(0, 0, 0, 0)
 
     property bool reloadRequested: false
     function nativeRequestReload() {
@@ -20,7 +21,10 @@ Item {
     function nativeEval(code, id) {
         web.runJavaScript(code, WebEngineScript.MainWorld, result => nativeControl.evaluated(id, result))
     }
-    function nativeRegions(rects) { visualRects = rects }
+    function nativeRegions(layout) {
+        visualRects = layout.crops
+        guideFrameRect = layout.frame
+    }
     function nativeFocus() { web.forceActiveFocus() }
     function nativeKeepActive() { web.lifecycleState = WebEngineView.LifecycleState.Active }
 
@@ -339,6 +343,19 @@ Item {
         height: 1
     }
 
+    // Empty guide space blends directly with the game, independently of
+    // WebEngine's retained texture and the window's pointer-input region.
+    Rectangle {
+        x: root.guideFrameRect.x
+        y: root.guideFrameRect.y
+        width: root.guideFrameRect.width
+        height: root.guideFrameRect.height
+        visible: width > 0 && height > 0
+        enabled: false
+        color: Qt.rgba(18/255, 22/255, 30/255, 0.55)
+        border.width: 1
+        border.color: Qt.rgba(176/255, 160/255, 123/255, 0.55)
+    }
     Repeater {
         model: root.visualRects
         delegate: ShaderEffectSource {

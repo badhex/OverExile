@@ -2168,13 +2168,15 @@ document.querySelector('#tab-config').click();
 window.inspectGameGuide=()=>{
  const toggle=document.querySelector('[data-overexile-guide-toggle]'),s=window.messages.filter(m=>m.type==='snapshot').at(-1);
  const box=e=>{const r=e?.getBoundingClientRect();return r&&[r.x,r.y,r.width,r.height]};
- const hit=(x,y,k)=>s[k].some(r=>r.x<=x&&x<r.x+r.width&&r.y<=y&&y<r.y+r.height);
+ const contains=(r,x,y)=>!!r && r.x<=x && x<r.x+r.width && r.y<=y && y<r.y+r.height;
+ const hit=(x,y,k)=>s[k].some(r=>contains(r,x,y));
  const sc=box(scroll),buttonHit=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
    return [hit(x,y,'rects'),e.contains(document.elementFromPoint(x,y))];};
  return {toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
    disabled:toggle?.disabled,gear:buttonHit('guide-item-'+(scroll.scrollTop?5:0)),skill:buttonHit('guide-skill'),
    detail:buttonHit('guide-gem-level'),back:!!document.querySelector('[data-overexile-guide-back][data-overexile-guide-part]'),
-   gap:sc&&['rects','panel_rects'].map(k=>hit(sc[0]+58,sc[1]+40,k)),tab:main.dataset.deskTab,
+   gap:sc&&[hit(sc[0]+58,sc[1]+40,'rects'),contains(s.guide_frame,sc[0]+58,sc[1]+40)],tab:main.dataset.deskTab,
+   pane:box(document.querySelector('[data-overexile-guide-pane]')),
    oldRow:buttonHit('guide-item-0'),draft:draft.value,restored:window.restorationGuard};
 };
 """
@@ -2182,7 +2184,8 @@ window.inspectGameGuide=()=>{
 def guide_launcher(state,kind):
     guide,s=state["gameGuide"],state["s"]
     assert (s["mode"],s["tree"],s["interactive"],s["game_panel"])==("guide",False,True,kind),s
-    assert len(s["rects"])==1 and s["rects"]==s["panel_rects"] and guide["open"]=="false",guide
+    assert len(s["rects"])==1 and s["rects"]==s["panel_rects"] and not s.get("guide_frame"),s
+    assert guide["open"]=="false",guide
     x,y,w,h=guide["toggle"]
     assert covers(s["rects"],x+w/2,y+h/2) and not covers(s["rects"],550,370),s
     return guide
@@ -2190,7 +2193,28 @@ def guide_launcher(state,kind):
 def guide_items(state):
     guide=state["gameGuide"]
     assert guide["open"]=="true" and guide["tab"]=="items" and guide["gear"]==[True,True], guide
-    assert guide["gap"]==[False,False] and not covers(state["s"]["rects"],900,450),guide
+    assert guide["gap"]==[False,True] and not covers(state["s"]["rects"],900,450),guide
+    assert guide["pane"][2] <= 440, guide["pane"]
+
+def guide_between_panels(state, left, right, kind):
+    guide = state["gameGuide"]
+    pane = guide["pane"]
+    assert guide["open"] == "true" and state["s"]["game_panel"] == kind, guide
+    assert left < pane[0] < pane[0]+pane[2] < right, pane
+    assert abs(pane[0] + pane[2]/2 - (left+right)/2) < 2, pane
+    frame = state["s"]["guide_frame"]
+    assert left < frame["x"] < pane[0] and pane[0]+pane[2] < frame["x"]+frame["width"] < right, frame
+    for rect in state["s"]["panel_rects"]:
+        if covers([rect], guide["toggle"][0]+3, guide["toggle"][1]+3):
+            continue
+        assert rect["x"] >= left and rect["x"]+rect["width"] <= right, rect
+
+def guide_without_room(state):
+    guide,s=state["gameGuide"],state["s"]
+    assert guide["open"]=="true" and guide["tab"]=="items" and not s.get("guide_frame"), guide
+    assert len(s["rects"])==1 and s["rects"]==s["panel_rects"],s
+    x,y,w,h=guide["toggle"]
+    assert covers(s["rects"],x+w/2,y+h/2),s
 
 def guide_skills(state):
     guide=state["gameGuide"]
@@ -2212,11 +2236,23 @@ game_guide_checks=[
      GUIDE_SETUP+"window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54],edge:.65})",
      lambda s:guide_launcher(s,"inventory")),
     ("Items controls are clickable while inter-row space and game inventory are exposed",TOGGLE_GUIDE,guide_items),
+    ("opening and resizing the opposite pane recenters the same Items guide between measured edges",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54],edge:.65,opposite_edge:.39})",
+     lambda s:guide_between_panels(s,429,715,"inventory")),
+    ("overlapping side panels leave only the launcher visible and clickable",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54],edge:.65,opposite_edge:.67})",
+     guide_without_room),
+    ("closing the opposite panel restores the open Items guide at the screen center",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54],edge:.66})",
+     lambda s:(guide_items(s),guide_between_panels(s,374,726,"inventory"))),
     ("scroll clips old item rows and measures the real visible row",
      "document.querySelector('#guide-scroll').scrollTop=230",guide_items),
     ("switching to game Skills discards the Inventory surfaces",
      "window.__overexile.setGamePanel({kind:'skills',anchor:[.025,.16],edge:.35})",lambda s:guide_launcher(s,"skills")),
     ("the website's actual Skills card responds inside the clear viewport",TOGGLE_GUIDE,guide_skills),
+    ("Skills fits in the middle while the inventory stays visible",
+     "window.__overexile.setGamePanel({kind:'skills',anchor:[.025,.16],edge:.35,opposite_edge:.61})",
+     lambda s:guide_between_panels(s,385,671,"skills")),
     ("a selected gem opens its site Inspector inside the available width",
      "document.querySelector('#guide-skill').click()",guide_details),
     ("the Inspector Back button restores the gem list before a context change",
