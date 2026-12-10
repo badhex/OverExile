@@ -1,6 +1,6 @@
 use image::RgbImage;
 
-/// Bottom-left launcher anchor and the panel's edge toward the game, in window fractions.
+/// Top corner of the launcher nearest the game center and the panel's inner edge, in window fractions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GuidePanelPosition {
     pub anchor: [f64; 2],
@@ -44,9 +44,24 @@ impl GuidePanelTracker {
                 })
             })
             .or_else(|| inventory_under_tooltip(image));
+        let skills = locate(image, Side::Skills, |frame| skills_frame(image, frame));
+        let Some(reference) = self.inventory.or(skills) else {
+            return GuidePanels::default();
+        };
+        // The gold strip and the corresponding Skills trim share a baseline.
+        // A tooltip may cover either rail, or both.
+        let rim = self
+            .inventory
+            .and_then(|f| f.footer_rim(image, Side::Inventory))
+            .or_else(|| skills.and_then(|f| f.footer_rim(image, Side::Skills)))
+            .map(f64::from)
+            .unwrap_or_else(|| reference.y(Frame::FOOTER_OFFSET));
+        let top = f64::from(in_bounds(rim + 0.010 * reference.width, size.1)) / f64::from(size.1);
         GuidePanels {
-            inventory: self.inventory.map(|frame| frame.items_launcher(image)),
-            skills: locate(image, Side::Skills, |frame| skills_position(image, frame)),
+            inventory: self
+                .inventory
+                .map(|frame| frame.launcher(size.0, Side::Inventory, top)),
+            skills: skills.map(|frame| frame.launcher(size.0, Side::Skills, top)),
         }
     }
 }
@@ -66,6 +81,9 @@ struct Frame {
 }
 
 impl Frame {
+    // Distance from the close button to the gold strip, in panel widths.
+    const FOOTER_OFFSET: f64 = 1.245;
+
     fn x(self, fraction: f64) -> f64 {
         self.left + self.width * fraction
     }
@@ -74,20 +92,26 @@ impl Frame {
         self.close_y + self.width * offset
     }
 
-    fn position(self, image: &RgbImage, anchor_x: f64, y: u32, edge: f64) -> GuidePanelPosition {
-        GuidePanelPosition {
-            anchor: [
-                self.x(anchor_x) / f64::from(image.width()),
-                f64::from(y) / f64::from(image.height()),
-            ],
-            edge: self.x(edge).clamp(0., f64::from(image.width())) / f64::from(image.width()),
-        }
+    fn footer_rim(self, image: &RgbImage, side: Side) -> Option<u32> {
+        // Sample the inner half, away from the resource globe on the outer edge.
+        let (start, end) = match side {
+            Side::Inventory => (0.04, 0.49),
+            Side::Skills => (0.51, 0.96),
+        };
+        let mut rails = Rails::across(image, self, start, end);
+        rails.kind = Rail::Divider;
+        rails.near(self.y(Self::FOOTER_OFFSET), 0.028 * self.width, 13)
     }
 
-    fn items_launcher(self, image: &RgbImage) -> GuidePanelPosition {
-        // The backpack starts 0.777 panel widths below the close button.
-        // Keep a small gap even when a tooltip hides the first row.
-        self.position(image, 0.025, in_bounds(self.y(0.759), image.height()), 0.)
+    fn launcher(self, width: u32, side: Side, top: f64) -> GuidePanelPosition {
+        let (corner, edge) = match side {
+            Side::Inventory => (0.025, 0.),
+            Side::Skills => (0.975, 1.),
+        };
+        GuidePanelPosition {
+            anchor: [(self.x(corner) / f64::from(width)).clamp(0., 1.), top],
+            edge: (self.x(edge) / f64::from(width)).clamp(0., 1.),
+        }
     }
 }
 
@@ -475,7 +499,7 @@ fn inventory_under_tooltip(image: &RgbImage) -> Option<Frame> {
     None
 }
 
-fn skills_position(image: &RgbImage, frame: Frame) -> Option<GuidePanelPosition> {
+fn skills_frame(image: &RgbImage, frame: Frame) -> Option<Frame> {
     let rails = Rails::new(image, frame);
     // Two raised rules enclose Support Gem Capacity. Below that fixed
     // strip, equally spaced skill cards scroll independently of the title.
@@ -492,7 +516,7 @@ fn skills_position(image: &RgbImage, frame: Frame) -> Option<GuidePanelPosition>
                 .near(f64::from(y) + 2. * pitch, 0.019 * frame.width, 13)
                 .is_some()
     });
-    repeated.then(|| frame.position(image, 0.077, list, 1.))
+    repeated.then_some(frame)
 }
 
 #[cfg(test)]
@@ -513,7 +537,8 @@ mod tests {
     }
 
     fn header(image: &mut RgbImage, left: u32) {
-        rect(image, left, 0, 333, 433, Rgb([17, 16, 14]));
+        rect(image, left, 0, 333, 452, Rgb([17, 16, 14]));
+        rect(image, left + 7, 447, 319, 2, BRASS);
         rect(image, left + 104, 27, 124, 15, Rgb([229, 199, 131]));
         rect(image, left + 309, 29, 10, 10, Rgb([137, 31, 12]));
     }
@@ -589,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn inventory_tooltips_leave_the_items_guide_at_the_same_grid_corner() {
+    fn inventory_tooltips_leave_the_items_guide_at_the_same_footer() {
         let left = 627;
         let mut base = RgbImage::new(960, 540);
         inventory_with_flasks(&mut base, left);
@@ -608,21 +633,30 @@ mod tests {
                     found.inventory.is_some(),
                     "lost inventory under {label}, sample {step} ({dx},{dy})"
                 );
-                check_position(found.inventory, base.dimensions(), [635., 287.], 627., 6.);
+                check_position(found.inventory, base.dimensions(), [635., 453.], 627., 6.);
             }
         }
     }
 
     #[test]
-    fn items_launcher_leaves_space_above_the_first_backpack_row() {
+    fn launchers_align_below_the_gold_strip_on_the_inner_edges() {
         let mut image = RgbImage::new(960, 540);
         inventory(&mut image, 627);
-        let found = guide_panels(&image).inventory.unwrap();
-        let clearance = 292. - found.anchor[1] * 540.;
-        assert!(
-            (4.0..=9.0).contains(&clearance),
-            "clearance was {clearance}px at this UI scale"
-        );
+        skills(&mut image, 0, 0);
+        // At this scale the gold counter ends at y=448 and the HUD controls
+        // start at y=470. Neither the first skill row nor the backpack is here.
+        for (step, dx, dy) in SAMPLING {
+            let panels = guide_panels(&sampled(&image, step, dx, dy));
+            let items = panels.inventory.unwrap();
+            let gems = panels.skills.unwrap();
+            assert!(
+                (449.0..=459.0).contains(&(items.anchor[1] * 540.)),
+                "{items:?}"
+            );
+            assert_eq!(items.anchor[1], gems.anchor[1]);
+            assert!((3.0..=12.0).contains(&((items.anchor[0] - items.edge) * 960.)));
+            assert!((3.0..=12.0).contains(&((gems.edge - gems.anchor[0]) * 960.)));
+        }
     }
 
     #[test]
@@ -659,7 +693,7 @@ mod tests {
         rect(&mut image, 1037, 0, 196, 430, Rgb([16, 13, 18]));
         for (step, dx, dy) in SAMPLING {
             let found = guide_panels(&sampled(&image, step, dx, dy));
-            check_position(found.inventory, image.dimensions(), [908., 287.], 900., 6.);
+            check_position(found.inventory, image.dimensions(), [908., 453.], 900., 6.);
         }
     }
 
@@ -685,8 +719,8 @@ mod tests {
             skills(&mut frame, 19, scroll);
             for (step, dx, dy) in SAMPLING {
                 let found = guide_panels(&sampled(&frame, step, dx, dy));
-                check_position(found.skills, frame.dimensions(), [44., 78.], 352., 5.);
-                check_position(found.inventory, frame.dimensions(), [908., 287.], 900., 5.);
+                check_position(found.skills, frame.dimensions(), [344., 453.], 352., 5.);
+                check_position(found.inventory, frame.dimensions(), [908., 453.], 900., 5.);
             }
         }
     }
@@ -700,7 +734,7 @@ mod tests {
         rect(&mut frame, 852, 255, 14, 20, Rgb([22, 57, 157]));
         for (step, dx, dy) in SAMPLING {
             let panels = guide_panels(&sampled(&frame, step, dx, dy));
-            check_position(panels.inventory, frame.dimensions(), [635., 287.], 627., 6.);
+            check_position(panels.inventory, frame.dimensions(), [635., 453.], 627., 6.);
         }
 
         // The close button and a pair of coloured objects alone are insufficient.
@@ -715,7 +749,7 @@ mod tests {
         rect(&mut frame, 335, 22, 6, 24, Rgb([130, 52, 12]));
         for (step, dx, dy) in SAMPLING {
             let panels = guide_panels(&sampled(&frame, step, dx, dy));
-            check_position(panels.skills, frame.dimensions(), [25., 78.], 333., 5.);
+            check_position(panels.skills, frame.dimensions(), [325., 453.], 333., 5.);
         }
     }
 
@@ -726,7 +760,7 @@ mod tests {
         rect(&mut frame, 25, 81, 283, 156, Rgb([19, 17, 15]));
         for (step, dx, dy) in SAMPLING {
             let panels = guide_panels(&sampled(&frame, step, dx, dy));
-            check_position(panels.skills, frame.dimensions(), [25., 78.], 333., 5.);
+            check_position(panels.skills, frame.dimensions(), [325., 453.], 333., 5.);
         }
     }
 

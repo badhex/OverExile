@@ -35,7 +35,7 @@ OverExile follows the most recently opened game screen among Passives, Inventory
 
 ### Compare items and skills
 
-In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just above the grid on the left. The selected build’s Items section opens near the middle of the game window. In **Skills**, select **Skills guide** just above the first skill row.
+In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just below the gold total at the panel’s left edge. In **Skills**, select **Skills guide** at the same height on the panel’s right edge. The selected section opens near the middle of the game window. Browsing the guide keeps keyboard focus in PoE2. Select a text field to type into the guide.
 
 When Skills and Inventory are both open, the guide fits between their inner edges. Its square-cornered, translucent background keeps the game visible behind the guide. Select gear or gems to inspect them, click through empty space to interact with PoE2, and use the same toggle to close the guide.
 

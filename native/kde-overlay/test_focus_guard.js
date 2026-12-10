@@ -129,6 +129,24 @@ for (const reason of ['foreign', 'minimized', 'desktop', 'activity', 'output', '
     assert.equal(f.ws.activeWindow, f.game, 'Returning to the game must not replay an old focus request');
 }
 
+{
+    const f = fixture();
+    const toolbar = {dock: true, output: f.game.output};
+    const other = {dock: true, output: {name: 'two'}};
+    f.ws.windowList().push(toolbar, other);
+    f.ws.stackingOrder = [f.dock, other, f.game, f.helper, toolbar];
+    const edit = {...f.lease, guide_editor: true};
+    f.helper.wantsInput = true;
+    f.policy.update(edit);
+    f.policy.update({...edit, keyboard_ready: true});
+    assert.equal(f.ws.activeWindow, f.helper);
+    assert.ok(f.constrained(f.dock, f.game), 'Typing in a guide exposed a previously covered dock');
+    assert.ok(!f.constrained(toolbar, f.game) && !f.constrained(other, f.game));
+    f.ws.activeWindow = f.foreign;
+    f.policy.update(edit);
+    assert.ok(!f.constrained(f.dock, f.game), 'Switching applications retained the guide dock ordering');
+}
+
 for (const old of [{above: true, below: false}, {above: false, below: true}]) {
     const f = fixture();
     f.game.keepAbove = old.above;

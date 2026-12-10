@@ -12,6 +12,7 @@
 #include <QBackingStore>
 #include <QBuffer>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
@@ -788,6 +789,8 @@ private:
                 regions_ = {};
                 visualRegions_ = {};
                 mode_.clear();
+                guideEditing_ = false;
+                lastPointerPress_ = 0;
             }
             applyVisibility();
         } else if (cmd == QStringLiteral("ready") && object.value("ready").isBool()) {
@@ -796,6 +799,7 @@ private:
             ready_ = object.value("ready").toBool() && !navigationPending_;
             if (!ready_) {
                 hotkeyRequested_ = false;
+                lastPointerPress_ = 0;
                 cancelKeyboardFocus();
                 releaseHotkey(true);
             }
@@ -817,10 +821,12 @@ private:
             // Keep the current raster until the controller supplies its next
             // clipped frame, rather than blinking all registered highlights.
             const bool layoutChanged = regions_ != rects || mode_ != mode;
+            const bool wasEditing = guideEditing_;
             regions_ = rects;
             visualRegions_ = visualRects;
             mode_ = mode;
             guideFrame_ = mode == QStringLiteral("guide") ? object.value("guide_frame") : QJsonValue();
+            guideEditing_ = guideFrame_.isObject() && object.value("guide_editing").toBool();
             if (mode_ == QStringLiteral("collapsed")) {
                 hotkeyRequested_ = false;
                 cancelKeyboardFocus();
@@ -830,6 +836,9 @@ private:
                 || mode_ == QStringLiteral("planner") || mode_ == QStringLiteral("collapsed"))
                 clearProjection();
             applyRegions();
+            const auto sincePress = QDateTime::currentMSecsSinceEpoch() - lastPointerPress_;
+            if (shell_ && guideEditing_ && !wasEditing && keyboardEligible_ && sincePress >= 0 && sincePress <= 750)
+                requestBrowserFocus(false);
         } else if (cmd == QStringLiteral("script") && object.value("script").isString()) {
             runBrowserScript(object.value("script").toString());
         } else if (cmd == QStringLiteral("site-image")) {
@@ -1099,6 +1108,8 @@ private:
             regions_ = {};
             visualRegions_ = {};
             mode_.clear();
+            guideEditing_ = false;
+            lastPointerPress_ = 0;
             applyVisibility();
         }
     }
@@ -1197,7 +1208,8 @@ private:
             visualInitialized_ = true;
         }
 
-        const bool keyboardEligible = !input.isEmpty() && mode_ != QStringLiteral("collapsed");
+        const bool keyboardEligible = !input.isEmpty() && mode_ != QStringLiteral("collapsed")
+            && (mode_ != QStringLiteral("guide") || guideEditing_);
         keyboardEligible_ = keyboardEligible;
         const bool releaseKeyboard = shell_ && !nativeDialogActive_ && !keyboardEligible
             && QGuiApplication::focusWindow() == window_->windowHandle();
@@ -1369,7 +1381,7 @@ private:
         activationPending_ = true;
         searchPending_ = searchPending_ || search;
         focusRequest_.start();
-        if (shell_) stacking_.request(!search);
+        if (shell_) stacking_.request(search ? 0 : lastPointerPress_, guideEditing_);
         finishFocusRequest();
         publishFocus();
         QTimer::singleShot(850, this, [this, serial]() {
@@ -1500,9 +1512,10 @@ private:
                     // Pointer-only controls work without taking keyboard focus.
                     // Request it only in response to the user's own press,
                     // never while mapping or processing a background heartbeat.
-                    if (shell_ && keyboardEligible_
-                        && (type == QEvent::MouseButtonPress || type == QEvent::TouchBegin)) {
-                        requestBrowserFocus(false);
+                    if (type == QEvent::MouseButtonPress || type == QEvent::TouchBegin) {
+                        lastPointerPress_ = QDateTime::currentMSecsSinceEpoch();
+                        if (shell_ && keyboardEligible_ && mode_ != QStringLiteral("guide"))
+                            requestBrowserFocus(false);
                     }
                 }
             }
@@ -1612,6 +1625,8 @@ private:
     }
 
     QElapsedTimer lastUserInput_, focusRequest_, lastHotkey_;
+    qint64 lastPointerPress_ = 0;
+    bool guideEditing_ = false;
     bool keyboardRequested_ = false;
     bool keyboardEligible_ = false;
     bool activationPending_ = false, searchPending_ = false;

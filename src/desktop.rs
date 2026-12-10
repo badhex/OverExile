@@ -1346,6 +1346,7 @@ fn run_session() -> Result<SessionEnd> {
     let mut configured_at = Instant::now();
     let mut visible = options.planner_only && !options.start_paused;
     let mut last_regions = Vec::<Rect>::new();
+    let mut accepts_keyboard = true;
     let mut guide_sync = GuideSync::new();
     let mut guide_import = GuideImport::default();
     let mut guide_presentation = GuidePresentation::default();
@@ -1725,6 +1726,19 @@ fn run_session() -> Result<SessionEnd> {
                         native.set_ready(&window, ready);
                         page_ready = ready;
                         frame_dirty = true;
+                    }
+                    // Browsing the floating guides leaves keyboard focus in fullscreen PoE2.
+                    // Only a user-selected editable control may activate their webview.
+                    let guide = snapshot.as_ref().filter(|s| s.mode == Mode::Guide);
+                    let editing = visible && ready && guide.is_some_and(|s| s.guide_editing);
+                    let focusable = editing || (frame.game_panel.is_none() && guide.is_none());
+                    if accepts_keyboard != focusable {
+                        window.set_focusable(focusable);
+                        accepts_keyboard = focusable;
+                        if editing && (game_focused || overlay_focus) {
+                            window.set_focus();
+                            let _ = view.focus();
+                        }
                     }
                     search_hotkey.set_active(!locked && search_shortcut_active(
                         visible,

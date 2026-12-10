@@ -959,7 +959,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-part="tip"],
 html[data-overexile-mode="guide"] [data-overexile-guide-part="tip"] * { pointer-events: none !important; }
 [data-overexile-guide-toggle] {
   display: none !important; position: fixed !important; z-index: 2147483646 !important;
-  transform: translateY(-100%) !important; box-sizing: border-box !important; margin: 0 !important;
+  box-sizing: border-box !important; margin: 0 !important; overflow: hidden; text-overflow: ellipsis;
   border: 1px solid #a99a74 !important; border-radius: 0 !important; padding: 5px 10px !important;
   color: #eee4cf !important; background: #1d1b1a !important; white-space: nowrap !important;
   font: 600 13px/1.25 system-ui, sans-serif !important; cursor: pointer !important;
@@ -1483,10 +1483,18 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     return true;
   }
 
+  function guideEditorAt(target) {
+    const field=target?.closest?.('input, textarea, select, [contenteditable]') || target?.closest?.('label')?.control;
+    if (!field?.closest('[data-overexile-guide-part]') || field.matches(':disabled, [readonly]')) return null;
+    return field.isContentEditable || field.matches('textarea, select') ||
+      (field.tagName==='INPUT' && ['text','number','search','email','url','tel','password','date','time'].includes(field.type))
+      ? field : null;
+  }
+
   function guideBounds(viewport) {
     const [width,height]=viewport, inventory=gamePanel.kind==='inventory';
     const edge=gamePanel.edge!==null?gamePanel.edge*width:
-      gamePanel.anchor[0]*width + (inventory?-.014:.57)*height;
+      gamePanel.anchor[0]*width + (inventory?-.015:.015)*height;
     const opposite=(gamePanel.oppositeEdge ?? (inventory?0:1))*width;
     const left=Math.ceil(Math.max(0,Math.min(width,inventory?opposite:edge)));
     const right=Math.floor(Math.max(0,Math.min(width,inventory?edge:opposite)));
@@ -1614,9 +1622,11 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     const label=unavailable || name+' guide';
     if (guideToggle.textContent!==label) guideToggle.textContent=label;
     if (ready) {
-      const r=guideToggle.getBoundingClientRect(), [w,h]=viewport;
-      setPosition(guideToggle,Math.max(0,Math.min(w-r.width,gamePanel.anchor[0]*w)),
-        Math.max(r.height,Math.min(h,gamePanel.anchor[1]*h)));
+      const [w,h]=viewport, x=gamePanel.anchor[0]*w, leftPanel=kind==='skills';
+      setCss(guideToggle,'max-width',(leftPanel?x:w-x)+'px');
+      const r=guideToggle.getBoundingClientRect();
+      setPosition(guideToggle,Math.max(0,Math.min(w-r.width,leftPanel?x-r.width:x)),
+        Math.max(0,Math.min(h-r.height,gamePanel.anchor[1]*h)));
     }
     const safe=gamePanel?guideBounds(viewport):{x:0,y:0,width:0,height:0};
     let frame=null;
@@ -1686,7 +1696,9 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     setCss(root,'--oe-guide-background',backgrounds.join(',') || 'none');
     // Qt paints the frame beneath the measured browser crops. Expanding the
     // WebEngine texture itself would expose stale opaque pixels in the gaps.
-    return {kind,frame,...measured};
+    if (guideSession?.editor && (!frame || !guideEditorAt(guideSession.editor) || !visible(guideSession.editor,viewport,true)))
+      guideSession.editor=null;
+    return {kind,frame,editing:!!guideSession?.editor,...measured};
   }
 
   function dropdownSelect(target,viewport=[win.innerWidth,win.innerHeight]) {
@@ -3655,6 +3667,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     const planner_ptr=ui?realmPrefix(win.location.pathname)===PTR_PREFIX:undefined;
     const state = {mode, tree: !guide&&mode!=='collapsed'&&layout.tree, interactive:guide?true:mode!=='collapsed'&&layout.interactive,
       ...(guide?{game_panel:guide.kind}:{}), ...(guide?.frame?{guide_frame:guide.frame}:{}),
+      ...(guide?.editing?{guide_editing:true}:{}),
       show_allocated:showAllocated, highlight_colors:highlightColors,
       ...readNodePower(viewport),search_query,search_ids,planner_dirty,planner_ptr,rects,panel_rects:inputPanels,build,viewport};
     const stateKey = JSON.stringify(state);
@@ -3827,9 +3840,36 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
       }
     },{capture:true,passive:true});
     doc.addEventListener('pointerdown',event=>{
-      if (event.isTrusted) importFocusRequest=null;
+      if (event.isTrusted) {
+        importFocusRequest=null;
+        if (guideSession && !guideSession.closing) {
+          const editor=guideEditorAt(event.target);
+          if (editor) {guideSession.editor=editor;schedule();}
+        }
+      }
       configJump=null;
     },{capture:true,passive:true});
+    doc.addEventListener('focusin',event=>{
+      if (guideSession?.editor) {
+        const editor=guideEditorAt(event.target);
+        if (editor) {guideSession.editor=editor;schedule();}
+      }
+    },true);
+    // Finish the native click before returning keyboard focus to the game.
+    // Releasing the KDE browser on pointerdown can swallow the button release.
+    doc.addEventListener('click',event=>{
+      if (event.isTrusted && guideSession?.editor && !guideEditorAt(event.target)) {
+        guideSession.editor=null;schedule();
+      }
+    },{capture:true,passive:true});
+    doc.addEventListener('keyup',event=>{
+      if (event.isTrusted && event.key==='Tab' && guideSession?.editor) {
+        guideSession.editor=guideEditorAt(doc.activeElement);schedule();
+      }
+    },true);
+    win.addEventListener('blur',()=>{
+      if (guideSession?.editor) {guideSession.editor=null;schedule();}
+    });
     doc.addEventListener('keydown',event=>{
       if (event.isTrusted) {importFocusRequest=null;configJump=null;}
     },{capture:true});

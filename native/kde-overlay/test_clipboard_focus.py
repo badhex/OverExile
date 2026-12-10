@@ -105,9 +105,13 @@ flush(outer)
 def intern(name): return atom(display, name.encode(), 0)
 
 
-def fixture(title, width, height, states=()):
-    window = create_window(display, desktop_root, 0, 0, width, height, 0, 0, 0x304050)
+def fixture(title, width, height, states=(), *, dock=False):
+    window = create_window(display, desktop_root, 0, 1440-height if dock else 0, width, height,
+                           0, 0, 0x201040 if dock else 0x304050)
     store_name(display, window, title.encode())
+    if dock:
+        kind = ulong(intern('_NET_WM_WINDOW_TYPE_DOCK'))
+        change_property(display, window, intern('_NET_WM_WINDOW_TYPE'), 4, 32, 0, C.byref(kind), 1)
     if states:
         values = (ulong * len(states))(*(intern(state) for state in states))
         change_property(display, window, intern('_NET_WM_STATE'), 4, 32, 0, C.cast(values, ptr), len(states))
@@ -189,6 +193,9 @@ if os.getenv('OE_TEST_PLANNER_WINDOWS') or auth_fixture:
     # A theme that supplies its own picker also exercises the native lifecycle.
     game_states.append('_NET_WM_STATE_ABOVE')
     host_env['QT_QPA_PLATFORMTHEME'] = os.getenv('OVEREXILE_TEST_DIALOG_THEME', 'gtk3')
+if os.getenv('OE_TEST_GAME_PANEL_GUIDES'):
+    dock = fixture('Private desktop panel', 2560, 40, dock=True)
+    wait_until(lambda: dock in ids('_NET_CLIENT_LIST_STACKING'), 'Desktop panel was not mapped')
 game = fixture('Path of Exile 2', 2560, 1440, game_states)
 wait_until(lambda: game in ids('_NET_CLIENT_LIST_STACKING'), 'Private fullscreen fixture is missing')
 activate(game)
@@ -233,9 +240,9 @@ def reader():
                 latest = body
                 # Forward actual measured regions, as the desktop controller
                 # does on every real website mode/dialog transition.
-                current = (body['rects'], body['panel_rects'], body['mode'], body.get('guide_frame'))
+                current = (body['rects'], body['panel_rects'], body['mode'], body.get('guide_frame'), body.get('guide_editing', False))
                 if current != layout:
-                    try: send('regions', rects=current[0], visual_rects=current[1], mode=current[2], guide_frame=current[3])
+                    try: send('regions', rects=current[0], visual_rects=current[1], mode=current[2], guide_frame=current[3], guide_editing=current[4])
                     except (BrokenPipeError, ValueError): return
                     layout = current
         events.put(event)
@@ -1114,8 +1121,26 @@ try:
     wait_until(lambda: loaded and layout is not None and latest.get('tree'), 'Actual planner did not load', 35)
     send('ready', ready=True)
     if os.getenv('OE_TEST_GAME_PANEL_GUIDES'):
+        info = subprocess.check_output(['xwininfo','-id',hex(dock)],text=True)
+        dock_y = int(re.search(r'Absolute upper-left Y:\s*(-?\d+)', info)[1]) + 20
+        def check_panel_covered(label):
+            def below_game():
+                order = ids('_NET_CLIENT_LIST_STACKING')
+                return order.index(dock) < order.index(game)
+            wait_until(below_game, f'{label} raised the OS panel over PoE2', 2)
+            wait_until(lambda: private_screenshot().getpixel((1900,dock_y)) != (32,16,64),
+                       f'{label} exposed the OS panel', 2)
+        def check_game_foreground(label):
+            wait_until(lambda: ids('_NET_ACTIVE_WINDOW') == [game], f'{label} took keyboard focus from fullscreen PoE2', 2)
+            check_panel_covered(label)
+        def type_in_guide():
+            wait_until(lambda: native_focus, 'The gem editor did not receive keyboard focus')
+            check_panel_covered('Typing in the gem editor')
+            keys('Control_L','a')
+            keys('2')
         exercise(evaluate=evaluate, snapshot=lambda: latest, wait_until=wait_until, rect=rect, click=click,
-                 move_pointer=move_pointer, click_game=click_game, screenshot=private_screenshot, root=root)
+                 move_pointer=move_pointer, click_game=click_game, screenshot=private_screenshot, root=root,
+                 check_game_foreground=check_game_foreground, type_in_guide=type_in_guide)
         raise SystemExit(0)
     welcome_game = '[data-testid="first-run-game-poe1"]'
     if rect(welcome_game):

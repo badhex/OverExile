@@ -45,13 +45,13 @@ Choose **Import full guide as one build** to keep the stages together. Use the b
 
 ### Items overlay
 
-Open **Inventory** in PoE2. Select **Items guide** just above the left edge of the backpack grid. Select a guide item to inspect its modifiers while your inventory stays visible.
+Open **Inventory** in PoE2. Select **Items guide** just below the gold total at the panel’s left edge. Select a guide item to inspect its modifiers while your inventory stays visible.
 
 ![Plant Druid level 84 equipment on the left and stash items from multiple stages on the right](https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-items-guide.png)
 
 ### Skills overlay
 
-Open **Skills** in PoE2. Select **Skills guide** above the first skill row. Select a guide skill to inspect its gems and supports.
+Open **Skills** in PoE2. Select **Skills guide** at the panel’s lower-right edge, level with the Items guide button. Select a guide skill to inspect its gems and supports.
 
 ![Plant Druid level 84 skill groups showing Thunderstorm, Bone Cage, and support gems](https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-skills-guide.png)
 

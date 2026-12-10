@@ -2187,6 +2187,10 @@ def guide_launcher(state,kind):
     assert len(s["rects"])==1 and s["rects"]==s["panel_rects"] and not s.get("guide_frame"),s
     assert guide["open"]=="false",guide
     x,y,w,h=guide["toggle"]
+    vw,vh=s["viewport"]
+    inside_edge = x if kind == "inventory" else x+w
+    assert abs(inside_edge/vw - (.67 if kind == "inventory" else .34)) < .002, guide
+    assert abs(y/vh - .835) < .002, guide
     assert covers(s["rects"],x+w/2,y+h/2) and not covers(s["rects"],550,370),s
     return guide
 
@@ -2233,25 +2237,25 @@ def guide_details(state):
 TOGGLE_GUIDE="document.querySelector('[data-overexile-guide-toggle]').click()"
 game_guide_checks=[
     ("game Inventory starts with only its anchored guide launcher",
-     GUIDE_SETUP+"window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54],edge:.65})",
+     GUIDE_SETUP+"window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.65})",
      lambda s:guide_launcher(s,"inventory")),
     ("Items controls are clickable while inter-row space and game inventory are exposed",TOGGLE_GUIDE,guide_items),
     ("opening and resizing the opposite pane recenters the same Items guide between measured edges",
-     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54],edge:.65,opposite_edge:.39})",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.65,opposite_edge:.39})",
      lambda s:guide_between_panels(s,429,715,"inventory")),
     ("overlapping side panels leave only the launcher visible and clickable",
-     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54],edge:.65,opposite_edge:.67})",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.65,opposite_edge:.67})",
      guide_without_room),
     ("closing the opposite panel restores the open Items guide at the screen center",
-     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54],edge:.66})",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.66})",
      lambda s:(guide_items(s),guide_between_panels(s,374,726,"inventory"))),
     ("scroll clips old item rows and measures the real visible row",
      "document.querySelector('#guide-scroll').scrollTop=230",guide_items),
     ("switching to game Skills discards the Inventory surfaces",
-     "window.__overexile.setGamePanel({kind:'skills',anchor:[.025,.16],edge:.35})",lambda s:guide_launcher(s,"skills")),
+     "window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35})",lambda s:guide_launcher(s,"skills")),
     ("the website's actual Skills card responds inside the clear viewport",TOGGLE_GUIDE,guide_skills),
     ("Skills fits in the middle while the inventory stays visible",
-     "window.__overexile.setGamePanel({kind:'skills',anchor:[.025,.16],edge:.35,opposite_edge:.61})",
+     "window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35,opposite_edge:.61})",
      lambda s:guide_between_panels(s,385,671,"skills")),
     ("a selected gem opens its site Inspector inside the available width",
      "document.querySelector('#guide-skill').click()",guide_details),
@@ -2268,12 +2272,12 @@ game_guide_checks=[
      """,guide_restored),
     ("an unrelated open planner dialog retains its draft and tab", """
      document.querySelector('#dialoghost').hidden=false;
-     window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54]});
+     window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835]});
      """+TOGGLE_GUIDE,
      lambda s:(guide_launcher(s,"inventory"),assert_dialog_preserved(s))),
     ("physical reopen after the dialog starts collapsed",
      "window.__overexile.setGamePanel(null);document.querySelector('#dialoghost').hidden=true;"
-     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54]})",lambda s:guide_launcher(s,"inventory")),
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835]})",lambda s:guide_launcher(s,"inventory")),
 ]
 
 def assert_dialog_preserved(state):

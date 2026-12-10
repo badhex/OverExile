@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(super) struct GamePanel {
     pub kind: GuideKind,
-    /// Bottom-left of the launcher in normalized game-window coordinates.
+    /// Top corner of the launcher nearest the game center, in normalized game-window coordinates.
     pub anchor: [f64; 2],
     /// Inner edge of the game panel, in the same horizontal coordinates.
     pub edge: f64,

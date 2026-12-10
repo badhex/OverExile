@@ -18,11 +18,12 @@ def local_build_script():
             "localStorage.setItem('se:game','poe2');\n")
 
 
-def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click_game, screenshot, root):
+def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click_game, screenshot, root,
+             check_game_foreground, type_in_guide):
     width, height = 2560, 1440
     game_color = (48, 64, 80)
     toggle = 'button[data-overexile-guide-toggle]'
-    anchors = {'inventory': [.6621, .5417], 'skills': [.0266, .1625]}
+    anchors = {'inventory': [.659, .836], 'skills': [.341, .836]}
     active_tab = "document.querySelector('main.desk-work')?.dataset.deskTab"
 
     def test_id(name):
@@ -104,7 +105,8 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
         selector = toggle + f'[aria-expanded=false][aria-controls="tabpanel-{tab}"]'
         x, y, w, h = wait_until(lambda: rect(selector), f'{kind} toggle is missing')
         ax, ay = anchors[kind]
-        assert abs(x - ax * width) <= 16 and abs(y + h - ay * height) <= 16, (kind, x, y, w, h)
+        inside_edge = x if kind == 'inventory' else x+w
+        assert abs(inside_edge-ax*width) <= 2 and abs(y-ay*height) <= 2, (kind, x, y, w, h)
         assert evaluate('document.querySelectorAll(' + json.dumps(toggle) + ').length') == 1
         passthrough(width // 2, height // 2, f'Game center with {kind} folded')
 
@@ -122,6 +124,7 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
         tab = 'items' if kind == 'inventory' else 'skills'
         wait_until(lambda: rect(toggle + '[aria-expanded=true]') and evaluate(active_tab) == tab,
                    f'{kind} toggle did not open the SolvedExile {tab} tab')
+        check_game_foreground(f'Opening the {tab} guide')
 
     def checked_click(selector):
         # Observe browser delivery independently from the XWayland fixture.
@@ -174,8 +177,14 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
             evaluate("""document.querySelector('[data-testid=inspector-item-edit]')
                      .style.setProperty('background', '#ff00cc', 'important')""")
             wait_until(lambda: marker_pixels() > 40, 'The real Edit button marker did not paint')
+        if detail_control == 'inspector-gem-level':
+            click(test_id(detail_control))
+            type_in_guide()
+            wait_until(lambda: evaluate("document.querySelector('[data-testid=inspector-gem-level]').value") == "2",
+                       'Typing did not reach the selected gem level')
         checked_click(back)
         wait_until(lambda: not rect(back) and rect(control), f'Back did not return from {name} to its guide')
+        check_game_foreground(f'Returning from {name} to its guide')
         if mark_edit:
             wait_until(lambda: marker_pixels() == 0, 'Inspector pixels remained over the selected Stash row')
             evaluate("""document.querySelector('[data-testid=inspector-item-edit]')
@@ -211,6 +220,9 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     wait_until(lambda: (snapshot().get('build') or {}).get('nodes') == [56651],
                'The real planner did not calculate the isolated Ranger build', 25)
     state('game', True)
+    # Return from the Library to the fullscreen game before opening its panels.
+    click_game(1900, 900)
+    check_game_foreground('Returning to the passive tree')
     passthrough(width // 2, height // 2, 'Initial passive tree')
     assert evaluate("typeof window.__overexile.setGamePanel === 'function'"), 'Guide context API is missing'
 
@@ -228,6 +240,7 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     doll = '#tabpanel-items ' + test_id('items-view-doll')
     checked_click(doll)
     wait_until(lambda: attr(doll, 'aria-pressed') == 'true', 'Paper doll did not switch on')
+    check_game_foreground('Changing the Items guide view')
     checked_click('#tabpanel-items ' + test_id('items-view-list'))
     wait_until(lambda: rect(boot), 'The equipped list did not return')
     gap('#tabpanel-items [data-testid^="items-section-"]', 'Gap between gear sections')
@@ -280,6 +293,7 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     assert attr(weapon_set, 'aria-pressed') == 'true'
     checked_click(weapon_set)
     wait_until(lambda: attr(weapon_set, 'aria-pressed') == 'false', 'Gem weapon-set selection did not change')
+    check_game_foreground('Choosing a skill weapon set')
     checked_click(weapon_set)
     wait_until(lambda: attr(weapon_set, 'aria-pressed') == 'true', 'Gem weapon set was not restored')
     gap('#tabpanel-skills [data-testid^="skills-group-open-"]', 'Gap between gem cards')

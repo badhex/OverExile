@@ -121,6 +121,9 @@ pub struct Snapshot {
     /// Visual-only background beneath the guide's browser controls.
     #[serde(default)]
     pub guide_frame: Option<Rect>,
+    /// A user selected a visible guide field that accepts keyboard input.
+    #[serde(default)]
+    pub guide_editing: bool,
     /// A usable site-owned dialog or non-tree pane, as opposed to a
     /// loading skeleton. It can establish a fresh browser surface.
     #[serde(default)]
@@ -265,7 +268,9 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         }
     }
     if let Message::Snapshot(s) = &message {
-        if (s.mode == Mode::Guide) != s.game_panel.is_some() {
+        if (s.mode == Mode::Guide) != s.game_panel.is_some()
+            || (s.guide_editing && (s.mode != Mode::Guide || s.guide_frame.is_none()))
+        {
             return None;
         }
         if s.mode == Mode::Guide {
@@ -458,6 +463,13 @@ mod tests {
         );
         assert!(snapshot.regions(1280., 720.)[0].contains(875., 375.));
         assert!(!snapshot.regions(1280., 720.)[0].contains(780., 420.));
+        assert!(!snapshot.guide_editing);
+        message["guide_editing"] = true.into();
+        assert!(parse_message(SITE, &message.to_string()).is_none());
+        message["guide_frame"] = serde_json::json!({"x":400,"y":100,"width":480,"height":400});
+        assert!(
+            matches!(parse_message(SITE, &message.to_string()), Some(Message::Snapshot(s)) if s.guide_editing)
+        );
         message["panel_rects"] = serde_json::json!([{"x":0,"y":0,"width":1280,"height":720}]);
         assert!(parse_message(SITE, &message.to_string()).is_none());
         message["panel_rects"] = serde_json::json!([]);
@@ -707,6 +719,7 @@ mod tests {
             rects: vec![],
             panel_rects: vec![],
             guide_frame: None,
+            guide_editing: false,
             build: None,
             viewport: Some([2560., 1440.]),
             revision: Some(1),

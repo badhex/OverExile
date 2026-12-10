@@ -1,7 +1,6 @@
 #include "kwin_focus_guard.h"
 
 #include <QCoreApplication>
-#include <QDateTime>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusReply>
@@ -55,7 +54,7 @@ void KWinFocusGuard::setTarget(quint32 xid, const QString &output)
     if (target_ && !attempted_ && !stopping_) startScript();
 }
 
-void KWinFocusGuard::request(bool pointer)
+void KWinFocusGuard::request(qint64 pointerAt, bool guideEditor)
 {
     if (stopping_ || !preparation_.request()) return;
     // If KWin unloaded our script, only a new, explicit opening can start
@@ -71,7 +70,8 @@ void KWinFocusGuard::request(bool pointer)
     }
     // Only a fresh native pointer gesture may hand focus over from a
     // different application. A repeated press cannot extend an old lease.
-    pointerAt_ = pointer ? QDateTime::currentMSecsSinceEpoch() : 0;
+    pointerAt_ = pointerAt;
+    guideEditor_ = guideEditor;
     if (target_ && !unavailable_) timeout_.start(600);
 }
 
@@ -79,6 +79,7 @@ void KWinFocusGuard::cancel()
 {
     timeout_.stop();
     pointerAt_ = 0;
+    guideEditor_ = false;
     preparation_.cancel();
 }
 
@@ -117,7 +118,7 @@ QString KWinFocusGuard::lease(const QString &token)
     granted_ = granted_ || target_ != 0;
     return jsonString({{"target_id", double(target_)}, {"output", output_},
         {"epoch", QString::number(preparation_.epoch())}, {"interactive", preparation_.requested()},
-        {"pointer_at", double(pointerAt_)}, {"keyboard_ready", preparation_.ready()}});
+        {"pointer_at", double(pointerAt_)}, {"keyboard_ready", preparation_.ready()}, {"guide_editor", guideEditor_}});
 }
 
 void KWinFocusGuard::acknowledge(const QString &token, const QString &payload)
