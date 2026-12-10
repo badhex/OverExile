@@ -1273,6 +1273,9 @@ fn run_session() -> Result<SessionEnd> {
         .with_visible(options.planner_only && !options.start_paused)
         .with_transparent(!options.planner_only)
         .with_focused(false)
+        // Let the controller own keyboard focus from the first frame. GTK
+        // otherwise restores accept_focus on the first draw of an unfocused window.
+        .with_focusable(options.planner_only)
         .with_resizable(options.planner_only || cfg!(target_os = "linux"));
     #[cfg(target_os = "linux")]
     {
@@ -1346,7 +1349,7 @@ fn run_session() -> Result<SessionEnd> {
     let mut configured_at = Instant::now();
     let mut visible = options.planner_only && !options.start_paused;
     let mut last_regions = Vec::<Rect>::new();
-    let mut accepts_keyboard = true;
+    let mut accepts_keyboard = options.planner_only;
     let mut guide_sync = GuideSync::new();
     let mut guide_import = GuideImport::default();
     let mut guide_presentation = GuidePresentation::default();

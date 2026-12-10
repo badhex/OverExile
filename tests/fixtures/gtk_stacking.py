@@ -63,10 +63,10 @@ def owner(window):
     return match.group(1)
 
 
-def client(title, tree=False):
+def client(title, tree=False, skills=False):
     widget = tk.Toplevel(root)
     widget.title(title)
-    widget.geometry("900x600+0+0" if tree else "420x220+190+120")
+    widget.geometry("960x540+0+0" if tree else "420x220+190+120")
     widget.resizable(False, False)
     if tree:
         canvas = tk.Canvas(widget, background="#101520", highlightthickness=0, borderwidth=0)
@@ -74,11 +74,26 @@ def client(title, tree=False):
         canvas.create_rectangle(372, 3, 528, 28, fill="#bba268", outline="")
         for top, bottom in [(10, 25), (75, 100)]:
             canvas.create_rectangle(765, top, 899, bottom, fill="#74543b", outline="")
+        if skills:
+            # Open Skills first, so the controller maps its first GTK frame
+            # with keyboard focus reserved for the fullscreen game.
+            def box(x, y, w, h, color="#5c4b32"):
+                canvas.create_rectangle(x, y, x+w, y+h, fill=color, outline="")
+            box(0, 0, 333, 452, "#11100e")
+            box(104, 27, 124, 15, "#e5c783")
+            box(309, 29, 10, 10, "#891f0c")
+            box(7, 447, 319, 2)
+            for y in (45, 47, 74, 78):
+                box(5, y, 323, 2)
+            for top in range(91, 425, 74):
+                for y in (top, top + 26, top + 63):
+                    if y < 425:
+                        box(25, y, 283, 2)
     return widget
 
 
 try:
-    game = client("Path of Exile 2", tree=True)
+    game = client("Path of Exile 2", tree=True, skills=True)
     game_id = wait_for(lambda: named("Path of Exile 2"), "Missing game fixture")
     with (base / "host.log").open("w") as log:
         controller = os.environ.get("OVEREXILE_GTK_CONTROLLER", "target/release/overexile")
@@ -96,6 +111,8 @@ try:
         foreign_id = wait_for(lambda: named("Private unrelated application"), "Missing unrelated window")
         foreign.lift()
         wait_for(lambda: stack().index(foreign_id) > stack().index(overlay), "Overlay covered foreground application")
+        wait_for(lambda: "panel=Some(Skills)" in (base / "host.log").read_text(), "Skills did not open")
+        assert "input or input focus: False" in prop(overlay, "WM_HINTS"), "GTK re-enabled keyboard focus on first draw"
         foreign.destroy()
         replacement = client("Path of Exile 2 (replacement)", tree=True)
         replacement_id = wait_for(lambda: named("Path of Exile 2 (replacement)"), "Missing replacement game")
