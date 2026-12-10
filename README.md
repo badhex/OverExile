@@ -47,7 +47,7 @@ Choose **Import full guide as one build** to keep the stages together. Use the b
 
 Open **Inventory** and select **Items guide** at the panel’s lower-left edge. Select a guide item to inspect its modifiers while your inventory stays visible.
 
-![Plant Druid level 84 equipment on the left and stash items from multiple stages on the right](https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-items-guide.png)
+![Full-screen Path of Exile 2 with the Act 1 Items guide in the center and the character’s inventory on the right.](docs/screenshots/overexile-items-guide.png)
 
 ### Skills overlay
 
