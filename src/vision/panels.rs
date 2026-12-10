@@ -596,16 +596,26 @@ fn english_skills_title(image: &RgbImage, frame: Frame) -> bool {
     let ink = image::GrayImage::from_fn(width, height, |x, y| {
         image::Luma([180u8.saturating_sub(image.get_pixel(left + x, top + y)[0])])
     });
-    let ink = image::imageops::resize(&ink, 24, 4, image::imageops::FilterType::Triangle);
     const SKILLS: &[u8; 96] = b"\
         820075151064181007300524\
         373066200063171007200541\
         028366520063171007200047\
         104364252075194318532325";
+    matches_title_ink(&ink, SKILLS, 0.50)
+}
+
+/// Compare the measured lettering to four rows of normalized ink density.
+pub(super) fn matches_title_ink(ink: &image::GrayImage, title: &[u8], minimum: f64) -> bool {
+    let ink = image::imageops::resize(
+        ink,
+        (title.len() / 4) as u32,
+        4,
+        image::imageops::FilterType::Triangle,
+    );
     let mut ink_sum = 0.;
     let mut glyph_sum = 0.;
     let (mut product, mut ink_squared, mut glyph_squared) = (0., 0., 0.);
-    for (&value, &glyph) in ink.as_raw().iter().zip(SKILLS) {
+    for (&value, &glyph) in ink.as_raw().iter().zip(title) {
         let value = f64::from(value);
         let glyph = f64::from(glyph - b'0');
         ink_sum += value;
@@ -614,11 +624,11 @@ fn english_skills_title(image: &RgbImage, frame: Frame) -> bool {
         ink_squared += value * value;
         glyph_squared += glyph * glyph;
     }
-    let samples = SKILLS.len() as f64;
+    let samples = title.len() as f64;
     let covariance = product - ink_sum * glyph_sum / samples;
     let variance = (ink_squared - ink_sum * ink_sum / samples)
         * (glyph_squared - glyph_sum * glyph_sum / samples);
-    variance > 0. && covariance >= 0.50 * variance.sqrt()
+    variance > 0. && covariance >= minimum * variance.sqrt()
 }
 
 fn repeated_skill_rows(rails: &Rails<'_>, frame: Frame, list: u32) -> bool {

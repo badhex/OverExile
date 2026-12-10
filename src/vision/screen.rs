@@ -8,6 +8,7 @@ mod poe1;
 use image::RgbImage;
 
 const FALLBACK_HUD_TOP: f64 = 0.965;
+const UI_SCALES: [f64; 6] = [1.0, 0.9, 1.1, 0.8, 1.2, 1.3];
 
 /// Visible region of the game tree. Limits and transient tooltip occlusion
 /// are normalized so every sampled/pyramid level uses the same mask.
@@ -156,7 +157,7 @@ impl TreeSurface {
         self.right - self.left
     }
 
-    /// The side controls can identify an open passive screen even when
+    /// Native tree controls can identify an open passive screen even when
     /// an unusual overlay obscures its canvas with unknown bounds.
     /// In that state keep the planner UI visible, but neither sample
     /// nor draw native tree evidence.
@@ -268,6 +269,67 @@ fn fraction(image: &RgbImage, rect: [f64; 4], step: u32, classify: fn(&[u8; 3]) 
         }
     }
     f64::from(matched) / f64::from(total.max(1))
+}
+
+/// Identify the actual small-cap "Passive Skills" lettering when it is the
+/// only exposed landmark. Its printed width also measures the native UI scale.
+fn passive_title_scale(image: &RgbImage, tooltip: Option<[f64; 4]>) -> Option<f64> {
+    const PASSIVE_SKILLS: &[u8; 160] = b"\
+        6154304335345270427410530553217270170254\
+        7335503415235062306410272472016160160162\
+        7124610541645036206310027574016160170027\
+        6051452332456017107520205544428294394335";
+    let h = f64::from(image.height());
+    let middle = f64::from(image.width()) / 2.;
+    UI_SCALES.into_iter().find_map(|scale| {
+        let u = h * scale;
+        let x0 = (middle - 0.080 * u) as u32;
+        let x1 = (middle + 0.080 * u) as u32;
+        let ys = (0.025 * u) as u32..=(0.034 * u) as u32;
+        let mut letters = (x0..=x1).filter(|&x| ys.clone().any(|y| image.get_pixel(x, y)[0] < 110));
+        let left = letters.next()?;
+        let right = letters.next_back().unwrap_or(left) + 1;
+        let width = f64::from(right - left);
+        if !(0.104 * u..=0.143 * u).contains(&width)
+            || (0.5 * f64::from(left + right) - middle).abs() > 0.005 * u
+        {
+            return None;
+        }
+        // Measure the height of the small capitals, excluding the few serifs
+        // from the initial P and S that extend past the common baseline.
+        let needed = ((width * 0.10) as usize).max(2);
+        let text_row = |y| {
+            (left..right)
+                .filter(|&x| image.get_pixel(x, y)[0] < 112)
+                .take(needed)
+                .count()
+                == needed
+        };
+        let center = (0.029 * u) as u32;
+        if !text_row(center) {
+            return None;
+        }
+        let (mut top, mut end) = (center, center + 1);
+        while top > (0.015 * u) as u32 && text_row(top - 1) {
+            top -= 1;
+        }
+        while end <= (0.045 * u) as u32 && text_row(end) {
+            end += 1;
+        }
+        let rect = [left, top, right, end].map(f64::from);
+        if !(0.007 * u..=0.021 * u).contains(&f64::from(end - top))
+            || tooltip.is_some_and(|[l, t, r, b]| {
+                rect[0] < r && l < rect[2] && rect[1] < b && t < rect[3]
+            })
+            || fraction(image, rect, 1, warm_gold) < 0.53
+        {
+            return None;
+        }
+        let ink = image::GrayImage::from_fn(right - left, end - top, |x, y| {
+            image::Luma([183u8.saturating_sub(image.get_pixel(left + x, top + y)[0])])
+        });
+        super::panels::matches_title_ink(&ink, PASSIVE_SKILLS, 0.65).then_some(width / (0.126 * h))
+    })
 }
 
 /// (Matching fraction, exposed fraction) of the samples outside a verified
@@ -849,7 +911,7 @@ pub fn passive_tree_surface_with_panels_for(
         // of the centered title frame. It can remain exposed when the
         // title is entirely behind a tooltip and side panels hide the
         // other passive controls.
-        [0.8, 0.9, 1.0, 1.1, 1.2, 1.3].into_iter().any(|scale| {
+        UI_SCALES.into_iter().any(|scale| {
             let u = hf * scale;
             let (x, y) = (middle + 0.238 * u, 0.028 * u);
             let radius = 0.013 * u;
@@ -885,39 +947,39 @@ pub fn passive_tree_surface_with_panels_for(
             planner_shortcut(tooltip) || heading_close(tooltip)
         }
     };
-    let point_bars = |ui_scale: f64, tooltip| {
+    let point_bar_rects = |ui_scale: f64| {
         // The skill and ascendancy bars separated by the two dark
         // weapon-set rows identify the actual passive-point controls.
         let unit = hf * ui_scale;
-        let brown = |top: f64, bottom: f64| {
-            evidence(
-                [
-                    wf - 0.225 * unit,
-                    top * unit,
-                    wf - 0.01 * unit,
-                    bottom * unit,
-                ],
-                bronze,
-                tooltip,
-            )
-        };
-        let (Some(first), Some(second), Some(a), Some(b)) = (
-            brown(0.017, 0.041),
-            brown(0.130, 0.165),
-            brown(0.057, 0.078),
-            brown(0.097, 0.118),
-        ) else {
-            return false;
-        };
+        [
+            (0.017, 0.041),
+            (0.130, 0.165),
+            (0.057, 0.078),
+            (0.097, 0.118),
+        ]
+        .map(|(top, bottom)| {
+            [
+                wf - 0.225 * unit,
+                top * unit,
+                wf - 0.01 * unit,
+                bottom * unit,
+            ]
+        })
+    };
+    let bar_pattern = |[first, second, a, b]: [f64; 4]| {
         let valley = (a + b) * 0.5;
         first > 0.25 && second > 0.25 && first > valley * 1.65 && second > valley * 1.65
     };
+    let point_bars =
+        |scale, tooltip| match point_bar_rects(scale).map(|r| evidence(r, bronze, tooltip)) {
+            [Some(first), Some(second), Some(a), Some(b)] => bar_pattern([first, second, a, b]),
+            _ => false,
+        };
     let weapon_set_badges = |scale: f64, tooltip| {
-        // If Character hides the left Build Planner badge, strengthen
-        // the right-side proof with its two separate weapon-set labels.
+        // The Roman numerals I and II use different colors in separate rows.
         let u = hf * scale;
         let rect = |top: f64, bottom: f64| [wf - 0.196 * u, top * u, wf - 0.176 * u, bottom * u];
-        evidence(
+        let first = evidence(
             rect(0.057, 0.080),
             |p: &[u8; 3]| {
                 let [r, g, b] = p.map(i32::from);
@@ -925,16 +987,19 @@ pub fn passive_tree_surface_with_panels_for(
             },
             tooltip,
         )
-        .is_some_and(|f| f >= 0.025)
-            && evidence(
-                rect(0.093, 0.117),
-                |p: &[u8; 3]| {
-                    let [r, g, b] = p.map(i32::from);
-                    g >= 65 && g > r + 10 && g > b + 18
-                },
-                tooltip,
-            )
-            .is_some_and(|f| f >= 0.012)
+        .is_some_and(|f| f >= 0.025);
+        let second = |color| evidence(rect(0.093, 0.117), color, tooltip);
+        first
+            && (second(|p| {
+            let [r, g, b] = p.map(i32::from);
+            g >= 65 && g > r + 10 && g > b + 18
+        }).is_some_and(|f| f >= 0.012)
+            // Scaled captures soften the thin green strokes of II to olive.
+            // Require a larger patch when using this less saturated color.
+            || second(|p| {
+                let [r, g, b] = p.map(i32::from);
+                g >= 55 && g > r + 5 && g > b + 28
+            }).is_some_and(|f| f >= 0.05))
     };
     let native_search = |scale: f64, tooltip| {
         // Alternate right-side landmark if a weapon-set label is dim:
@@ -961,25 +1026,26 @@ pub fn passive_tree_surface_with_panels_for(
         // current passive screen. It does not depend on the title or
         // on finding any particular tooltip shape.
         let mut panel_support = false;
-        for scale in [0.8, 0.9, 1.0, 1.1, 1.2, 1.3] {
+        for scale in UI_SCALES {
             let badge = planner_badge(scale, tooltip);
             if right_panel.is_some() {
                 // Verified Inventory frame plus the remaining distinct
                 // native badge, not two generic side panels.
                 panel_support |= badge;
             } else {
-                if !badge && left_panel.is_none() {
+                let labels = weapon_set_badges(scale, tooltip);
+                if !(badge || labels || left_panel.is_some()) || !point_bars(scale, tooltip) {
                     continue;
                 }
-                let points = point_bars(scale, tooltip)
-                    && (weapon_set_badges(scale, tooltip) || native_search(scale, tooltip));
-                if badge && points {
-                    // Both unique control groups are visible. Even a
-                    // large or bright obstruction of the center cannot
-                    // outweigh their current positive identification.
+                let search = native_search(scale, tooltip);
+                // The complete right-side stack is distinctive on its own:
+                // both point bars, the two colored labels, and the framed
+                // search field. A visible planner badge can corroborate
+                // the shorter stack when the game hides the search field.
+                if (labels && search) || (badge && (labels || search)) {
                     return true;
                 }
-                panel_support |= left_panel.is_some() && points;
+                panel_support |= left_panel.is_some() && (labels || search);
             }
         }
         if !panel_support {
@@ -1010,7 +1076,7 @@ pub fn passive_tree_surface_with_panels_for(
         }
         // With no right-side occlusion, keep requiring both point bars and the
         // darker weapon-set rows. This rejects unrelated dark game menus.
-        [0.8, 0.9, 1.0, 1.1, 1.2, 1.3]
+        UI_SCALES
             .into_iter()
             .any(|scale| point_bars(scale, tooltip))
     };
@@ -1028,11 +1094,14 @@ pub fn passive_tree_surface_with_panels_for(
         return None;
     }
     let surface = mask_game_hud(image, surface);
-    let Some(tooltip) = surface.tooltip_bounds(wf, hf) else {
+    let tooltip = surface.tooltip_bounds(wf, hf);
+    let title_scale = passive_title_scale(image, tooltip);
+    let Some(tooltip) = tooltip else {
         // The screen is known to be open even though the canvas
         // occlusion could not be bounded. Do not hide the web UI or
         // treat arbitrary popup pixels as passive nodes.
-        return visible_side_controls.then_some(surface.with_unverified_occlusion());
+        return (visible_side_controls || title_scale.is_some())
+            .then_some(surface.with_unverified_occlusion());
     };
     let [(gold, gold_exposed), (left, left_exposed), (right, right_exposed)] =
         heading_rects.map(|rect| exposed_fraction(image, rect, step, warm_gold, tooltip));
@@ -1055,8 +1124,28 @@ pub fn passive_tree_surface_with_panels_for(
     if (heading || recovered || covered) && independent_controls(Some(tooltip)) {
         return Some(surface);
     }
+    if let Some(scale) = title_scale {
+        // A verified card over the missing Weapon Set controls explains the
+        // obstruction only if the exposed parts of the stack still agree.
+        // A card elsewhere must not authorize unknown popup pixels.
+        let rows =
+            point_bar_rects(scale).map(|r| exposed_fraction(image, r, step, bronze, tooltip));
+        let covered_rows = rows.iter().any(|&(_, exposed)| exposed < 0.80);
+        let remaining = std::array::from_fn(|i| {
+            let (brown, exposed) = rows[i];
+            if exposed >= 0.20 {
+                brown
+            } else {
+                f64::from(i < 2)
+            }
+        });
+        let (dark, exposed) = exposed_fraction(image, backdrop, step, navy, tooltip);
+        if covered_rows && bar_pattern(remaining) && dark > 0.50 && exposed >= 0.35 {
+            return Some(surface);
+        }
+    }
     if !side_controls(Some(tooltip)) {
-        return None;
+        return title_scale.map(|_| surface.with_unverified_occlusion());
     }
     // Side controls still prove the screen if the title cannot be
     // authenticated. Do not weaken the projection gate: a narrower

@@ -3953,6 +3953,115 @@ mod tests {
         }
     }
 
+    fn paint_title_ink(im: &mut RgbImage, ink: &image::GrayImage) {
+        use image::imageops::{resize, FilterType};
+        // The fixture contains only the silhouetted letters. Give every title
+        // the same centered gold plate, size, and surrounding frame.
+        let ink = resize(ink, 94, 12, FilterType::Triangle);
+        for y in 8..29 {
+            for x in 560..720 {
+                im.put_pixel(x, y, Rgb([224, 190, 128]));
+            }
+        }
+        for (x, y, p) in ink.enumerate_pixels() {
+            let paper = im.get_pixel_mut(593 + x, 15 + y);
+            paper.0 = paper
+                .0
+                .map(|v| (u16::from(v) * u16::from(255 - p[0]) / 255) as u8);
+        }
+    }
+
+    fn passive_title_ink() -> image::GrayImage {
+        image::load_from_memory(include_bytes!("../tests/fixtures/passive-title-ink.png"))
+            .unwrap()
+            .into_luma8()
+    }
+
+    #[test]
+    fn passive_title_keeps_the_exposed_tree_when_a_card_covers_the_weapon_sets() {
+        let mut im = scene(1280, 720);
+        paint_title_ink(&mut im, &passive_title_ink());
+        paint_native_tooltip(&mut im, 965, 3, 306, 170);
+        let surface =
+            passive_tree_surface(&im).expect("the centered Passive Skills title is clear");
+        assert!(surface.can_project());
+        let bounds = surface.tooltip_bounds(1280., 720.).expect("mask the card");
+        for (actual, expected) in bounds.into_iter().zip([965., 3., 1271., 173.]) {
+            assert!((actual - expected).abs() <= 7., "card bounds {bounds:?}");
+        }
+        assert!(!surface.content_position(995., 130., 1280, 720));
+        assert!(surface.content_position(938., 130., 1280, 720));
+    }
+
+    #[test]
+    fn passive_title_preserves_only_the_ui_for_unexplained_weapon_set_occlusion() {
+        let mut im = scene(1280, 720);
+        paint_title_ink(&mut im, &passive_title_ink());
+        for y in 0..180 {
+            for x in 925..1280 {
+                im.put_pixel(x, y, Rgb([2, 2, 3]));
+            }
+        }
+        for other_card in [false, true] {
+            if other_card {
+                paint_native_tooltip(&mut im, 400, 230, 240, 125);
+            }
+            let surface =
+                passive_tree_surface(&im).expect("the Passive Skills title remains clear");
+            assert_eq!(surface.tooltip_bounds(1280., 720.).is_some(), other_card);
+            assert!(!surface.can_project());
+            assert!(surface.projection_regions(1280., 720., &[]).is_empty());
+        }
+    }
+
+    #[test]
+    fn other_gold_titles_are_closed_when_the_weapon_sets_are_hidden() {
+        let mut im = scene(1280, 720);
+        paint_remaining_passive_landmarks(&mut im);
+        paint_native_tooltip(&mut im, 965, 3, 306, 170);
+        assert!(!is_passive_tree(&im), "a gold plate and close button alone");
+        let words =
+            image::load_from_memory(include_bytes!("../tests/fixtures/panel-title-glyphs.png"))
+                .unwrap()
+                .into_luma8();
+        for row in 0..4 {
+            let word = image::imageops::crop_imm(&words, 0, row * 25, 180, 25).to_image();
+            paint_title_ink(&mut im, &word);
+            assert!(!is_passive_tree(&im), "other native panel title {row}");
+        }
+    }
+
+    #[test]
+    fn complete_weapon_set_controls_keep_the_tree_open_with_both_other_landmarks_hidden() {
+        let mut im = scene(1280, 720);
+        paint_side_control_stack(&mut im);
+        hide_passive_title(&mut im);
+        // Add the dark native search field in its bronze frame, with the
+        // magnifier and the clear button on opposite ends.
+        for y in 126..161 {
+            for x in 1127..1270 {
+                let frame = !(1130..1267).contains(&x) || !(130..156).contains(&y);
+                im.put_pixel(x, y, Rgb(if frame { [85, 69, 46] } else { [8, 8, 7] }));
+            }
+        }
+        for x in [1139., 1258.] {
+            paint_circle(&mut im, x, 144., 5., [135, 119, 89]);
+        }
+        let surface =
+            passive_tree_surface(&im).expect("both Weapon Set labels, point bars and search");
+        assert!(
+            !surface.can_project(),
+            "the title obstruction has unknown bounds"
+        );
+        // Resampling the small II softens its bright green strokes into olive.
+        for y in 70..80 {
+            for x in 1143..1148 {
+                im.put_pixel(x, y, Rgb([63, 71, 18]));
+            }
+        }
+        assert!(is_passive_tree(&im), "resampled Weapon Set II lettering");
+    }
+
     #[test]
     fn side_controls_identify_the_tree_even_without_a_recognizable_title_or_tooltip() {
         let mut im = scene(1280, 720);
@@ -4140,9 +4249,17 @@ mod tests {
                         obscured.put_pixel(x, y, Rgb([1, 1, 2]));
                     }
                 }
+                let surface = passive_tree_surface(&obscured)
+                    .expect("the complete Weapon Set controls identify the tree on their own");
+                assert!(!surface.can_project());
+                for y in 38..86 {
+                    for x in 1135..1155 {
+                        obscured.put_pixel(x, y, Rgb([1, 1, 2]));
+                    }
+                }
                 assert!(
                     !is_passive_tree(&obscured),
-                    "remaining point bars alone do not establish the screen"
+                    "generic right rows and a search field"
                 );
             }
         }
