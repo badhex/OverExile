@@ -46,6 +46,7 @@ impl Platform {
 
 mod managed;
 pub use managed::{ManagedInstall, PreparedUpdate};
+pub mod latest;
 
 mod archive;
 mod paths;

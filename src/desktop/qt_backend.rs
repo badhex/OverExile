@@ -338,7 +338,7 @@ pub(super) fn run(
         let mut dirty = false;
         while let Ok(event) = events.try_recv() {
             match event.get("kind").and_then(Value::as_str).unwrap_or("") {
-                "initialized" => acknowledge_startup(startup_ack),
+                "initialized" => updates.native_ready(startup_ack),
                 "reload-accepted" => {
                     let action = event
                         .get("update_token")

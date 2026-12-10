@@ -4,15 +4,17 @@ use overexile::{
     build::{self, BuildSelection, TreeGraph},
     game::{Game, RELOAD_TARGET},
     overlay::{self, Message, Mode, Rect, Snapshot, Viewport, Visibility},
-    update::StartupAck,
+    update::{latest, StartupAck},
     vision::{self, Allocation, Registration, TreeSurface, VisibleNode, WorldEdge, WorldNode},
 };
 use serde_json::Value;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
+    process::Command,
     rc::Rc,
     sync::{mpsc, Arc, Condvar, Mutex},
     thread,
@@ -81,11 +83,17 @@ struct Options {
     backend: Option<String>,
 }
 impl Options {
-    fn parse() -> Result<Self> {
-        let mut args = std::env::args().skip(1);
+    fn parse(raw_args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let mut args = raw_args
+            .map(|arg| {
+                arg.into_string()
+                    .map_err(|_| anyhow::anyhow!("this version expects Unicode launch arguments"))
+            })
+            .collect::<Result<Vec<_>>>()?
+            .into_iter();
         let mut o = Self::default();
         while let Some(arg) = args.next() {
-            let value = |args: &mut std::iter::Skip<std::env::Args>| -> Result<PathBuf> {
+            let value = |args: &mut std::vec::IntoIter<String>| -> Result<PathBuf> {
                 Ok(PathBuf::from(
                     args.next().with_context(|| format!("{arg} needs a path"))?,
                 ))
@@ -1151,26 +1159,60 @@ fn invalidate_planning(view: &WebView, planning: &mut PlanningState, snapshot: O
     clear_projection(view);
 }
 
-fn acknowledge_startup(ack: &mut Option<StartupAck>) {
-    if let Some(ack) = ack.take() {
-        if let Err(error) = ack.acknowledge() {
-            eprintln!("Cannot acknowledge update startup: {error:#}");
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionEnd {
     Quit,
     Reload(Option<GameWindow>),
 }
 
+fn should_follow_latest(options: &Result<Options>, updater_launch: bool) -> bool {
+    // The worker needs the exact replacement or recovery executable to prove it starts.
+    // Let a newer executable parse its own options if this one cannot recognize them.
+    !updater_launch
+        && !options
+            .as_ref()
+            .is_ok_and(|o| o.inspect || o.capture.is_some())
+}
+
+fn launch_controller(mut command: Command) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        // Keep the foreground PID for service managers and terminals.
+        use std::os::unix::process::CommandExt;
+        Err(command.exec())
+    }
+    #[cfg(windows)]
+    {
+        command.spawn().map(|_| ())
+    }
+}
+
 pub fn run() -> Result<()> {
-    // A running dev binary can be replaced on disk before the user clicks Reload.
+    // Capture the launch path now. A running dev binary can be replaced before reload.
     let executable = std::env::current_exe();
-    if let SessionEnd::Reload(preferred) = run_session()? {
-        let mut command =
-            std::process::Command::new(executable.context("locate OverExile for reload")?);
+    // Consume the worker's private capability before launching any other process.
+    let startup_ack = StartupAck::from_env();
+    let options = Options::parse(std::env::args_os().skip(1));
+    if should_follow_latest(&options, startup_ack.is_some()) {
+        if let Ok(exe) = &executable {
+            let launched = latest::launch_newer(exe, env!("CARGO_PKG_VERSION"), |path| {
+                eprintln!(
+                    "Opening the newer OverExile installation at {}.",
+                    path.display()
+                );
+                let mut command = Command::new(path);
+                command.args(std::env::args_os().skip(1));
+                launch_controller(command)
+            });
+            match launched {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error) => eprintln!("Cannot look up installed OverExile versions: {error:#}"),
+            }
+        }
+    }
+    if let SessionEnd::Reload(preferred) = run_session(options?, startup_ack)? {
+        let mut command = Command::new(executable.context("locate OverExile for reload")?);
         command.args(update_manager::relaunch_args(
             &std::env::args().skip(1).collect::<Vec<_>>(),
         ));
@@ -1178,29 +1220,18 @@ pub fn run() -> Result<()> {
             command.env(RELOAD_TARGET, serde_json::to_string(&window)?);
         }
         eprintln!("Reopening OverExile.");
-        #[cfg(unix)]
-        {
-            // Keep the same foreground process when launched by a service or terminal.
-            use std::os::unix::process::CommandExt;
-            return Err(command.exec()).context("reopen OverExile");
-        }
-        #[cfg(windows)]
-        command.spawn().context("reopen OverExile")?;
+        launch_controller(command).context("reopen OverExile")?;
     }
     Ok(())
 }
 
-fn run_session() -> Result<SessionEnd> {
-    // Consume the worker's private capability before starting browser,
-    // native helper, or network child processes.
-    let mut startup_ack = StartupAck::from_env();
+fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<SessionEnd> {
     // The outgoing Leave dialog may still own focus. Use its game's identity
     // only as a fallback among the live windows on this new session's desktop.
     let preferred = std::env::var(RELOAD_TARGET)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok());
     std::env::remove_var(RELOAD_TARGET);
-    let options = Options::parse()?;
     if let Some(output) = options.capture.as_ref() {
         let capture = Capture::new()?;
         let target = capture
@@ -1508,7 +1539,7 @@ fn run_session() -> Result<SessionEnd> {
                         window.set_visible(true);
                     }
                 }
-                acknowledge_startup(&mut startup_ack);
+                updates.native_ready(&mut startup_ack);
             }
             Event::WindowEvent {
                 window_id,
@@ -2027,6 +2058,38 @@ fn run_session() -> Result<SessionEnd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normal_launches_follow_the_latest_install_but_diagnostics_and_updater_launches_stay_local() {
+        let normal = Ok(Options::default());
+        assert!(should_follow_latest(&normal, false));
+        assert!(!should_follow_latest(&normal, true));
+        for options in [
+            Options {
+                capture: Some("capture.png".into()),
+                ..Options::default()
+            },
+            Options {
+                inspect: true,
+                ..Options::default()
+            },
+        ] {
+            assert!(!should_follow_latest(&Ok(options), false));
+        }
+        // A newer controller may understand an option that an older copy does not.
+        let unknown_option = Err(anyhow::anyhow!("unknown option"));
+        assert!(should_follow_latest(&unknown_option, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_older_launcher_can_forward_arguments_its_parser_cannot_decode() {
+        use std::os::unix::ffi::OsStringExt;
+        let args = [OsString::from("--data-dir"), OsString::from_vec(vec![0xff])];
+        let options = Options::parse(args.into_iter());
+        assert!(options.is_err());
+        assert!(should_follow_latest(&options, false));
+    }
 
     #[test]
     fn only_an_accepted_reload_carries_its_update_request() {

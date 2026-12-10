@@ -1,6 +1,8 @@
 //! Native update scheduling and relaunch policy shared by both desktop hosts.
 use anyhow::Result;
-use overexile::update::{self, ManagedInstall, Platform, PreparedUpdate, ReleaseCheck};
+use overexile::update::{
+    self, latest, ManagedInstall, Platform, PreparedUpdate, ReleaseCheck, StartupAck,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -265,6 +267,21 @@ impl UpdateManager {
             offer: None,
             status,
         })
+    }
+
+    pub(super) fn native_ready(&self, ack: &mut Option<StartupAck>) {
+        // Publish after native initialization, before the worker reports a successful update.
+        // Keeping the shared install lock here pins the bundle being recorded.
+        if let Some(install) = &self.install {
+            if let Err(error) = latest::remember(install) {
+                eprintln!("Cannot remember this OverExile installation: {error:#}");
+            }
+        }
+        if let Some(ack) = ack.take() {
+            if let Err(error) = ack.acknowledge() {
+                eprintln!("Cannot acknowledge update startup: {error:#}");
+            }
+        }
     }
 
     pub(super) fn automatic_supported(&self) -> bool {

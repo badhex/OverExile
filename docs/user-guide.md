@@ -144,6 +144,10 @@ Automatic restarts wait until the overlay is idle and the planner has finished s
 
 The updater replaces the complete release and waits for the new controller to confirm startup. If startup fails, it restores the previous release. If the replacement remains running without confirmation, it keeps both releases and reports the unconfirmed result. Saved builds and browser profiles stay outside the installation folder.
 
+Your existing shortcut to the updated installation opens the new version. Starting with 0.4.0, a copy launched from another folder also opens the newest compatible installation that OverExile has verified and successfully started for your OS account. It keeps your shortcut’s profile, working directory, and launch options. If you remove that installation or change its files, OverExile looks for the next verified version.
+
+A separate copy built before this feature, including an early 0.4.0 development build, needs one in-place update to gain this behavior. Use `--version` to check the version of a particular executable.
+
 Development builds, incomplete or modified installations, and Wine installations without Windows access-control lists require manual updates. Use **Open release page** to download the archive. An unavailable GitHub repository does not prevent startup.
 
 Checksum checks verify release integrity, not publisher signing or notarization. The updater does not request administrator access or disable OS security checks.
