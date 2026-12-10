@@ -428,15 +428,45 @@ pub(super) fn recover_geometry(
     attempt(1.0, false, true).or_else(|| attempt(0.78, true, false))
 }
 
-/// A texture-poor passive canvas can change its small-node artwork on the
-/// first wheel step so dramatically that image correlation has no unique
-/// peak. Try a small, *untrusted* scale neighborhood learned from rendered
-/// wheel transitions, voting translations on current public node geometry.
+/// A fast drag can skip several hundred pixels between captures. Wheel
+/// steps can also redraw the small-node artwork at a game-specific scale.
+/// Vote on translations at the previous scale and the observed wheel step.
 /// Every accepted result still requires strict one-to-one current rings.
-pub(super) fn wheel_geometry(
+pub(super) fn camera_geometry(
     world: &[Point],
     current: &Pyramid,
     prior: Registration,
+    game: Game,
+) -> Option<Registration> {
+    let normalized = prior.scale / (current.dimensions().1 as f64 / 720.0);
+    let (close_range, step) = match game {
+        Game::Poe1 => (0.139..=0.149, 2.0),
+        Game::Poe2 => (0.112..=0.122, 1.625),
+    };
+    let zoom = if (0.068..=0.076).contains(&normalized) {
+        Some(step)
+    } else if close_range.contains(&normalized) {
+        Some(1.0 / step)
+    } else {
+        None
+    };
+    let spacing = typical_spacing(world)?;
+    let factors = match game {
+        Game::Poe1 => [Some(1.0), zoom],
+        Game::Poe2 => [zoom, Some(1.0)],
+    };
+    factors
+        .into_iter()
+        .flatten()
+        .find_map(|factor| translated_geometry(world, current, prior, spacing, factor))
+}
+
+fn translated_geometry(
+    world: &[Point],
+    current: &Pyramid,
+    prior: Registration,
+    spacing: f64,
+    factor: f64,
 ) -> Option<Registration> {
     let (fw, fh) = current.dimensions();
     let level = usize::from(fw > 1900 || fh > 1100);
@@ -451,20 +481,13 @@ pub(super) fn wheel_geometry(
     };
     let (w, h) = (gray.width as f64, gray.height as f64);
     let unit = (h / 720.0).clamp(0.75, 1.5);
-    let spacing = typical_spacing(world)?;
-    // The large first wheel step is the common failure on the plain
-    // canvas; smaller steps remain covered by the normal patch tracker.
-    // Scope hints to compatible public-geometry spacing, not arbitrary
-    // transforms or unverifiable previous coordinates.
-    let normalized = prior.scale / (fh as f64 / 720.0);
-    let factor = if (0.068..=0.076).contains(&normalized) {
-        1.625
-    } else if (0.112..=0.122).contains(&normalized) {
-        1.0 / 1.625
-    } else {
-        return None;
-    };
-    let points = centers(gray, spacing * old.scale * factor, false);
+    let pitch = spacing * old.scale * factor;
+    let mut points = centers(gray, pitch, false);
+    if factor == 1.0 && points.len() < 30 {
+        // A wide drag can leave mainly small passives in view. Use the
+        // same denser center search as background camera recovery.
+        points = centers(gray, pitch * 0.78, true);
+    }
     if points.len() < 30 {
         return None;
     }
@@ -482,8 +505,13 @@ pub(super) fn wheel_geometry(
         .collect();
     let stride = nearby.len().div_ceil(360).max(1);
     let observed_stride = points.len().div_ceil(1700).max(1);
-    let shift_x = w * ((1.0 - f64::abs(factor)).abs() * 0.5 + 0.10);
-    let shift_y = h * ((1.0 - f64::abs(factor)).abs() * 0.5 + 0.10);
+    let shift = if factor == 1.0 {
+        0.40
+    } else {
+        (1.0 - factor).abs() * 0.5 + 0.10
+    };
+    let shift_x = w * shift;
+    let shift_y = h * shift;
     let bin = 6.0 * unit;
     let nx = (2.0 * shift_x / bin).ceil() as usize + 1;
     let ny = (2.0 * shift_y / bin).ceil() as usize + 1;

@@ -31,15 +31,15 @@ For build instructions and development tools, see the [development guide](develo
 3. Select a build in Solved Exile's **Builds** menu.
 4. Use the tree toggle on the toolbar to switch between **Game tree** and **Planner**. The overlay starts on **Game tree**.
 
-OverExile follows the order in which you open Passives, Inventory, and Skills. When both side panels are open, you can choose either guide. Closing all three screens or minimizing the game hides the overlay.
+OverExile follows the most recently opened supported game screen. Closing those screens or minimizing the game hides the overlay.
 
 ### Compare items and skills
 
-In PoE1, open **Character** (default **C**) for the **Skills guide** and **Inventory** (default **I**) for the **Items guide**. Both buttons sit near the lower inner edges of the game panels, so you can compare guide gems with your socketed gear.
+In PoE1, open **Inventory** (default **I**). The lower-left edge has **Items guide** with **Skills guide** directly below it. Both guides are available while you inspect your socketed gear.
 
 In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just below the gold total at the panel’s left edge. In **Skills**, select **Skills guide** at the same height on the panel’s right edge. The selected section opens near the middle of the game window. Browsing the guide keeps keyboard focus in PoE2. Select a text field to type into the guide.
 
-When Skills and Inventory are both open, both guide buttons stay visible. Click the other button to switch guides or the active button to close the guide. The guide fits between the panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
+Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 
 The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.
 
@@ -57,13 +57,15 @@ For Actual allocation, select **Classic** in Solved Exile's appearance settings 
 | No highlight | Matching or unverified allocation, by default. |
 | Coral ring | Passive-tree search result. |
 
-Hover a highlighted, unallocated passive to see Solved Exile’s node tooltip. Click the node as usual to allocate it in the game. If OverExile cannot match the passive to the site’s card, the game tooltip stays visible.
+Hover a passive to see Solved Exile’s tooltip. By default it appears on allocated passives and on unallocated passives in your build. The game handles clicks as usual. When the allocation is uncertain or Solved Exile’s card is unavailable, the game displays its own tooltip.
 
 Select the **OverExile** version button in the upper-right bar to open its section below **Notes** in **Config**. Use **Show allocated** to show or hide matching nodes and paths.
 
+Choose which passives show Solved Exile tooltips using **Allocated in build**, **Unallocated outside build**, **Unallocated in build**, and **Allocated outside build**. Switch a category off to use the game tooltip for those nodes. OverExile saves these four settings separately for PoE1 and PoE2.
+
 Under **Highlight colors**, select a swatch to adjust its red, green, and blue values, or enter a six-digit hex color. OverExile saves each color in its planner profile. Select **Reset colors** to restore the defaults.
 
-Use Solved Exile's **Node power** button to display its real DPS, Defence, or Both effects. The dots, percentage labels, and marker rings appear on the game tree. Type into **Search nodes** to mark matching passives.
+Use Solved Exile's **Node power** button to display its real DPS, Defence, or Both effects. The dots, percentage labels, and marker rings appear on the game tree. Type into **Search nodes** to mark matching passives. When you collapse the right sidebar in PoE1, the search controls move to the right edge. In PoE2 they stay inset to leave room for the game's controls.
 
 **Planner** opens the complete Solved Exile planner, including its interactive tree, Items, Skills, Config, Calcs, and dialogs. Planner clicks do not reach the game. OverExile uses the current game camera to align the planner when it can verify the geometry. Select **Game tree** to restore the click-through overlay. The game camera and allocations do not change during alignment.
 

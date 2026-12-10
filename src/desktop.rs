@@ -718,7 +718,7 @@ fn remaining_frame_time(interval: Duration, elapsed: Duration) -> Duration {
 fn start_capture(
     game: Game,
     world: Arc<Vec<WorldNode>>,
-    edges: Arc<Vec<WorldEdge>>,
+    graph: Option<Arc<TreeGraph>>,
     mailbox: FrameMailbox,
     monitor: TargetMonitor,
     wake: Option<EventLoopProxy<UserEvent>>,
@@ -728,11 +728,11 @@ fn start_capture(
         let mut tracker = None::<vision::QuickTracker>;
         let mut previous = None::<Registration>;
         let mut previous_target = None::<(u64, Viewport)>;
-        let mut screens = ScreenHistory::default();
+        let mut screens = ScreenHistory::new(game);
         let mut panel_tracker = vision::GuidePanelTracker::default();
         let positions: HashMap<_, _> = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
         let mut acquisition = motion::RegistrationWorker::new(world.clone(), game);
-        let mut comparison = motion::ComparisonWorker::new(world.clone(), edges);
+        let mut comparison = motion::ComparisonWorker::new(world.clone(), graph);
         let mut projection_paused = false;
         let mut locked = false;
         let mut last_error = Instant::now() - Duration::from_secs(10);
@@ -769,7 +769,7 @@ fn start_capture(
                 let c = capture.as_ref().unwrap();
                 let key = (target.id, target.viewport);
                 if previous_target.map(|(id, _)| id) != Some(target.id) {
-                    screens = ScreenHistory::default();
+                    screens = ScreenHistory::new(game);
                 }
                 if previous_target != Some(key) {
                     panel_tracker = vision::GuidePanelTracker::default();
@@ -1382,12 +1382,6 @@ fn run_session() -> Result<SessionEnd> {
             })
             .unwrap_or_default(),
     );
-    let edges = Arc::new(
-        graph
-            .as_ref()
-            .map(|g| g.edges.iter().map(WorldEdge::from).collect())
-            .unwrap_or_default(),
-    );
     let frames = new_frames();
     let mut planning = PlanningState::new(world.clone());
     let target_monitor = (!options.planner_only).then(|| start_target_monitor(detected_window));
@@ -1396,7 +1390,7 @@ fn run_session() -> Result<SessionEnd> {
         start_capture(
             game,
             world,
-            edges,
+            graph.clone(),
             frames.clone(),
             target_monitor.as_ref().unwrap().clone(),
             Some(event_loop.create_proxy()),

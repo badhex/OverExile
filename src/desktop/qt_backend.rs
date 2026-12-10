@@ -282,12 +282,6 @@ pub(super) fn run(
             })
             .unwrap_or_default(),
     );
-    let edges = Arc::new(
-        graph
-            .as_ref()
-            .map(|g| g.edges.iter().map(WorldEdge::from).collect())
-            .unwrap_or_default(),
-    );
     let frames = new_frames();
     let target_monitor = start_target_monitor(previous);
     let mut game_switch = GameSwitch::default();
@@ -295,7 +289,7 @@ pub(super) fn run(
     start_capture(
         game,
         world,
-        edges,
+        graph.clone(),
         frames.clone(),
         target_monitor.clone(),
         None,

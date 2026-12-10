@@ -1334,10 +1334,11 @@ impl QuickTracker {
                         verified_seeds(&self.world, &current, &seeds)
                     };
                     let geometry = || {
-                        geometry_recovery::wheel_geometry(
+                        geometry_recovery::camera_geometry(
                             &self.world,
                             &current,
                             previous_registration,
+                            self.game,
                         )
                     };
                     if zoom_recovery::has_landmark(&self.previous, &current) {
@@ -1506,11 +1507,17 @@ mod quick_tests {
             confidence: 0.95,
         };
         let mut tracker = QuickTracker::new(&first, &nodes, r).expect("initial verified frame");
-        for (tx, ty) in [(87.0, -36.0), (174.0, -63.0), (-2.0, 45.0)] {
+        for (tx, ty) in [
+            (87.0, -36.0),
+            (174.0, -63.0),
+            (-2.0, 45.0),
+            (-303.0, 18.0),
+            (117.0, 2.0),
+        ] {
             let frame = synthetic_drag_frame(&nodes, tx, ty);
-            let r = tracker
-                .track(&frame)
-                .expect("rapid drag must retain a verified projection");
+            let r = tracker.track(&frame).unwrap_or_else(|| {
+                panic!("rapid drag to ({tx}, {ty}) must retain a verified projection")
+            });
             assert!(
                 (r.scale - 1.0).abs() < 0.002 && (r.tx - tx).abs() < 1.5 && (r.ty - ty).abs() < 1.5,
                 "{r:?} expected {tx} {ty}"

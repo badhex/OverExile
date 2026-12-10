@@ -331,6 +331,8 @@ capture = """(() => {
    pending:localStorage.getItem('overexile:initial-build-pending'),
    hasColorKey:!!options.querySelector('[data-overexile-legend]'),
    colorFields:Object.fromEntries([...options.querySelectorAll('[data-overexile-color]')].map(e=>[e.dataset.overexileColor,e.value])),
+   nodeTooltipSwitches:[...options.querySelectorAll('[role=switch][data-overexile-node-tooltip]')].map(e=>[
+     e.dataset.overexileNodeTooltip,e.getAttribute('aria-checked')==='true',realHit(e)]),
    allocatedToggleVisible:!!allocatedToggle&&getComputedStyle(allocatedToggle).display!=='none'&&getComputedStyle(allocatedToggle).visibility!=='hidden',
    allocatedTogglePressed:allocatedToggle?.getAttribute('aria-pressed')??null,
    allocatedPreference:localStorage.getItem('overexile:show-allocated'),
@@ -1357,6 +1359,19 @@ def hud_clicked(state):
     hud_shifted(state)
     assert state["hudSearchClicks"]==1 and state["hudPowerClicks"]==1,state
 
+def hud_poe1_collapsed(state):
+    game(state,inspector=False)
+    assert not state["inspectorExpanded"] and state["treeSearchHit"] and state["treePowerHit"],state
+    assert abs(rect_right(state["toolsRect"])-(rect_right(state["stageRect"])-8))<=1,state
+    x,y=rect_center(state["toolsRect"])
+    old_x,_=rect_center(state["layoutTest"]["expanded"])
+    for regions in (state["s"]["rects"],state["s"]["panel_rects"]):
+        assert covers(regions,x,y) and not covers(regions,old_x,y),state
+
+def hud_poe1_search_clicked(state):
+    hud_poe1_collapsed(state)
+    assert state["hudSearchClicks"]==2,state["hudSearchClicks"]
+
 def hud_planner(state):
     toolbar_planning(state)
     assert not state["inspectorExpanded"],state
@@ -1419,6 +1434,11 @@ layout_checks=[
      LAYOUT+"t.shiftRevision=snapshot().revision;",hud_idle,700),
     ("offset Search remains a real hit-tested control", "@hud-search-click",hud_shifted),
     ("offset Node power remains a real hit-tested control", "@hud-power-click",hud_clicked),
+    ("PoE1 uses the right edge for Search and Node power with the inspector collapsed",
+     LAYOUT+"history.replaceState(null,'','/poe1');api.setGame('poe1');",hud_poe1_collapsed),
+    ("right-aligned PoE1 Search receives a real click", "@hud-search-click",hud_poe1_search_clicked),
+    ("returning to PoE2 reserves room for the game controls again",
+     LAYOUT+"history.replaceState(null,'','/poe2');api.setGame('poe2');",hud_shifted),
     ("full visible Planning restores the site's own collapsed-inspector HUD position",LAYOUT+"api.setMode('planner');",hud_planner),
     ("Actual allocation reapplies the safe inset without double offset",LAYOUT+"api.setMode('game');",hud_shifted),
     ("Hide collapses the shifted website to its one restore control",LAYOUT+"api.setMode('collapsed');",lambda s:assert_layout_collapsed(s)),
@@ -1499,6 +1519,30 @@ tooltip_checks += [
 
 def assert_layout_collapsed(state):
     assert state["s"]["mode"]=="collapsed" and len(state["s"]["rects"])==1 and state["restoreVisible"],state
+
+NODE_TOOLTIP_KEYS = ["allocated_planned","unallocated_unplanned","unallocated_planned","allocated_unplanned"]
+
+def tooltip_options(values):
+    def check(state):
+        expected=dict(zip(NODE_TOOLTIP_KEYS,values))
+        assert state["nodeTooltipSwitches"]==[[key,enabled,True] for key,enabled in expected.items()],state["nodeTooltipSwitches"]
+        assert state["s"].get("node_tooltips")==expected,state["s"].get("node_tooltips")
+    return check
+
+def toggle_node_tip(key):
+    return f"document.querySelector('[data-overexile-node-tooltip={key}]').click();"
+
+tooltip_checks += [
+    ("Config offers four individually reachable passive tooltip switches",OPEN_CONFIG,tooltip_options([True,False,True,True])),
+    ("disabling allocated planned tooltips preserves the other categories",toggle_node_tip("allocated_planned"),tooltip_options([False,False,True,True])),
+    ("enabling unallocated unplanned tooltips preserves the other categories",toggle_node_tip("unallocated_unplanned"),tooltip_options([False,True,True,True])),
+    ("disabling the remaining tooltip categories updates the settings snapshot",
+     toggle_node_tip("unallocated_planned")+toggle_node_tip("allocated_unplanned"),tooltip_options([False,True,False,False])),
+    ("switching to PoE1 restores its tooltip defaults","history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');",tooltip_options([True,False,True,True])),
+    ("returning to PoE2 reads its saved tooltip choices","history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');",tooltip_options([False,True,False,False])),
+    ("reset the disposable tooltip choices and return to the game",
+     "".join(toggle_node_tip(key) for key in NODE_TOOLTIP_KEYS)+TREE_TOGGLE,game),
+]
 
 def assert_hud_narrow(state):
     hud_responsive(state,keep_width=False)  # the site's flexible column can shrink on resize
@@ -2179,7 +2223,7 @@ window.inspectGameGuide=()=>{
    return [hit(x,y,'rects'),e.contains(document.elementFromPoint(x,y))];};
  const buttons=Object.fromEntries(toggles.map(e=>{
    const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
-   return [e.getAttribute('aria-controls'),{box:box(e),open:e.getAttribute('aria-expanded')==='true',
+   return [e.getAttribute('aria-controls'),{box:box(e),open:e.getAttribute('aria-expanded')==='true',fits:e.scrollWidth<=e.clientWidth,
      hit:e.contains(document.elementFromPoint(x,y)) && hit(x,y,'rects') && hit(x,y,'panel_rects')}];
  }));
  return {buttons,toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
@@ -2280,6 +2324,34 @@ def dual_search(state):
     assert state["s"]["mode"]=="planner" and state["searchOpen"] and state["searchFocused"],state["s"]
     assert len(state["s"]["guide_buttons"])==2,state["s"]
 
+CLASSIC_INVENTORY = "{kind:'inventory',anchor:[.662,.883],edge:.653,inventory_skills:true}"
+
+def assert_no_guide_buttons(state):
+    assert not state["gameGuide"]["buttons"] and not state["s"].get("guide_buttons"),state
+
+def classic_inventory_guides(state, expanded=None, character=False, tree=False):
+    guide,s=state["gameGuide"],state["s"]
+    assert set(guide["buttons"])=={"tabpanel-items","tabpanel-skills"},guide
+    items,skills=(guide["buttons"]["tabpanel-"+tab] for tab in ("items","skills"))
+    x,y,w,h=items["box"]
+    sx,sy,sw,sh=skills["box"]
+    vw,vh=s["viewport"]
+    assert abs(x-.662*vw)<=1 and abs(sx-x)<=1 and abs(y-.883*vh)<=1,guide
+    assert 2<=sy-y-h<=6 and sy+sh<=vh,guide
+    assert max(w,sw)<=vh*.11 and items["fits"] and skills["fits"],guide
+    assert not covers(s["rects"],x+min(w,sw)/2,(y+h+sy)/2),s
+    assert items["hit"] and skills["hit"],guide
+    assert items["open"]==(expanded=="items") and skills["open"]==(expanded=="skills"),guide
+    if expanded:
+        assert s["game_panel"]==("inventory" if expanded=="items" else "skills") and guide["tab"]==expanded,guide
+        assert guide["gear" if expanded=="items" else "skill"]==[True,True],guide
+        pane=guide["pane"]
+        assert (.347*vw if character else 0)<pane[0] and pane[0]+pane[2]<.653*vw,pane
+    elif tree:
+        assert s["mode"]=="game" and s["tree"] and len(s["guide_buttons"])==2,s
+    else:
+        assert s["mode"]=="guide" and not s.get("guide_frame") and len(s["rects"])==2,s
+
 TOGGLE_GUIDE="document.querySelector('[data-overexile-guide-toggle]').click()"
 game_guide_checks=[
     ("game Inventory starts with only its anchored guide launcher",
@@ -2375,6 +2447,20 @@ game_guide_checks=[
      "window.__overexile.openSearch()",dual_search),
     ("closing the search palette returns to the passive tree with both buttons",
      ESCAPE_SEARCH,lambda s:both_guides(s,tree=True,context=23)),
+    ("PoE1 Inventory stacks both guides with a click-through gap",
+     "window.__overexile.setGamePanel(null);history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');"
+     "document.querySelector('#tab-config').click();window.__overexile.setGamePanel("+CLASSIC_INVENTORY+",24)",classic_inventory_guides),
+    ("Inventory Skills works with Character closed","@skills-guide-click",lambda s:classic_inventory_guides(s,"skills")),
+    ("opening Character preserves the guide and both Inventory buttons",
+     "window.__overexile.setGamePanel({..."+CLASSIC_INVENTORY+",opposite_edge:.347},24)",lambda s:classic_inventory_guides(s,"skills",character=True)),
+    ("the Inventory Items button switches from Skills","@items-guide-click",lambda s:classic_inventory_guides(s,"items",character=True)),
+    ("closing Inventory while Character remains removes both guides and restores the draft",
+     "window.__overexile.setGamePanel(null,25)",lambda s:(guide_original_tab(s),assert_no_guide_buttons(s))),
+    ("the foreground PoE1 passive tree keeps both folded Inventory buttons",
+     "document.querySelector('#tab-tree').click();window.__overexile.setMode('game');window.__overexile.setGamePanel({..."+CLASSIC_INVENTORY+",tree:true},26)",
+     lambda s:classic_inventory_guides(s,tree=True)),
+    ("closing the PoE1 inventory removes the folded buttons",
+     "window.__overexile.setGamePanel(null,27);history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2')",assert_no_guide_buttons),
 ]
 
 def assert_dialog_preserved(state):

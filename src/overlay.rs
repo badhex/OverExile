@@ -159,6 +159,26 @@ impl From<serde_json::Value> for HighlightColors {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(default)]
+pub struct NodeTooltips {
+    pub allocated_planned: bool,
+    pub unallocated_unplanned: bool,
+    pub unallocated_planned: bool,
+    pub allocated_unplanned: bool,
+}
+
+impl Default for NodeTooltips {
+    fn default() -> Self {
+        Self {
+            allocated_planned: true,
+            unallocated_unplanned: false,
+            unallocated_planned: true,
+            allocated_unplanned: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Snapshot {
     #[serde(default = "crate::build::legacy_planner_game")]
@@ -192,6 +212,8 @@ pub struct Snapshot {
     pub planner_ptr: Option<bool>,
     #[serde(default)]
     pub show_allocated: bool,
+    #[serde(default)]
+    pub node_tooltips: NodeTooltips,
     #[serde(default)]
     pub highlight_colors: HighlightColors,
     #[serde(default)]
@@ -798,6 +820,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            node_tooltips: NodeTooltips::default(),
             highlight_colors: HighlightColors::default(),
             node_power: false,
             node_power_loading: false,

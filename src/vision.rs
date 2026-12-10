@@ -5,6 +5,8 @@ pub use panels::{
 };
 mod guide_tooltips;
 pub use guide_tooltips::{guide_tooltips, guide_tooltips_for};
+mod poe1_allocation;
+mod poe1_mastery;
 mod power;
 pub use power::register_power_image;
 mod quick;
@@ -1392,6 +1394,12 @@ struct IconRadii {
     outer: f64,
 }
 
+enum FrameEvidence {
+    Allocated,
+    Unallocated(f64),
+    Unknown,
+}
+
 const NEUTRAL_RIM_MULTIPLIER: f64 = 1.5;
 
 fn max_scale_aware_icon_radius(scale: f64, unit: f64) -> f64 {
@@ -2594,6 +2602,19 @@ pub fn scan_nodes_with_edges_in(
     registration: &Registration,
     surface: TreeSurface,
 ) -> AllocationScan {
+    scan_tree_allocations(image, nodes, edges, registration, surface, None)
+}
+
+/// In the classic tree mastery edges describe unlock requirements. Their
+/// decorated buttons show whether a point was spent independently of these edges.
+pub fn scan_tree_allocations(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    edges: &[WorldEdge],
+    registration: &Registration,
+    surface: TreeSurface,
+    graph: Option<&crate::build::TreeGraph>,
+) -> AllocationScan {
     use std::collections::{HashMap, HashSet};
     if !surface.can_project()
         || !registration.scale.is_finite()
@@ -2683,10 +2704,31 @@ pub fn scan_nodes_with_edges_in(
     }
     let mut links = HashMap::new();
     let mut result = Vec::new();
+    let classic_surface = surface.game() == Game::Poe1;
+    let classic = graph.filter(|g| classic_surface && g.game == Game::Poe1);
+    let mastery = |id: &u32| classic.is_some_and(|g| g.nodes.get(id).is_some_and(|n| n.is_mastery));
     for node in nodes {
         let Some(&(p, r, separation)) = icons.get(&node.id) else {
             continue;
         };
+        if mastery(&node.id) {
+            result.push(AllocationObservation {
+                node: VisibleNode {
+                    id: node.id,
+                    x: p.x,
+                    y: p.y,
+                    allocation: poe1_mastery::allocation(
+                        image,
+                        p,
+                        registration.scale,
+                        separation,
+                        surface,
+                    ),
+                },
+                partial_dim: false,
+            });
+            continue;
+        }
         let mut any_bright = false;
         let mut all_dim = true;
         let mut observed_edge = false;
@@ -2694,7 +2736,7 @@ pub fn scan_nodes_with_edges_in(
         let mut cropped = 0usize;
         let mut unresolved = false;
         for &id in &node.neighbors {
-            if id == node.id {
+            if id == node.id || mastery(&id) {
                 continue;
             }
             let k = key(node.id, id);
@@ -2750,71 +2792,86 @@ pub fn scan_nodes_with_edges_in(
         let muted = !any_bright
             && (all_dim || partial_candidate)
             && icon_is_muted(image, p, r.outer, surface);
-        let allocated_frame = !any_bright
-            && allocated_icon_frame(image, p, r, unit, registration.scale, separation, surface);
-        let inactive_frame = !any_bright
-            && !allocated_frame
-            && !(observed_edge && all_dim && muted)
-            && inactive_icon_frame(image, p, r, unit, registration.scale, separation, surface)
-                .is_some_and(|radius| {
-                    node.neighbors.iter().all(|&id| {
-                        let k = key(node.id, id);
-                        if id == node.id || ambiguous.contains(&id) || ambiguous_edges.contains(&k)
-                        {
+        let frame = if any_bright {
+            FrameEvidence::Allocated
+        } else if classic_surface {
+            poe1_allocation::frame(
+                image,
+                p,
+                registration.scale,
+                separation,
+                surface,
+                classic.and_then(|g| g.nodes.get(&node.id)),
+            )
+        } else if allocated_icon_frame(image, p, r, unit, registration.scale, separation, surface) {
+            FrameEvidence::Allocated
+        } else if observed_edge && all_dim && muted {
+            FrameEvidence::Unknown
+        } else {
+            inactive_icon_frame(image, p, r, unit, registration.scale, separation, surface)
+                .map_or(FrameEvidence::Unknown, FrameEvidence::Unallocated)
+        };
+        let inactive_frame = match frame {
+            FrameEvidence::Unallocated(radius) => {
+                node.neighbors.iter().all(|&id| {
+                    if mastery(&id) {
+                        return true;
+                    }
+                    let k = key(node.id, id);
+                    if classic_surface && links.get(&k) == Some(&LinkEvidence::Dim) {
+                        return true;
+                    }
+                    if id == node.id || ambiguous.contains(&id) || ambiguous_edges.contains(&k) {
+                        return false;
+                    }
+                    let Some(&q) = positions.get(&id) else {
+                        // Class starts and mastery labels are not in
+                        // the playable-node world. The frame itself
+                        // can still provide independent evidence.
+                        return true;
+                    };
+                    let Some(path) = LinkPath::new(p, q, geometry.get(&k).copied().flatten())
+                    else {
+                        return false;
+                    };
+                    // Check the exposed incident prefix for a
+                    // contradictory lit/weapon-set connection.
+                    // A short gap need not contain a full dim link.
+                    let start = radius.max(r.outer) + unit;
+                    // With two known rims, the exposed gap may lie
+                    // entirely on the far side of the midpoint.
+                    let end = icons.get(&id).map_or(path.length() * 0.5, |(_, other, _)| {
+                        path.length() - other.outer - unit
+                    });
+                    let (band, _) = frame_link_bands(registration.scale, unit);
+                    let offsets = (band / (0.5 * unit)).ceil() as i32;
+                    let mut d = start;
+                    while d <= end {
+                        let (point, normal) = path.sample(d);
+                        if surface.tooltip_occludes(point.x, point.y, width, height, band + unit) {
                             return false;
                         }
-                        let Some(&q) = positions.get(&id) else {
-                            // Class starts and mastery labels are not in
-                            // the playable-node world. The frame itself
-                            // can still provide independent evidence.
-                            return true;
-                        };
-                        let Some(path) = LinkPath::new(p, q, geometry.get(&k).copied().flatten())
-                        else {
-                            return false;
-                        };
-                        // Check the exposed incident prefix for a
-                        // contradictory lit/weapon-set connection.
-                        // A short gap need not contain a full dim link.
-                        let start = radius.max(r.outer) + unit;
-                        // With two known rims, the exposed gap may lie
-                        // entirely on the far side of the midpoint.
-                        let end = icons.get(&id).map_or(path.length() * 0.5, |(_, other, _)| {
-                            path.length() - other.outer - unit
-                        });
-                        let (band, _) = frame_link_bands(registration.scale, unit);
-                        let offsets = (band / (0.5 * unit)).ceil() as i32;
-                        let mut d = start;
-                        while d <= end {
-                            let (point, normal) = path.sample(d);
-                            if surface.tooltip_occludes(
-                                point.x,
-                                point.y,
-                                width,
-                                height,
-                                band + unit,
-                            ) {
-                                return false;
-                            }
-                            if !surface.contains(point.x, point.y, width, height, band + unit) {
-                                break;
-                            }
-                            if (-offsets..=offsets).any(|offset| {
-                                let offset = band * f64::from(offset) / f64::from(offsets.max(1));
-                                possible_active_pixel(sample_rgb(
-                                    image,
-                                    point.x + normal.x * offset,
-                                    point.y + normal.y * offset,
-                                ))
-                            }) {
-                                return false;
-                            }
-                            d += 0.75 * unit;
+                        if !surface.contains(point.x, point.y, width, height, band + unit) {
+                            break;
                         }
-                        true
-                    })
-                });
-        let allocation = if any_bright || allocated_frame {
+                        if (-offsets..=offsets).any(|offset| {
+                            let offset = band * f64::from(offset) / f64::from(offsets.max(1));
+                            possible_active_pixel(sample_rgb(
+                                image,
+                                point.x + normal.x * offset,
+                                point.y + normal.y * offset,
+                            ))
+                        }) {
+                            return false;
+                        }
+                        d += 0.75 * unit;
+                    }
+                    true
+                })
+            }
+            _ => false,
+        };
+        let allocation = if matches!(frame, FrameEvidence::Allocated) {
             Allocation::Allocated
         } else if (observed_edge && all_dim && muted) || inactive_frame {
             Allocation::Unallocated

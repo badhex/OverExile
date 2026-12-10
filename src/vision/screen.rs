@@ -62,6 +62,13 @@ impl Default for TreeSurface {
 }
 
 impl TreeSurface {
+    pub(super) fn game(self) -> Game {
+        match self.hud {
+            NativeHud::Poe1(_) => Game::Poe1,
+            NativeHud::Poe2(_) => Game::Poe2,
+        }
+    }
+
     /// Construct a visible horizontal strip in normalized capture coordinates.
     pub fn from_width_fractions(left: f64, right: f64) -> Option<Self> {
         (left.is_finite() && right.is_finite() && left >= 0.0 && right <= 1.0 && left < right)

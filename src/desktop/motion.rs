@@ -839,19 +839,26 @@ pub(super) struct ComparisonWorker {
 }
 
 impl ComparisonWorker {
-    pub(super) fn new(world: Arc<Vec<WorldNode>>, edges: Arc<Vec<WorldEdge>>) -> Self {
+    pub(super) fn new(world: Arc<Vec<WorldNode>>, graph: Option<Arc<TreeGraph>>) -> Self {
         let (sender, jobs) = mpsc::sync_channel::<ComparisonJob>(1);
         let (results, receiver) = mpsc::channel();
+        let edges: Arc<Vec<WorldEdge>> = Arc::new(
+            graph
+                .as_ref()
+                .map(|g| g.edges.iter().map(WorldEdge::from).collect())
+                .unwrap_or_default(),
+        );
         let scan_edges = edges.clone();
         thread::spawn(move || {
             while let Ok(job) = jobs.recv() {
                 let start = Instant::now();
-                let scan = vision::scan_nodes_with_edges_in(
+                let scan = vision::scan_tree_allocations(
                     &job.image,
                     &world,
                     &scan_edges,
                     &job.registration,
                     job.surface,
+                    graph.as_deref(),
                 );
                 let partial_dim = scan
                     .observations

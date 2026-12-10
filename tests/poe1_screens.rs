@@ -36,6 +36,59 @@ fn passive_chrome(image: &mut RgbImage) {
     fill(image, [749, 39, 816, 52], [5, 6, 6]);
 }
 
+#[test]
+fn classic_unspent_bronze_and_spent_gold_frames_have_different_allocation_states() {
+    use overexile::vision::{scan_nodes_with_edges_in, Allocation, Registration, WorldNode};
+    let mut frame = RgbImage::from_pixel(1280, 720, Rgb([8, 13, 17]));
+    passive_chrome(&mut frame);
+    let reg = Registration {
+        scale: 0.145,
+        tx: 420.,
+        ty: 280.,
+        confidence: 1.,
+    };
+    let nodes = [
+        WorldNode {
+            id: 1,
+            x: 0.,
+            y: 0.,
+            neighbors: vec![],
+        },
+        WorldNode {
+            id: 2,
+            x: 380.,
+            y: 0.,
+            neighbors: vec![],
+        },
+    ];
+    for (node, rim) in nodes.iter().zip([[142, 98, 65], [235, 191, 123]]) {
+        let (cx, cy) = reg.position(node.x, node.y);
+        for y in cy as u32 - 12..=cy as u32 + 12 {
+            for x in cx as u32 - 12..=cx as u32 + 12 {
+                let r = (f64::from(x) - cx).hypot(f64::from(y) - cy);
+                let rgb = if r < 4.5 {
+                    [87, 112, 131]
+                } else if r < 6.0 {
+                    [30, 25, 19]
+                } else if r < 10.0 {
+                    rim
+                } else {
+                    continue;
+                };
+                frame.put_pixel(x, y, Rgb(rgb));
+            }
+        }
+    }
+    let surface = passive_tree_surface_with_panels(&frame, GuidePanels::default()).unwrap();
+    let scan = scan_nodes_with_edges_in(&frame, &nodes, &[], &reg, surface);
+    let states: Vec<_> = scan
+        .observations
+        .iter()
+        .map(|o| o.node.allocation)
+        .collect();
+    assert_eq!(states, [Allocation::Unallocated, Allocation::Allocated]);
+}
+
 fn inventory(image: &mut RgbImage) {
     fill(image, [836, 0, 1280, 720], [22, 18, 16]);
     plaque(image, 1058);
@@ -111,7 +164,7 @@ fn passive_controls_hud_and_side_panels_bound_the_poe1_canvas() {
 }
 
 #[test]
-fn inventory_and_character_have_independent_launchers_below_their_native_content() {
+fn inventory_launcher_clears_the_locks_and_physical_panels_are_independent() {
     let mut image = RgbImage::from_pixel(1280, 720, Rgb([75, 69, 65]));
     character(&mut image);
     inventory(&mut image);
@@ -121,7 +174,7 @@ fn inventory_and_character_have_independent_launchers_below_their_native_content
     assert!((items.edge * 1280. - 836.).abs() < 8.);
     assert!((skills.edge * 1280. - 444.).abs() < 8.);
     assert!(items.anchor[0] > items.edge && skills.anchor[0] < skills.edge);
-    assert!((0.82..0.90).contains(&items.anchor[1]));
+    assert!((0.88..0.89).contains(&items.anchor[1]));
     assert!((0.82..0.90).contains(&skills.anchor[1]));
     fill(&mut image, [0, 0, 444, 720], [75, 69, 65]);
     assert_eq!(guide_panels(&image).skills, None);
@@ -168,7 +221,7 @@ fn replay_native_poe1_windows() {
         );
         if let Some(i) = panels.inventory {
             assert!(
-                (i.edge - 0.653).abs() < 0.012 && (i.anchor[1] - 0.865).abs() < 0.025,
+                (i.edge - 0.653).abs() < 0.012 && (i.anchor[1] - 0.883).abs() < 0.012,
                 "{name}: {i:?}"
             );
         }
@@ -189,6 +242,46 @@ fn repeated_horizontal_trim_cannot_stand_in_for_inventory_cells() {
         fill(&mut image, [848, y, 1270, y + 2], [61, 49, 33]);
     }
     assert!(guide_panels(&image).inventory.is_none());
+}
+
+#[test]
+fn a_panned_passive_cluster_cannot_open_or_retain_inventory() {
+    let mut tracker = overexile::vision::GuidePanelTracker::default();
+    let mut open = RgbImage::from_pixel(1280, 720, Rgb([8, 13, 17]));
+    passive_chrome(&mut open);
+    inventory(&mut open);
+    assert!(tracker.detect_for(&open, Game::Poe1).inventory.is_some());
+
+    for shift in [0, 4, 13, 0] {
+        let mut tree = RgbImage::from_pixel(1280, 720, Rgb([8, 13, 17]));
+        passive_chrome(&mut tree);
+        // Horizontal passive connections and bronze node rims at the apparent
+        // backpack pitch can cross several column samples as the camera pans.
+        for y in (392..569).step_by(35) {
+            fill(&mut tree, [848, y, 1271, y + 2], [61, 49, 33]);
+            for x in (882..1245u32).step_by(35) {
+                for dy in -8i32..=8 {
+                    for dx in -8i32..=8 {
+                        if (36..=64).contains(&(dx * dx + dy * dy)) {
+                            tree.put_pixel(
+                                (x as i32 + shift + dx) as u32,
+                                (y as i32 + dy) as u32,
+                                Rgb([95, 66, 36]),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let panels = tracker.detect_for(&tree, Game::Poe1);
+        assert!(
+            panels.inventory.is_none(),
+            "false backpack at pan offset {shift}"
+        );
+        assert!(passive_tree_surface_with_panels(&tree, panels)
+            .unwrap()
+            .contains(1080., 505., 1280., 720., 0.));
+    }
 }
 
 fn replay_hover(

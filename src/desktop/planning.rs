@@ -176,7 +176,6 @@ impl GameTooltip {
         selection: Option<&BuildSelection>,
         snapshot: &Snapshot,
         dims: (f64, f64),
-        search: &HashSet<u32>,
         camera: Option<Camera>,
     ) -> Option<Self> {
         let [px, py] = frame.tooltip_pointer?;
@@ -222,18 +221,25 @@ impl GameTooltip {
             }
         }
         let (n, node) = nearest?;
-        if second - first <= 1.
-            || n.allocation != Allocation::Unallocated
-            || graph.main_tree_slot(n.id) != Some(n.id)
-            || !(search.contains(&n.id)
-                || selection
-                    .filter(|b| b.game == graph.game && b.tree_version == graph.tree_version)
-                    .is_some_and(|b| {
-                        b.nodes
-                            .iter()
-                            .any(|&id| graph.main_tree_slot(id) == Some(n.id))
-                    }))
-        {
+        if second - first <= 1. || graph.main_tree_slot(n.id) != Some(n.id) {
+            return None;
+        }
+        let planned = selection
+            .filter(|b| b.game == graph.game && b.tree_version == graph.tree_version)
+            .is_some_and(|b| {
+                b.nodes
+                    .iter()
+                    .any(|&id| graph.main_tree_slot(id) == Some(n.id))
+            });
+        let settings = snapshot.node_tooltips;
+        let enabled = match (n.allocation, planned) {
+            (Allocation::Allocated, true) => settings.allocated_planned,
+            (Allocation::Unallocated, false) => settings.unallocated_unplanned,
+            (Allocation::Unallocated, true) => settings.unallocated_planned,
+            (Allocation::Allocated, false) => settings.allocated_unplanned,
+            (Allocation::Unknown, _) => false,
+        };
+        if !enabled {
             return None;
         }
         // This coordinate requests a hover only. The website must independently
@@ -1036,15 +1042,7 @@ impl PlanningState {
                     && s.revision == self.revision
             })
             .and_then(|s| {
-                GameTooltip::under_pointer(
-                    frame,
-                    graph?,
-                    selection,
-                    s,
-                    dims,
-                    &self.search.ids,
-                    self.site_prior,
-                )
+                GameTooltip::under_pointer(frame, graph?, selection, s, dims, self.site_prior)
             });
         self.update_game_tooltip(
             hover,
@@ -3151,7 +3149,7 @@ mod tests {
     }
 
     #[test]
-    fn game_tooltip_requires_a_current_unallocated_highlight_under_the_pointer() {
+    fn game_tooltip_uses_current_node_evidence_and_native_tooltip_bounds() {
         let graph = TreeGraph::from_json(
             r#"{"tree":"Default","nodes":{
             "11":{"id":"one","name":"One","x":500,"y":300},
@@ -3164,7 +3162,7 @@ mod tests {
         }))
         .unwrap();
         let mut snapshot: Snapshot = serde_json::from_value(json!({
-            "mode":"game","tree":true,"revision":12,"viewport":[2000,1200]
+            "mode":"game","tree":true,"revision":12,"viewport":[2000,1200],"show_allocated":false
         }))
         .unwrap();
         let mut frame = FrameUpdate::absent(false);
@@ -3241,11 +3239,26 @@ mod tests {
             "{first}"
         );
         frame.nodes[0].allocation = Allocation::Allocated;
+        assert!(
+            check(&mut state, &frame, &snapshot).is_none(),
+            "the same on-build card stays up when the node becomes allocated"
+        );
+        frame.nodes[1].allocation = Allocation::Allocated;
+        frame.tooltip_pointer = Some([0.65, 0.5]);
+        assert!(check(&mut state, &frame, &snapshot)
+            .expect("a confirmed off-build allocation has its own card")
+            .contains(r#""id":19"#));
+        frame.nodes[1].allocation = Allocation::Unallocated;
         assert!(check(&mut state, &frame, &snapshot)
             .unwrap()
             .contains("null"));
+        frame.tooltip_pointer = Some([0.5, 0.5]);
+        frame.known_endpoints.push(frame.nodes[0]);
         frame.nodes[0].allocation = Allocation::Unknown;
-        assert!(check(&mut state, &frame, &snapshot).is_none());
+        assert!(
+            check(&mut state, &frame, &snapshot).is_none(),
+            "a cached allocation cannot identify an unknown hover"
+        );
         frame.tooltip_pointer = Some([0.65, 0.5]);
         assert!(check(&mut state, &frame, &snapshot).is_none());
         frame.nodes[0].allocation = Allocation::Unallocated;
@@ -3287,12 +3300,88 @@ mod tests {
             edge: 0.35,
             opposite_edge: Some(0.65),
             opposite_anchor: Some([0.66, 0.83]),
+            inventory_skills: false,
             tree: true,
         });
         assert!(
             check(&mut state, &frame, &snapshot).is_none(),
             "folded side-panel buttons must preserve the current passive tooltip"
         );
+    }
+
+    #[test]
+    fn node_tooltip_switches_apply_to_the_hovered_node_in_both_games() {
+        let (mut graph, mut frame, mut build, _) = search_fixture();
+        frame.tooltip_pointer = Some([400. / 1200., 300. / 800.]);
+        frame.surface = frame
+            .surface
+            .with_tooltip_fractions([0.35, 0.16, 0.58, 0.37])
+            .unwrap();
+        let cases = [
+            ("allocated_planned", Allocation::Allocated, true),
+            ("unallocated_unplanned", Allocation::Unallocated, false),
+            ("unallocated_planned", Allocation::Unallocated, true),
+            ("allocated_unplanned", Allocation::Allocated, false),
+        ];
+        for (game, version) in [
+            (Game::Poe1, build::POE1_TREE_VERSION),
+            (Game::Poe2, build::TREE_VERSION),
+        ] {
+            graph.game = game;
+            graph.tree_version = version;
+            build.game = game;
+            build.tree_version = version;
+            frame.target = Some(GameTarget {
+                game,
+                id: 1,
+                focused: true,
+                viewport: Viewport {
+                    x: 0,
+                    y: 0,
+                    width: 1200,
+                    height: 800,
+                },
+            });
+            let mut state = PlanningState::new(Arc::new(vec![]));
+            state.revision = Some(1);
+            for (category, allocation, planned) in cases {
+                frame
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id == 2)
+                    .unwrap()
+                    .allocation = allocation;
+                build.nodes = if planned { vec![1, 2] } else { vec![1] };
+                for (enabled, _, _) in cases {
+                    let mut preferences = json!({});
+                    for (key, _, _) in cases {
+                        preferences[key] = json!(key == enabled);
+                    }
+                    for query in ["", "Life"] {
+                        let snapshot = serde_json::from_value(json!({
+                            "mode":"game","tree":true,"revision":1,"viewport":[1200,800],
+                            "planner_game":game,"search_query":query,"node_tooltips":preferences
+                        }))
+                        .unwrap();
+                        state.tick(
+                            Some(&snapshot),
+                            Some(&build),
+                            Some(&graph),
+                            &frame,
+                            (1200., 800.),
+                            true,
+                            true,
+                        );
+                        assert_eq!(
+                            state.game_tooltip.as_ref().map(|t| t.id),
+                            (category == enabled).then_some(2),
+                            "{game} {category} with only {enabled} enabled and search {query:?}"
+                        );
+                        assert_eq!(state.search.ids.contains(&2), !query.is_empty());
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -3539,6 +3628,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),
             node_power: false,
             node_power_loading: false,
@@ -3662,6 +3752,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),
             node_power: false,
             node_power_loading: false,
@@ -4061,6 +4152,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),
             node_power: false,
             node_power_loading: false,

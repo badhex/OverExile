@@ -1,4 +1,5 @@
 use overexile::{
+    game::Game,
     overlay::{GuideKind, Mode, Snapshot},
     vision::GuidePanels,
 };
@@ -17,6 +18,9 @@ pub(super) struct GamePanel {
     pub opposite_edge: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opposite_anchor: Option<[f64; 2]>,
+    /// PoE1 places both guide launchers in the Inventory window.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub inventory_skills: bool,
     /// Both launchers remain available over a foreground passive tree.
     pub tree: bool,
 }
@@ -42,7 +46,7 @@ impl GamePanel {
     }
 
     pub fn status(self) -> &'static str {
-        if self.opposite_anchor.is_some() {
+        if self.inventory_skills || self.opposite_anchor.is_some() {
             return "Items and Skills guides";
         }
         match self.kind {
@@ -60,12 +64,19 @@ enum Screen {
 
 /// Remember opening order on the capture thread, before the latest-frame
 /// mailbox can coalesce an intermediate frame seen by the game.
-#[derive(Default)]
 pub(super) struct ScreenHistory {
+    game: Game,
     open: Vec<Screen>,
 }
 
 impl ScreenHistory {
+    pub fn new(game: Game) -> Self {
+        Self {
+            game,
+            open: Vec::new(),
+        }
+    }
+
     pub fn observe(&mut self, passives: bool, panels: GuidePanels) -> (bool, Option<GamePanel>) {
         use GuideKind::{Inventory, Skills};
         use Screen::{Guide, Passives};
@@ -83,27 +94,36 @@ impl ScreenHistory {
             }
         }
         let tree = self.open.last() == Some(&Passives);
-        let screen = if tree && panels.inventory.is_some() && panels.skills.is_some() {
-            self.open.iter().rev().find(|s| matches!(s, Guide(_)))
+        let classic = self.game == Game::Poe1;
+        let screen = if classic {
+            // Character still bounds the canvas and participates in opening
+            // order. Only Inventory owns guide buttons in the classic UI.
+            panels.inventory.map(|_| Guide(Inventory))
+        } else if tree && panels.inventory.is_some() && panels.skills.is_some() {
+            self.open
+                .iter()
+                .rev()
+                .find(|s| matches!(s, Guide(_)))
+                .copied()
         } else {
-            self.open.last()
+            self.open.last().copied()
         };
-        let game_panel = match screen {
-            Some(Guide(kind)) => {
-                let (position, opposite) = match kind {
-                    Inventory => (panels.inventory, panels.skills),
-                    Skills => (panels.skills, panels.inventory),
-                };
-                position.map(|position| GamePanel {
-                    kind: *kind,
-                    anchor: position.anchor,
-                    edge: position.edge,
-                    opposite_edge: opposite.map(|p| p.edge),
-                    opposite_anchor: opposite.map(|p| p.anchor),
-                    tree,
-                })
-            }
-            _ => None,
+        let game_panel = if let Some(Guide(kind)) = screen {
+            let (position, opposite) = match kind {
+                Inventory => (panels.inventory, panels.skills),
+                Skills => (panels.skills, panels.inventory),
+            };
+            position.map(|position| GamePanel {
+                kind,
+                anchor: position.anchor,
+                edge: position.edge,
+                opposite_edge: opposite.map(|p| p.edge),
+                opposite_anchor: opposite.filter(|_| !classic).map(|p| p.anchor),
+                inventory_skills: classic,
+                tree,
+            })
+        } else {
+            None
         };
         (tree, game_panel)
     }
@@ -127,7 +147,14 @@ impl GuidePresentation {
         received_at: Instant,
         now: Instant,
     ) -> (Option<String>, bool) {
-        let layout = |p: GamePanel| (p.kind, p.opposite_anchor.is_some(), p.tree);
+        let layout = |p: GamePanel| {
+            (
+                p.kind,
+                p.opposite_anchor.is_some(),
+                p.inventory_skills,
+                p.tree,
+            )
+        };
         let changed = panel.map(layout) != self.panel.map(layout);
         let moved = self.panel.zip(panel).is_some_and(|(previous, current)| {
             let viewport = snapshot.and_then(|s| s.viewport).unwrap_or([1920., 1080.]);
@@ -144,7 +171,8 @@ impl GuidePresentation {
             s.guide_context == self.context
                 && match (panel, s.game_panel) {
                     (Some(p), Some(kind)) => {
-                        s.mode == Mode::Guide && (kind == p.kind || p.opposite_anchor.is_some())
+                        s.mode == Mode::Guide
+                            && (kind == p.kind || p.inventory_skills || p.opposite_anchor.is_some())
                     }
                     (Some(p), None) => {
                         p.tree
@@ -180,6 +208,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn classic_inventory_owns_both_guides_and_character_only_bounds_them() {
+        use overexile::vision::GuidePanelPosition;
+        let inventory = Some(GuidePanelPosition {
+            anchor: [0.66, 0.88],
+            edge: 0.65,
+        });
+        let skills = Some(GuidePanelPosition {
+            anchor: [0.34, 0.86],
+            edge: 0.35,
+        });
+        let mut history = ScreenHistory::new(Game::Poe1);
+        let character = GuidePanels {
+            inventory: None,
+            skills,
+        };
+        let backpack = GuidePanels {
+            inventory,
+            skills: None,
+        };
+        assert_eq!(history.observe(false, character), (false, None));
+        for (panels, tree) in [
+            (backpack, false),
+            (backpack, true),
+            (GuidePanels { inventory, skills }, false),
+        ] {
+            let (foreground, guide) = history.observe(tree, panels);
+            assert_eq!(foreground, tree);
+            let payload =
+                serde_json::to_value(guide.expect("Inventory launches both guides")).unwrap();
+            assert_eq!(payload["kind"], "inventory");
+            assert_eq!(payload["inventory_skills"], true);
+            assert_eq!(
+                payload["opposite_edge"].as_f64(),
+                panels.skills.map(|p| p.edge)
+            );
+            assert!(payload.get("opposite_anchor").is_none());
+        }
+        assert_eq!(history.observe(false, character), (false, None));
+    }
+
+    #[test]
+    fn a_classic_skills_snapshot_matches_an_inventory_without_character() {
+        use overexile::vision::GuidePanelPosition;
+        let panels = GuidePanels {
+            inventory: Some(GuidePanelPosition {
+                anchor: [0.66, 0.88],
+                edge: 0.65,
+            }),
+            skills: None,
+        };
+        let (_, panel) = ScreenHistory::new(Game::Poe1).observe(false, panels);
+        let mut host = GuidePresentation::default();
+        let now = Instant::now();
+        assert!(!host.synchronize(panel, None, now, now).1);
+        let skills: Snapshot = serde_json::from_value(serde_json::json!({
+            "mode":"guide","game_panel":"skills","guide_context":1,"tree":false
+        }))
+        .unwrap();
+        assert!(host.synchronize(panel, Some(&skills), now, now).1);
+    }
+
+    #[test]
     fn an_open_guide_receives_both_measured_panel_edges_and_loses_the_closed_edge() {
         use overexile::vision::GuidePanelPosition;
         let inventory = Some(GuidePanelPosition {
@@ -202,7 +292,7 @@ mod tests {
             (inventory_only, skills_only, "skills", 0.32, 0.68),
             (skills_only, inventory_only, "inventory", 0.68, 0.32),
         ] {
-            let mut history = ScreenHistory::default();
+            let mut history = ScreenHistory::new(Game::Poe2);
             history.observe(false, first);
             let (_, guide) = history.observe(false, GuidePanels { inventory, skills });
             let payload = serde_json::to_value(guide.unwrap()).unwrap();
@@ -228,7 +318,7 @@ mod tests {
 
     #[test]
     fn reopening_a_game_screen_takes_precedence_and_closing_it_restores_the_previous_one() {
-        let mut history = ScreenHistory::default();
+        let mut history = ScreenHistory::new(Game::Poe2);
         use overexile::vision::GuidePanelPosition;
         let inventory = Some(GuidePanelPosition {
             anchor: [0.66, 0.54],
@@ -270,6 +360,7 @@ mod tests {
             edge: 0.346875,
             opposite_edge: None,
             opposite_anchor: None,
+            inventory_skills: false,
             tree: false,
         };
         let mut state = GuidePresentation::default();
@@ -325,6 +416,7 @@ mod tests {
             edge: 0.35,
             opposite_edge: None,
             opposite_anchor: None,
+            inventory_skills: false,
             tree: false,
         });
         let mut presentation = GuidePresentation::default();
@@ -374,7 +466,7 @@ mod tests {
             anchor: [0.34, 0.71],
             edge: 0.35,
         });
-        let mut history = ScreenHistory::default();
+        let mut history = ScreenHistory::new(Game::Poe2);
         let mut host = GuidePresentation::default();
         let now = Instant::now();
         let guide = |kind: &str, context: u64| {

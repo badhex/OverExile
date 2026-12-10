@@ -51,7 +51,7 @@ Open **Inventory** and select **Items guide** at the panel’s lower-left edge. 
 
 ### Skills overlay
 
-Open **Character** (default **C**) in PoE1 or **Skills** in PoE2. Select **Skills guide** at the panel’s lower-right edge, level with the Items guide button. Select a guide skill to inspect its gems and supports.
+In PoE1, open **Inventory** (default **I**) and select **Skills guide** directly below **Items guide**. In PoE2, open **Skills** and select **Skills guide** at the panel’s lower-right edge. Select a guide skill to inspect its gems and supports.
 
 ![Plant Druid level 84 skill groups showing Thunderstorm, Bone Cage, and support gems](https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-skills-guide.png)
 

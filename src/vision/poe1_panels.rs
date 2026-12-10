@@ -17,22 +17,25 @@ fn backpack(image: &RgbImage, frame: Frame) -> bool {
     }
     let (w, h) = image.dimensions();
     let depth = (frame.width * 0.005).round().max(1.) as u32;
-    // The cell boundaries continue vertically between the equally spaced
-    // rows. Other menus and the hideout can both contain horizontal rails.
+    // A backpack boundary runs the height of a slot. Bronze passive rims
+    // and links also hit scattered samples in these columns during a pan.
     let columns = (1..12).filter(|&column| {
         let x = frame.x(0.027 + f64::from(column) * 0.079);
         (in_bounds(x - tolerance, w)..=in_bounds(x + tolerance, w)).any(|x| {
-            (0..15)
-                .filter(|&sample| {
-                    let y = in_bounds(frame.y(0.781 + (f64::from(sample) + 0.5) * 0.079 / 3.), h);
-                    let [r, g, b] = image.get_pixel(x, y).0.map(i16::from);
-                    let neighbor = image.get_pixel(x.saturating_sub(depth), y)[0]
-                        .min(image.get_pixel((x + depth).min(w - 1), y)[0]);
-                    r >= 24 && r >= g + 2 && g >= b + 2 && r >= i16::from(neighbor) + 8
+            (0..5)
+                .filter(|&row| {
+                    (0..3).all(|sample| {
+                        let slot = f64::from(row) + (f64::from(sample) + 0.5) / 3.;
+                        let y = in_bounds(frame.y(0.781 + slot * 0.079), h);
+                        let [r, g, b] = image.get_pixel(x, y).0.map(i16::from);
+                        let neighbor = image.get_pixel(x.saturating_sub(depth), y)[0]
+                            .min(image.get_pixel((x + depth).min(w - 1), y)[0]);
+                        r >= 24 && r >= g + 2 && g >= b + 2 && r >= i16::from(neighbor) + 8
+                    })
                 })
-                .take(5)
+                .take(2)
                 .count()
-                >= 5
+                >= 2
         })
     });
     columns.take(4).count() >= 4
@@ -131,11 +134,11 @@ pub(super) fn detect(
     *inventory = panel(image, Side::Inventory, *inventory, backpack);
     *skills = panel(image, Side::Skills, *skills, character);
     let (w, h) = image.dimensions();
-    // The area beneath the grid and skill sheet clears the inventory locks
-    // and sits above the flask and action bars on both sides.
-    let launcher = |f: Frame, side| f.launcher(w, side, (f.y(1.30) / f64::from(h)).clamp(0., 1.));
+    // The Inventory pair starts below both rows of lock controls.
+    let position =
+        |f: Frame, side, offset| f.launcher(w, side, (f.y(offset) / f64::from(h)).clamp(0., 1.));
     GuidePanels {
-        inventory: inventory.map(|f| launcher(f, Side::Inventory)),
-        skills: skills.map(|f| launcher(f, Side::Skills)),
+        inventory: inventory.map(|f| position(f, Side::Inventory, 1.33)),
+        skills: skills.map(|f| position(f, Side::Skills, 1.30)),
     }
 }
