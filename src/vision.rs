@@ -1348,12 +1348,21 @@ pub fn tree_image_node_visible(image: &RgbImage, reg: &Registration, node: &Worl
     false
 }
 
-fn icon_radius(image: &RgbImage, p: Point, unit: f64, surface: TreeSurface) -> Option<f64> {
+fn icon_radius(
+    image: &RgbImage,
+    p: Point,
+    unit: f64,
+    limit: f64,
+    surface: TreeSurface,
+) -> Option<f64> {
     let mut best = 0.0;
     let mut chosen = None;
     let (w, h) = (image.width() as f64, image.height() as f64);
     for rad in RADII {
         let radius = (rad as f64 * unit).round().max(2.0);
+        if radius > limit {
+            break;
+        }
         let outside = radius + (radius * 0.30).max(1.5 * unit);
         if !surface.contains(p.x, p.y, w, h, outside + 2.0) {
             continue;
@@ -1386,7 +1395,7 @@ fn icon_radius(image: &RgbImage, p: Point, unit: f64, surface: TreeSurface) -> O
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct IconRadii {
     // The strongest local feature can be a bright glyph or inset jewel.
     core: f64,
@@ -1524,7 +1533,14 @@ fn icon_radii(
     separation: f64,
     surface: TreeSurface,
 ) -> Option<IconRadii> {
-    if let Some(core) = icon_radius(image, p, unit, surface) {
+    // The blue light behind a PoE2 cluster can form a stronger circle than
+    // its passives. Keep the core search inside the same footprint as the rim.
+    let limit = if surface.game() == Game::Poe2 {
+        max_scale_aware_icon_radius(scale, unit).min(separation * 0.46)
+    } else {
+        f64::INFINITY
+    };
+    if let Some(core) = icon_radius(image, p, unit, limit, surface) {
         Some(IconRadii {
             core,
             outer: icon_outer_radius(image, p, core, unit, scale, separation, true, surface),
@@ -1590,11 +1606,16 @@ fn exposed_tooltip_rim(
     None
 }
 
-fn allocated_gold(rgb: [u8; 3]) -> bool {
+fn warm_rim_pixel(rgb: [u8; 3]) -> bool {
     let [r, g, b] = rgb.map(i32::from);
-    // The allocated metal frame is brighter and warmer than the inactive
-    // bronze frame. Do not accept white, blue, or red glyph brightness.
     r >= 92 && g >= 66 && r - g >= 9 && g - b >= 9 && r - b >= 30
+}
+
+fn gold_rim_pixel(rgb: [u8; 3]) -> bool {
+    let [r, g, b] = rgb.map(i32::from);
+    // With a point to spend, available nodes pulse copper. Their red-to-green
+    // drop exceeds their green-to-blue drop even when the rim brightens.
+    warm_rim_pixel(rgb) && g - b >= r - g
 }
 
 /// A bright annular glyph can sit inside an inactive bronze border.
@@ -1626,7 +1647,7 @@ fn inactive_enclosing_frame(
         let sample = |r: f64| sample_rgb(image, center.x + ux * r, center.y + uy * r);
         let outside = luminance(sample(beyond));
         let rim = [outer - width, outer - width * 0.5, outer];
-        gold += usize::from(rim.into_iter().any(|r| allocated_gold(sample(r))));
+        gold += usize::from(rim.into_iter().any(|r| warm_rim_pixel(sample(r))));
         muted += usize::from(rim.into_iter().any(|r| {
             let rgb = sample(r);
             let [red, green, blue] = rgb.map(i32::from);
@@ -1635,7 +1656,7 @@ fn inactive_enclosing_frame(
                 && red >= green - 2
                 && green >= blue
                 && red - blue >= 10
-                && !allocated_gold(rgb)
+                && !warm_rim_pixel(rgb)
                 && luminance(rgb) - outside >= 6
         }));
     }
@@ -1676,9 +1697,7 @@ fn allocated_icon_frame(
             let mut inner = 0;
             let mut quadrants = [0; 4];
             for (i, (ux, uy)) in RING_DIRECTIONS.into_iter().enumerate() {
-                let sample = |r: f64| {
-                    allocated_gold(sample_rgb(image, center.x + ux * r, center.y + uy * r))
-                };
+                let sample = |r: f64| sample_rgb(image, center.x + ux * r, center.y + uy * r);
                 // The frame has relief/shading and direct sampled pixels
                 // may land on either half of a thin rim. Require support
                 // across a narrow common annulus, not the whole icon disk.
@@ -1690,12 +1709,12 @@ fn allocated_icon_frame(
                     (radius + high) * 0.5,
                 ]
                 .into_iter()
-                .any(sample)
+                .any(|r| gold_rim_pixel(sample(r)))
                 {
                     count += 1;
                     quadrants[i / 4] += 1;
                 }
-                inner += usize::from(sample(radius * 0.56));
+                inner += usize::from(warm_rim_pixel(sample(radius * 0.56)));
                 // Most inactive icons have no gold support at this radius.
                 // Stop once even a recovery candidate is impossible.
                 if inner > 7 || count + 15 - i < 8 {
@@ -1730,19 +1749,26 @@ fn allocated_icon_frame(
     // Registration and direct downsampling can move a one-pixel metal
     // rim across a sampling boundary. Only retry a promising frame, and
     // keep the recentering much smaller than the node radius.
+    let centered = |dx, dy| {
+        support(Point {
+            x: p.x + dx * unit,
+            y: p.y + dy * unit,
+        }) == 16
+    };
     for dy in [-0.45, 0., 0.45] {
         for dx in [-0.45, 0., 0.45] {
-            if (dx != 0. || dy != 0.)
-                && support(Point {
-                    x: p.x + dx * unit,
-                    y: p.y + dy * unit,
-                }) == 16
-            {
+            if (dx != 0. || dy != 0.) && centered(dx, dy) {
                 return true;
             }
         }
     }
-    false
+    // On a tiny rim a capture-phase offset can put the last required gold
+    // sector just over half a pixel away. Keep the full annular proof.
+    best == 11
+        && radii.outer <= 5. * unit
+        && [(-0.6, 0.), (0., -0.6), (0.6, 0.), (0., 0.6)]
+            .into_iter()
+            .any(|(dx, dy)| centered(dx, dy))
 }
 
 /// A rendered inactive passive has a desaturated metal rim enclosing
@@ -1816,7 +1842,7 @@ fn inactive_icon_frame(
                 let [r, g, b] = rgb.map(i32::from);
                 let hi = r.max(g).max(b);
                 let spread = hi - r.min(g).min(b);
-                hot |= allocated_gold(rgb);
+                hot |= warm_rim_pixel(rgb);
                 vivid |= hi >= 120 && (spread >= 50 || luminance(rgb) > 115);
                 // At far zoom the thin bronze rim antialiases to grey,
                 // especially around a blue emblem. Require contrast
@@ -1826,14 +1852,14 @@ fn inactive_icon_frame(
                     && r >= g - 8
                     && g >= b - 7
                     && r >= b - 9
-                    && !allocated_gold(rgb)
+                    && !warm_rim_pixel(rgb)
                     && luminance(rgb) - outside >= 5;
             }
             // A darker band inside an active gold frame is not
             // independent dim proof. Check the adjacent outer pixels too.
             for r in [radius + unit, beyond] {
                 let rgb = sample(r);
-                hot |= allocated_gold(rgb);
+                hot |= warm_rim_pixel(rgb);
                 vivid |= possible_active_pixel(rgb);
             }
             dim += usize::from(supported);
@@ -1978,6 +2004,72 @@ fn icon_is_muted(image: &RgbImage, p: Point, radius: f64, surface: TreeSurface) 
         && bright * 5 <= total
         && intensity <= 112 * total
         && rim_sum <= 92 * rim_count
+}
+
+/// On a generic PoE2 attribute slot the unchosen glyph is a neutral plus.
+/// Its four arms survive effects crossing the rim or the incident paths.
+fn unchosen_attribute_glyph(
+    image: &RgbImage,
+    p: Point,
+    scale: f64,
+    separation: f64,
+    surface: TreeSurface,
+) -> bool {
+    let arm = (18. * scale).round().max(1.);
+    let reach = (arm + 1.5) * std::f64::consts::SQRT_2;
+    if reach > separation * 0.46
+        || !surface.contains(
+            p.x,
+            p.y,
+            f64::from(image.width()),
+            f64::from(image.height()),
+            reach,
+        )
+    {
+        return false;
+    }
+    let spread = |rgb: [u8; 3]| rgb[0].max(rgb[1]).max(rgb[2]) - rgb[0].min(rgb[1]).min(rgb[2]);
+    // Registration and direct half-resolution capture can place the glyph
+    // center on an adjacent pixel. Keep the entire sample within this slot.
+    for dy in [-1., 0., 1.] {
+        for dx in [-1., 0., 1.] {
+            let sample = |x, y| sample_rgb(image, p.x.round() + dx + x, p.y.round() + dy + y);
+            let center = sample(0., 0.);
+            if !(115..=225).contains(&luminance(center)) || spread(center) > 28 {
+                continue;
+            }
+            let arms = [
+                sample(-arm, 0.),
+                sample(arm, 0.),
+                sample(0., -arm),
+                sample(0., arm),
+            ];
+            let corners = [
+                sample(-arm, -arm),
+                sample(arm, -arm),
+                sample(-arm, arm),
+                sample(arm, arm),
+            ];
+            if arms.iter().any(|&c| spread(c) > 30 || luminance(c) < 75)
+                || corners.iter().any(|&c| spread(c) > 60)
+            {
+                continue;
+            }
+            let [left, right, top, bottom] = arms.map(luminance);
+            let shade = corners.map(luminance);
+            // Both strokes must stand out from the diagonal background.
+            // A bright disk, a single blue stripe, and chosen colored
+            // stat glyphs cannot supply this cross.
+            let weaker_axis = f64::from((left + right).min(top + bottom)) / 2.;
+            let background = f64::from(shade.iter().sum::<i32>()) / 4.;
+            if weaker_axis >= background + 17.
+                && left.min(right).min(top).min(bottom) >= shade.into_iter().min().unwrap() + 15
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[derive(Clone, Copy)]
@@ -2165,10 +2257,9 @@ fn possible_active_pixel(rgb: [u8; 3]) -> bool {
     luminance(rgb) > 110 || (high >= 125 && high - low >= 55)
 }
 
-/// A cropped far endpoint provides no new inactive-link proof. It can
-/// only corroborate continuity, and a visible active prefix outside the
-/// verified icon frame must still veto that continuity.
-fn cropped_prefix_clear(
+/// Check the exposed part of a path just beyond a verified icon rim
+/// for a contradictory active or weapon-set stroke.
+fn incident_prefix_clear(
     image: &RgbImage,
     p: Point,
     q: Point,
@@ -2418,9 +2509,143 @@ pub fn allocation_link_sample_extent(scale: f64, height: u32) -> f64 {
     (band + flank + unit).max(5. * unit)
 }
 
-fn hot_link_pixel(rgb: [u8; 3]) -> bool {
+fn hot_link_pixel(rgb: [u8; 3], shade: i32) -> bool {
     let [r, g, b] = rgb.map(i32::from);
-    r >= 160 && g >= 125 && b >= 65 && r >= g - 8 && r - b >= 18 && luminance(rgb) >= 145
+    r >= 160 - shade
+        && g >= 125 - shade
+        && b >= 65 - shade / 2
+        && r >= g - 8
+        && r - b >= 18
+        && luminance(rgb) >= 145 - shade
+}
+
+/// In a lit cluster the edge of the blue light and the edge of the inset
+/// glyph can both look like circular rims. Once an allocation is verified,
+/// measure the metal itself to locate the ends of a short connecting stroke.
+fn allocated_metal_extent(
+    image: &RgbImage,
+    p: Point,
+    scale: f64,
+    separation: f64,
+    unit: f64,
+    surface: TreeSurface,
+) -> Option<[IconRadii; 2]> {
+    let limit = max_scale_aware_icon_radius(scale, unit).min(separation * 0.46);
+    let step = (0.5 * unit).max(scale * 3.);
+    let mut r = (scale * 27.).max(2. * unit);
+    let mut outer = None;
+    let mut antialiased = None;
+    let mut previous = 0;
+    let surrounds = |mask: u16| {
+        mask.count_ones() >= 8 && (0..4).all(|quadrant| mask & (0xf << (quadrant * 4)) != 0)
+    };
+    while r <= limit {
+        if !surface.contains(
+            p.x,
+            p.y,
+            image.width() as f64,
+            image.height() as f64,
+            r + unit,
+        ) {
+            break;
+        }
+        let mut ring = 0u16;
+        for (i, (dx, dy)) in RING_DIRECTIONS.iter().enumerate() {
+            if warm_rim_pixel(sample_rgb(image, p.x + r * dx, p.y + r * dy)) {
+                ring |= 1 << i;
+            }
+        }
+        if surrounds(ring) {
+            outer = Some(r);
+        } else if surrounds(ring | previous) {
+            // A subpixel rim may fall on alternating sides of two adjacent radii.
+            antialiased = Some(r);
+        }
+        previous = ring;
+        r += step;
+    }
+    // A sampled ring ends between the last supported radius and the next
+    // one. Either boundary can clip the whole stroke in a three-pixel gap.
+    outer.or(antialiased).map(|radius| {
+        [radius, (radius + step).min(limit)].map(|outer| IconRadii {
+            core: outer - step,
+            outer,
+        })
+    })
+}
+
+/// A blue cluster effect can turn the entire gold stroke white. Sample the
+/// red channel across the stroke: it still peaks on the path when the blue
+/// channel saturates. A second parallel ray can brighten the far shoulder,
+/// so look for the local valley on each side of the same center pixel.
+fn glow_ridge_support(
+    image: &RgbImage,
+    samples: &[(Point, Point)],
+    bias: f64,
+    flank: f64,
+    unit: f64,
+) -> bool {
+    let mut bilateral = 0;
+    let mut supported = 0;
+    let mut blue = 0;
+    let mut gap = 0;
+    let mut longest_gap = 0;
+    for &(p, normal) in samples {
+        let sample = |d: f64| sample_rgb(image, p.x + normal.x * d, p.y + normal.y * d);
+        let mut strong = false;
+        let mut ridge = false;
+        let mut cool = false;
+        for jitter in [-0.45, 0., 0.45] {
+            let d = bias + jitter * unit;
+            let [r, g, b] = sample(d).map(i32::from);
+            let warm = r >= 130 && g >= 100 && b >= 50 && r >= g - 8 && r - b >= 18;
+            let pale = r >= 140 && g >= 140 && b >= 150 && r + 85 >= b;
+            if !warm && !pale {
+                continue;
+            }
+            let near = [sample(d - 0.52 * flank), sample(d + 0.52 * flank)];
+            let valley = |sign: f64, near| {
+                [
+                    near,
+                    sample(d + sign * 0.75 * flank),
+                    sample(d + sign * flank),
+                ]
+                .into_iter()
+                .min_by_key(|rgb| rgb[0])
+                .unwrap()
+            };
+            let sides = [valley(-1., near[0]), valley(1., near[1])];
+            let blue_flank = sides
+                .iter()
+                .any(|v| i32::from(v[2]) - i32::from(v[0]) >= 35);
+            let [left, right] = sides.map(|v| r - i32::from(v[0]));
+            let washed_out = pale && blue_flank && r >= 202;
+            if (warm || blue_flank)
+                && left.max(right) >= 60
+                && (left.min(right) >= 16 || washed_out)
+            {
+                ridge = true;
+                cool |= blue_flank;
+                // A broad white patch can darken at both distant shoulders.
+                // A narrow stroke also falls off within half a flank width.
+                strong |= left.min(right) >= 35 && near.iter().any(|v| r - i32::from(v[0]) >= 35);
+            }
+        }
+        if ridge {
+            supported += 1;
+            bilateral += usize::from(strong);
+            blue += usize::from(cool);
+            gap = 0;
+        } else {
+            gap += 1;
+            longest_gap = longest_gap.max(gap);
+        }
+    }
+    let count = samples.len();
+    blue * 4 >= count
+        && supported * 4 >= count * 3
+        && bilateral * 5 >= count * 3
+        && longest_gap <= (count / 5).max(2)
 }
 
 /// In a short gap even a diagonal crossing can supply several bright
@@ -2435,6 +2660,7 @@ fn short_link_axis_support(
     flank: f64,
     unit: f64,
     surface: TreeSurface,
+    shade: i32,
 ) -> bool {
     let (start, end) = interval;
     let (middle, normal) = path.sample((start + end) * 0.5);
@@ -2475,7 +2701,7 @@ fn short_link_axis_support(
             if !surface.contains(point.x, point.y, w, h, 0.) {
                 return false;
             }
-            if hot_link_pixel(sample_rgb(image, point.x, point.y)) {
+            if hot_link_pixel(sample_rgb(image, point.x, point.y), shade) {
                 min_along = min_along.min(along);
                 max_along = max_along.max(along);
                 min_across = min_across.min(across);
@@ -2510,6 +2736,7 @@ fn bright_link_between_allocated_frames(
     let start = trim(a);
     let end = length - trim(b);
     let corridor = end - start;
+    let short = corridor <= 5. * unit;
     let (band, flank) = frame_link_bands(scale, unit);
     let band = band.min(length * 0.24);
     let reach = band + flank + unit;
@@ -2517,6 +2744,16 @@ fn bright_link_between_allocated_frames(
     if corridor < 1.8 * unit || length > h * 0.8 || path.touches_tooltip(surface, w, h, reach) {
         return false;
     }
+    let poe2 = surface.game() == Game::Poe2;
+    // Converging paths and the edges of the icon can contaminate the first
+    // sampled pixels. Keep the short-gap checks intact when space is tight.
+    let inset = if poe2 {
+        ((corridor - 5. * unit) * 0.5).clamp(0., 1.5 * unit)
+    } else {
+        0.
+    };
+    let (start, end) = (start + inset, end - inset);
+    let corridor = end - start;
     let count = ((corridor / (0.5 * unit)).ceil() as usize + 1).clamp(4, 100);
     let step = corridor / (count - 1) as f64;
     let samples: Vec<_> = (0..count)
@@ -2542,21 +2779,18 @@ fn bright_link_between_allocated_frames(
         let mut distinct_pixels = false;
         for (station, &(p, normal)) in samples.iter().enumerate() {
             let sample = |d: f64| sample_rgb(image, p.x + d * normal.x, p.y + d * normal.y);
-            let supported = [-0.4, 0., 0.4].into_iter().find_map(|jitter| {
+            let pixel = [-0.4, 0., 0.4].into_iter().find_map(|jitter| {
                 let d = bias + jitter * unit;
                 let rgb = sample(d);
-                let light = luminance(rgb);
                 let side = luminance(sample(d - flank)).max(luminance(sample(d + flank)));
-                // The lit, warm-white core must be substantially
-                // brighter than the inactive metal and its flanks.
-                (hot_link_pixel(rgb) && light - side >= 48).then(|| {
+                (hot_link_pixel(rgb, 0) && luminance(rgb) - side >= 48).then(|| {
                     (
                         (p.x + d * normal.x).round() as i32,
                         (p.y + d * normal.y).round() as i32,
                     )
                 })
             });
-            if let Some(pixel) = supported {
+            if let Some(pixel) = pixel {
                 hits += 1;
                 first_station.get_or_insert(station);
                 if let Some(last) = last_station {
@@ -2575,31 +2809,41 @@ fn bright_link_between_allocated_frames(
         // gaps rather than an unrealistically uninterrupted hot core.
         // A very short exposed corridor still needs distinct, separated
         // hot pixels, not repeated samples of the same frame pixel.
-        let short = corridor <= 5. * unit;
         let required = if short { 50 } else { 80 };
         let gap_limit = if short { 1 } else { (count / 10).max(2) };
+        // The stroke still needs a hot core. Its antialiased edge can
+        // establish the direction when only a few distinct pixels are visible.
+        let axis = |shade| {
+            short_link_axis_support(
+                image,
+                path,
+                radii,
+                (start, end),
+                bias,
+                flank,
+                unit,
+                surface,
+                shade,
+            )
+        };
         if distinct_pixels
             && hits * 100 >= count * required
             && largest_gap <= gap_limit
             && first_station
                 .zip(last_station)
                 .is_some_and(|(first, last)| (last - first) as f64 * step >= 1.0 * unit)
-            && (!short
-                || short_link_axis_support(
-                    image,
-                    path,
-                    radii,
-                    (start, end),
-                    bias,
-                    flank,
-                    unit,
-                    surface,
-                ))
+            && (!short || axis(0) || (poe2 && axis(12)))
         {
             return true;
         }
     }
-    false
+    // The weaker color cue is only credible close to the registered path
+    // and over a long enough visible stretch to distinguish a crossing.
+    poe2 && !short
+        && (-offsets..=offsets).any(|offset| {
+            let bias = band * f64::from(offset) / f64::from(offsets.max(1));
+            bias.abs() <= 1.5 * unit && glow_ridge_support(image, &samples, bias, flank, unit)
+        })
 }
 
 /// Public passive-tree edge geometry. A center specifies a circular arc.
@@ -2856,6 +3100,7 @@ fn scan_allocations(
     let mut result = Vec::new();
     let classic_surface = surface.game() == Game::Poe1;
     let classic = graph.filter(|g| classic_surface && g.game == Game::Poe1);
+    let poe2 = graph.filter(|g| !classic_surface && g.game == Game::Poe2);
     let mastery = |id: &u32| classic.is_some_and(|g| g.nodes.get(id).is_some_and(|n| n.is_mastery));
     for node in nodes {
         if hover.is_some_and(|(hit, _)| hit.id != node.id) {
@@ -2913,7 +3158,7 @@ fn scan_allocations(
                     && positions.get(&id).is_some_and(|q| {
                         !surface.contains(q.x, q.y, width, height, 0.0)
                             && !surface.tooltip_occludes(q.x, q.y, width, height, 0.0)
-                            && cropped_prefix_clear(
+                            && incident_prefix_clear(
                                 image,
                                 p,
                                 *q,
@@ -3024,9 +3269,37 @@ fn scan_allocations(
             }
             _ => false,
         };
+        let unchosen_attribute = || {
+            let slot = poe2.and_then(|g| g.nodes.get(&node.id));
+            if visible_dim == 0
+                || !slot.is_some_and(|n| n.is_generic_attribute)
+                || !unchosen_attribute_glyph(image, p, registration.scale, separation, surface)
+            {
+                return false;
+            }
+            node.neighbors.iter().all(|id| {
+                let pair = key(node.id, *id);
+                if ambiguous_edges.contains(&pair) || ambiguous.contains(id) {
+                    return false;
+                }
+                if links.get(&pair) == Some(&LinkEvidence::Dim) {
+                    return true;
+                }
+                let Some(&q) = positions.get(id) else {
+                    return true; // A class start has no playable icon.
+                };
+                let center = geometry.get(&pair).copied().flatten();
+                // A jewel radius can cross one end. A weapon-set stroke
+                // follows the path out of both rims.
+                incident_prefix_clear(image, p, q, center, r.outer, unit, surface)
+                    || icons.get(id).is_some_and(|(_, other, _)| {
+                        incident_prefix_clear(image, q, p, center, other.outer, unit, surface)
+                    })
+            })
+        };
         let allocation = if matches!(frame, FrameEvidence::Allocated) {
             Allocation::Allocated
-        } else if (observed_edge && all_dim && muted) || inactive_frame {
+        } else if (observed_edge && all_dim && muted) || inactive_frame || unchosen_attribute() {
             Allocation::Unallocated
         } else {
             Allocation::Unknown
@@ -3046,6 +3319,14 @@ fn scan_allocations(
         .filter(|n| n.node.allocation == Allocation::Allocated)
         .map(|n| n.node.id)
         .collect();
+    let mut metal_extents = HashMap::new();
+    let mut metal_extent = |id| {
+        *metal_extents.entry(id).or_insert_with(|| {
+            let (p, original, separation) = icons[&id];
+            allocated_metal_extent(image, p, registration.scale, separation, unit, surface)
+                .unwrap_or([original; 2])
+        })
+    };
     for (key, evidence) in &mut links {
         if *evidence != LinkEvidence::Unknown
             || !allocated.contains(&key.0)
@@ -3062,14 +3343,27 @@ fn scan_allocations(
         let Some(path) = LinkPath::new(p, q, geometry.get(key).copied().flatten()) else {
             continue;
         };
-        if bright_link_between_allocated_frames(
-            image,
-            path,
-            (a, b),
-            registration.scale,
-            unit,
-            surface,
-        ) {
+        let lit = |radii| {
+            bright_link_between_allocated_frames(
+                image,
+                path,
+                radii,
+                registration.scale,
+                unit,
+                surface,
+            )
+        };
+        if lit((a, b))
+            || (!classic_surface && {
+                let a_limits = metal_extent(key.0);
+                let b_limits = metal_extent(key.1);
+                a_limits.iter().any(|&left| {
+                    b_limits
+                        .iter()
+                        .any(|&right| (left, right) != (a, b) && lit((left, right)))
+                })
+            })
+        {
             *evidence = LinkEvidence::Bright;
         }
     }
@@ -3753,6 +4047,115 @@ mod tests {
         }
     }
 
+    fn paint_title_ink(im: &mut RgbImage, ink: &image::GrayImage) {
+        use image::imageops::{resize, FilterType};
+        // The fixture contains only the silhouetted letters. Give every title
+        // the same centered gold plate, size, and surrounding frame.
+        let ink = resize(ink, 94, 12, FilterType::Triangle);
+        for y in 8..29 {
+            for x in 560..720 {
+                im.put_pixel(x, y, Rgb([224, 190, 128]));
+            }
+        }
+        for (x, y, p) in ink.enumerate_pixels() {
+            let paper = im.get_pixel_mut(593 + x, 15 + y);
+            paper.0 = paper
+                .0
+                .map(|v| (u16::from(v) * u16::from(255 - p[0]) / 255) as u8);
+        }
+    }
+
+    fn passive_title_ink() -> image::GrayImage {
+        image::load_from_memory(include_bytes!("../tests/fixtures/passive-title-ink.png"))
+            .unwrap()
+            .into_luma8()
+    }
+
+    #[test]
+    fn passive_title_keeps_the_exposed_tree_when_a_card_covers_the_weapon_sets() {
+        let mut im = scene(1280, 720);
+        paint_title_ink(&mut im, &passive_title_ink());
+        paint_native_tooltip(&mut im, 965, 3, 306, 170);
+        let surface =
+            passive_tree_surface(&im).expect("the centered Passive Skills title is clear");
+        assert!(surface.can_project());
+        let bounds = surface.tooltip_bounds(1280., 720.).expect("mask the card");
+        for (actual, expected) in bounds.into_iter().zip([965., 3., 1271., 173.]) {
+            assert!((actual - expected).abs() <= 7., "card bounds {bounds:?}");
+        }
+        assert!(!surface.content_position(995., 130., 1280, 720));
+        assert!(surface.content_position(938., 130., 1280, 720));
+    }
+
+    #[test]
+    fn passive_title_preserves_only_the_ui_for_unexplained_weapon_set_occlusion() {
+        let mut im = scene(1280, 720);
+        paint_title_ink(&mut im, &passive_title_ink());
+        for y in 0..180 {
+            for x in 925..1280 {
+                im.put_pixel(x, y, Rgb([2, 2, 3]));
+            }
+        }
+        for other_card in [false, true] {
+            if other_card {
+                paint_native_tooltip(&mut im, 400, 230, 240, 125);
+            }
+            let surface =
+                passive_tree_surface(&im).expect("the Passive Skills title remains clear");
+            assert_eq!(surface.tooltip_bounds(1280., 720.).is_some(), other_card);
+            assert!(!surface.can_project());
+            assert!(surface.projection_regions(1280., 720., &[]).is_empty());
+        }
+    }
+
+    #[test]
+    fn other_gold_titles_are_closed_when_the_weapon_sets_are_hidden() {
+        let mut im = scene(1280, 720);
+        paint_remaining_passive_landmarks(&mut im);
+        paint_native_tooltip(&mut im, 965, 3, 306, 170);
+        assert!(!is_passive_tree(&im), "a gold plate and close button alone");
+        let words =
+            image::load_from_memory(include_bytes!("../tests/fixtures/panel-title-glyphs.png"))
+                .unwrap()
+                .into_luma8();
+        for row in 0..4 {
+            let word = image::imageops::crop_imm(&words, 0, row * 25, 180, 25).to_image();
+            paint_title_ink(&mut im, &word);
+            assert!(!is_passive_tree(&im), "other native panel title {row}");
+        }
+    }
+
+    #[test]
+    fn complete_weapon_set_controls_keep_the_tree_open_with_both_other_landmarks_hidden() {
+        let mut im = scene(1280, 720);
+        paint_side_control_stack(&mut im);
+        hide_passive_title(&mut im);
+        // Add the dark native search field in its bronze frame, with the
+        // magnifier and the clear button on opposite ends.
+        for y in 126..161 {
+            for x in 1127..1270 {
+                let frame = !(1130..1267).contains(&x) || !(130..156).contains(&y);
+                im.put_pixel(x, y, Rgb(if frame { [85, 69, 46] } else { [8, 8, 7] }));
+            }
+        }
+        for x in [1139., 1258.] {
+            paint_circle(&mut im, x, 144., 5., [135, 119, 89]);
+        }
+        let surface =
+            passive_tree_surface(&im).expect("both Weapon Set labels, point bars and search");
+        assert!(
+            !surface.can_project(),
+            "the title obstruction has unknown bounds"
+        );
+        // Resampling the small II softens its bright green strokes into olive.
+        for y in 70..80 {
+            for x in 1143..1148 {
+                im.put_pixel(x, y, Rgb([63, 71, 18]));
+            }
+        }
+        assert!(is_passive_tree(&im), "resampled Weapon Set II lettering");
+    }
+
     #[test]
     fn side_controls_identify_the_tree_even_without_a_recognizable_title_or_tooltip() {
         let mut im = scene(1280, 720);
@@ -3940,9 +4343,17 @@ mod tests {
                         obscured.put_pixel(x, y, Rgb([1, 1, 2]));
                     }
                 }
+                let surface = passive_tree_surface(&obscured)
+                    .expect("the complete Weapon Set controls identify the tree on their own");
+                assert!(!surface.can_project());
+                for y in 38..86 {
+                    for x in 1135..1155 {
+                        obscured.put_pixel(x, y, Rgb([1, 1, 2]));
+                    }
+                }
                 assert!(
                     !is_passive_tree(&obscured),
-                    "remaining point bars alone do not establish the screen"
+                    "generic right rows and a search field"
                 );
             }
         }
@@ -5722,6 +6133,71 @@ mod tests {
     }
 
     #[test]
+    fn poe2_jewel_radius_crossing_a_path_preserves_an_unchosen_attribute() {
+        let graph = crate::build::TreeGraph::from_json(r#"{"tree":"Default","nodes":{
+            "1":{"id":"travel","name":"Attribute","isGenericAttribute":true,"x":0,"y":0,"out":[2,3]},
+            "2":{"id":"west","name":"West","x":-500,"y":0},
+            "3":{"id":"east","name":"East","x":500,"y":0}
+        }}"#).unwrap();
+        let world: Vec<_> = graph
+            .nodes
+            .values()
+            .map(|n| WorldNode {
+                id: n.id,
+                x: n.x,
+                y: n.y,
+                neighbors: n.neighbors.clone(),
+            })
+            .collect();
+        let edges: Vec<_> = graph.edges.iter().map(WorldEdge::from).collect();
+        let reg = Registration {
+            scale: 0.12,
+            tx: 450.,
+            ty: 240.,
+            confidence: 1.,
+        };
+        let mut image = scene(1280, 720);
+        paint_link(&mut image, (390., 240.), (510., 240.), [56, 48, 37]);
+        paint_link(&mut image, (473., 224.), (490., 255.), [128, 170, 245]);
+        for x in [390., 450., 510.] {
+            paint_passive_frame(&mut image, (x, 240.), 6., [83, 70, 55], [45, 42, 39]);
+        }
+        let state = |im: &RgbImage| {
+            scan_tree_allocations(
+                im,
+                &world,
+                &edges,
+                &reg,
+                TreeSurface::default(),
+                Some(&graph),
+            )
+            .observations
+            .into_iter()
+            .find(|o| o.node.id == 1)
+            .unwrap()
+            .node
+            .allocation
+        };
+        // A spent travel passive has a colored attribute glyph. The neutral
+        // plus is still visible on an unspent passive behind the jewel radius.
+        for (glyph, expected) in [
+            ([170, 168, 159], Allocation::Unallocated),
+            ([90, 70, 220], Allocation::Unknown),
+        ] {
+            paint_link(&mut image, (447., 240.), (453., 240.), glyph);
+            paint_link(&mut image, (450., 237.), (450., 243.), glyph);
+            assert_eq!(state(&image), expected);
+            if expected == Allocation::Unallocated {
+                let mut weapon_set = image.clone();
+                paint_link(&mut weapon_set, (457., 240.), (503., 240.), [70, 105, 245]);
+                assert_ne!(state(&weapon_set), Allocation::Unallocated);
+            }
+        }
+        paint_link(&mut image, (450., 240.), (510., 240.), [230, 190, 130]);
+        assert_eq!(state(&image), Allocation::Allocated);
+    }
+
+    #[test]
     fn inactive_frame_does_not_override_a_short_weapon_set_path() {
         let reg = Registration {
             scale: 0.162,
@@ -5773,6 +6249,52 @@ mod tests {
                 Allocation::Unallocated,
                 "weapon-set path offset {offset}"
             );
+        }
+    }
+
+    #[test]
+    fn poe2_available_node_pulse_never_proves_an_allocation() {
+        let nodes = [WorldNode {
+            id: 1,
+            x: 0.,
+            y: 0.,
+            neighbors: vec![],
+        }];
+        for scale in [0.072, 0.162] {
+            let reg = Registration {
+                scale,
+                tx: 400.4,
+                ty: 300.2,
+                confidence: 1.,
+            };
+            // A spendable point pulses copper around the unallocated icon.
+            // The same size gold frame can be a real jewel-granted allocation.
+            for (rim, allocated) in [
+                ([103, 75, 53], false),
+                ([132, 77, 39], false),
+                ([148, 90, 48], false),
+                ([125, 102, 65], true),
+            ] {
+                let mut image = scene(1280, 720);
+                paint_passive_frame(
+                    &mut image,
+                    (reg.tx, reg.ty),
+                    53. * scale,
+                    rim,
+                    [92, 118, 87],
+                );
+                let observed = visible_nodes(&image, &nodes, &reg);
+                assert_eq!(
+                    observed.len(),
+                    1,
+                    "unrecognized icon at {scale} with {rim:?}"
+                );
+                assert_eq!(
+                    observed[0].allocation == Allocation::Allocated,
+                    allocated,
+                    "rim {rim:?} at scale {scale}"
+                );
+            }
         }
     }
 
@@ -5885,6 +6407,104 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn cluster_glow_cannot_enlarge_a_passive_into_its_neighbor() {
+        let mut image = scene(1280, 720);
+        let center = Point { x: 400., y: 300. };
+        paint_circle(&mut image, center.x, center.y, 14.8, [52, 122, 240]);
+        paint_passive_frame(
+            &mut image,
+            (center.x, center.y),
+            4.,
+            [163, 136, 91],
+            [110, 105, 194],
+        );
+        let radii = icon_radii(&image, center, 1., 0.072, 13., TreeSurface::default()).unwrap();
+        assert!(
+            radii.core <= 6. && radii.outer <= 6.,
+            "core {} and outer {}",
+            radii.core,
+            radii.outer
+        );
+    }
+
+    #[test]
+    fn allocated_connection_remains_visible_through_blue_node_glow() {
+        let nodes = [(1, 0., 2), (2, 240., 1)].map(|(id, x, neighbor)| WorldNode {
+            id,
+            x,
+            y: 0.,
+            neighbors: vec![neighbor],
+        });
+        let reg = Registration {
+            scale: 0.15,
+            tx: 400.,
+            ty: 300.,
+            confidence: 1.,
+        };
+        for (lit, glow_start, glare) in [
+            (false, 418, false),
+            (true, 418, false),
+            (false, 400, false),
+            (true, 400, false),
+            (false, 400, true),
+        ] {
+            let mut image = scene(1280, 720);
+            for x in 400..=436 {
+                let glow = x >= glow_start;
+                for y in 295..=305 {
+                    // The animated blue background and a white ray beside the
+                    // connection are present even when the path is unlit.
+                    let ray = (x as i32 - 423 - (y as i32 - 300)).abs() <= 1;
+                    let parallel_ray = glow_start == 400 && y == 305;
+                    let broad_glare = glare && (296..=304).contains(&y);
+                    let color = if glow && (ray || parallel_ray || broad_glare) {
+                        [220, 245, 255]
+                    } else if glow {
+                        [54, 116, 205]
+                    } else {
+                        [18, 20, 25]
+                    };
+                    image.put_pixel(x, y, Rgb(color));
+                }
+                if lit {
+                    image.put_pixel(
+                        x,
+                        300,
+                        Rgb(if glow {
+                            [240, 247, 253]
+                        } else {
+                            [236, 201, 149]
+                        }),
+                    );
+                }
+            }
+            for node in &nodes {
+                paint_passive_frame(
+                    &mut image,
+                    reg.position(node.x, node.y),
+                    5.,
+                    [135, 108, 60],
+                    [90, 90, 170],
+                );
+            }
+            let scan =
+                scan_tree_allocations(&image, &nodes, &[], &reg, TreeSurface::default(), None);
+            assert!(
+                scan.observations.len() == 2
+                    && scan
+                        .observations
+                        .iter()
+                        .all(|o| o.node.allocation == Allocation::Allocated)
+            );
+            assert_eq!(
+                scan.links.get(&(1, 2)) == Some(&LinkEvidence::Bright),
+                lit,
+                "lit {lit}, glow starts at {glow_start}, glare {glare}"
+            );
         }
     }
 

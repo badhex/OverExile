@@ -10,7 +10,7 @@
 
 OverExile brings the live [Solved Exile planner](https://app.solvedexile.com/) into Path of Exile. See build calculations, notes, and passive-tree guidance alongside the game.
 
-OverExile 0.4.0 supports Path of Exile 1 and 2. It selects the Solved Exile planner for the active game and disables the other game’s Library filter.
+OverExile 0.4.1 supports Path of Exile 1 and 2. It selects the Solved Exile planner for the active game and disables the other game’s Library filter.
 
 **[Download](https://github.com/badhex/OverExile/releases)** · [User guide](docs/user-guide.md) · [Report a bug](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
 
@@ -47,13 +47,13 @@ Choose **Import full guide as one build** to keep the stages together. Use the b
 
 Open **Inventory** and select **Items guide** at the panel’s lower-left edge. Select a guide item to inspect its modifiers while your inventory stays visible.
 
-![Plant Druid level 84 equipment on the left and stash items from multiple stages on the right](https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-items-guide.png)
+![Full-screen Path of Exile 2 with the Act 1 Items guide in the center and the character’s inventory on the right.](docs/screenshots/overexile-items-guide.png)
 
 ### Skills overlay
 
 In PoE1, open **Inventory** (default **I**) and select **Skills guide** directly below **Items guide**. In PoE2, open **Skills** and select **Skills guide** at the panel’s lower-right edge. Select a guide skill to inspect its gems and supports.
 
-![Plant Druid level 84 skill groups showing Thunderstorm, Bone Cage, and support gems](https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-skills-guide.png)
+![Full-screen Path of Exile 2 with the character’s Skills panel on the left and the Act 4 Skills guide in the center.](docs/screenshots/overexile-skills-guide.png)
 
 In the mouse-and-keyboard layout, the guide fits between the two game panels. When both panels are open, both guide buttons stay visible. Click either button to show its guide, or click the active button again to close it. In-game item and skill tooltips appear through the guide, and empty space in its translucent frame passes clicks to the game.
 

@@ -693,6 +693,12 @@ pub(crate) fn read_stage(
             ))
         })
     {
+        // Mobalytics labels Conquerors of Wraeclast as patch 1.0. Both the
+        // Live and 1.0 PTR planners export its PoB passives as TreeData/0_5.
+        let (major, minor) = match (major, minor) {
+            (1, 0) => (0, 5),
+            version => version,
+        };
         write!(xml, " treeVersion=\"{major}_{minor}\"")?;
     }
     xml.push('>');
@@ -989,6 +995,25 @@ mod tests {
         assert_eq!(build.matches("<Item id=").count(), 3);
         assert!(valid_pob(&guide.variants[1].code).is_some());
         assert!(!xml(&guide.variants[0].code).contains("Attuned Wand"));
+    }
+
+    #[test]
+    fn conquerors_guides_use_the_planner_tree_version_for_every_spec() {
+        let mut response = published();
+        document(&mut response)["tags"]["data"][2]["name"] = json!("1.0 CoW");
+        let guide = convert(&Link::parse(GUIDE).unwrap(), &response, None).unwrap();
+        for build in guide.variants.iter().chain(guide.full_guide.as_ref()) {
+            let body = xml(&build.code);
+            let specs = body.matches("<Spec ").count();
+            assert!(specs > 0);
+            assert_eq!(body.matches(r#"treeVersion="0_5""#).count(), specs);
+        }
+        assert_eq!(
+            xml(&guide.full_guide.unwrap().code)
+                .matches("<Spec ")
+                .count(),
+            2
+        );
     }
 
     #[test]

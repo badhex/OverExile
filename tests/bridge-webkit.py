@@ -2358,7 +2358,7 @@ window.inspectGameGuide=()=>{
  };
  const buttons=Object.fromEntries(toggles.map(e=>{
    const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
-   return [e.getAttribute('aria-controls'),{box:box(e),open:e.getAttribute('aria-expanded')==='true',fits:labelFits(e),
+   return [e.getAttribute('aria-controls'),{box:box(e),label:e.innerText,open:e.getAttribute('aria-expanded')==='true',fits:labelFits(e),
      hit:e.contains(document.elementFromPoint(x,y)) && hit(x,y,'rects') && hit(x,y,'panel_rects')}];
  }));
  return {buttons,toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
@@ -2375,6 +2375,9 @@ def guide_launcher(state,kind):
     assert (s["mode"],s["tree"],s["interactive"],s["game_panel"])==("guide",False,True,kind),s
     assert len(s["rects"])==1 and s["rects"]==s["panel_rects"] and not s.get("guide_frame"),s
     assert guide["open"]=="false",guide
+    tab="items" if kind=="inventory" else "skills"
+    label=guide["buttons"]["tabpanel-"+tab]["label"]
+    assert label==(guide["name"] if guide["disabled"] else tab.title()+" guide"),guide
     x,y,w,h=guide["toggle"]
     vw,vh=s["viewport"]
     inside_edge = x if kind == "inventory" else x+w
@@ -2440,6 +2443,7 @@ def both_guides(state, expanded=None, *, moved=False, tree=False, context=17):
     vw,vh=s["viewport"]
     for tab,(ax,ay) in {"items":(.70,.77) if moved else (.67,.835),"skills":(.32,.69)}.items():
         button=buttons["tabpanel-"+tab]
+        assert button["label"]==tab.title()+" guide",button
         x,y,w,h=button["box"]
         assert abs((x if tab=="items" else x+w)-vw*ax)<=1 and abs(y-vh*ay)<=1,button
         assert button["open"]==(expanded==tab) and button["hit"],button
@@ -2468,6 +2472,7 @@ def classic_inventory_guides(state, expanded=None, character=False, tree=False):
     guide,s=state["gameGuide"],state["s"]
     assert set(guide["buttons"])=={"tabpanel-items","tabpanel-skills"},guide
     items,skills=(guide["buttons"]["tabpanel-"+tab] for tab in ("items","skills"))
+    assert items["label"].split()==["Items","guide"] and skills["label"].split()==["Skills","guide"],guide
     x,y,w,h=items["box"]
     sx,sy,sw,sh=skills["box"]
     vw,vh=s["viewport"]
@@ -2626,6 +2631,14 @@ window.mobaReply=(extra={})=>{
  window.__overexile.receiveMobalytics({request,title:'Campaign guide',selected:1,
    variants:[{name:'Early',code:'EARLY'},{name:'Endgame',code:'LATE'}],...extra});
 };
+window.guideToast=(message,type='error')=>{
+ const toast=document.createElement('div');toast.dataset.testid='toast';toast.dataset.toastType=type;
+ toast.textContent=message;document.body.append(toast);return toast;
+};
+window.reopenGuideSheet=()=>{document.body.append(sheet);setTimeout(()=>{
+ const root=sheet.querySelector('[data-overexile-guide]');root.open=true;
+ root.querySelector('input[type=url]').value='https://mobalytics.gg/poe-2/builds/fixture';
+},300)};
 window.inspectMobalytics=()=>{
  const root=sheet.querySelector('[data-overexile-guide]'),full=root?.querySelector('[data-overexile-guide-full]');
  const picked=root?.querySelector('#overexile-guide-variant');
@@ -2636,7 +2649,11 @@ window.inspectMobalytics=()=>{
    helpOpen:help?.getAttribute('aria-expanded'),helpVisible:!!helpRegion?.getClientRects().length,helpFocus:document.activeElement===help,
    sources:helpRegion&&[...helpRegion.querySelectorAll('dt')].map(e=>[e.textContent,e.nextElementSibling.textContent]),
    full:!!full?.getClientRects().length,choice:picked?.selectedIndex,
-   single:root?.querySelector('[data-overexile-guide-create]')?.textContent,status:root?.querySelector('[role=status]')?.textContent,
+   single:root?.querySelector('[data-overexile-guide-create]')?.textContent,status:root?.querySelector('#overexile-guide-status')?.textContent,
+   statusRole:root?.querySelector('#overexile-guide-status')?.getAttribute('role'),
+   notice:document.querySelector('[data-overexile-guide-notice] p')?.innerText,
+   noticeRole:document.querySelector('[data-overexile-guide-notice] p')?.getAttribute('role'),
+   noticeVisible:!!document.querySelector('[data-overexile-guide-notice]')?.getClientRects().length,
    files:window.guideFiles};
 };
 """
@@ -2664,27 +2681,94 @@ mobalytics_checks=[
     ("a trusted click requests the PoE2 guide","@moba-load",moba_expect(requests=1,game="poe2")),
     ("a full guide exposes both import actions while retaining the linked variant",
      "window.mobaReply({fullGuide:{name:'Campaign guide',code:'FULL'}})",moba_expect(full=True,choice=1,single="Import selected variant")),
+    ("an earlier import error can still be present when a different guide is sent",
+     "window.guideToast('This build could not be imported (old error).')",moba_expect(noticeVisible=False)),
     ("the complete guide is delivered as exactly one file through the real file input",
-     "@moba-full",moba_expect(files=[["Campaign guide.txt","FULL"]])),
+     "@moba-full",moba_expect(files=[["Campaign guide.txt","FULL"]],noticeRole="status",notice="Opening “Campaign guide”…")),
+    ("unrelated sync notifications while the sheet is open cannot complete an import",
+     "window.guideToast('Cloud save failed.');window.dispatchEvent(new CustomEvent('se-active-build-changed'))",
+     moba_expect(notice="Opening “Campaign guide”…")),
+    ("a parser error remains visible after the sheet closes and the site toast expires",
+     """
+     document.querySelector('[data-testid=observatory]').remove();
+     const toast=window.guideToast('This build could not be imported (code: poe2:invalid_tree_version).');
+     setTimeout(()=>toast.remove(),300);
+     """,moba_expect(noticeVisible=True,noticeRole="alert",
+                     notice="Solved Exile couldn’t open “Campaign guide” because it uses an unsupported passive tree version (poe2:invalid_tree_version)."),750),
+    ("the player can dismiss the persistent import error",
+     "document.querySelector('[data-overexile-guide-notice] button').click()",moba_expect(noticeVisible=False)),
+    ("Import can be reopened after a rejection","window.reopenGuideSheet()",moba_expect(mounted=True),550),
+    ("the same guide can be retried","@moba-load",moba_expect(requests=2)),
+    ("the retry offers the selected variant",
+     "window.mobaReply({fullGuide:{name:'Campaign guide',code:'FULL'}})",moba_expect(choice=1)),
     ("the separate variant action delivers only the selected build",
      "@moba-single",moba_expect(files=[["Campaign guide.txt","FULL"],["Campaign guide - Endgame.txt","LATE"]])),
-    ("reloading clears the old complete export","@moba-load",moba_expect(full=False,requests=2)),
+    ("closing the Import sheet alone leaves the guide unconfirmed",
+     "document.querySelector('[data-testid=observatory]').remove()",moba_expect(notice="Opening “Campaign guide - Endgame”…")),
+    ("an unconfirmed import explains the delay and can still receive its result",
+     """
+     const now=Date.now;Date.now=()=>now()+31000;
+     setTimeout(()=>{Date.now=now},350);
+     """,moba_expect(noticeRole="alert",notice="Solved Exile hasn’t confirmed the import of “Campaign guide - Endgame”. Check the open build before trying again."),600),
+    ("the planner's build-change event identifies the build that actually opened",
+     """
+     document.querySelector('.desk-tb-name').textContent='Imported Druid';
+     window.dispatchEvent(new Event('se-close-observatory'));
+     window.dispatchEvent(new CustomEvent('se-active-build-changed'));
+     """,moba_expect(noticeRole="status",notice="Opened “Imported Druid” from “Campaign guide - Endgame”. Save it to keep this build.")),
+    ("reopening Import offers another guide","window.reopenGuideSheet()",moba_expect(mounted=True),550),
+    ("reloading clears the old complete export","@moba-load",moba_expect(full=False,requests=3)),
     ("an oversized full guide leaves single imports available with the native explanation",
      "window.mobaReply({fullGuideError:'Full guide exceeds the import size limit.'})",
-     moba_expect(full=False,single="Import as new build",status="Full guide exceeds the import size limit.")),
-    ("a subsequent guide starts a new request","@moba-load",moba_expect(requests=3)),
+     moba_expect(full=False,single="Import as new build",statusRole="alert",status="Full guide exceeds the import size limit.")),
+    ("a subsequent guide starts a new request","@moba-load",moba_expect(requests=4)),
     ("legacy single-variant replies work without a full-guide warning","window.mobaReply()",
      moba_expect(full=False,choice=1,single="Import as new build",status="")),
 ]
 guide_test_hosts=[host for source in GUIDE_SOURCES for host in source["hosts"]]
-for index,host in enumerate(guide_test_hosts, start=4):
+for index,host in enumerate(guide_test_hosts, start=5):
     sample_url=f"https://{host}/example-guide"
     mobalytics_checks.append((f"the guide importer accepts the published host {host}","@guide-url:"+sample_url,
                               moba_expect(requests=index,lastUrl=sample_url,invalid=None),100))
 for url in ("https://mobalytics.gg.example.invalid/build", "http://mobalytics.gg/build", "https://user@mobalytics.gg/build"):
     mobalytics_checks.append((f"invalid guide address stays in the import sheet ({url})","@guide-url:"+url,
-                              moba_expect(requests=3+len(guide_test_hosts),invalid="true",
+                              moba_expect(requests=4+len(guide_test_hosts),invalid="true",statusRole="alert",
                                           status="Enter an HTTPS guide URL from a supported site."),100))
+
+mobalytics_checks.extend([
+    ("the importer can load another URL after a validation error",
+     "@guide-url:https://mobalytics.gg/poe-2/builds/fixture",moba_expect(statusRole="status",invalid=None)),
+    ("the publisher's actual fetch error stays beside the URL",
+     "window.mobaReply({variants:[],error:'The publisher could not find this guide.'})",
+     moba_expect(statusRole="alert",status="The publisher could not find this guide.")),
+    ("the guide can be loaded again after a fetch error","@moba-load",moba_expect(status="Loading guide…")),
+    ("the guide is available when the planner file field fails to mount",
+     """
+     window.mobaReply({fullGuide:{name:'Campaign guide',code:'FULL'}});
+     document.querySelector('[data-testid=build-import-file-input]').remove();
+     document.querySelector('[data-testid=import-paste-toggle]').disabled=true;
+     """,moba_expect(full=True)),
+    ("a failed file handoff leaves a dismissible error and permits a retry",
+     "@moba-full",moba_expect(noticeRole="alert",noticeVisible=True,
+        notice="The planner could not open its build importer. Reopen Import and try again."),1900),
+    ("the failed handoff can be dismissed","document.querySelector('[data-overexile-guide-notice] button').click()",
+     moba_expect(noticeVisible=False)),
+    ("the file importer is available for the retry",
+     "document.querySelector('[data-testid=import-paste-toggle]').disabled=false",moba_expect(full=True)),
+    ("retrying a handoff starts a new import","@moba-full",moba_expect(notice="Opening “Campaign guide”…")),
+    ("a native unsaved-build prompt waits for the player's choice",
+     """
+     const gate=document.createElement('div');gate.dataset.testid='unsaved-changes-gate';gate.setAttribute('role','alertdialog');
+     gate.innerHTML='<button data-testid="unsaved-gate-cancel">Cancel</button>';
+     gate.addEventListener('click',()=>gate.remove());document.body.append(gate);
+     const now=Date.now;Date.now=()=>now()+31000;setTimeout(()=>{Date.now=now},350);
+     """,moba_expect(noticeRole="status",notice="Choose whether to save your current build in Solved Exile to continue."),600),
+    ("canceling the site's unsaved-build prompt resolves the guide import",
+     "document.querySelector('[data-testid=unsaved-gate-cancel]').click()",
+     moba_expect(noticeRole="status",notice="Canceled the import of “Campaign guide”.")),
+    ("the cancellation can be dismissed","document.querySelector('[data-overexile-guide-notice] button').click()",
+     moba_expect(noticeVisible=False)),
+])
 
 GAME_SWITCH_SETUP = """
 const headerLink=document.querySelector('[data-testid=header-game-poe1]');

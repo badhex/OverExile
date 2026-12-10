@@ -603,8 +603,24 @@
 #overexile-guide-sources dt { font-weight: 600; }
 #overexile-guide-sources dd { margin: 0; }
 [data-overexile-guide] :focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
-[data-overexile-guide] [hidden], [data-overexile-guide] [role=status]:empty { display: none; }
-[data-overexile-guide] [role=status] { margin: 7px 0 0; }
+[data-overexile-guide] [hidden], #overexile-guide-status:empty { display: none; }
+#overexile-guide-status { margin: 7px 0 0; }
+#overexile-guide-status[role=alert] { color: var(--negative,#f5a59b); }
+[data-overexile-guide-notice] {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-block: 8px;
+  padding: 9px 12px; background: var(--se-surface-solid,#24252a); color: var(--se-ink-2,#f3eee8);
+  border: 1px solid var(--border-card,#595662); border-inline-start: 3px solid var(--wb-accent,#ba965c);
+}
+[data-overexile-guide-notice]:has([role=alert]) { border-inline-start-color: var(--negative,#da8378); }
+[data-overexile-guide-notice] p { margin: 0; overflow-wrap: anywhere; }
+[data-overexile-guide-notice] button {
+  padding: 3px 8px; border: 1px solid var(--border-card,#595662); border-radius: 3px;
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+body > [data-overexile-guide-notice] {
+  position: fixed; z-index: 325; inset-block-start: 12px; inset-inline-end: 12px; margin: 0;
+  max-width: min(28rem, calc(100vw - 24px)); box-sizing: border-box;
+}
 /* My builds uses layer 210. Solved Exile gives focus and input to the
    highest modal, so its nested Live/PTR choice must sit one layer higher. */
 body:has([data-testid="observatory"]) > [data-modal-action-host]:has(button[data-testid="ptr-choice-open-live"]) {
@@ -951,7 +967,8 @@ html[data-overexile-mode="guide"] {
 html[data-overexile-mode="guide"] :is(:modal, :popover-open) {
   clip-path: var(--oe-portal-clip, none) !important;
 }
-html[data-overexile-mode="guide"] body :not([data-overexile-guide-part], [data-overexile-guide-part] *, [data-overexile-guide-toggle], [data-overexile-guide-frame]) {
+html[data-overexile-mode="guide"] body :not([data-overexile-guide-part], [data-overexile-guide-part] *,
+    [data-overexile-guide-toggle], [data-overexile-guide-toggle] *, [data-overexile-guide-frame]) {
   visibility: hidden !important; pointer-events: none !important;
 }
 [data-overexile-guide-frame] { display: none !important; }
