@@ -671,14 +671,16 @@ def planner_windows():
     private_screenshot().save(root / 'qa-import-loaded.png')
     def switch_appearance(selector):
         return evaluate("""(() => {
-          const track=document.querySelector(SELECTOR)?.querySelector('.se-switch-glyph');
+          const control=document.querySelector(SELECTOR);
+          const track=control?.querySelector('.se-switch-glyph') || control;
           const thumb=track?.firstElementChild;
           if (!thumb) return null;
           const styles=e=>{
             const s=getComputedStyle(e);
             return [s.width,s.height,s.borderTopLeftRadius,s.backgroundColor,s.boxShadow];
           };
-          return [styles(track),styles(thumb),Math.round(thumb.getBoundingClientRect().left-track.getBoundingClientRect().left)];
+          return [styles(track),getComputedStyle(track).borderTopColor,styles(thumb),
+                  Math.round(thumb.getBoundingClientRect().left-track.getBoundingClientRect().left)];
         })()""".replace('SELECTOR',json.dumps(selector)))
     tree_switch='[data-overexile-mode-switch]'
     site_switch='[data-testid="config-show-all-toggle"]'
@@ -801,13 +803,13 @@ def planner_windows():
     # Discover the site's real enabled navigation tabs, including Allies
     # if the current fixture supports it. Every return to Tree must clear
     # the old planner texture, not just change its DOM visibility.
-    tabs = evaluate(r"""[...document.querySelectorAll('header.desk-toolbar button[role="tab"][data-desk-view]')]
+    tabs = evaluate(r"""[...document.querySelectorAll('header:is([data-testid=desk-toolbar],.desk-toolbar) button[role="tab"][data-desk-view]')]
       .filter(e=>!e.disabled&&e.getBoundingClientRect().width>0).map(e=>e.dataset.deskView)""")
     assert {'home', 'tree', 'items', 'skills', 'config', 'calcs', 'trade', 'compare'}.issubset(tabs), tabs
     for view in tabs:
         if view == 'tree':
             continue
-        click('header.desk-toolbar [data-desk-view=' + json.dumps(view) + ']')
+        click('header:is([data-testid=desk-toolbar],.desk-toolbar) [data-desk-view=' + json.dumps(view) + ']')
         wait_until(lambda: evaluate('document.querySelector("main.desk-work")?.dataset.deskTab') == view,
                    f'{view}: the real tab did not activate')
         full(view, tree=False)
@@ -815,7 +817,7 @@ def planner_windows():
             click('[data-overexile-config-link]')
             wait_until(lambda: evaluate('document.activeElement?.id') == 'overexile-options',
                        'The native Config tab did not expose the OverExile section')
-        click('header.desk-toolbar [data-desk-view="tree"]')
+        click('header:is([data-testid=desk-toolbar],.desk-toolbar) [data-desk-view="tree"]')
         actual(view)
         print(f'WINDOWS {view} tab and clean return to Tree passed', flush=True)
 
@@ -897,7 +899,7 @@ def planner_windows():
     wait_until(lambda: evaluate("document.querySelector('.desk-shell')?.dataset.ws !== 'true'"),
                'Classic look did not replace the workstation dock')
     control('settings-sheet-close')
-    click('header.desk-toolbar [data-desk-view="tree"]')
+    click('header:is([data-testid=desk-toolbar],.desk-toolbar) [data-desk-view="tree"]')
     actual('Website settings')
     print('WINDOWS all Settings sections and Classic/Nostalgia/Workstation layouts passed', flush=True)
 
@@ -1043,7 +1045,7 @@ def planner_windows():
     actual('Game tree from Config')
     click('[data-overexile-mode-switch][aria-checked=true]')
     full('Planner toggle', tree=True)
-    click('header.desk-toolbar [data-desk-view="items"]')
+    click('header:is([data-testid=desk-toolbar],.desk-toolbar) [data-desk-view="items"]')
     full('Items', tree=False)
     click('[data-overexile-mode-switch][aria-checked=false]')
     actual('Items to Game tree')

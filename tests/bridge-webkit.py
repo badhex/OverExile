@@ -248,7 +248,7 @@ capture = """(() => {
  const reload=document.querySelector('[data-overexile-reload]');
  const versionBanner=document.querySelector('[data-testid=ptr-promo-banner],[data-testid=ptr-active-banner]');
  const reportBug=document.querySelector('[data-overexile-report-bug]');
- const header=document.querySelector('header.desk-toolbar');
+ const header=document.querySelector('header[data-testid="desk-toolbar"],header.desk-toolbar');
  const importInput=document.querySelector('[data-testid="build-import-textarea"]');
  const importOther=document.querySelector('#fixture-import-other');
  const options=document.querySelector('[data-overexile-control]');
@@ -283,7 +283,7 @@ capture = """(() => {
    savedFailure:window.inspectSavedFailure?.(), realmChoice:window.inspectRealmChoice?.(),
    htmlBg:getComputedStyle(document.documentElement).backgroundColor,
    canvasVisibility:getComputedStyle(document.querySelector('.se-tree-bleed-canvas')).visibility,
-   toolbarVisibility:getComputedStyle(document.querySelector('.desk-toolbar')).visibility,
+   toolbarVisibility:getComputedStyle(header).visibility,
    markerPointer:getComputedStyle(document.querySelector('[data-overexile-markers]')).pointerEvents,
    markerDisplay:getComputedStyle(cv).display,
    edgeClipPixels:window.edgeClipPoints?.map(([x,y])=>at(x,y))??null,
@@ -368,6 +368,7 @@ capture = """(() => {
      otherFocused:!!importOther&&document.activeElement===importOther,value:importInput?.value??null,
      evidence:window.importFixture??null},
    navConfigClicks:window.navConfigClicks,
+   configPicker:window.inspectConfigPicker?.(),
    sectionBg:getComputedStyle(options).backgroundColor,sectionInConfig:!!options.closest('#tabpanel-config'),
    settingsPosition:[options.previousElementSibling?.dataset.browseAnchor,options.nextElementSibling?.dataset.browseAnchor],
    settingsIndexPosition:[configLink?.previousElementSibling?.dataset.testid,configLink?.nextElementSibling?.dataset.testid],
@@ -495,9 +496,9 @@ def square_switch(state, checked):
     assert glyph and glyph["hidden"]=="true", "Missing decorative tree switch track and thumb"
     x,y,w,h=glyph["track"]
     tx,ty,tw,th=glyph["thumb"]
-    assert (w,h,tw,th)==(32,19,15,15) and abs(ty-y-2)<1, glyph
-    assert abs((x+w-tx-tw if checked else tx-x)-2)<1, glyph
-    assert glyph["trackRadius"]==glyph["thumbRadius"]=="3px", glyph
+    assert (w,h,tw,th)==(34,18,12,12) and abs(ty-y-3)<1, glyph
+    assert abs((x+w-tx-tw if checked else tx-x)-3)<1, glyph
+    assert glyph["trackRadius"]=="2px" and glyph["thumbRadius"]=="1px", glyph
 
 def toolbar_closed(state):
     game(state)
@@ -2150,7 +2151,7 @@ for(let n=0;n<12;n++){
 }
 items.append(scroll);
 const button=document.createElement('button');button.id='tab-skills';button.dataset.deskView='skills';
-button.setAttribute('role','tab');button.textContent='Skills';document.querySelector('nav.desk-seg').append(button);
+button.setAttribute('role','tab');button.textContent='Skills';document.querySelector('nav[role=tablist]').append(button);
 const skills=document.createElement('div');skills.id='tabpanel-skills';skills.hidden=true;
 skills.innerHTML='<section data-testid="skills-group-0" style="width:180px;margin:32px"><button id="guide-skill" data-picker-anchor="0:0">Fixture skill</button></section>';
 main.append(skills);
@@ -2445,7 +2446,85 @@ realm_choice_checks=[
      realm_choice(reachable=True,normal=True)),
 ]
 
-if "--realm-choice-only" in sys.argv:
+def current_config(state):
+    config_section(state)
+    selected_config_entry("OverExile", "overexile-options")(state)
+    assert state["s"]["interactive"]
+    assert state["configPicker"]["options"] == ["general", "notes", "overexile", "party"]
+    assert state["configPicker"]["value"] == "overexile", state["configPicker"]
+
+
+def assert_native_config(state, value):
+    picker = state["configPicker"]
+    assert picker["value"] == value and picker["nativeChanges"] == ["notes"], picker
+
+
+def compare_ready(state):
+    snap = state["s"]
+    assert state["activeTab"] == "compare" and snap["mode"] == "planner"
+    assert snap["interactive"] and covers(snap["rects"], 550, 300)
+
+
+def current_tree(state):
+    snap = state["s"]
+    assert snap["tree"] and snap["mode"] == "game", (snap["mode"], snap["tree"])
+    square_switch(state, True)
+    assert not covers(snap["rects"], 550, 300) and covers(snap["rects"], 20, 20)
+    assert state["switchAdjacent"] and state["switchHit"] and state["reload"]["hit"]
+
+
+if "--current-toolbar-only" in sys.argv:
+    # The site now nests its build tablist in a second row and uses generated
+    # classes. Its toolbar test ID, tab roles and controlled panel IDs remain.
+    for old, new in [("desk-toolbar", "fixture-header"), ("desk-seg", "fixture-tabs"),
+                     ("desk-tb-l", "fixture-left"), ("desk-tb-r", "fixture-right")]:
+        FIXTURE = FIXTURE.replace(old, new)
+    FIXTURE = FIXTURE.replace('<header class="fixture-header">','<header data-testid="desk-toolbar" class="fixture-header">')
+    FIXTURE = FIXTURE.replace("</body>", """<script>
+        const h=document.querySelector('header'), nav=h.querySelector('nav');
+        const actions=document.createElement('div'), sections=document.createElement('div');
+        actions.style.cssText='display:flex;width:100%'; sections.style.width='100%';
+        actions.append(h.firstElementChild,h.lastElementChild);sections.append(nav);h.append(actions,sections);
+        h.style.cssText='height:76px;flex-direction:column;align-items:stretch;gap:0';
+        for (const tab of nav.querySelectorAll('[role=tab]')) tab.setAttribute('aria-controls','tabpanel-'+tab.dataset.deskView);
+        const compare=document.createElement('div');
+        compare.id='tabpanel-compare';compare.hidden=true;
+        compare.innerHTML='<textarea aria-label="Build link or code"></textarea><button disabled>Compare</button>';
+        const main=document.querySelector('main');main.append(compare);
+        nav.addEventListener('click',event=>{
+          const tab=event.target.closest('[role=tab]');
+          if (!tab) return;
+          compare.hidden=tab.dataset.deskView!=='compare';
+          if (!compare.hidden) {
+            main.dataset.deskTab='compare';
+            document.querySelector('#tabpanel-tree').hidden=true;
+          }
+        });
+        const index=document.querySelector('[data-testid=config-section-index]'), picker=document.createElement('select');
+        picker.dataset.testid='config-section-select';
+        for (const value of ['general','notes','party']) picker.add(new Option(value,value));
+        index.before(picker);
+        const nativeChanges=[];
+        picker.addEventListener('change',()=>nativeChanges.push(picker.value));
+        window.chooseConfig=value=>{
+          picker.value=value;
+          for (const type of ['input','change']) picker.dispatchEvent(new Event(type,{bubbles:true}));
+        };
+        window.inspectConfigPicker=()=>({options:Array.from(picker.options,o=>o.value),value:picker.value,nativeChanges});
+    </script></body>""")
+    checks = [
+        ("current toolbar keeps the central tree click-through and its switch on the navigation row", "", current_tree),
+        ("current toolbar opens interactive OverExile settings below Notes", OPEN_CONFIG, current_config),
+        ("the narrow Config picker returns control to Solved Exile for its own sections",
+         "window.chooseConfig('notes')", lambda s: assert_native_config(s, "notes")),
+        ("the narrow Config picker opens OverExile without sending its option to the site",
+         "window.chooseConfig('overexile')", lambda s: (current_config(s), assert_native_config(s, "overexile"))),
+        ("the switch returns from Config to the click-through game tree", TREE_TOGGLE, current_tree),
+        ("Compare opens with the build link field as its only enabled control",
+         "document.querySelector('#tab-compare').click()", compare_ready),
+        ("the switch returns from Compare to the game tree", TREE_TOGGLE, current_tree),
+    ] + game_guide_checks
+elif "--realm-choice-only" in sys.argv:
     checks=realm_choice_checks
 elif "--saved-builds-only" in sys.argv:
     checks=saved_build_checks+realm_choice_checks

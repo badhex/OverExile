@@ -245,7 +245,7 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     # Preserve both the explicit full-planner preference and its previous
     # site tab when the native panel disappears while its guide is expanded.
     click('[data-overexile-mode-switch][aria-checked=true]')
-    click('header.desk-toolbar [data-desk-view=config]')
+    click('header:is([data-testid=desk-toolbar],.desk-toolbar) [data-desk-view=config]')
     state('planner', False)
     context('inventory')
     closed('inventory')

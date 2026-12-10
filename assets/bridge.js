@@ -25,16 +25,20 @@
   const DEFAULT_HIGHLIGHT_COLORS = Object.freeze({
     missing:'#00e5ff', incorrect:'#ff3545', completed:'#68b8c4', search:'#ff6767'
   });
-  const CORE = 'header.desk-toolbar, aside#desk-side-pane, aside.desk-insp, ' +
+  const DESK_HEADER = 'header:is([data-testid="desk-toolbar"],.desk-toolbar)';
+  const DESK_MAIN = 'main:is([data-desk-tab],.desk-work)';
+  const INSPECTOR = 'aside:is([data-testid="desk-right-pane"],.desk-insp)';
+  const ENABLED_CONTROL = ':is(button,input,select,textarea):not(:disabled),a[href]';
+  const CORE = 'aside#desk-side-pane, '+INSPECTOR+', ' +
     '[data-testid="ptr-promo-banner"], [data-testid="ptr-active-banner"], ' +
     '[data-testid="ad-slot-bottom-banner"], [data-testid="alpha-panel-open"]';
-  const SEARCH_BUTTON = 'header.desk-toolbar button[data-testid="desk-search"]';
+  const SEARCH_BUTTON = DESK_HEADER+' button[data-testid="desk-search"]';
   const SEARCH_PALETTE = '[data-testid="desk-palette"]';
   const SEARCH_INPUT = SEARCH_PALETTE + ' input[data-testid="desk-palette-input"]';
   const IMPORT_PANEL = '[data-testid="observatory"]';
   const IMPORT_TOGGLE = 'button[data-testid="import-paste-toggle"]';
   const IMPORT_INPUT = 'textarea[data-testid="build-import-textarea"]';
-  const COMPARE_BUTTON = 'button#tab-compare[role="tab"][data-desk-view="compare"]';
+  const COMPACT_TREE_TAB = 'button[role="tab"][data-testid="mobile-tab-tree"][aria-controls="tabpanel-tree"]';
   const POE1_SWITCH = '[data-testid="header-game-poe1"], [data-testid="pob-game-poe1"], [data-testid="first-run-game-poe1"]';
   const POE1_DISABLED_REASON = 'PoE1 support not available in OverExile yet';
   const TREE_TOOLS = '[data-tree-hud-band] > [data-tree-hud-tools-col]';
@@ -607,7 +611,7 @@ html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) .desk-foo
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) #tabpanel-tree {
   visibility: hidden !important; pointer-events: none !important;
 }
-html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) #tabpanel-tree .se-tree-bleed-canvas {
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) #tabpanel-tree canvas[data-tree-stage="passive"] {
   visibility: hidden !important; pointer-events: none !important;
 }
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) #tabpanel-tree [data-tree-hud-band] {
@@ -741,38 +745,30 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   border: 0 !important; box-shadow: none !important;
 }
 [data-overexile-mode-switch] .se-switch-glyph {
-  flex: none; display: inline-block; position: relative; width: 32px; height: 19px;
-  border-radius: var(--se-r-pill, 3px);
-  background: color-mix(in srgb, var(--se-line, #9aa0b8) 16%, var(--se-sink, #0e111b));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--se-line, #9aa0b8) 28%, transparent);
-  transition: background-color var(--se-dur-hover, .14s) var(--se-ease, ease-out);
+  flex: none; display: inline-block; position: relative; box-sizing: border-box;
+  width: 34px; height: 18px; border: 1px solid var(--wb-line-hi, #384054);
+  border-radius: var(--wb-r, 2px); background: var(--wb-toggle-off-track, #08090c);
 }
 [data-overexile-mode-switch] .se-switch-glyph > span {
-  position: absolute; inset: 2px auto auto 2px; width: 15px; height: 15px; border-radius: inherit;
-  background: color-mix(in srgb, var(--se-ink-2, #9aa0b8) 68%, var(--se-sheet, #161926));
-  box-shadow: 0 1px 2px #00000059;
-  transition: translate var(--se-dur-commit, .22s) var(--se-ease, ease-out);
+  position: absolute; inset: 2px auto auto 2px; width: 12px; height: 12px; border-radius: 1px;
+  background: var(--wb-toggle-off-thumb, #6c7488);
 }
 [data-overexile-mode-switch][aria-checked="true"] .se-switch-glyph {
-  background: var(--se-selected, var(--accent, #6d7cff)); box-shadow: inset 0 0 0 1px #00000014;
+  border-color: var(--wb-accent, #7cb8f6); background: var(--wb-sel-bed, #1c2231);
 }
 [data-overexile-mode-switch][aria-checked="true"] .se-switch-glyph > span {
-  translate: 13px 0; background: var(--se-selected-ink, #fff);
+  transform: translateX(16px); background: var(--wb-accent, #7cb8f6);
 }
-[data-overexile-mode-switch][aria-checked="false"]:hover:not(:disabled) .se-switch-glyph {
-  background: color-mix(in srgb, var(--se-line, #9aa0b8) 40%, transparent);
-}
-[data-overexile-mode-switch]:active:not(:disabled) .se-switch-glyph > span { scale: 1.08 1; }
 [data-overexile-mode-switch]:focus-visible { outline: none !important; }
 [data-overexile-mode-switch]:focus-visible .se-switch-glyph {
-  outline: 2px solid var(--se-focus, var(--accent, Highlight)); outline-offset: 2px;
+  outline: 2px solid var(--wb-accent, Highlight); outline-offset: 2px;
 }
-html.se-low-perf [data-overexile-mode-switch] .se-switch-glyph,
-html.se-low-perf [data-overexile-mode-switch] .se-switch-glyph > span { transition: none; }
-@media (prefers-reduced-motion: reduce) {
-  [data-overexile-mode-switch] .se-switch-glyph, [data-overexile-mode-switch] .se-switch-glyph > span { transition: none; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.se-low-perf) [data-overexile-mode-switch] .se-switch-glyph > span {
+    transition: transform 90ms, background-color 90ms;
+  }
 }
-[data-overexile-mode-switch]:disabled { opacity: .4; cursor: default !important; }
+[data-overexile-mode-switch]:disabled { opacity: .45; cursor: default !important; }
 [data-overexile-control] {
   display: flex; flex-direction: column; box-sizing: border-box; gap: 12px;
   break-inside: avoid;
@@ -785,12 +781,12 @@ html.se-low-perf [data-overexile-mode-switch] .se-switch-glyph > span { transiti
 [data-overexile-control] h3, [data-overexile-control] h4 { margin: 0; font: inherit; font-weight: 650; }
 [data-overexile-control] h3 { font-size: 16px; margin-inline: -8px; padding-inline: 8px; }
 [data-overexile-control][data-section-active="true"] {
-  border-color: color-mix(in srgb, var(--se-ink-1, CanvasText) 24%, var(--se-frame, GrayText));
+  border-color: var(--wb-line-hi, var(--border-card, GrayText));
 }
 [data-overexile-control][data-section-active="true"] h3 {
-  background: color-mix(in srgb, var(--se-ink-1, CanvasText) 5%, var(--se-sheet, Canvas));
-  box-shadow: inset 2px 0 0 var(--se-accent, Highlight),
-    inset 0 -1px 0 color-mix(in srgb, var(--se-ink-1, CanvasText) 20%, var(--cfg-rule, GrayText));
+  background: var(--wb-sel-bed, var(--se-sheet, Canvas));
+  box-shadow: inset 2px 0 0 var(--wb-accent, var(--se-accent, Highlight)),
+    inset 0 -1px 0 var(--wb-line-hi, var(--border-card, GrayText));
 }
 [data-overexile-actions] { display: flex; gap: 6px; flex-wrap: wrap; }
 [data-overexile-colors] { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(200px,100%),1fr)); gap: 10px 18px; }
@@ -919,7 +915,7 @@ html[data-overexile-mode="guide"] :is(.ws-body,.ws-combo-slot):has([data-overexi
 /* WebEngine retains the Inspector's composited controls after a detail
    closes. Remove the entire inactive paint subtree, keeping its React
    state available for the next item or gem. */
-html[data-overexile-mode="guide"] aside.desk-insp:not(:has([data-overexile-guide-detail])) {
+html[data-overexile-mode="guide"] ${INSPECTOR}:not(:has([data-overexile-guide-detail])) {
   display: none !important;
 }
 html[data-overexile-mode="guide"] [data-overexile-guide-detail] {
@@ -967,7 +963,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
   const transparentMode = mode => mode === 'game' || mode === 'planning';
   let preferredMode = ['planner','planning','collapsed'].includes(win.__overexileStartMode) ? win.__overexileStartMode : 'game';
   let effectiveMode = 'planner';
-  let controls, modeSwitch, configLink, statusNode, markerCanvas, markerContext, planHitLayer, showControl, cameraProgress, style;
+  let controls, modeSwitch, configLink, configOption, statusNode, markerCanvas, markerContext, planHitLayer, showControl, cameraProgress, style;
   let updateButton, readyUpdate = null;
   let versionControls, versionButton, compactVersionStrip;
   let configJump = null, configSelection = null, configArrivalTimer;
@@ -1062,7 +1058,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     if (computed.display === 'none' || computed.visibility === 'hidden' ||
         computed.visibility === 'collapse' || Number(computed.opacity) === 0 ||
         (pointer && computed.pointerEvents === 'none')) return false;
-    const desk = element.closest('main.desk-work');
+    const desk = element.closest(DESK_MAIN);
     const active = desk?.getAttribute('data-desk-tab');
     // The native host deliberately hides the document element until it
     // receives a first layout. Still report that prospective layout.
@@ -1104,11 +1100,11 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
       MAX_SEARCH_IDS),false,MAX_SEARCH_IDS):[];
     const skillValue=doc.querySelector('[data-testid="sidebar-selected-skill-select"]')?.getAttribute('data-value');
     const skillGroup=/^(\d{1,4}):/.exec(skillValue||'');
-    const title=doc.querySelector('header.desk-toolbar .desk-tb-name');
-    const save=doc.querySelector('header.desk-toolbar [data-testid="desk-save"]');
+    const title=doc.querySelector(DESK_HEADER+' .desk-tb-name, [data-testid="build-name-button"]');
+    const save=doc.querySelector(DESK_HEADER+' [data-testid="desk-save"]');
     const points=doc.querySelector('main.desk-work[data-desk-tab="tree"] #tabpanel-tree [data-testid="tree-points-allocated"]');
     const pointsText=visible(points,viewport)?boundedText(points.textContent,8):'';
-    const level=/^Lv\s*(\d{1,3})\b/.exec(text('header.desk-toolbar [data-testid="character-readout-name"]'));
+    const level=/^Lv\s*(\d{1,3})\b/.exec(text('[data-testid="character-readout-name"]'));
     return {
       name: boundedText(title?.textContent,240),
       draft: title?.hasAttribute('data-unnamed')===true,
@@ -1161,15 +1157,38 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     });
   }
 
+  // The desktop toolbar can have one or two rows. The compact site puts its
+  // visible build tabs in a separate navigation bar. Use the site's panel
+  // identities in both layouts, including while guide mode hides its toolbar.
+  function buildNavigation() {
+    const header=doc.querySelector(DESK_HEADER);
+    if (header) return {header,main:doc.querySelector(DESK_MAIN),
+      nav:header.querySelector('nav[role="tablist"]:has(button[aria-controls="tabpanel-tree"],button[data-desk-view="tree"])')};
+    const nav=doc.querySelector(COMPACT_TREE_TAB)?.closest('nav[aria-label="Build sections"]');
+    const compactHeader=nav && doc.querySelector('[data-testid="header-builds-button"]')?.closest('header');
+    return {header:compactHeader,nav,compact:!!compactHeader,
+      main:compactHeader && doc.querySelector('main [data-se-tab-region]')?.closest('main')};
+  }
+
+  function sectionTab(nav,name) {
+    if (!nav || !name) return null;
+    const key=win.CSS.escape(name);
+    return nav.querySelector('button[role="tab"][aria-controls="tabpanel-'+key+'"],button[role="tab"][data-desk-view="'+key+'"]');
+  }
+
+  function currentSection(main,nav) {
+    return main?.dataset.deskTab || nav?.querySelector('button[role="tab"][aria-selected="true"]')
+      ?.getAttribute('aria-controls')?.replace(/^tabpanel-/,'');
+  }
+
   function websiteLayout(viewport) {
-    const header = doc.querySelector('header.desk-toolbar');
-    const main = doc.querySelector('main.desk-work');
+    const {header,main,nav,compact}=buildNavigation();
     const pane = main?.querySelector('#tabpanel-tree');
-    const canvas = pane?.querySelector('canvas.se-tree-bleed-canvas[data-tree-stage="passive"]');
-    const shell = doc.querySelector('.desk-shell');
+    const canvas = pane?.querySelector('canvas[data-tree-stage="passive"]');
+    const shell = doc.querySelector('[data-testid="desk-shell"],.desk-shell');
     const left = doc.querySelector('aside#desk-side-pane');
-    const right = doc.querySelector('aside.desk-insp');
-    const tab = main?.getAttribute('data-desk-tab');
+    const right = doc.querySelector(INSPECTOR);
+    const tab = currentSection(main,nav);
     const workstation = shell?.getAttribute('data-ws') === 'true';
     const dock = workstation ? main?.querySelector('[data-testid="ws-dock"]') : null;
     const atlasSelected = pane?.querySelector('[data-testid="tree-mode-atlas"]')
@@ -1188,11 +1207,11 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     // it as usable only when real enabled controls are actually visible;
     // a loading skeleton alone still cannot reveal the native surface.
     const interactiveDialog = [...doc.querySelectorAll(DIALOG+', [data-testid="settings-sheet"]')].some(element=>
-      visible(element,viewport) && [...element.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]')]
+      visible(element,viewport) && [...element.querySelectorAll(ENABLED_CONTROL)]
         .some(control=>visible(control,viewport,true)));
-    const activePane=tab&&tab!=='tree'?main.querySelector('[id="tabpanel-'+tab.replace(/[^a-zA-Z0-9_-]/g,'')+'"]'):null;
+    const activePane=main&&tab&&tab!=='tree'?main.querySelector('[id="tabpanel-'+tab.replace(/[^a-zA-Z0-9_-]/g,'')+'"]'):null;
     const interactivePane=liveRoute()&&visible(header,viewport)&&visible(main,viewport)&&visible(activePane,viewport)&&
-      [...activePane.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]')]
+      [...activePane.querySelectorAll(ENABLED_CONTROL)]
         .some(control=>visible(control,viewport,true));
     // Atlas is a separate website-owned tree. It can be the initial view
     // after a reload, with no passive canvas present. Require the real
@@ -1216,7 +1235,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
       [...dock.querySelectorAll('button[role="tab"]:not(:disabled),button[data-testid^="ws-add-"]:not(:disabled)')]
         .some(control=>visible(control,viewport,true));
     return {tree, dialog, interactive:tree||interactiveDialog||interactivePane||
-      interactiveAtlas||interactiveNostalgia||interactiveWorkstation, header, main, pane, canvas, shell, right,
+      interactiveAtlas||interactiveNostalgia||interactiveWorkstation, header, main, nav, tab, compact, pane, canvas, shell, right,
       workstation, nostalgia:interactiveNostalgia, atlasSelected};
   }
 
@@ -1306,6 +1325,8 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
 
   function regions(layout, viewport, hud) {
     const result = [];
+    addRect(result,layout.header,viewport);
+    if (layout.compact) addRect(result,layout.nav,viewport);
     for (const element of doc.querySelectorAll(CORE)) addRect(result, element, viewport);
     for (const rect of hud) result.push(rect);
     addRect(result, updateButton, viewport);
@@ -1388,10 +1409,9 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     if (nostalgia) return {main:nostalgia,paneId:'tabpanel-'+target,
       button:nostalgia.querySelector('button[data-testid="pob-mode-'+target+'"]'),
       current:()=>nostalgia.querySelector('button[data-testid^="pob-mode-"][aria-pressed="true"]')};
-    const main=doc.querySelector('main.desk-work');
-    const tabs=()=>[...doc.querySelectorAll('header.desk-toolbar button[role="tab"][data-desk-view]')];
-    return main && {main,paneId:'tabpanel-'+target,button:tabs().find(e=>e.dataset.deskView===target),
-      current:()=>tabs().find(e=>e.dataset.deskView===main.dataset.deskTab)};
+    const {main,nav}=buildNavigation();
+    return main && nav && {main,paneId:'tabpanel-'+target,button:sectionTab(nav,target),
+      current:()=>sectionTab(nav,currentSection(main,nav))};
   }
 
   function priorGuideDialog() {
@@ -1549,8 +1569,8 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
       previousPane?.removeAttribute('data-overexile-guide-pane');
       guidePane?.setAttribute('data-overexile-guide-pane','');
     }
-    const detail=guidePane && guideSession.detail ? doc.querySelector(kind==='inventory'?
-      'aside.desk-insp [data-testid="inspector-item"]':'aside.desk-insp [data-testid="inspector-gem"]') : null;
+    const detail=guidePane && guideSession.detail ? doc.querySelector(INSPECTOR+(kind==='inventory'?
+      ' [data-testid="inspector-item"]':' [data-testid="inspector-gem"]')) : null;
     if (guideDetail!==detail) {
       guideDetail?.removeAttribute('data-overexile-guide-detail');
       guideDetail=detail;
@@ -1799,7 +1819,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     const viewport=[win.innerWidth,win.innerHeight];
     if (!liveRoute() || preferredMode==='collapsed' || websiteLayout(viewport).dialog) return;
     if (!visible(doc.querySelector('#tabpanel-config'),viewport) && !clickSiteControl(
-      'button[role="tab"][aria-controls="tabpanel-config"], header.desk-toolbar [data-desk-view="config"], '+
+      'button[role="tab"][aria-controls="tabpanel-config"], '+DESK_HEADER+' [data-desk-view="config"], '+
       '[data-testid="pob-mode-config"]', viewport)) return;
     // React can mount the selected pane after its tab handler returns.
     configJump={until:Date.now()+2000,chapter:null};
@@ -1823,9 +1843,18 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
 
   function syncConfigSelection(selected) {
     const state=configSelection;
+    const picker=configOption.parentElement;
     state.link=markConfigEntry(configLink,'aria-current',selected,state.link);
     state.section=markConfigEntry(controls,'data-section-active',selected,state.section);
+    if (picker && selected && !configOption.selected) {
+      state.nativeValue=picker.value;
+      configOption.selected=true;
+    }
     if (!selected) {
+      if (picker && configOption.selected) {
+        const link=configLink.parentElement?.querySelector('[aria-current="true"]');
+        picker.value=link?.dataset.testid?.replace(/^config-index-/,'') || state.nativeValue || picker.options[0].value;
+      }
       configSelection=null;
       win.clearTimeout(configArrivalTimer);
       controls.removeAttribute('data-se-arrival');
@@ -1865,6 +1894,8 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     if (index && configLink.parentElement!==index)
       configLink.className=(notesLink || index.querySelector('button'))?.className || '';
     placeConfigEntry(index,notesLink,configLink);
+    const picker=pane?.querySelector('select[data-testid="config-section-select"]');
+    placeConfigEntry(picker,picker?.querySelector('option[value="notes"]'),configOption);
     if (configSelection) syncConfigSelection(configSelection.pane===pane && !!chapter &&
       preferredMode!=='collapsed' && visible(pane,viewport));
     if (!configJump) return;
@@ -1972,6 +2003,11 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     return true;
   }
 
+  function toolbarActions(header) {
+    return header?.querySelector('.desk-tb-r') || header?.querySelector(
+      '[data-testid="desk-toggle-inspector"],[data-testid="desk-menu-button"],[data-testid="header-more-button"]')?.parentElement;
+  }
+
   function positionVersion(layout,viewport) {
     if (!versionControls) return;
     const banner=liveRoute() && [...doc.querySelectorAll('[data-testid="ptr-promo-banner"],[data-testid="ptr-active-banner"]')]
@@ -1997,7 +2033,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     const toggle=banner?.querySelector?.('[data-testid="ptr-banner-toggle"]');
     const siteRelease=banner?.querySelector?.('[data-testid="ptr-changelog-button"],[data-testid="ptr-open-current-build"]');
     const toolbar=layout.nostalgia ? doc.querySelector('[data-testid="pob-top-band"] [data-testid="pob-character-controls"]') :
-      layout.header?.querySelector('.desk-tb-r');
+      toolbarActions(layout.header);
     const row=toggle?.parentElement || siteRelease?.parentElement || (liveRoute() && visible(toolbar,viewport) && toolbar);
     if (!row) {versionControls.remove();return;}
     setAttr(versionButton,'data-overexile-version',banner?'revision-strip':'toolbar');
@@ -2010,7 +2046,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
   function positionControls(layout, viewport) {
     positionVersion(layout,viewport);
     const header=layout.header;
-    const compare=header?.querySelector(COMPARE_BUTTON);
+    const compare=sectionTab(layout.nav,'compare');
     const compareRect=visible(compare,viewport)?rawRect(compare):null;
     const legacy=layout.nostalgia ? doc.querySelector('[data-testid="pob-mode-history"]') : null;
     const reference=compareRect?compare:header?.querySelector('button') || legacy;
@@ -2024,13 +2060,17 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     }
     if (compareRect) for (const element of [modeSwitch,updateButton])
       setCss(element,'--oe-trigger-height',Math.max(24,Math.min(44,Math.round(compareRect.height)))+'px');
-    const tablist=compare?.closest('nav.desk-seg[role="tablist"]');
+    const tablist=compare?.closest('nav[role="tablist"]');
     const anchor=compareRect&&tablist&&compare.parentElement===tablist ? compare :
       visible(legacy,viewport) ? legacy : null;
-    const workstationTools=layout.workstation ? header?.querySelector('.desk-tb-r') : null;
-    if (anchor || workstationTools) {
+    const tools=layout.compact ? (versionControls?.isConnected?versionControls:header) :
+      layout.workstation ? toolbarActions(header) : null;
+    if (anchor || tools) {
       if (anchor && anchor.nextElementSibling!==modeSwitch) anchor.after(modeSwitch);
-      if (!anchor && modeSwitch.parentElement!==workstationTools) workstationTools.prepend(modeSwitch);
+      if (!anchor && modeSwitch.parentElement!==tools) {
+        if (layout.compact) tools.append(modeSwitch);
+        else tools.prepend(modeSwitch);
+      }
       setAttr(modeSwitch,'data-overexile-anchor','toolbar');
       modeSwitch.style.removeProperty('left');
       modeSwitch.style.removeProperty('top');
@@ -2771,10 +2811,10 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     if (!liveRoute()) return false;
     const viewport=[win.innerWidth,win.innerHeight],layout=websiteLayout(viewport);
     if (layout.dialog) return false;
-    if (layout.main?.getAttribute('data-desk-tab')==='tree' && !layout.workstation) {
+    if (layout.tab==='tree' && !layout.workstation) {
       return layout.atlasSelected && clickSiteControl('[data-testid="tree-mode-passives"]',viewport);
     }
-    if (!clickSiteControl('header.desk-toolbar button[role="tab"][data-desk-view="tree"], '+
+    if (!clickSiteControl('button[role="tab"][aria-controls="tabpanel-tree"], '+DESK_HEADER+' button[role="tab"][data-desk-view="tree"], '+
       '[data-testid="ws-tab-tree"], [data-testid="pob-mode-tree"]',viewport)) return false;
     // A parked Tree tab can remember Atlas. Wait for the site's new tab
     // to mount before selecting Passives, without clicking through a dialog.
@@ -2866,7 +2906,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
         const viewport=[win.innerWidth,win.innerHeight],layout=websiteLayout(viewport);
         const build=readCurrentSelection(readUi(viewport));
         const ready=!!siteTreeGeometry(layout,viewport);
-        const tab=layout.main?.getAttribute('data-desk-tab');
+        const tab=layout.tab;
         const awaitingTree=mode==='game'&&!layout.tree&&!!tab&&tab!=='tree';
         if (build&&!layout.dialog&&((mode==='planner'&&effectiveMode==='game'&&ready)||
             (mode==='game'&&(ready||awaitingTree)))) startCameraSync(mode,build,awaitingTree,viewport);
@@ -3258,6 +3298,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
       configLink.setAttribute('data-overexile-config-link','');
       configLink.setAttribute('aria-controls',controls.id);
       configLink.addEventListener('click',openConfig);
+      configOption=new win.Option('OverExile','overexile');
       const reportBug=doc.createElement('button');
       reportBug.type='button';reportBug.setAttribute('data-overexile-report-bug','');
       reportBug.textContent='Report bug';reportBug.title='Open the OverExile bug-report template in your browser';
@@ -3476,7 +3517,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     const layout = websiteLayout(viewport);
     if (passiveTabUntil) {
       if (Date.now()>passiveTabUntil || layout.dialog || layout.workstation || layout.nostalgia) passiveTabUntil=0;
-      else if (layout.main?.getAttribute('data-desk-tab')==='tree') {
+      else if (layout.tab==='tree') {
         if (!layout.atlasSelected || clickSiteControl('[data-testid="tree-mode-passives"]',viewport)) passiveTabUntil=0;
       }
     }
@@ -3564,7 +3605,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
 
     const search_query=mode!=='collapsed'&&layout.tree?ui?.searchQuery||'':'';
     const search_ids=search_query?ui.searchIds:[];
-    const planner_dirty=!!ui&&!!doc.querySelector('header.desk-toolbar [data-testid="desk-save"] .desk-tb-save-dot');
+    const planner_dirty=!!ui&&!!doc.querySelector(DESK_HEADER+' [data-testid="desk-save"] .desk-tb-save-dot');
     const planner_ptr=ui?realmPrefix(win.location.pathname)===PTR_PREFIX:undefined;
     const state = {mode, tree: !guide&&mode!=='collapsed'&&layout.tree, interactive:guide?true:mode!=='collapsed'&&layout.interactive,
       ...(guide?{game_panel:guide.kind}:{}), show_allocated:showAllocated, highlight_colors:highlightColors,
@@ -3704,6 +3745,18 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
       doc.addEventListener(type,blockPoe1,{capture:true,passive:false});
     doc.addEventListener('click',focusBuildImport,{capture:true,passive:true});
     doc.addEventListener('click',rememberSavedOpen,{capture:true,passive:true});
+    // Compact Config uses a native section picker. Let the site handle all
+    // of its own sections, and route only the injected option to our card.
+    for (const type of ['input','change']) doc.addEventListener(type,event=>{
+      if (event.target!==configOption.parentElement) return;
+      if (configOption.selected) {
+        event.stopPropagation();
+        if (event.type==='change') openConfig();
+      } else if (configSelection) {
+        configJump=null;
+        syncConfigSelection(false);
+      }
+    },{capture:true,passive:true});
     doc.addEventListener('click',event=>{
       if (guidePane?.contains(event.target) && event.target.closest(
         '[data-testid^="items-text-row-"], [data-testid^="items-doll-slot-"], [data-picker-anchor]')) {

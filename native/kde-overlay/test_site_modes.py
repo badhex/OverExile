@@ -91,7 +91,7 @@ def wait_snapshot(mode, tree=None, timeout=25):
         print("SITE did not reach snapshot", mode, tree, "last", recent, flush=True)
         print("SITE DOM diagnostic", evaluate(r"""(() => ({
           path:location.pathname, mode:document.documentElement.dataset.overexileMode,
-          header:!!document.querySelector('header.desk-toolbar'),
+          header:!!document.querySelector('header:is([data-testid=desk-toolbar],.desk-toolbar)'),
           main:document.querySelector('main.desk-work')?.getAttribute('data-desk-tab'),
           pane:!!document.querySelector('#tabpanel-tree'),
           canvas:!!document.querySelector('canvas.se-tree-bleed-canvas[data-tree-stage="passive"]')
@@ -294,7 +294,7 @@ try:
     assert planning["rects"] == planning["panel_rects"] == [{"x": 0, "y": 0, "width": w, "height": h}]
     require_center("planning", screenshot("site-planning"), opaque=True)
     opened = evaluate(r"""(() => {
-      const header=document.querySelector('header.desk-toolbar');
+      const header=document.querySelector('header:is([data-testid=desk-toolbar],.desk-toolbar)');
       const b=[...header.querySelectorAll('button')].find(button=>
         /Lv\s*\d+\s+Ranger/.test(button.textContent));
       if (!b) return false;
@@ -314,7 +314,7 @@ try:
     require_center("closed-dialog-planning", screenshot("site-dialog-closed"), opaque=True)
 
     def site_tab(name):
-        selector = f'header.desk-toolbar button[role="tab"][data-desk-view="{name}"]'
+        selector = f'header:is([data-testid=desk-toolbar],.desk-toolbar) button[role="tab"][data-desk-view="{name}"]'
         assert evaluate("""(() => {
             const b=document.querySelector("""+json.dumps(selector)+""");
             if(!b||b.disabled||!b.getBoundingClientRect().width)return false;
