@@ -1215,10 +1215,17 @@ private:
             && QGuiApplication::focusWindow() == window_->windowHandle();
         if (!keyboardEligible)
             cancelKeyboardFocus();
-        if (shell_)
-            shell_->setKeyboardInteractivity(!keyboardEligible || !keyboardRequested_ || !stacking_.ready()
+        if (shell_) {
+            const auto interactivity = !keyboardEligible || !keyboardRequested_ || !stacking_.ready()
                 ? LayerShellQt::Window::KeyboardInteractivityNone
-                : LayerShellQt::Window::KeyboardInteractivityOnDemand);
+                : LayerShellQt::Window::KeyboardInteractivityOnDemand;
+            if (shell_->keyboardInteractivity() != interactivity) {
+                shell_->setKeyboardInteractivity(interactivity);
+                // Layer-shell applies this setting on wl_surface.commit. An
+                // idle gem editor may have no pending WebEngine paint.
+                window_->update();
+            }
+        }
         // An empty QRegion resets Qt's mask to full input. A nonempty
         // off-surface region instead accepts no pointer input.
         if (input.isEmpty())

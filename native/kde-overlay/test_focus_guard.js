@@ -147,6 +147,25 @@ for (const reason of ['foreign', 'minimized', 'desktop', 'activity', 'output', '
     assert.ok(!f.constrained(f.dock, f.game), 'Switching applications retained the guide dock ordering');
 }
 
+{
+    const f = fixture();
+    f.helper.wantsInput = true;
+    let active = f.game, committed = false;
+    Object.defineProperty(f.ws, 'activeWindow', {
+        get: () => active,
+        set: next => { if (committed) active = next; }
+    });
+    const edit = {...f.lease, guide_editor: true, keyboard_ready: true};
+    f.policy.update(edit);
+    assert.equal(active, f.game);
+    committed = true;
+    f.policy.update(edit);
+    assert.equal(active, f.helper, 'The guide field must receive focus once its layer role commits');
+    active = f.game;
+    f.policy.update(edit);
+    assert.equal(active, f.game, 'A completed edit must not reacquire focus');
+}
+
 for (const old of [{above: true, below: false}, {above: false, below: true}]) {
     const f = fixture();
     f.game.keepAbove = old.above;

@@ -127,8 +127,10 @@ function createFullscreenFocusGuard(workspace, helperPid) {
         function ready() {
             if (active === browser) activatedEpoch = lease.epoch;
             if (browser && browser.wantsInput && lease.keyboard_ready && activatedEpoch !== lease.epoch) {
-                activatedEpoch = lease.epoch;
                 workspace.activeWindow = browser;
+                // The Wayland role change can commit a frame after its DBus
+                // acknowledgement. Count only a focus change KWin accepted.
+                if (workspace.activeWindow === browser) activatedEpoch = lease.epoch;
             }
             return 'ready';
         }
