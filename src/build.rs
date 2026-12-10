@@ -105,6 +105,7 @@ pub struct TreeNode {
     pub is_notable: bool,
     pub is_keystone: bool,
     pub is_jewel_socket: bool,
+    pub is_generic_attribute: bool,
 }
 
 impl TreeNode {
@@ -273,6 +274,8 @@ struct ExportNode {
     is_keystone: bool,
     #[serde(default)]
     is_jewel_socket: bool,
+    #[serde(default)]
+    is_generic_attribute: bool,
     #[serde(rename = "in", default)]
     incoming: Vec<ExportNodeId>,
     #[serde(default)]
@@ -421,6 +424,7 @@ impl TreeGraph {
                     is_notable: node.is_notable,
                     is_keystone: node.is_keystone,
                     is_jewel_socket: node.is_jewel_socket,
+                    is_generic_attribute: node.is_generic_attribute,
                 },
             );
             ensure!(old.is_none(), "Duplicate numeric passive node ID");

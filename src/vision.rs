@@ -2006,6 +2006,72 @@ fn icon_is_muted(image: &RgbImage, p: Point, radius: f64, surface: TreeSurface) 
         && rim_sum <= 92 * rim_count
 }
 
+/// On a generic PoE2 attribute slot the unchosen glyph is a neutral plus.
+/// Its four arms survive effects crossing the rim or the incident paths.
+fn unchosen_attribute_glyph(
+    image: &RgbImage,
+    p: Point,
+    scale: f64,
+    separation: f64,
+    surface: TreeSurface,
+) -> bool {
+    let arm = (18. * scale).round().max(1.);
+    let reach = (arm + 1.5) * std::f64::consts::SQRT_2;
+    if reach > separation * 0.46
+        || !surface.contains(
+            p.x,
+            p.y,
+            f64::from(image.width()),
+            f64::from(image.height()),
+            reach,
+        )
+    {
+        return false;
+    }
+    let spread = |rgb: [u8; 3]| rgb[0].max(rgb[1]).max(rgb[2]) - rgb[0].min(rgb[1]).min(rgb[2]);
+    // Registration and direct half-resolution capture can place the glyph
+    // center on an adjacent pixel. Keep the entire sample within this slot.
+    for dy in [-1., 0., 1.] {
+        for dx in [-1., 0., 1.] {
+            let sample = |x, y| sample_rgb(image, p.x.round() + dx + x, p.y.round() + dy + y);
+            let center = sample(0., 0.);
+            if !(115..=225).contains(&luminance(center)) || spread(center) > 28 {
+                continue;
+            }
+            let arms = [
+                sample(-arm, 0.),
+                sample(arm, 0.),
+                sample(0., -arm),
+                sample(0., arm),
+            ];
+            let corners = [
+                sample(-arm, -arm),
+                sample(arm, -arm),
+                sample(-arm, arm),
+                sample(arm, arm),
+            ];
+            if arms.iter().any(|&c| spread(c) > 30 || luminance(c) < 75)
+                || corners.iter().any(|&c| spread(c) > 60)
+            {
+                continue;
+            }
+            let [left, right, top, bottom] = arms.map(luminance);
+            let shade = corners.map(luminance);
+            // Both strokes must stand out from the diagonal background.
+            // A bright disk, a single blue stripe, and chosen colored
+            // stat glyphs cannot supply this cross.
+            let weaker_axis = f64::from((left + right).min(top + bottom)) / 2.;
+            let background = f64::from(shade.iter().sum::<i32>()) / 4.;
+            if weaker_axis >= background + 17.
+                && left.min(right).min(top).min(bottom) >= shade.into_iter().min().unwrap() + 15
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[derive(Clone, Copy)]
 struct LinkCenter {
     point: Point,
@@ -2191,10 +2257,9 @@ fn possible_active_pixel(rgb: [u8; 3]) -> bool {
     luminance(rgb) > 110 || (high >= 125 && high - low >= 55)
 }
 
-/// A cropped far endpoint provides no new inactive-link proof. It can
-/// only corroborate continuity, and a visible active prefix outside the
-/// verified icon frame must still veto that continuity.
-fn cropped_prefix_clear(
+/// Check the exposed part of a path just beyond a verified icon rim
+/// for a contradictory active or weapon-set stroke.
+fn incident_prefix_clear(
     image: &RgbImage,
     p: Point,
     q: Point,
@@ -3035,6 +3100,7 @@ fn scan_allocations(
     let mut result = Vec::new();
     let classic_surface = surface.game() == Game::Poe1;
     let classic = graph.filter(|g| classic_surface && g.game == Game::Poe1);
+    let poe2 = graph.filter(|g| !classic_surface && g.game == Game::Poe2);
     let mastery = |id: &u32| classic.is_some_and(|g| g.nodes.get(id).is_some_and(|n| n.is_mastery));
     for node in nodes {
         if hover.is_some_and(|(hit, _)| hit.id != node.id) {
@@ -3092,7 +3158,7 @@ fn scan_allocations(
                     && positions.get(&id).is_some_and(|q| {
                         !surface.contains(q.x, q.y, width, height, 0.0)
                             && !surface.tooltip_occludes(q.x, q.y, width, height, 0.0)
-                            && cropped_prefix_clear(
+                            && incident_prefix_clear(
                                 image,
                                 p,
                                 *q,
@@ -3203,9 +3269,37 @@ fn scan_allocations(
             }
             _ => false,
         };
+        let unchosen_attribute = || {
+            let slot = poe2.and_then(|g| g.nodes.get(&node.id));
+            if visible_dim == 0
+                || !slot.is_some_and(|n| n.is_generic_attribute)
+                || !unchosen_attribute_glyph(image, p, registration.scale, separation, surface)
+            {
+                return false;
+            }
+            node.neighbors.iter().all(|id| {
+                let pair = key(node.id, *id);
+                if ambiguous_edges.contains(&pair) || ambiguous.contains(id) {
+                    return false;
+                }
+                if links.get(&pair) == Some(&LinkEvidence::Dim) {
+                    return true;
+                }
+                let Some(&q) = positions.get(id) else {
+                    return true; // A class start has no playable icon.
+                };
+                let center = geometry.get(&pair).copied().flatten();
+                // A jewel radius can cross one end. A weapon-set stroke
+                // follows the path out of both rims.
+                incident_prefix_clear(image, p, q, center, r.outer, unit, surface)
+                    || icons.get(id).is_some_and(|(_, other, _)| {
+                        incident_prefix_clear(image, q, p, center, other.outer, unit, surface)
+                    })
+            })
+        };
         let allocation = if matches!(frame, FrameEvidence::Allocated) {
             Allocation::Allocated
-        } else if (observed_edge && all_dim && muted) || inactive_frame {
+        } else if (observed_edge && all_dim && muted) || inactive_frame || unchosen_attribute() {
             Allocation::Unallocated
         } else {
             Allocation::Unknown
@@ -6036,6 +6130,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn poe2_jewel_radius_crossing_a_path_preserves_an_unchosen_attribute() {
+        let graph = crate::build::TreeGraph::from_json(r#"{"tree":"Default","nodes":{
+            "1":{"id":"travel","name":"Attribute","isGenericAttribute":true,"x":0,"y":0,"out":[2,3]},
+            "2":{"id":"west","name":"West","x":-500,"y":0},
+            "3":{"id":"east","name":"East","x":500,"y":0}
+        }}"#).unwrap();
+        let world: Vec<_> = graph
+            .nodes
+            .values()
+            .map(|n| WorldNode {
+                id: n.id,
+                x: n.x,
+                y: n.y,
+                neighbors: n.neighbors.clone(),
+            })
+            .collect();
+        let edges: Vec<_> = graph.edges.iter().map(WorldEdge::from).collect();
+        let reg = Registration {
+            scale: 0.12,
+            tx: 450.,
+            ty: 240.,
+            confidence: 1.,
+        };
+        let mut image = scene(1280, 720);
+        paint_link(&mut image, (390., 240.), (510., 240.), [56, 48, 37]);
+        paint_link(&mut image, (473., 224.), (490., 255.), [128, 170, 245]);
+        for x in [390., 450., 510.] {
+            paint_passive_frame(&mut image, (x, 240.), 6., [83, 70, 55], [45, 42, 39]);
+        }
+        let state = |im: &RgbImage| {
+            scan_tree_allocations(
+                im,
+                &world,
+                &edges,
+                &reg,
+                TreeSurface::default(),
+                Some(&graph),
+            )
+            .observations
+            .into_iter()
+            .find(|o| o.node.id == 1)
+            .unwrap()
+            .node
+            .allocation
+        };
+        // A spent travel passive has a colored attribute glyph. The neutral
+        // plus is still visible on an unspent passive behind the jewel radius.
+        for (glyph, expected) in [
+            ([170, 168, 159], Allocation::Unallocated),
+            ([90, 70, 220], Allocation::Unknown),
+        ] {
+            paint_link(&mut image, (447., 240.), (453., 240.), glyph);
+            paint_link(&mut image, (450., 237.), (450., 243.), glyph);
+            assert_eq!(state(&image), expected);
+            if expected == Allocation::Unallocated {
+                let mut weapon_set = image.clone();
+                paint_link(&mut weapon_set, (457., 240.), (503., 240.), [70, 105, 245]);
+                assert_ne!(state(&weapon_set), Allocation::Unallocated);
+            }
+        }
+        paint_link(&mut image, (450., 240.), (510., 240.), [230, 190, 130]);
+        assert_eq!(state(&image), Allocation::Allocated);
     }
 
     #[test]

@@ -1687,8 +1687,8 @@ fn exposed_paths(
 
 /// Actual allocation is a comparison, not a second painted copy of the
 /// build. Retain matching nodes only as endpoints of differing connections.
-/// Unknown/ambiguous allocations never assert a difference. Previously
-/// confirmed clipped endpoints can retain exposed portions of their marks.
+/// A planned connection is missing if either end is confirmed unspent.
+/// Its other endpoint needs an unambiguous position to draw the path.
 fn make_difference_projection(
     frame: &FrameUpdate,
     selection: &BuildSelection,
@@ -1757,7 +1757,7 @@ fn make_difference_projection(
     let points: BTreeMap<_, _> = unique
         .into_values()
         .flatten()
-        .filter(|n| n.allocation != Allocation::Unknown)
+        .filter(|n| n.planned || n.allocation != Allocation::Unknown)
         .map(|n| (n.id, n))
         .collect();
     let colors = &snapshot.highlight_colors;
@@ -3965,10 +3965,14 @@ mod tests {
             .all(|n| n["color"] == "#ff3545" && n["y"] == 200.));
         assert_eq!(
             paths.len(),
-            4,
-            "include links from a mismatch to its matching allocated neighbor: {paths:?}"
+            5,
+            "a verified missing passive also needs its path to a visible planned neighbor with an unreadable state"
         );
-        assert_eq!(paths.iter().filter(|p| p["color"] == "#00e5ff").count(), 2);
+        assert_eq!(paths.iter().filter(|p| p["color"] == "#00e5ff").count(), 3);
+        assert!(paths
+            .iter()
+            .any(|p| p["kind"] == "missing" && p["points"] == json!([[300., 100.], [300., 200.]])));
+        assert!(nodes.iter().all(|n| n["x"] != 300. || n["y"] != 200.));
         assert_eq!(paths.iter().filter(|p| p["color"] == "#ff3545").count(), 2);
         assert!(
             paths
@@ -4033,7 +4037,7 @@ mod tests {
                 .count(),
             2
         );
-        assert_eq!(shown_paths.len(), 5);
+        assert_eq!(shown_paths.len(), 6);
         assert!(shown_paths.iter().any(
             |p| p["kind"] == "completed" && p["points"] == json!([[100., 100.], [300., 300.]])
         ));
