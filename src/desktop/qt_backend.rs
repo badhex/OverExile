@@ -35,6 +35,7 @@ struct BrowserRegions {
     visual: Vec<Rect>,
     mode: Option<Mode>,
     guide_frame: Option<Rect>,
+    guide_cutouts: Vec<Rect>,
     guide_editing: bool,
     guide_buttons: Option<[Rect; 2]>,
 }
@@ -159,7 +160,7 @@ impl Helper {
         self.send(json!({
             "cmd": "regions", "rects": layout.input, "visual_rects": layout.visual,
             "mode": layout.mode, "guide_frame": layout.guide_frame, "guide_editing": layout.guide_editing,
-            "guide_buttons": layout.guide_buttons
+            "guide_buttons": layout.guide_buttons, "guide_cutouts": layout.guide_cutouts
         }))
     }
     fn planning_command(&mut self, command: HostCommand) -> Result<()> {
@@ -794,6 +795,11 @@ pub(super) fn run(
                     visual: s.panel_regions(dims.0, dims.1),
                     mode: Some(s.mode),
                     guide_frame,
+                    guide_cutouts: if s.mode == Mode::Guide {
+                        frame.guide_cutouts_at(dims.0, dims.1)
+                    } else {
+                        Vec::new()
+                    },
                     guide_editing: guide_frame.is_some() && s.guide_editing,
                     guide_buttons: s.guide_buttons,
                 }

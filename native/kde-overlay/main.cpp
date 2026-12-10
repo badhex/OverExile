@@ -813,7 +813,8 @@ private:
             const auto rects = object.value("rects").toArray();
             const auto visuals = object.value("visual_rects");
             const auto visualRects = visuals.isArray() ? visuals.toArray() : rects;
-            if (rects.size() > MaxRegions || visualRects.size() > MaxRegions) {
+            const auto cutouts = object.value("guide_cutouts").toArray();
+            if (rects.size() > MaxRegions || visualRects.size() > MaxRegions || cutouts.size() > MaxRegions) {
                 fail("too many native regions");
                 return;
             }
@@ -830,6 +831,7 @@ private:
             const auto buttons = object.value("guide_buttons").toArray();
             guideButtons_ = buttons.size() == 2 ? regionFromRects(buttons) : QRegion();
             guideFrame_ = mode == QStringLiteral("guide") ? object.value("guide_frame") : QJsonValue();
+            guideCutouts_ = mode == QStringLiteral("guide") ? cutouts : QJsonArray();
             guideEditing_ = guideFrame_.isObject() && object.value("guide_editing").toBool();
             if (mode_ == QStringLiteral("collapsed")) {
                 hotkeyRequested_ = false;
@@ -1179,7 +1181,7 @@ private:
     {
         if (!window_)
             return;
-        QRegion input, visual;
+        QRegion input, visual, frameCrops;
         QRect frame;
         if (ready_ && visible_ && !interactionBlocked() && (!shell_ || configured_)) {
             if (plannerOnly_) {
@@ -1187,27 +1189,35 @@ private:
             } else {
                 input = regionFromRects(regions_);
                 visual = regionFromRects(visualRegions_);
-                if (mode_ == QStringLiteral("guide") && guideFrame_.isObject())
+                if (mode_ == QStringLiteral("guide") && !visual.isEmpty()) {
                     frame = regionFromRects(QJsonArray{guideFrame_}).boundingRect();
+                    const auto cutouts = regionFromRects(guideCutouts_);
+                    input -= cutouts;
+                    visual -= cutouts;
+                    frameCrops = QRegion(frame) - cutouts;
+                }
             }
         }
         // QRegion decomposes the union into disjoint rectangles. Crops must
         // not overlap, or translucent website pixels would blend twice.
         // Fail closed if a pathological layout yields too many textures.
         constexpr int MaxCrops = 256;
-        if (visual.rectCount() > MaxCrops || (!plannerOnly_ && visual.isEmpty())) {
+        if (visual.rectCount() + frameCrops.rectCount() > MaxCrops || (!plannerOnly_ && visual.isEmpty() && frameCrops.isEmpty())) {
             visual = {};
             input = {};
             frame = {};
+            frameCrops = {};
             clearProjection();
         }
-        if (visual != lastVisualRegion_ || frame != lastGuideFrame_ || !visualInitialized_) {
-            QVariantList crops;
-            for (const QRect &r : visual) {
-                crops.append(QVariantMap{{"x", r.x()}, {"y", r.y()},
-                    {"width", r.width()}, {"height", r.height()}});
-            }
-            invokeBrowser("nativeRegions", QVariantMap{{"crops", crops}, {"frame", frame}});
+        if (visual != lastVisualRegion_ || frame != lastGuideFrame_ || frameCrops != lastFrameCrops_ || !visualInitialized_) {
+            auto rectangles = [](const QRegion &region) {
+                QVariantList list;
+                for (const QRect &r : region)
+                    list.append(QVariantMap{{"x", r.x()}, {"y", r.y()}, {"width", r.width()}, {"height", r.height()}});
+                return list;
+            };
+            invokeBrowser("nativeRegions", QVariantMap{{"crops", rectangles(visual)}, {"frame", frame}, {"frameCrops", rectangles(frameCrops)}});
+            lastFrameCrops_ = frameCrops;
             lastVisualRegion_ = visual;
             lastGuideFrame_ = frame;
             visualInitialized_ = true;
@@ -1665,11 +1675,11 @@ private:
     std::vector<std::pair<quint64, QImage>> siteImages_;
     overexile::ProjectionMailbox projectionMailbox_;
     LayerShellQt::Window *shell_ = nullptr;
-    QJsonArray regions_, visualRegions_;
+    QJsonArray regions_, visualRegions_, guideCutouts_;
     QJsonValue guideFrame_;
     QRect lastGuideFrame_;
     QString mode_;
-    QRegion lastVisualRegion_;
+    QRegion lastVisualRegion_, lastFrameCrops_;
     bool visualInitialized_ = false;
     bool initialized_ = false, configured_ = false, stopping_ = false, plannerOnly_ = false;
     bool authenticationActive_ = false, navigationPending_ = false;

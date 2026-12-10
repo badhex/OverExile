@@ -172,6 +172,23 @@ try:
     send("regions", rects=panels, visual_rects=panels, mode="game")
     assert clear(screenshot("tooltip-hidden")["center"]), "Tooltip pixels survived hover-out"
 
+    # A game tooltip can overlap an opaque guide control and the independently
+    # drawn translucent frame in the same capture. Move it, then close it.
+    guide = dict(rects=[panels[0]], visual_rects=[panels[0]], mode='guide',
+                 guide_frame={'x':100,'y':100,'width':400,'height':300})
+    send('regions', **guide, guide_cutouts=[{'x':120,'y':150,'width':220,'height':100}])
+    screenshot('guide-tooltip')
+    guided = Image.open(tmp/'guide-tooltip.png').convert('RGBA')
+    assert all(clear(guided.getpixel(p)) for p in [(121,151),(219,249),(300,200)])
+    assert opaque((29,70,210), guided.getpixel((118,200))) and 110 < guided.getpixel((342,200))[3] < 165
+    send('regions', **guide, guide_cutouts=[{'x':280,'y':200,'width':160,'height':80}])
+    screenshot('guide-tooltip-moved')
+    moved = Image.open(tmp/'guide-tooltip-moved.png').convert('RGBA')
+    assert opaque((29,70,210), moved.getpixel((150,200))) and clear(moved.getpixel((360,240)))
+    send('regions', **guide)
+    screenshot('guide-tooltip-closed')
+    assert 110 < Image.open(tmp/'guide-tooltip-closed.png').convert('RGBA').getpixel((360,240))[3] < 165
+
     result = evaluate("(()=>{document.getElementById('native-alpha-pane').remove();return true})()")
     assert result is True
     send("regions", rects=[{"x":770,"y":20,"width":120,"height":50}],

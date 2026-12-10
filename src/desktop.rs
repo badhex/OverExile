@@ -155,6 +155,8 @@ struct FrameUpdate {
     target: Option<GameTarget>,
     tree: bool,
     game_panel: Option<GamePanel>,
+    // Normalized rectangles measured on this game frame, independent of the website layout.
+    guide_cutouts: Vec<Rect>,
     captured_at: Instant,
     size: (u32, u32),
     surface: TreeSurface,
@@ -175,6 +177,7 @@ impl FrameUpdate {
             target: None,
             tree: false,
             game_panel: None,
+            guide_cutouts: Vec::new(),
             captured_at: Instant::now(),
             size: (0, 0),
             surface: TreeSurface::default(),
@@ -185,6 +188,22 @@ impl FrameUpdate {
             active_links: BTreeSet::new(),
             locked,
         }
+    }
+
+    fn guide_cutouts_at(&self, width: f64, height: f64) -> Vec<Rect> {
+        self.guide_cutouts
+            .iter()
+            .map(|r| {
+                let x = (r.x * width).floor();
+                let y = (r.y * height).floor();
+                Rect {
+                    x,
+                    y,
+                    width: ((r.x + r.width) * width).ceil() - x,
+                    height: ((r.y + r.height) * height).ceil() - y,
+                }
+            })
+            .collect()
     }
 
     fn screen_open(&self) -> bool {
@@ -786,6 +805,11 @@ fn start_capture(
                 let panels = panel_tracker.detect(&frame.image);
                 let detected = vision::passive_tree_surface_with_panels(&frame.image, panels);
                 let (tree, game_panel) = screens.observe(detected.is_some(), panels);
+                let guide_cutouts = if game_panel.is_some() {
+                    vision::guide_tooltips(&frame.image, panels)
+                } else {
+                    Vec::new()
+                };
                 let surface = detected.unwrap_or_default();
                 let fast = if tree {
                     tracker
@@ -801,6 +825,7 @@ fn start_capture(
                     target: Some(frame.target.clone()),
                     tree,
                     game_panel,
+                    guide_cutouts: guide_cutouts.clone(),
                     captured_at: now,
                     size,
                     surface,
@@ -899,6 +924,7 @@ fn start_capture(
                     target: Some(frame.target),
                     tree,
                     game_panel,
+                    guide_cutouts,
                     captured_at: now,
                     size,
                     surface,
@@ -1349,6 +1375,7 @@ fn run_session() -> Result<SessionEnd> {
     let mut configured_at = Instant::now();
     let mut visible = options.planner_only && !options.start_paused;
     let mut last_regions = Vec::<Rect>::new();
+    let mut last_guide_cutouts = Vec::<Rect>::new();
     let mut accepts_keyboard = options.planner_only;
     let mut guide_sync = GuideSync::new();
     let mut guide_import = GuideImport::default();
@@ -1445,6 +1472,7 @@ fn run_session() -> Result<SessionEnd> {
                 }
             }
             Event::UserEvent(UserEvent::PageReset) => {
+                last_guide_cutouts.clear();
                 search_hotkey.set_active(false);
                 guide_presentation = GuidePresentation::default();
                 updates.rotate_toolbar_offer();
@@ -1759,7 +1787,16 @@ fn run_session() -> Result<SessionEnd> {
                         overlay_focus,
                     ));
                     search_hotkey.poll();
-                    let regions = if visible && ready {
+                    let cutouts = if visible && ready && guide.is_some() {
+                        frame.guide_cutouts_at(dims.0, dims.1)
+                    } else { Vec::new() };
+                    if last_guide_cutouts != cutouts {
+                        let argument = serde_json::json!(cutouts);
+                        if view.evaluate_script(&format!("window.__overexile?.setGuideCutouts({argument})")).is_ok() {
+                            last_guide_cutouts.clone_from(&cutouts);
+                        }
+                    }
+                    let mut regions = if visible && ready {
                         snapshot
                             .as_ref()
                             .map(|s| s.regions(dims.0, dims.1))
@@ -1767,6 +1804,9 @@ fn run_session() -> Result<SessionEnd> {
                     } else {
                         Vec::new()
                     };
+                    for cut in cutouts {
+                        regions = regions.into_iter().flat_map(|r| r.without(cut)).collect();
+                    }
                     // On desktop systems without native per-rectangle input
                     // masks, the adapter checks the current pointer position.
                     // GTK's mask affects input only and preserves the visible projection.

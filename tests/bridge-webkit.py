@@ -2202,6 +2202,9 @@ def guide_launcher(state,kind):
     assert covers(s["rects"],x+w/2,y+h/2) and not covers(s["rects"],550,370),s
     return guide
 
+def check_guide_cutout(state):
+    assert state['actionResult'] and state['gameGuide']['open']=='true', state['gameGuide']
+
 def guide_items(state):
     guide=state["gameGuide"]
     assert guide["open"]=="true" and guide["tab"]=="items" and guide["gear"]==[True,True], guide
@@ -2281,6 +2284,17 @@ game_guide_checks=[
      GUIDE_SETUP+"window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.65})",
      lambda s:guide_launcher(s,"inventory")),
     ("Items controls are clickable while inter-row space and game inventory are exposed",TOGGLE_GUIDE,guide_items),
+    ("native game tooltip cuts the Items row and its opaque canvas backing", r"""
+      const row=document.getElementById('guide-item-0'),r=row.getBoundingClientRect();
+      const x=r.x+r.width/2,y=r.y+r.height/2;
+      window.__overexile.setGuideCutouts([{x:x-8,y:y-8,width:16,height:16}]);
+      const backing=document.documentElement.style.getPropertyValue('--oe-guide-background');
+      const rectangles=[...backing.matchAll(/(\d+)px (\d+)px \/ (\d+)px (\d+)px/g)].map(m=>m.slice(1).map(Number));
+      window.actionResult=rectangles.length>0 && !rectangles.some(([l,t,w,h])=>l<=x&&x<l+w&&t<=y&&y<t+h)
+        && !row.contains(document.elementFromPoint(x,y));
+    """,check_guide_cutout),
+    ("a cleared native tooltip immediately restores the open Items guide",
+     "window.__overexile.setGuideCutouts([])",guide_items),
     ("opening and resizing the opposite pane recenters the same Items guide between measured edges",
      "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.65,opposite_edge:.39})",
      lambda s:guide_between_panels(s,429,715,"inventory")),

@@ -56,6 +56,54 @@ impl Rect {
     }
 }
 
+impl From<[f64; 4]> for Rect {
+    fn from([x, y, width, height]: [f64; 4]) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+impl From<Rect> for [f64; 4] {
+    fn from(r: Rect) -> Self {
+        [r.x, r.y, r.width, r.height]
+    }
+}
+
+impl Rect {
+    /// Four disjoint bands of the original rectangle can remain around a cutout.
+    pub fn without(self, cut: Self) -> impl Iterator<Item = Self> {
+        let right = self.x + self.width;
+        let bottom = self.y + self.height;
+        let left_edge = self.x.max(cut.x);
+        let right_edge = right.min(cut.x + cut.width);
+        let top_edge = self.y.max(cut.y);
+        let bottom_edge = bottom.min(cut.y + cut.height);
+        let pieces = if left_edge >= right_edge || top_edge >= bottom_edge {
+            [self.into(), [0.; 4], [0.; 4], [0.; 4]]
+        } else {
+            [
+                [self.x, self.y, self.width, top_edge - self.y],
+                [self.x, bottom_edge, self.width, bottom - bottom_edge],
+                [self.x, top_edge, left_edge - self.x, bottom_edge - top_edge],
+                [
+                    right_edge,
+                    top_edge,
+                    right - right_edge,
+                    bottom_edge - top_edge,
+                ],
+            ]
+        };
+        pieces
+            .into_iter()
+            .filter(|r| r[2] > 0. && r[3] > 0.)
+            .map(Self::from)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {

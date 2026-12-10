@@ -2205,6 +2205,7 @@ mod tests {
                 .unwrap();
                 let snapshot: Snapshot=serde_json::from_value(json!({"mode":"game","tree":true,"revision":1,"viewport":[dims.0,dims.1],"show_allocated":kind=="completed"})).unwrap();
                 let frame = FrameUpdate {
+                    guide_cutouts: Vec::new(),
                     tooltip_pointer: None,
                     game_panel: None,
                     target: None,
@@ -2345,6 +2346,7 @@ mod tests {
             }
         };
         let mut frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -2506,6 +2508,7 @@ mod tests {
         // Repeated matching IDs are not repeated rings.
         nodes.push(*nodes.iter().find(|n| n.id == 10).unwrap());
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -2576,6 +2579,7 @@ mod tests {
         })
         .collect();
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -3319,6 +3323,7 @@ mod tests {
             confidence: 1.,
         };
         let mut frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -3509,6 +3514,7 @@ mod tests {
             .collect();
         let dims = (f64::from(raw.width()), f64::from(raw.height()));
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -3612,6 +3618,7 @@ mod tests {
         }))
         .unwrap();
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -3927,6 +3934,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -4101,6 +4109,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,

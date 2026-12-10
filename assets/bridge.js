@@ -899,6 +899,10 @@ html[data-overexile-mode="guide"], html[data-overexile-mode="guide"] body {
 }
 html[data-overexile-mode="guide"] {
   background: var(--oe-guide-background, none) transparent !important;
+  clip-path: var(--oe-game-clip, none) !important;
+}
+html[data-overexile-mode="guide"] :is(:modal, :popover-open) {
+  clip-path: var(--oe-portal-clip, none) !important;
 }
 html[data-overexile-mode="guide"] body :not([data-overexile-guide-part], [data-overexile-guide-part] *, [data-overexile-guide-toggle], [data-overexile-guide-frame]) {
   visibility: hidden !important; pointer-events: none !important;
@@ -1522,6 +1526,35 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return true;
   }
 
+  // The Wry window shares one browser surface. Clip its root background,
+  // controls and any separate HTML top-layer entries in their own coordinates.
+  let gameCutouts=[];
+  function updateGuideClip(viewport) {
+    function clip(element, property, bounds) {
+      if (!gameCutouts.some(c=>intersectGuideRect(c,bounds))) {
+        if (element.style.getPropertyValue(property)) element.style.removeProperty(property);
+        return;
+      }
+      const pieces=subtractRects(bounds,gameCutouts) || [];
+      const path=pieces.map(r=>`M${r.x-bounds.x} ${r.y-bounds.y}h${r.width}v${r.height}h${-r.width}Z`).join(' ');
+      setCss(element,property,path?`path("${path}")`:'inset(50%)');
+    }
+    clip(doc.documentElement,'--oe-game-clip',{x:0,y:0,width:viewport[0],height:viewport[1]});
+    const portals=gameCutouts.length?':is(:modal, :popover-open)':'dialog[style], [popover][style]';
+    for (const element of doc.querySelectorAll(portals)) {
+      const r=element.getBoundingClientRect();
+      clip(element,'--oe-portal-clip',{x:r.x,y:r.y,width:r.width,height:r.height});
+    }
+  }
+  function setGuideCutouts(value) {
+    if (!Array.isArray(value) || value.length>8) return false;
+    const viewport=[win.innerWidth,win.innerHeight];
+    gameCutouts=value.map(r=>clipRect(r,viewport)).filter(Boolean);
+    updateGuideClip(viewport);
+    if (gamePanels.length) update();
+    return true;
+  }
+
   function guideEditorAt(target) {
     const field=target?.closest?.('input, textarea, select, [contenteditable]') || target?.closest?.('label')?.control;
     if (!field?.closest('[data-overexile-guide-part]') || field.matches(':disabled, [readonly]')) return null;
@@ -1780,13 +1813,16 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       }
     }
     guideFrame.hidden=!frame;
+    if (gameCutouts.length) updateGuideClip(viewport);
     setGuideParts(parts);
     const measured=measureGuide(viewport,safe,parts,itemScroll);
     // The selected site's item row is a translucent blue tint, normally
     // painted over a solid card. Replace that backing only under measured
     // content, so WebEngine never blends a row over old Inspector texels.
     const surface='var(--se-surface-solid, var(--panel-solid, #10141d))';
-    const backgrounds=measured.visual.map(r=>'linear-gradient('+surface+','+surface+') '+
+    // The root background propagates to the WebKit canvas outside its clip.
+    const backing=gameCutouts.length?measured.visual.flatMap(r=>subtractRects(r,gameCutouts) || []):measured.visual;
+    const backgrounds=backing.map(r=>'linear-gradient('+surface+','+surface+') '+
       r.x+'px '+r.y+'px / '+r.width+'px '+r.height+'px no-repeat fixed');
     setCss(root,'--oe-guide-background',backgrounds.join(',') || 'none');
     // Qt paints the frame beneath the measured browser crops. Expanding the
@@ -3815,7 +3851,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   Object.defineProperty(win, '__overexile', {
-    value: Object.freeze({setMode,setGamePanel,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch,
+    value: Object.freeze({setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch,
       receiveMobalytics:payload=>guideImport?.receive(payload)}),
     configurable: false, enumerable: false
   });

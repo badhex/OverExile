@@ -172,7 +172,7 @@ impl TreeSurface {
             .chain(tooltip)
             .chain(exclusions.iter().copied())
         {
-            let [x, y, w, h] = cut;
+            let [_, _, w, h] = cut;
             if !cut.iter().all(|v| v.is_finite()) || w <= 0. || h <= 0. {
                 return Vec::new();
             }
@@ -180,23 +180,12 @@ impl TreeSurface {
             // A malformed/extremely fragmented mask fails closed instead
             // of drawing over a site or game UI element.
             let mut next = Vec::new();
-            for [l, t, rw, rh] in regions {
-                let (r, b) = (l + rw, t + rh);
-                let (il, it, ir, ib) = (l.max(x), t.max(y), r.min(x + w), b.min(y + h));
-                if il >= ir || it >= ib {
-                    next.push([l, t, rw, rh]);
-                } else {
-                    next.extend(
-                        [
-                            [l, t, rw, it - t],
-                            [l, ib, rw, b - ib],
-                            [l, it, il - l, ib - it],
-                            [ir, it, r - ir, ib - it],
-                        ]
-                        .into_iter()
-                        .filter(|p| p[2] > 0. && p[3] > 0.),
-                    );
-                }
+            for region in regions {
+                next.extend(
+                    crate::overlay::Rect::from(region)
+                        .without(cut.into())
+                        .map(<[f64; 4]>::from),
+                );
                 if next.len() > 4096 {
                     return Vec::new();
                 }
@@ -295,36 +284,20 @@ fn header_runs(image: &RgbImage, x_step: u32, y_step: u32) -> Vec<HeaderRun> {
     // y=0, directly in front of the Passive Skills heading.
     for y in (0..h * 96 / 100).step_by(y_step as usize) {
         let row = &raw[y as usize * stride..(y as usize + 1) * stride];
-        let mut first = None;
-        let mut last = 0;
-        let mut hits = 0;
-        let mut finish = |first: Option<u32>, last: u32, hits: u32| {
-            if let Some(left) = first {
-                let length = last + 1 - left;
-                if length >= minimum && hits * x_step * 100 >= length * 72 {
-                    runs.push(HeaderRun {
-                        left,
-                        right: last + 1,
-                        y,
-                    });
-                }
-            }
-        };
-        for (i, p) in row.chunks_exact(3).step_by(x_step as usize).enumerate() {
-            let x = i as u32 * x_step;
-            if tooltip_rim(&[p[0], p[1], p[2]]) {
-                if first.is_none() {
-                    first = Some(x);
-                }
-                last = x;
-                hits += 1;
-            } else if first.is_some() && x - last >= 2 * x_step {
-                // Tolerate a one-sample interruption in the ornate rim.
-                finish(first.take(), last, hits);
-                hits = 0;
-            }
-        }
-        finish(first, last, hits);
+        let samples = row
+            .chunks_exact(3)
+            .step_by(x_step as usize)
+            .enumerate()
+            .map(|(i, p)| {
+                (
+                    i as u32 * x_step,
+                    tooltip_rim(&[p[0], p[1], p[2]]).then_some(0),
+                )
+            });
+        // Tolerate a one-sample interruption in the ornate rim.
+        super::hud::horizontal_runs(samples, x_step, minimum, 2, |left, right| {
+            runs.push(HeaderRun { left, right, y })
+        });
     }
     runs
 }

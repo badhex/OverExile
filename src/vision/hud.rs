@@ -2,6 +2,48 @@
 //! 720-pixel-high game capture, then fitted to the chrome in the current frame.
 use image::RgbImage;
 
+/// Find long horizontal runs in one sparsely sampled HUD row. Optional shades
+/// distinguish adjoining dark bands. A constant shade tests shape alone.
+pub(super) fn horizontal_runs(
+    samples: impl Iterator<Item = (u32, Option<u8>)>,
+    step: u32,
+    minimum_width: u32,
+    gap_samples: u32,
+    mut visit: impl FnMut(u32, u32),
+) {
+    let mut first: Option<(u32, u8)> = None;
+    let mut last = 0;
+    let mut hits = 0;
+    let mut finish = |left: u32, last: u32, hits: u32| {
+        let width = last + 1 - left;
+        if width >= minimum_width && hits * step * 100 >= width * 72 {
+            visit(left, last + 1);
+        }
+    };
+    for (x, shade) in samples {
+        if let Some((left, reference)) = first {
+            if shade.is_some_and(|s| s.abs_diff(reference) <= 3) {
+                last = x;
+                hits += 1;
+                continue;
+            }
+            if x - last < gap_samples * step {
+                continue;
+            }
+            finish(left, last, hits);
+            first = None;
+        }
+        if let Some(shade) = shade {
+            first = Some((x, shade));
+            last = x;
+            hits = 1;
+        }
+    }
+    if let Some((left, _)) = first {
+        finish(left, last, hits);
+    }
+}
+
 // Each vertical strip ends at the given distance inward from the screen edge.
 // Its height follows the crown of the globe, the action bar and its carved end.
 const LOWER: &[(f64, f64)] = &[
