@@ -1,6 +1,10 @@
 //! Identify the visible passive canvas, including native game side windows.
 //! All measurements use rendered colors and geometry, not game state.
 use super::hud::Hud;
+use crate::game::Game;
+
+#[path = "poe1_screen.rs"]
+mod poe1;
 use image::RgbImage;
 
 const FALLBACK_HUD_TOP: f64 = 0.965;
@@ -12,9 +16,36 @@ pub struct TreeSurface {
     left: f64,
     right: f64,
     experience_bar_top: f64,
-    hud: Hud,
+    hud: NativeHud,
     tooltip: Option<[f64; 4]>,
     projection_safe: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NativeHud {
+    Poe1(poe1::Controls),
+    Poe2(Hud),
+}
+
+impl NativeHud {
+    fn occludes(self, x: f64, y: f64, w: f64, h: f64, pad: f64) -> bool {
+        match self {
+            Self::Poe1(hud) => hud.occludes(x, y, w, h, pad),
+            Self::Poe2(hud) => {
+                (y < 0.058 * h + pad && (x - w * 0.5).abs() < 0.34 * h)
+                    || hud.occludes(x, y, w, h, pad)
+            }
+        }
+    }
+
+    fn rects(self, w: f64, h: f64) -> Vec<[f64; 4]> {
+        match self {
+            Self::Poe1(hud) => hud.rects(w, h).collect(),
+            Self::Poe2(hud) => std::iter::once([w * 0.5 - h * 0.34, 0., h * 0.68, h * 0.058])
+                .chain(hud.rects(w, h))
+                .collect(),
+        }
+    }
 }
 
 impl Default for TreeSurface {
@@ -23,7 +54,7 @@ impl Default for TreeSurface {
             left: 0.0,
             right: 1.0,
             experience_bar_top: FALLBACK_HUD_TOP,
-            hud: Hud::default(),
+            hud: NativeHud::Poe2(Hud::default()),
             tooltip: None,
             projection_safe: true,
         }
@@ -31,6 +62,13 @@ impl Default for TreeSurface {
 }
 
 impl TreeSurface {
+    pub(super) fn game(self) -> Game {
+        match self.hud {
+            NativeHud::Poe1(_) => Game::Poe1,
+            NativeHud::Poe2(_) => Game::Poe2,
+        }
+    }
+
     /// Construct a visible horizontal strip in normalized capture coordinates.
     pub fn from_width_fractions(left: f64, right: f64) -> Option<Self> {
         (left.is_finite() && right.is_finite() && left >= 0.0 && right <= 1.0 && left < right)
@@ -55,6 +93,17 @@ impl TreeSurface {
     pub fn tooltip_bounds(self, width: f64, height: f64) -> Option<[f64; 4]> {
         self.tooltip
             .map(|[l, t, r, b]| [l * width, t * height, r * width, b * height])
+    }
+
+    /// A native tooltip can belong to a passive only while the pointer is on
+    /// the exposed canvas and close to the card, in the same viewport.
+    pub fn tooltip_bounds_near(self, x: f64, y: f64, width: f64, height: f64) -> Option<[f64; 4]> {
+        let bounds @ [left, top, right, bottom] = self.tooltip_bounds(width, height)?;
+        if !self.contains(x, y, width, height, 0.) {
+            return None;
+        }
+        let distance = (x - x.clamp(left, right)).hypot(y - y.clamp(top, bottom));
+        (distance <= height * 0.09).then_some(bounds)
     }
 
     pub fn tooltip_occludes(self, x: f64, y: f64, width: f64, height: f64, pad: f64) -> bool {
@@ -129,7 +178,6 @@ impl TreeSurface {
             && x < right - pad
             && y >= pad
             && y < height * self.experience_bar_top - pad
-            && !(y < 0.058 * height + pad && (x - width * 0.5).abs() < 0.34 * height)
             && !self.hud.occludes(x, y, width, height, pad)
             && !self.tooltip_occludes(x, y, width, height, pad)
     }
@@ -158,17 +206,13 @@ impl TreeSurface {
         }
         let (left, right) = self.bounds(width);
         let mut regions = vec![[left, 0., right - left, height * self.experience_bar_top]];
-        let title = [
-            width * 0.5 - height * 0.34,
-            0.,
-            height * 0.68,
-            height * 0.058,
-        ];
         let tooltip = self
             .tooltip_bounds(width, height)
             .map(|[l, t, r, b]| [l, t, r - l, b - t]);
-        for cut in std::iter::once(title)
-            .chain(self.hud.rects(width, height))
+        for cut in self
+            .hud
+            .rects(width, height)
+            .into_iter()
             .chain(tooltip)
             .chain(exclusions.iter().copied())
         {
@@ -263,6 +307,7 @@ struct HeaderRun {
     left: u32,
     right: u32,
     y: u32,
+    warm: bool,
 }
 
 // The tooltip plaque has thin, possibly almost neutral gold rims at its
@@ -289,14 +334,26 @@ fn header_runs(image: &RgbImage, x_step: u32, y_step: u32) -> Vec<HeaderRun> {
             .step_by(x_step as usize)
             .enumerate()
             .map(|(i, p)| {
-                (
-                    i as u32 * x_step,
-                    tooltip_rim(&[p[0], p[1], p[2]]).then_some(0),
-                )
+                (i as u32 * x_step, {
+                    let [r, g, b] = [p[0], p[1], p[2]].map(i16::from);
+                    let silver = r >= 42 && (r - g).abs() <= 4 && g >= b + 3 && r >= b + 4;
+                    (tooltip_rim(&[p[0], p[1], p[2]]) || silver).then_some(0)
+                })
             });
         // Tolerate a one-sample interruption in the ornate rim.
         super::hud::horizontal_runs(samples, x_step, minimum, 2, |left, right| {
-            runs.push(HeaderRun { left, right, y })
+            let colors = row[left as usize * 3..right as usize * 3]
+                .chunks_exact(3)
+                .step_by(x_step as usize);
+            let total = colors.len();
+            let warm =
+                colors.filter(|p| tooltip_rim(&[p[0], p[1], p[2]])).count() * 100 >= total * 72;
+            runs.push(HeaderRun {
+                left,
+                right,
+                y,
+                warm,
+            });
         });
     }
     runs
@@ -348,6 +405,51 @@ fn refine_tooltip_edge(
     best
 }
 
+// An inset title rim can end well inside the actual tooltip. Confirm its
+// violet stat text and the horizontal opacity change at the bottom: a tree
+// link can continue an apparent vertical edge below the card.
+fn stat_body_bottom(
+    image: &RgbImage,
+    left: u32,
+    right: u32,
+    header_bottom: u32,
+    estimate: u32,
+) -> Option<u32> {
+    let h = image.height();
+    let dy = (h / 720).max(1);
+    let step = (h / 180).max(2);
+    let from = estimate.saturating_sub(h / 28).max(header_bottom + h / 40);
+    let end = estimate.min(h.saturating_sub(2 * dy));
+    let bottom = (from..=end).rev().find(|&y| {
+        let xs = (left + step..right.saturating_sub(step)).step_by(step as usize);
+        let total = xs.len();
+        let contrast = xs
+            .filter(|&x| {
+                let value = |y| max_channel(&image.get_pixel(x, y).0);
+                let above = value(y - dy).max(value(y - 2 * dy));
+                let below = value(y).min(value(y + dy));
+                above <= 13 && below >= above + 6
+            })
+            .count();
+        total > 0 && contrast * 100 >= total * 62
+    })?;
+    let text = fraction(
+        image,
+        [
+            f64::from(left + step),
+            f64::from(header_bottom + dy),
+            f64::from(right - step),
+            f64::from(bottom),
+        ],
+        2 * dy,
+        |p| {
+            let [r, g, b] = p.map(i16::from);
+            b >= 60 && b >= r + 18 && b >= g + 18
+        },
+    );
+    (text >= 0.008).then_some(bottom)
+}
+
 fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
     let (w, h) = image.dimensions();
     let (wf, hf) = (f64::from(w), f64::from(h));
@@ -377,9 +479,19 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             } else {
                 edge_tolerance
             };
-            if top.left.abs_diff(bottom.left) > tolerance
-                || top.right.abs_diff(bottom.right) > tolerance
-            {
+            let title_h = bottom.y - top.y;
+            let left_inset = bottom.left.saturating_sub(top.left);
+            let right_inset = top.right.saturating_sub(bottom.right);
+            let inset_silver = left_inset.min(right_inset) >= x_step;
+            let aligned = top.left.abs_diff(bottom.left) <= tolerance
+                && top.right.abs_diff(bottom.right) <= tolerance;
+            // On small-passive cards the rounded title ends can leave only
+            // the middle of the lower metal rim visible at the capture stride.
+            let inset_rim = left_inset.min(right_inset) >= 2 * x_step
+                && left_inset.abs_diff(right_inset) <= 2 * x_step
+                && left_inset.max(right_inset) <= title_h + 2 * x_step
+                && bottom.right - bottom.left >= (top.right - top.left) / 2;
+            if (!top.warm && !bottom.warm && !inset_silver) || (!aligned && !inset_rim) {
                 continue;
             }
             let left = top.left.min(bottom.left);
@@ -387,7 +499,6 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             // Expect a dark title plaque between two aligned horizontal
             // rims, and a much darker (near-black) body beneath the rim.
             // Real tree edges may be adjacent, but lack this opacity step.
-            let title_h = bottom.y - top.y;
             let inset = (f64::from(right - left) * 0.05).round() as u32;
             if fraction(
                 image,
@@ -403,29 +514,37 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             {
                 continue;
             }
-            // The lower inset can sit a few pixels above the actual
-            // body; sample beneath the outer border, not on its gold.
-            let body_top = bottom.y
+            let dark_body_below = |y: u32| {
+                fraction(
+                    image,
+                    [
+                        f64::from(left + x_step),
+                        f64::from(y) + (3.0 * unit).max(2.0),
+                        f64::from(right.saturating_sub(x_step)),
+                        f64::from(y) + (12.0 * unit).max(4.0),
+                    ],
+                    y_step,
+                    |p| max_channel(p) <= 14,
+                ) >= 0.66
+            };
+            // An inset rim can also satisfy the normal alignment tolerance.
+            // Locate the black body below it, even when the row immediately
+            // beneath still belongs to the title plaque.
+            let ordinary_top = bottom.y
                 + if near_top {
                     (3.0 * unit).round() as u32
                 } else {
                     0
                 };
-            if fraction(
-                image,
-                [
-                    f64::from(left + x_step),
-                    f64::from(body_top) + (3.0 * unit).max(2.0),
-                    f64::from(right.saturating_sub(x_step)),
-                    f64::from(body_top) + (12.0 * unit).max(4.0),
-                ],
-                y_step,
-                |p| max_channel(p) <= 14,
-            ) < 0.66
-            {
+            let inset_top = bottom.y + title_h / 5;
+            let (body_top, deep_inset) = if aligned && dark_body_below(ordinary_top) {
+                (ordinary_top, false)
+            } else if inset_rim && dark_body_below(inset_top) {
+                (inset_top, true)
+            } else {
                 continue;
-            }
-            let (seed_l, seed_r) = if near_top {
+            };
+            let (seed_l, seed_r) = if near_top || !bottom.warm || deep_inset {
                 (left, right - 1)
             } else {
                 (bottom.left, bottom.right - 1)
@@ -463,9 +582,10 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             if b - bottom.y < (0.024 * hf) as u32 {
                 continue;
             }
-            // Do not confuse the fixed native controls or side panels
-            // with a tooltip. The rectangle must cover some tree content.
-            let overlaps_tree = [l, (l + r) / 2, r].into_iter().any(|x| {
+            // A fixed control can have an inferred side edge extending a few
+            // pixels onto the canvas. Require the card interior to overlap it.
+            let inset = (r - l) / 8;
+            let overlaps_tree = [l + inset, (l + r) / 2, r - inset].into_iter().any(|x| {
                 [top.y, (top.y + b) / 2, b.saturating_sub(1)]
                     .into_iter()
                     .any(|y| surface.contains(f64::from(x), f64::from(y), wf, hf, 0.0))
@@ -474,11 +594,18 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
                 continue;
             }
             let margin = (hf * 0.0042).ceil();
+            let bottom_edge = if bottom.warm && !deep_inset {
+                (f64::from(b) + margin).min(hf)
+            } else if let Some(edge) = stat_body_bottom(image, l, r, bottom.y, b) {
+                f64::from(edge)
+            } else {
+                continue;
+            };
             result = Some([
                 (f64::from(l) - margin).max(0.0) / wf,
                 (f64::from(top.y) - margin).max(0.0) / hf,
                 (f64::from(r + 1) + margin).min(wf) / wf,
-                (f64::from(b) + margin).min(hf) / hf,
+                bottom_edge / hf,
             ]);
             break;
         }
@@ -526,7 +653,7 @@ fn experience_bar_top(image: &RgbImage) -> Option<f64> {
 
 fn mask_game_hud(image: &RgbImage, mut surface: TreeSurface) -> TreeSurface {
     surface.experience_bar_top = experience_bar_top(image).unwrap_or(FALLBACK_HUD_TOP);
-    surface.hud = Hud::measure(image);
+    surface.hud = NativeHud::Poe2(Hud::measure(image));
     tooltip_bounds(image, surface)
         .and_then(|rect| surface.with_tooltip_fractions(rect))
         .unwrap_or(surface)
@@ -614,6 +741,17 @@ pub fn passive_tree_surface_with_panels(
     image: &RgbImage,
     panels: super::GuidePanels,
 ) -> Option<TreeSurface> {
+    passive_tree_surface_with_panels_for(image, panels, Game::Poe2)
+}
+
+pub fn passive_tree_surface_with_panels_for(
+    image: &RgbImage,
+    panels: super::GuidePanels,
+    game: Game,
+) -> Option<TreeSurface> {
+    if game == Game::Poe1 {
+        return poe1::surface(image, panels);
+    }
     let (w, h) = image.dimensions();
     if w < 320 || h < 220 || w < h / 2 {
         return None;
@@ -929,4 +1067,67 @@ pub fn passive_tree_surface_with_panels(
     } else {
         surface.with_unverified_occlusion()
     })
+}
+
+#[cfg(test)]
+mod tooltip_tests {
+    use super::*;
+
+    fn plaque(
+        rect: [u32; 4],
+        lower_rim: [u32; 3],
+        body_top: u32,
+        scale: u32,
+        text: [u8; 3],
+    ) -> RgbImage {
+        let [left, top, right, bottom] = rect;
+        let [rim_left, rim_y, rim_right] = lower_rim;
+        RgbImage::from_fn(1280 * scale, 720 * scale, |x, y| {
+            let (x, y) = (x / scale, y / scale);
+            let rgb = if !(left..right).contains(&x) || !(top..bottom).contains(&y) {
+                [15, 16, 22]
+            } else if y == top || (y == rim_y && (rim_left..rim_right).contains(&x)) {
+                [96, 89, 71]
+            } else if y < body_top {
+                [27, 25, 20]
+            } else if (body_top + 9..body_top + 16).contains(&y)
+                && (left + 14..right - 14).contains(&x)
+                && x % 7 < 3
+            {
+                text
+            } else {
+                [2, 2, 3]
+            };
+            image::Rgb(rgb)
+        })
+    }
+
+    #[test]
+    fn small_passive_card_has_a_deeply_inset_lower_rim() {
+        // Different sample phases see different spans of the same thin lower rim.
+        for lower in [[342, 405, 494], [335, 405, 510], [350, 405, 485]] {
+            for scale in [1, 2] {
+                let image = plaque([311, 372, 525, 471], lower, 412, scale, [120, 116, 191]);
+                let bounds = tooltip_bounds(&image, TreeSurface::default())
+                    .unwrap_or_else(|| panic!("Attack Area lower rim {lower:?} at scale {scale}"));
+                let [left, top, right, bottom] = bounds;
+                assert!((left * 1280. - 311.).abs() <= 5.);
+                assert!((top * 720. - 372.).abs() <= 5.);
+                assert!((right * 1280. - 525.).abs() <= 5.);
+                assert!((bottom * 720. - 471.).abs() <= 1.);
+            }
+        }
+    }
+
+    #[test]
+    fn a_thin_exposed_sliver_of_the_point_controls_is_not_a_tooltip() {
+        let image = plaque(
+            [1106, 97, 1262, 152],
+            [1106, 131, 1262],
+            132,
+            1,
+            [102, 94, 78],
+        );
+        assert!(tooltip_bounds(&image, TreeSurface::default()).is_none());
+    }
 }

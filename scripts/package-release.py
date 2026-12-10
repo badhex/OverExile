@@ -106,7 +106,7 @@ run:
 ./overexile
 ```
 
-Use a normal windowed or borderless PoE2 window. KDE Wayland uses the native
+Use a normal windowed or borderless Path of Exile 1 or 2 window. KDE Wayland uses the native
 layer-shell helper. X11 uses the GTK/WebKitGTK adapter. Native Wayland game
 capture is not yet supported. See README.md for controls and current limits.
 """
@@ -120,7 +120,7 @@ This is the portable x86-64 Windows build. Extract the entire ZIP, then run
 - Install the official Microsoft Edge [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if it is missing.
 - If a Microsoft C++ runtime DLL is missing, install the official [x64 Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
 - Windows' bundled `curl.exe` is used for the verified first-run public tree download.
-- Use a windowed or borderless PoE2 window. The Windows runtime adapter is experimental; Linux testing does not establish Windows game compatibility.
+- Use a windowed or borderless Path of Exile 1 or 2 window. The Windows runtime adapter is experimental; Linux testing does not establish Windows game compatibility.
 
 The executable is not signed with an Authenticode publisher certificate. Verify
 its release checksum and use your normal Windows security controls.
@@ -138,7 +138,7 @@ executable from a terminal to use command-line options:
 The app uses the system WKWebView and screen-recording APIs. Grant OverExile
 Screen & System Audio Recording permission in System Settings > Privacy &
 Security when macOS requests it; restart the application if macOS asks. Use
-a windowed or borderless PoE2 window.
+a windowed or borderless Path of Exile 1 or 2 window.
 
 Do not modify files inside the app bundle. It contains the signed updater
 helper and release inventory used for whole-bundle updates.
@@ -180,7 +180,7 @@ def copy_browser_companion(stage: Path) -> None:
     # browser profiles, private test data or extension signing keys.
     folder = stage / "browser-import"
     folder.mkdir()
-    for name in ("manifest.json", "collect.js", "popup.html", "popup.css", "popup.js", "README.md"):
+    for name in ("manifest.json", "device-library.js", "collect.js", "popup.html", "popup.css", "popup.js", "README.md"):
         source = ROOT / "browser-import" / name
         if not source.is_file() or source.is_symlink():
             raise ValueError(f"Missing public browser companion file: {name}")

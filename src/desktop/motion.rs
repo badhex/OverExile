@@ -87,7 +87,7 @@ pub(super) struct RegistrationWorker {
 }
 
 impl RegistrationWorker {
-    pub(super) fn new(world: Arc<Vec<WorldNode>>) -> Self {
+    pub(super) fn new(world: Arc<Vec<WorldNode>>, game: Game) -> Self {
         let (sender, jobs) = mpsc::sync_channel::<RegistrationJob>(1);
         let (results, receiver) = mpsc::channel();
         let history = Arc::new(Mutex::new(AcquisitionHistory::default()));
@@ -101,7 +101,8 @@ impl RegistrationWorker {
                 // frame independently verifies it, then use the broader
                 // local/global acquisition when that quick proof fails.
                 let mut tracker = job.prior.and_then(|prior| {
-                    let mut seeded = vision::QuickTracker::new(&job.image, &world, prior)?;
+                    let mut seeded =
+                        vision::QuickTracker::new_for_game(&job.image, &world, prior, game)?;
                     seeded.track(&job.image)?;
                     Some(seeded)
                 });
@@ -111,11 +112,16 @@ impl RegistrationWorker {
                         .prior
                         .as_ref()
                         .and_then(|prior| {
-                            vision::recover_tree_registration(&job.image, &world, prior)
+                            vision::recover_tree_registration_for_game(
+                                &job.image, &world, prior, game,
+                            )
                         })
-                        .or_else(|| vision::register(&job.image, &world, job.prior.as_ref()));
-                    tracker =
-                        baseline.and_then(|reg| vision::QuickTracker::new(&job.image, &world, reg));
+                        .or_else(|| {
+                            vision::register_for_game(&job.image, &world, job.prior.as_ref(), game)
+                        });
+                    tracker = baseline.and_then(|reg| {
+                        vision::QuickTracker::new_for_game(&job.image, &world, reg, game)
+                    });
                 }
                 let frames = snapshots
                     .lock()
@@ -131,7 +137,8 @@ impl RegistrationWorker {
                             // The camera may have changed more than one
                             // tracker's search window. Replay sampled
                             // intervening frames privately on the worker.
-                            tracker = vision::QuickTracker::new(&job.image, &world, reg);
+                            tracker =
+                                vision::QuickTracker::new_for_game(&job.image, &world, reg, game);
                             if let Some(replay) = tracker.as_mut() {
                                 for frame in &frames {
                                     if let Some(current) = replay.track(frame) {
@@ -149,10 +156,11 @@ impl RegistrationWorker {
                 if tracker.as_ref().is_none_or(|t| t.current().is_none()) {
                     if let Some(prior) = baseline {
                         let latest = frames.back().map(|im| im.as_ref()).unwrap_or(&job.image);
-                        if let Some(reg) = vision::recover_tree_registration(latest, &world, &prior)
+                        if let Some(reg) =
+                            vision::recover_tree_registration_for_game(latest, &world, &prior, game)
                         {
                             baseline = Some(reg);
-                            tracker = vision::QuickTracker::new(latest, &world, reg);
+                            tracker = vision::QuickTracker::new_for_game(latest, &world, reg, game);
                         }
                     }
                 }
@@ -831,19 +839,26 @@ pub(super) struct ComparisonWorker {
 }
 
 impl ComparisonWorker {
-    pub(super) fn new(world: Arc<Vec<WorldNode>>, edges: Arc<Vec<WorldEdge>>) -> Self {
+    pub(super) fn new(world: Arc<Vec<WorldNode>>, graph: Option<Arc<TreeGraph>>) -> Self {
         let (sender, jobs) = mpsc::sync_channel::<ComparisonJob>(1);
         let (results, receiver) = mpsc::channel();
+        let edges: Arc<Vec<WorldEdge>> = Arc::new(
+            graph
+                .as_ref()
+                .map(|g| g.edges.iter().map(WorldEdge::from).collect())
+                .unwrap_or_default(),
+        );
         let scan_edges = edges.clone();
         thread::spawn(move || {
             while let Ok(job) = jobs.recv() {
                 let start = Instant::now();
-                let scan = vision::scan_nodes_with_edges_in(
+                let scan = vision::scan_tree_allocations(
                     &job.image,
                     &world,
                     &scan_edges,
                     &job.registration,
                     job.surface,
+                    graph.as_deref(),
                 );
                 let partial_dim = scan
                     .observations
@@ -949,6 +964,17 @@ impl ComparisonWorker {
             .project_in(positions, reg, image.dimensions(), surface, now)
     }
 
+    pub(super) fn poe2_tooltip_node(
+        &self,
+        image: &RgbImage,
+        world: &[WorldNode],
+        reg: &Registration,
+        surface: TreeSurface,
+        pointer: [f64; 2],
+    ) -> Option<VisibleNode> {
+        vision::poe2_tooltip_node(image, world, &self.edges, reg, surface, pointer)
+    }
+
     /// Additional ID-based evidence for clipped path/glow rendering only.
     /// Hit testing and fresh visible node observations keep the normal,
     /// conservative content-area contract above.
@@ -1050,7 +1076,7 @@ mod tests {
             confidence: 0.9,
         };
         let started = Instant::now();
-        let mut worker = RegistrationWorker::new(world);
+        let mut worker = RegistrationWorker::new(world, Game::Poe2);
         worker.request(&image, Some(prior));
         let candidate = loop {
             if let Some(candidate) = worker.take_ready() {
@@ -1075,7 +1101,7 @@ mod tests {
 
     #[test]
     fn registration_acquisition_discards_completed_work_from_a_previous_scene() {
-        let mut worker = RegistrationWorker::new(Arc::new(Vec::new()));
+        let mut worker = RegistrationWorker::new(Arc::new(Vec::new()), Game::Poe2);
         let image = RgbImage::new(320, 240);
         worker.request(&image, None);
         assert!(worker.pending);
@@ -2003,6 +2029,94 @@ mod tests {
             vec![1, 2],
             "pre-hover allocation evidence can return before the next scan"
         );
+    }
+
+    #[test]
+    fn poe2_tooltip_reads_fresh_allocations_on_cold_and_long_hovers() {
+        let now = Instant::now();
+        let reg = Registration {
+            scale: 0.072,
+            tx: 500.,
+            ty: 340.,
+            confidence: 1.,
+        };
+        let bare = TreeSurface::default();
+        let mask = bare.with_tooltip_fractions([0.3, 0.2, 0.55, 0.44]).unwrap();
+        let world = Arc::new(vec![
+            WorldNode {
+                id: 1,
+                x: 0.,
+                y: 0.,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 50. / reg.scale,
+                y: 0.,
+                neighbors: vec![1],
+            },
+        ]);
+        let positions = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
+        let pointer = [500. / 1280., 340. / 720.];
+        let mut worker = ComparisonWorker::new(world.clone(), None);
+        for expected in [Allocation::Allocated, Allocation::Unallocated] {
+            let image = RgbImage::from_fn(1280, 720, |x, y| {
+                let radius = f64::from(x.abs_diff(500).min(x.abs_diff(550)))
+                    .hypot(f64::from(y.abs_diff(340)));
+                let rgb = if radius <= 5. {
+                    [70, 62, 50]
+                } else if y == 340 && (500..550).contains(&x) {
+                    if expected == Allocation::Allocated {
+                        [225, 184, 123]
+                    } else {
+                        [55, 47, 35]
+                    }
+                } else {
+                    [10, 12, 16]
+                };
+                image::Rgb(rgb)
+            });
+            worker.reset();
+            let read = |worker: &ComparisonWorker| {
+                worker
+                    .poe2_tooltip_node(&image, &world, &reg, mask, pointer)
+                    .map(|n| (n.id, n.allocation))
+            };
+            assert_eq!(
+                read(&worker),
+                Some((1, expected)),
+                "hover already open on acquisition"
+            );
+            worker.cache.nodes.insert(
+                1,
+                AllocationEvidence::observed(
+                    Some(AllocationEvidence::observed(None, expected, now)),
+                    expected,
+                    now + TOOLTIP_STABILITY_MIN,
+                ),
+            );
+            let opened = now + TOOLTIP_STABILITY_MIN;
+            worker
+                .cache
+                .update_tooltip(mask, &positions, &[], &reg, image.dimensions(), opened);
+            assert_eq!(
+                worker
+                    .cache
+                    .project_in(&positions, &reg, image.dimensions(), mask, opened)[0]
+                    .allocation,
+                expected
+            );
+            let expired = opened + CROPPED_EVIDENCE_TTL + Duration::from_millis(1);
+            assert!(worker
+                .cache
+                .project_in(&positions, &reg, image.dimensions(), mask, expired)
+                .is_empty());
+            assert_eq!(
+                read(&worker),
+                Some((1, expected)),
+                "held hover survives comparison expiry"
+            );
+        }
     }
 
     #[test]

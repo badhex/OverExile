@@ -209,7 +209,7 @@ host_actions = []
 latest, layout, loaded, native_focus, native_dialog_active = None, None, False, False, False
 navigation_count = 0
 hotkey_registered = False
-reload_accepted = threading.Event()
+accepted_reloads = []
 
 
 def send(cmd, **args):
@@ -222,7 +222,8 @@ def reader():
     global latest, layout, loaded, native_focus, native_dialog_active, navigation_count, hotkey_registered
     for line in host.stdout:
         event = json.loads(line)
-        if event.get('kind') == 'reload-accepted': reload_accepted.set()
+        if event.get('kind') == 'reload-accepted':
+            accepted_reloads.append(event.get('update_token', ''))
         if event.get('kind') == 'navigation':
             navigation_count += 1
             latest = layout = None
@@ -1048,7 +1049,7 @@ def planner_windows():
     wait_until(painted_settings, 'Custom Config swatch did not paint').save(root / 'qa-overexile-config.png')
     # Test the capability request at the host boundary; this host has no updater.
     assert evaluate('window.__overexile.setUpdateReady("9.9.9","c".repeat(64))')
-    click('[data-overexile-update-ready]')
+    click('[data-overexile-reload][data-overexile-update-ready]')
     wait_until(lambda: any(a['type']=='install-update' and a.get('token')=='c'*64 for a in host_actions),
                'Ready update button did not send the matching request')
     assert evaluate('window.__overexile.setUpdateReady(null,null)')
@@ -1106,7 +1107,7 @@ try:
         show_auth_planner()
         exercise_auth(evaluate, wait_until, kwin_windows(root, host.pid),
                       lambda x,y: trusted_click((x-1,y-1,2,2)), show_auth_planner,
-                      lambda: send("request-reload"), reload_accepted.is_set)
+                      lambda token="": send("request-reload", update_token=token), lambda: list(accepted_reloads))
         raise SystemExit(0)
     script = "window.__overexileStartMode='game';window.__overexileChannel='" + 'b' * 64 + "';\n"
     if os.getenv('OE_TEST_GAME_PANEL_GUIDES'):

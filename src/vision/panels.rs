@@ -1,4 +1,8 @@
+use crate::game::Game;
 use image::RgbImage;
+
+#[path = "poe1_panels.rs"]
+mod poe1;
 
 /// Top corner of the launcher nearest the game center and the panel's inner edge, in window fractions.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,7 +19,11 @@ pub struct GuidePanels {
 
 /// Locate the Inventory and Skills side windows in the mouse-and-keyboard game UI.
 pub fn guide_panels(image: &RgbImage) -> GuidePanels {
-    GuidePanelTracker::default().detect(image)
+    guide_panels_for(image, Game::Poe2)
+}
+
+pub fn guide_panels_for(image: &RgbImage, game: Game) -> GuidePanels {
+    GuidePanelTracker::default().detect_for(image, game)
 }
 
 /// Recheck the exposed panel landmarks at their last measured positions on each capture.
@@ -23,19 +31,30 @@ pub fn guide_panels(image: &RgbImage) -> GuidePanels {
 pub struct GuidePanelTracker {
     inventory: Option<Frame>,
     skills: Option<TrackedSkills>,
+    poe1_character: Option<Frame>,
+    game: Option<Game>,
     size: (u32, u32),
 }
 
 impl GuidePanelTracker {
     pub fn detect(&mut self, image: &RgbImage) -> GuidePanels {
+        self.detect_for(image, Game::Poe2)
+    }
+
+    pub fn detect_for(&mut self, image: &RgbImage, game: Game) -> GuidePanels {
         let size = image.dimensions();
-        if self.size != size {
-            self.inventory = None;
-            self.skills = None;
-            self.size = size;
+        if self.size != size || self.game != Some(game) {
+            *self = Self {
+                size,
+                game: Some(game),
+                ..Self::default()
+            };
         }
         if size.0 < 160 || size.1 < 120 {
             return GuidePanels::default();
+        }
+        if game == Game::Poe1 {
+            return poe1::detect(image, &mut self.inventory, &mut self.poe1_character);
         }
         self.inventory = self
             .inventory

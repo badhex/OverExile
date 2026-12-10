@@ -1,7 +1,7 @@
 //! Windows and macOS use their native desktop window/capture APIs through XCap.
 //! Position the transparent overlay relative to the captured game window.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-use super::{cursor_in_regions, game_title, GameFrame, GameTarget};
+use super::{cursor_in_regions, Game, GameFrame, GameTarget, TargetTracker};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use anyhow::{Context, Result};
 use image::RgbImage;
@@ -44,50 +44,40 @@ impl VisibilityGate {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-pub struct Capture;
+pub struct Capture {
+    pub(super) tracker: TargetTracker,
+}
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 impl Capture {
     pub fn new() -> Result<Self> {
-        Ok(Self)
+        Ok(Self {
+            tracker: TargetTracker::default(),
+        })
     }
     pub fn target(&self) -> Result<Option<GameTarget>> {
-        let mut fallback = None;
-        for window in xcap::Window::all()? {
-            if !game_title(&window.title().unwrap_or_default())
-                || window.is_minimized().unwrap_or(true)
-            {
-                continue;
+        let candidates = xcap::Window::all()?.into_iter().filter_map(|window| {
+            let game = Game::from_window_title(&window.title().ok()?)?;
+            if window.is_minimized().ok()? {
+                return None;
             }
-            let (Ok(x), Ok(y), Ok(width), Ok(height), Ok(id)) = (
-                window.x(),
-                window.y(),
-                window.width(),
-                window.height(),
-                window.id(),
-            ) else {
-                continue;
-            };
+            let width = window.width().ok()?;
+            let height = window.height().ok()?;
             if !(640..=8192).contains(&width) || !(400..=8192).contains(&height) {
-                continue;
+                return None;
             }
-            let target = GameTarget {
-                id: u64::from(id),
+            Some(Ok(GameTarget {
+                id: u64::from(window.id().ok()?),
+                game,
                 viewport: Viewport {
-                    x,
-                    y,
+                    x: window.x().ok()?,
+                    y: window.y().ok()?,
                     width,
                     height,
                 },
                 focused: window.is_focused().unwrap_or(false),
-            };
-            if target.focused {
-                return Ok(Some(target));
-            }
-            if fallback.is_none() {
-                fallback = Some(target);
-            }
-        }
-        Ok(fallback)
+            }))
+        });
+        self.tracker.select(candidates)
     }
     pub fn pointer_in_game(&self, target: &GameTarget) -> Option<[f64; 2]> {
         #[cfg(target_os = "windows")]
@@ -267,7 +257,7 @@ impl NativeSurface {
         use objc2_app_kit::NSWindow;
         use tao::platform::macos::WindowExtMacOS;
         if self.game_focused.get() {
-            // Reveal at the normal window level while PoE2 is frontmost.
+            // Reveal at the normal window level while the game is frontmost.
             // This AppKit call preserves the active game and keyboard focus.
             let overlay = unsafe { &*window.ns_window().cast::<NSWindow>() };
             overlay.orderFrontRegardless();

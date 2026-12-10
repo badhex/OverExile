@@ -10,19 +10,19 @@
 
 OverExile brings the live [Solved Exile planner](https://app.solvedexile.com/) into Path of Exile. See build calculations, notes, and passive-tree guidance alongside the game.
 
-**Game support:** Path of Exile 2 today. Path of Exile 1 support is planned.
+OverExile 0.4.0 supports Path of Exile 1 and 2. It selects the Solved Exile planner for the active game and disables the other game’s Library filter.
 
 **[Download](https://github.com/badhex/OverExile/releases)** · [User guide](docs/user-guide.md) · [Report a bug](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
 
 ## Features
 
 - **Live planner:** Solved Exile's calculations, build selector, inspector, history, notes, items, and skills.
-- The **[Items overlay](#items-overlay)** shows your build’s equipped gear and stash beside your PoE2 inventory.
+- The **[Items overlay](#items-overlay)** shows your build’s equipped gear and stash beside your in-game inventory.
 - The **[Skills overlay](#skills-overlay)** shows the build’s skill and support gems beside your character’s skills.
 - **Actual allocation:** click-through guidance on the in-game passive tree. Cyan marks missing allocations; red marks incorrect allocations.
 - **Planning:** edit builds in the complete Solved Exile planner. Switch back to Actual allocation without moving the game camera.
 - **Tree tracking:** automatic pan and zoom alignment, Node power for DPS, Defence, and Both, plus node search highlights.
-- The **[build importer](#build-importer)** accepts public PoE2 guides from Mobalytics, Maxroll, and other supported sites. You can also import saved builds from Firefox, Chrome, Chromium, Edge, and Opera.
+- The **[build importer](#build-importer)** accepts public build guides for the active game. Select **?** in the import screen to see supported sites and link types. You can also import saved builds from Firefox, Chrome, Chromium, Edge, and Opera.
 - **Desktop integration:** tray controls and verified automatic updates.
 
 OverExile uses rendered game pixels and public tree data. It does not read game memory, inject code into the game, or automate gameplay.
@@ -45,17 +45,17 @@ Choose **Import full guide as one build** to keep the stages together. Use the b
 
 ### Items overlay
 
-Open **Inventory** in PoE2. Select **Items guide** just below the gold total at the panel’s left edge. Select a guide item to inspect its modifiers while your inventory stays visible.
+Open **Inventory** and select **Items guide** at the panel’s lower-left edge. Select a guide item to inspect its modifiers while your inventory stays visible.
 
 ![Plant Druid level 84 equipment on the left and stash items from multiple stages on the right](https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-items-guide.png)
 
 ### Skills overlay
 
-Open **Skills** in PoE2. Select **Skills guide** at the panel’s lower-right edge, level with the Items guide button. Select a guide skill to inspect its gems and supports.
+In PoE1, open **Inventory** (default **I**) and select **Skills guide** directly below **Items guide**. In PoE2, open **Skills** and select **Skills guide** at the panel’s lower-right edge. Select a guide skill to inspect its gems and supports.
 
 ![Plant Druid level 84 skill groups showing Thunderstorm, Bone Cage, and support gems](https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-skills-guide.png)
 
-In PoE2’s mouse-and-keyboard layout, the guide fits between Skills and Inventory. When both panels are open, both guide buttons stay visible. Click either button to show its guide, or click the active button again to close it. In-game item and skill tooltips appear through the guide, and empty space in its translucent frame passes clicks to PoE2.
+In the mouse-and-keyboard layout, the guide fits between the two game panels. When both panels are open, both guide buttons stay visible. Click either button to show its guide, or click the active button again to close it. In-game item and skill tooltips appear through the guide, and empty space in its translucent frame passes clicks to the game.
 
 ## Download and setup
 

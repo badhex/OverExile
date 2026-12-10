@@ -1,4 +1,4 @@
-use super::{game_title, GameFrame, GameTarget};
+use super::{Game, GameFrame, GameTarget, TargetTracker};
 use anyhow::{anyhow, bail, Context, Result};
 use gtk::{gdk, prelude::*};
 use image::RgbImage;
@@ -78,6 +78,7 @@ impl ScaledPixels {
 }
 
 pub struct Capture {
+    pub(super) tracker: TargetTracker,
     shared: RefCell<Option<SharedPixels>>,
     shared_disabled: Cell<bool>,
     scaled: RefCell<Option<ScaledPixels>>,
@@ -99,6 +100,7 @@ impl Capture {
             .and_then(|c| c.reply().ok())
             .is_some_and(|v| v.major_version > 1 || (v.major_version == 1 && v.minor_version >= 2));
         Ok(Self {
+            tracker: TargetTracker::default(),
             shared: RefCell::new(None),
             shared_disabled: Cell::new(!shm_ok),
             scaled: RefCell::new(None),
@@ -170,68 +172,67 @@ impl Capture {
             )
             .first()
             .copied();
-        let mut fallback = None;
-        for xid in candidates.into_iter().rev() {
-            if let (Some(current), Some(window_desktop)) = (
-                desktop,
-                self.property_words(xid, self.atoms._NET_WM_DESKTOP, AtomEnum::CARDINAL)
-                    .first()
-                    .copied(),
-            ) {
-                if window_desktop != current && window_desktop != u32::MAX {
-                    continue;
-                }
-            }
-            if !game_title(&self.window_title(xid)) {
-                continue;
-            }
-            let Ok(attr) = self.connection.get_window_attributes(xid)?.reply() else {
-                continue;
-            };
-            if attr.map_state != MapState::VIEWABLE {
-                continue;
-            }
-            if self
-                .property_words(xid, self.atoms._NET_WM_STATE, AtomEnum::ATOM)
-                .contains(&self.atoms._NET_WM_STATE_HIDDEN)
-            {
-                continue;
-            }
-            let Ok(geometry) = self.connection.get_geometry(xid)?.reply() else {
-                continue;
-            };
-            let Ok(position) = self
-                .connection
-                .translate_coordinates(xid, self.root, 0, 0)?
-                .reply()
-            else {
-                continue;
-            };
-            if geometry.width < 640
-                || geometry.height < 400
-                || geometry.width > 8192
-                || geometry.height > 8192
-            {
-                continue;
-            }
-            let target = GameTarget {
-                id: u64::from(xid),
-                viewport: Viewport {
-                    x: i32::from(position.dst_x),
-                    y: i32::from(position.dst_y),
-                    width: u32::from(geometry.width),
-                    height: u32::from(geometry.height),
-                },
-                focused: xid == focused,
-            };
-            if target.focused {
-                return Ok(Some(target));
-            }
-            if fallback.is_none() {
-                fallback = Some(target);
+        self.tracker.select(
+            candidates
+                .into_iter()
+                .rev()
+                .filter_map(|xid| self.window_target(xid, focused, desktop).transpose()),
+        )
+    }
+
+    fn window_target(
+        &self,
+        xid: XWindow,
+        focused: XWindow,
+        desktop: Option<u32>,
+    ) -> Result<Option<GameTarget>> {
+        let Some(game) = Game::from_window_title(&self.window_title(xid)) else {
+            return Ok(None);
+        };
+        if let (Some(current), Some(window_desktop)) = (
+            desktop,
+            self.property_words(xid, self.atoms._NET_WM_DESKTOP, AtomEnum::CARDINAL)
+                .first()
+                .copied(),
+        ) {
+            if window_desktop != current && window_desktop != u32::MAX {
+                return Ok(None);
             }
         }
-        Ok(fallback)
+        let Ok(attr) = self.connection.get_window_attributes(xid)?.reply() else {
+            return Ok(None);
+        };
+        if attr.map_state != MapState::VIEWABLE
+            || self
+                .property_words(xid, self.atoms._NET_WM_STATE, AtomEnum::ATOM)
+                .contains(&self.atoms._NET_WM_STATE_HIDDEN)
+        {
+            return Ok(None);
+        }
+        let Ok(geometry) = self.connection.get_geometry(xid)?.reply() else {
+            return Ok(None);
+        };
+        if !(640..=8192).contains(&geometry.width) || !(400..=8192).contains(&geometry.height) {
+            return Ok(None);
+        }
+        let Ok(position) = self
+            .connection
+            .translate_coordinates(xid, self.root, 0, 0)?
+            .reply()
+        else {
+            return Ok(None);
+        };
+        Ok(Some(GameTarget {
+            id: u64::from(xid),
+            game,
+            viewport: Viewport {
+                x: i32::from(position.dst_x),
+                y: i32::from(position.dst_y),
+                width: u32::from(geometry.width),
+                height: u32::from(geometry.height),
+            },
+            focused: xid == focused,
+        }))
     }
 
     fn decode_frame(
@@ -808,6 +809,115 @@ pub fn screen_locked() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "run with xvfb-run -a"]
+    fn tracks_the_foreground_game_across_overlay_focus_and_minimization() -> Result<()> {
+        use x11rb::protocol::xproto::{CreateWindowAux, PropMode, WindowClass};
+        use x11rb::wrapper::ConnectionExt as _;
+
+        // This fixture supplies the window manager's root properties on its own display.
+        assert!(std::env::var_os("XAUTHORITY")
+            .and_then(|path| std::path::Path::new(&path)
+                .parent()?
+                .file_name()
+                .map(|n| n.to_owned()))
+            .is_some_and(|name| name.to_string_lossy().starts_with("xvfb-run.")));
+        let capture = Capture::new()?;
+        let c = &capture.connection;
+        let root = capture.root;
+        let window = |title: &str, width: u16, height: u16| -> Result<XWindow> {
+            let id = c.generate_id()?;
+            c.create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                id,
+                root,
+                0,
+                0,
+                width,
+                height,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                x11rb::COPY_FROM_PARENT,
+                &CreateWindowAux::new(),
+            )?
+            .check()?;
+            c.change_property8(
+                PropMode::REPLACE,
+                id,
+                capture.atoms._NET_WM_NAME,
+                capture.atoms.UTF8_STRING,
+                title.as_bytes(),
+            )?
+            .check()?;
+            c.map_window(id)?.check()?;
+            Ok(id)
+        };
+        let one = window("Path of Exile", 2560, 1440)?;
+        let two = window("Path of Exile 2 (Vulkan)", 1920, 1080)?;
+        let overlay = window("OverExile", 2560, 1440)?;
+        let browser = window("Path of Exile 2 (Vulkan) — Firefox", 1920, 1080)?;
+        c.change_property32(
+            PropMode::REPLACE,
+            root,
+            capture.atoms._NET_CLIENT_LIST_STACKING,
+            AtomEnum::WINDOW,
+            &[one, two, overlay, browser],
+        )?
+        .check()?;
+        let observe = |active: XWindow| -> Result<_> {
+            c.change_property32(
+                PropMode::REPLACE,
+                root,
+                capture.atoms._NET_ACTIVE_WINDOW,
+                AtomEnum::WINDOW,
+                &[active],
+            )?
+            .check()?;
+            Ok(capture
+                .target()?
+                .map(|t| (t.game, t.id, t.focused, t.viewport.width, t.viewport.height)))
+        };
+
+        assert_eq!(
+            observe(one)?,
+            Some((Game::Poe1, one.into(), true, 2560, 1440))
+        );
+        assert_eq!(
+            observe(overlay)?,
+            Some((Game::Poe1, one.into(), false, 2560, 1440))
+        );
+        // The replacement browser can start while its outgoing Leave dialog
+        // still owns focus. Revalidate the selected XID against current windows.
+        let previous = capture.target()?.unwrap().window();
+        let resumed = Capture::following(Some(previous))?;
+        assert_eq!(resumed.target()?.unwrap().window(), previous);
+        assert_eq!(
+            observe(two)?,
+            Some((Game::Poe2, two.into(), true, 1920, 1080))
+        );
+        assert_eq!(resumed.target()?.unwrap().id, u64::from(two));
+        assert_eq!(
+            observe(browser)?,
+            Some((Game::Poe2, two.into(), false, 1920, 1080))
+        );
+        c.change_property32(
+            PropMode::REPLACE,
+            two,
+            capture.atoms._NET_WM_STATE,
+            AtomEnum::ATOM,
+            &[capture.atoms._NET_WM_STATE_HIDDEN],
+        )?
+        .check()?;
+        assert_eq!(
+            observe(overlay)?,
+            Some((Game::Poe1, one.into(), false, 2560, 1440))
+        );
+        c.unmap_window(one)?.check()?;
+        assert_eq!(observe(overlay)?, None);
+        Ok(())
+    }
+
     #[test]
     #[ignore = "run on an isolated Xvfb display"]
     fn scaled_shm_matches_exact_decimation() {
@@ -868,6 +978,7 @@ mod tests {
         .unwrap();
         let target = GameTarget {
             id: u64::from(window),
+            game: Game::Poe2,
             viewport: Viewport {
                 x: 0,
                 y: 0,
@@ -898,7 +1009,7 @@ mod tests {
         c.destroy_window(window).unwrap().check().unwrap();
     }
     #[test]
-    #[ignore = "explicit local desktop capture benchmark; requires a running PoE2 window"]
+    #[ignore = "explicit local desktop capture benchmark; requires a running game window"]
     fn measure_live_capture_cost() {
         assert!(std::env::var_os("OVEREXILE_DEBUG_CAPTURE").is_some());
         let capture = Capture::new().unwrap();

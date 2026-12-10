@@ -80,7 +80,7 @@ pub fn authentication_returned(raw: &str) -> bool {
         site(&url)
             && url.query().is_none()
             && url.fragment().is_none()
-            && (url.path() == "/poe2" || url.path().starts_with("/poe2/"))
+            && matches!(url.path().split('/').nth(1), Some("poe1" | "poe2"))
     })
 }
 
@@ -176,6 +176,7 @@ mod tests {
             "https://app.solvedexile.com/poe2#pending"
         ));
         assert!(authentication_returned("https://app.solvedexile.com/poe2"));
+        assert!(authentication_returned("https://app.solvedexile.com/poe1"));
         assert_eq!(
             authentication_origin("https://discord.com/login?state=private"),
             "https://discord.com"

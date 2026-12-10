@@ -231,7 +231,7 @@ pub fn load(url: &str) -> Result<Guide> {
                 && doc["type"] == "builds"
                 && matches!(u.host_str(), Some("pobb.in" | "poe.ninja" | "maxroll.gg"))
         })
-        .and_then(|url| super::guides::load_shared_pob(&url).ok())
+        .and_then(|url| super::guides::load_shared_pob(crate::game::Game::Poe2, &url).ok())
         .and_then(|guide| guide.full_guide.map(|variant| variant.code));
     convert_with_author(&link, &response, Some(&bases), linked_code)
 }

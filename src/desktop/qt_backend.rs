@@ -232,6 +232,8 @@ impl Drop for Helper {
 }
 
 pub(super) fn run(
+    game: Game,
+    previous: Option<GameWindow>,
     options: &Options,
     dir: &Path,
     helper_path: PathBuf,
@@ -252,12 +254,17 @@ pub(super) fn run(
     let channel = private_channel()?;
     let script = format!(
         "{}\nwindow.__overexileStartMode='game';\n{}\n{}",
-        import_script(imported, options.reimport, options.browser_bundle.is_some())?,
-        channel_script(&channel, true),
+        import_script(
+            game,
+            imported,
+            options.reimport,
+            options.browser_bundle.is_some()
+        )?,
+        channel_script(&channel, true, realm.url_for(game)),
         PLANNER_BRIDGE
     );
     helper.send(json!({"cmd":"init","data_dir":profile,"script":script,
-        "url":realm.url(),"planner_only":false}))?;
+        "url":realm.url_for(game),"planner_only":false}))?;
     let world: Arc<Vec<WorldNode>> = Arc::new(
         graph
             .as_ref()
@@ -275,16 +282,18 @@ pub(super) fn run(
             })
             .unwrap_or_default(),
     );
-    let edges = Arc::new(
-        graph
-            .as_ref()
-            .map(|g| g.edges.iter().map(WorldEdge::from).collect())
-            .unwrap_or_default(),
-    );
     let frames = new_frames();
-    let target_monitor = start_target_monitor();
+    let target_monitor = start_target_monitor(previous);
+    let mut game_switch = GameSwitch::default();
     let mut planning = PlanningState::new(world.clone());
-    start_capture(world, edges, frames.clone(), target_monitor.clone(), None);
+    start_capture(
+        game,
+        world,
+        graph.clone(),
+        frames.clone(),
+        target_monitor.clone(),
+        None,
+    );
     let mut frame = FrameUpdate::absent(false);
     let mut snapshot = None::<Snapshot>;
     let mut selection = None::<BuildSelection>;
@@ -321,13 +330,35 @@ pub(super) fn run(
     let mut presented_max = Duration::ZERO;
     let mut last_present_log = Instant::now();
 
-    eprintln!("KDE native overlay running. Open PoE2 Passives, Inventory or Skills.");
+    eprintln!(
+        "KDE native overlay running for {}. Open Passives, Inventory or Skills.",
+        game.as_str()
+    );
     loop {
         let mut dirty = false;
         while let Ok(event) = events.try_recv() {
             match event.get("kind").and_then(Value::as_str).unwrap_or("") {
-                "initialized" => acknowledge_startup(startup_ack),
-                "reload-accepted" => return Ok(SessionEnd::Reload),
+                "initialized" => updates.native_ready(startup_ack),
+                "reload-accepted" => {
+                    let action = event
+                        .get("update_token")
+                        .and_then(Value::as_str)
+                        .filter(|token| !token.is_empty())
+                        .map_or(ReloadAction::Reopen, |token| {
+                            ReloadAction::Update(token.into())
+                        });
+                    let activity = Activity {
+                        authenticating,
+                        native_dialog,
+                        locked: current_target(&target_monitor, &frame).2,
+                        paused: gate.paused(),
+                        ..Activity::default()
+                    };
+                    let preferred = game_switch
+                        .offered
+                        .or_else(|| frame.target.as_ref().map(GameTarget::window));
+                    return Ok(action.finish(updates, activity, preferred));
+                }
                 "closed" | "eof" => {
                     eprintln!(
                         "KDE host reported {}",
@@ -532,9 +563,17 @@ pub(super) fn run(
                                 open_external(BUG_REPORT_URL);
                             }
                         }
-                        Message::MobalyticsLoad { request, url } => {
-                            if visible && !authenticating && !native_dialog {
-                                guide_import.load(request, url);
+                        Message::MobalyticsLoad {
+                            game: requested_game,
+                            request,
+                            url,
+                        } => {
+                            if requested_game == game
+                                && visible
+                                && !authenticating
+                                && !native_dialog
+                            {
+                                guide_import.load(game, request, url);
                             }
                         }
                         Message::InstallUpdate { token } => {
@@ -550,9 +589,9 @@ pub(super) fn run(
                                 paused: gate.paused(),
                                 unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
                             };
-                            if updates.restart_from_toolbar(&token, activity) {
-                                let _ = helper.send(json!({"cmd":"show","visible":false}));
-                                return Ok(SessionEnd::Quit);
+                            if updates.authorize_toolbar_update(&token, activity) {
+                                helper
+                                    .send(json!({"cmd":"request-reload","update_token":token}))?;
                             }
                         }
                         Message::Hide => {
@@ -582,7 +621,12 @@ pub(super) fn run(
                         }
                         Message::PlanNode { .. } => {}
                         Message::Snapshot(s) => {
-                            realm.observe(s.planner_ptr);
+                            if s.planner_game != game {
+                                continue;
+                            }
+                            if game == Game::Poe2 {
+                                realm.observe(s.planner_ptr);
+                            }
                             site_layout.observe(&s);
                             if snapshot.is_none() {
                                 eprintln!("Live planner bridge connected.");
@@ -598,7 +642,8 @@ pub(super) fn run(
                                     serde_json::from_value::<BuildSelection>(v.clone()).ok()
                                 })
                                 .filter(|s| {
-                                    s.nodes.len() <= 6000
+                                    s.game == game
+                                        && s.nodes.len() <= 6000
                                         && s.name.len() <= 512
                                         && s.id.len() <= 256
                                 });
@@ -612,7 +657,10 @@ pub(super) fn run(
                                 && std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some()
                             {
                                 dom_diagnosed = true;
-                                if let (Some(sel), Some(g)) = (selection.as_ref(), graph.as_ref()) {
+                                if let (Some(sel), Some(g)) = (
+                                    selection.as_ref(),
+                                    graph.as_ref().filter(|g| g.game == Game::Poe2),
+                                ) {
                                     if let Err(e) = build::native_guide(sel, g) {
                                         eprintln!("Guide validation: {e:#}");
                                     }
@@ -633,6 +681,9 @@ pub(super) fn run(
                 }
                 _ => {}
             }
+        }
+        if game_switch.should_request(&target_monitor, game, authenticating || native_dialog) {
+            helper.send(json!({"cmd":"request-reload"}))?;
         }
         if let Some(update) = take_frame(&frames) {
             frame = update;
@@ -731,6 +782,9 @@ pub(super) fn run(
         );
         let (guide_script, matching_panel) = guide_presentation.synchronize(
             frame.game_panel,
+            frame
+                .tree_opening
+                .filter(|_| desired && !authenticating && !native_dialog),
             snapshot.as_ref(),
             last_snapshot,
             Instant::now(),

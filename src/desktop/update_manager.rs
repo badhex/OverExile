@@ -1,6 +1,8 @@
 //! Native update scheduling and relaunch policy shared by both desktop hosts.
 use anyhow::Result;
-use overexile::update::{self, ManagedInstall, Platform, PreparedUpdate, ReleaseCheck};
+use overexile::update::{
+    self, latest, ManagedInstall, Platform, PreparedUpdate, ReleaseCheck, StartupAck,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -82,8 +84,8 @@ pub(super) fn relaunch_args(args: &[String]) -> Vec<String> {
             "--reimport" | "--inspect" | "--help" | "-h" | "--version" | "-V"
             | "--start-paused" => {}
             // Keep path values intact, even if a filename looks like a flag.
-            "--firefox-profile" | "--build-planner" | "--tree-data" | "--data-dir"
-            | "--backend" => {
+            "--firefox-profile" | "--build-planner" | "--tree-data" | "--poe1-tree-data"
+            | "--data-dir" | "--backend" => {
                 result.push(arg.clone());
                 if let Some(value) = args.next() {
                     result.push(value.clone());
@@ -267,6 +269,21 @@ impl UpdateManager {
         })
     }
 
+    pub(super) fn native_ready(&self, ack: &mut Option<StartupAck>) {
+        // Publish after native initialization, before the worker reports a successful update.
+        // Keeping the shared install lock here pins the bundle being recorded.
+        if let Some(install) = &self.install {
+            if let Err(error) = latest::remember(install) {
+                eprintln!("Cannot remember this OverExile installation: {error:#}");
+            }
+        }
+        if let Some(ack) = ack.take() {
+            if let Err(error) = ack.acknowledge() {
+                eprintln!("Cannot acknowledge update startup: {error:#}");
+            }
+        }
+    }
+
     pub(super) fn automatic_supported(&self) -> bool {
         self.install.is_some() && !self.disabled_for_run
     }
@@ -424,6 +441,15 @@ impl UpdateManager {
     /// A successful launch means the worker is waiting for our install
     /// lock. The caller must now perform its normal orderly shutdown.
     pub(super) fn restart(&mut self, explicit: bool, activity: Activity) -> bool {
+        self.restart_for_window(explicit, activity, None)
+    }
+
+    fn restart_for_window(
+        &mut self,
+        explicit: bool,
+        activity: Activity,
+        target: Option<super::GameWindow>,
+    ) -> bool {
         if !restart_allowed(explicit, self.automatic(), activity) {
             return false;
         }
@@ -435,7 +461,7 @@ impl UpdateManager {
         if activity.paused {
             args.push("--start-paused".into());
         }
-        match update.launch(&args, &self.dir) {
+        match update.launch_for_game_window(&args, &self.dir, target) {
             Ok(()) => true,
             Err(error) => {
                 self.status = format!("Could not prepare restart · {}", short_error(&error));
@@ -446,7 +472,7 @@ impl UpdateManager {
         }
     }
 
-    pub(super) fn restart_from_toolbar(&mut self, token: &str, activity: Activity) -> bool {
+    pub(super) fn authorize_toolbar_update(&mut self, token: &str, activity: Activity) -> bool {
         if !self
             .offer
             .as_ref()
@@ -461,7 +487,21 @@ impl UpdateManager {
             self.rotate_toolbar_offer();
             return false;
         }
-        self.restart(true, activity)
+        true
+    }
+
+    /// The browser accepted leaving the planner. The offer must still match
+    /// the one originally requested, even if the page has already disappeared.
+    pub(super) fn install_on_reload(
+        &mut self,
+        token: &str,
+        activity: Activity,
+        target: Option<super::GameWindow>,
+    ) -> bool {
+        self.offer
+            .as_ref()
+            .is_some_and(|offer| offer.token == token)
+            && self.restart_for_window(true, activity, target)
     }
 }
 

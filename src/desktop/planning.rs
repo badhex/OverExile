@@ -176,64 +176,92 @@ impl GameTooltip {
         selection: Option<&BuildSelection>,
         snapshot: &Snapshot,
         dims: (f64, f64),
-        search: &HashSet<u32>,
         camera: Option<Camera>,
     ) -> Option<Self> {
         let [px, py] = frame.tooltip_pointer?;
-        let bounds @ [left, top, right, bottom] = frame.surface.tooltip_bounds(dims.0, dims.1)?;
         let reg = frame.registration?;
         let (x, y) = (px * dims.0, py * dims.1);
-        if graph.tree_version != build::TREE_VERSION
+        let bounds = frame.surface.tooltip_bounds_near(x, y, dims.0, dims.1)?;
+        if graph.game != snapshot.planner_game
             || !frame.tree
             || frame.locked
-            || !frame.target.as_ref().is_some_and(|t| t.focused)
+            || !frame
+                .target
+                .as_ref()
+                .is_some_and(|t| t.focused && t.game == graph.game)
             || frame.captured_at.elapsed() > Duration::from_millis(450)
             || frame.size.0 == 0
             || frame.size.1 == 0
-            || !frame.surface.contains(x, y, dims.0, dims.1, 0.)
             || snapshot.rects.iter().any(|r| r.contains(x, y))
-            || (x - x.clamp(left, right)).hypot(y - y.clamp(top, bottom)) > dims.1 * 0.09
         {
             return None;
         }
         let sx = dims.0 / f64::from(frame.size.0);
         let sy = dims.1 / f64::from(frame.size.1);
-        let radius = (reg.scale * sx * 40.).clamp(5., 20.);
-        let mut nearest = None;
-        let mut first = f64::INFINITY;
-        let mut second = f64::INFINITY;
-        for n in &frame.nodes {
-            let distance = (n.x * sx - x).hypot(n.y * sy - y);
-            if distance > radius * 1.5 {
-                continue;
+        let n = if graph.game == Game::Poe2 {
+            let mut fresh = frame.tooltip_node?;
+            if fresh.allocation == Allocation::Unknown {
+                // The rim still identifies the node when the native card covers an
+                // incident path. Only its own accepted visible state can fill the gap.
+                if let Some(visible) = frame.nodes.iter().find(|n| n.id == fresh.id) {
+                    fresh.allocation = visible.allocation;
+                }
             }
-            let Some(node) = graph.nodes.get(&n.id) else {
-                continue;
-            };
-            if distance > radius && !(node.is_keystone || node.is_notable) {
-                continue;
+            fresh
+        } else {
+            let radius = (reg.scale * sx * 40.).clamp(5., 20.);
+            let mut nearest = None;
+            let mut first = f64::INFINITY;
+            let mut second = f64::INFINITY;
+            for n in &frame.nodes {
+                let distance = (n.x * sx - x).hypot(n.y * sy - y);
+                if distance > radius * 1.5 {
+                    continue;
+                }
+                let Some(node) = graph.nodes.get(&n.id) else {
+                    continue;
+                };
+                if distance > radius && !(node.is_keystone || node.is_notable) {
+                    continue;
+                }
+                if distance < first {
+                    second = first;
+                    first = distance;
+                    nearest = Some(n);
+                } else {
+                    second = second.min(distance);
+                }
             }
-            if distance < first {
-                second = first;
-                first = distance;
-                nearest = Some((n, node));
-            } else {
-                second = second.min(distance);
+            if second - first <= 1. {
+                return None;
             }
+            *nearest?
+        };
+        let node = graph.nodes.get(&n.id)?;
+        if graph.main_tree_slot(n.id) != Some(n.id) {
+            return None;
         }
-        let (n, node) = nearest?;
-        if second - first <= 1.
-            || n.allocation != Allocation::Unallocated
-            || graph.main_tree_slot(n.id) != Some(n.id)
-            || !(search.contains(&n.id)
-                || selection
-                    .filter(|b| b.tree_version == graph.tree_version)
-                    .is_some_and(|b| {
-                        b.nodes
-                            .iter()
-                            .any(|&id| graph.main_tree_slot(id) == Some(n.id))
-                    }))
-        {
+        let planned = selection
+            .filter(|b| b.game == graph.game && b.tree_version == graph.tree_version)
+            .is_some_and(|b| {
+                b.nodes
+                    .iter()
+                    .any(|&id| graph.main_tree_slot(id) == Some(n.id))
+            });
+        let settings = snapshot.node_tooltips;
+        let (allocated, unallocated) = if planned {
+            (settings.allocated_planned, settings.unallocated_planned)
+        } else {
+            (settings.allocated_unplanned, settings.unallocated_unplanned)
+        };
+        let enabled = match n.allocation {
+            Allocation::Allocated => allocated,
+            Allocation::Unallocated => unallocated,
+            // The native tooltip can cover the evidence of allocation. Either
+            // state gives the same answer when both categories are enabled.
+            Allocation::Unknown => allocated && unallocated,
+        };
+        if !enabled {
             return None;
         }
         // This coordinate requests a hover only. The website must independently
@@ -1036,15 +1064,7 @@ impl PlanningState {
                     && s.revision == self.revision
             })
             .and_then(|s| {
-                GameTooltip::under_pointer(
-                    frame,
-                    graph?,
-                    selection,
-                    s,
-                    dims,
-                    &self.search.ids,
-                    self.site_prior,
-                )
+                GameTooltip::under_pointer(frame, graph?, selection, s, dims, self.site_prior)
             });
         self.update_game_tooltip(
             hover,
@@ -1175,8 +1195,7 @@ impl PlanningState {
         // Ordinary Actual allocation needs no planner bitmap. Only the
         // site's real Node power visualization and Planning need a mapped
         // canvas. Do not use an in-progress scoring frame.
-        let selection =
-            selection.filter(|sel| graph.is_some_and(|g| build::native_guide(sel, g).is_ok()));
+        let selection = selection.filter(|sel| graph.is_some_and(|g| g.can_project_selection(sel)));
         let capture_needed = !s.node_power_loading
             && (s.mode == Mode::Planning || (s.mode == Mode::Game && s.node_power));
         if s.camera_sync.is_some() {
@@ -1283,7 +1302,7 @@ impl PlanningState {
             || frame.captured_at.elapsed() > overlay::FRAME_TTL
             || frame.size.0 == 0
             || frame.size.1 == 0
-            || graph.tree_version != build::TREE_VERSION
+            || graph.game != s.planner_game
             || (selection.is_none() && !(s.mode == Mode::Game && !self.search.ids.is_empty()))
         {
             if self.projection_published {
@@ -2205,8 +2224,10 @@ mod tests {
                 .unwrap();
                 let snapshot: Snapshot=serde_json::from_value(json!({"mode":"game","tree":true,"revision":1,"viewport":[dims.0,dims.1],"show_allocated":kind=="completed"})).unwrap();
                 let frame = FrameUpdate {
+                    tree_opening: None,
                     guide_cutouts: Vec::new(),
                     tooltip_pointer: None,
+                    tooltip_node: None,
                     game_panel: None,
                     target: None,
                     tree: true,
@@ -2346,8 +2367,10 @@ mod tests {
             }
         };
         let mut frame = FrameUpdate {
+            tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -2508,8 +2531,10 @@ mod tests {
         // Repeated matching IDs are not repeated rings.
         nodes.push(*nodes.iter().find(|n| n.id == 10).unwrap());
         let frame = FrameUpdate {
+            tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -2579,8 +2604,10 @@ mod tests {
         })
         .collect();
         let frame = FrameUpdate {
+            tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3152,7 +3179,7 @@ mod tests {
     }
 
     #[test]
-    fn game_tooltip_requires_a_current_unallocated_highlight_under_the_pointer() {
+    fn game_tooltip_uses_current_node_evidence_and_native_tooltip_bounds() {
         let graph = TreeGraph::from_json(
             r#"{"tree":"Default","nodes":{
             "11":{"id":"one","name":"One","x":500,"y":300},
@@ -3165,13 +3192,14 @@ mod tests {
         }))
         .unwrap();
         let mut snapshot: Snapshot = serde_json::from_value(json!({
-            "mode":"game","tree":true,"revision":12,"viewport":[2000,1200]
+            "mode":"game","tree":true,"revision":12,"viewport":[2000,1200],"show_allocated":false
         }))
         .unwrap();
         let mut frame = FrameUpdate::absent(false);
         frame.tree = true;
         frame.size = (1000, 600);
         frame.target = Some(GameTarget {
+            game: overexile::game::Game::Poe2,
             id: 1,
             focused: true,
             viewport: Viewport {
@@ -3213,11 +3241,22 @@ mod tests {
             ty: 30.,
         });
         let check = |state: &mut PlanningState, frame: &FrameUpdate, snapshot: &Snapshot| {
+            let mut frame = frame.clone();
+            // Every test pointer is at an icon centre. Model the capture's
+            // independently verified result, including an ambiguous pair.
+            frame.tooltip_node = frame.tooltip_pointer.and_then(|[x, y]| {
+                let mut hits = frame.nodes.iter().filter(|n| {
+                    (n.x - x * f64::from(frame.size.0)).abs() < 0.1
+                        && (n.y - y * f64::from(frame.size.1)).abs() < 0.1
+                });
+                let node = *hits.next()?;
+                hits.next().is_none().then_some(node)
+            });
             let out = state.tick(
                 Some(snapshot),
                 Some(&build),
                 Some(&graph),
-                frame,
+                &frame,
                 (2000., 1200.),
                 true,
                 true,
@@ -3241,13 +3280,40 @@ mod tests {
             "{first}"
         );
         frame.nodes[0].allocation = Allocation::Allocated;
+        assert!(
+            check(&mut state, &frame, &snapshot).is_none(),
+            "the same on-build card stays up when the node becomes allocated"
+        );
+        frame.nodes[1].allocation = Allocation::Allocated;
+        frame.tooltip_pointer = Some([0.65, 0.5]);
+        assert!(check(&mut state, &frame, &snapshot)
+            .expect("a confirmed off-build allocation has its own card")
+            .contains(r#""id":19"#));
+        frame.nodes[1].allocation = Allocation::Unallocated;
         assert!(check(&mut state, &frame, &snapshot)
             .unwrap()
             .contains("null"));
+        frame.tooltip_pointer = Some([0.5, 0.5]);
+        frame.known_endpoints.push(frame.nodes[0]);
         frame.nodes[0].allocation = Allocation::Unknown;
-        assert!(check(&mut state, &frame, &snapshot).is_none());
+        assert!(
+            check(&mut state, &frame, &snapshot).is_some_and(|s| s.contains(r#""id":11"#)),
+            "either allocation of this identified planned node uses the site card"
+        );
+        snapshot.node_tooltips.allocated_planned = false;
+        assert!(
+            check(&mut state, &frame, &snapshot).is_some_and(|s| s.contains("null")),
+            "mixed preferences need current allocation evidence"
+        );
+        snapshot.node_tooltips.allocated_planned = true;
         frame.tooltip_pointer = Some([0.65, 0.5]);
         assert!(check(&mut state, &frame, &snapshot).is_none());
+        frame.nodes[1].allocation = Allocation::Unknown;
+        snapshot.node_tooltips.unallocated_unplanned = true;
+        assert!(check(&mut state, &frame, &snapshot).is_some_and(|s| s.contains(r#""id":19"#)));
+        snapshot.node_tooltips.unallocated_unplanned = false;
+        assert!(check(&mut state, &frame, &snapshot).is_some_and(|s| s.contains("null")));
+        frame.nodes[1].allocation = Allocation::Unallocated;
         frame.nodes[0].allocation = Allocation::Unallocated;
         frame.tooltip_pointer = Some([0.5, 0.5]);
         frame.nodes[1].x = 500.;
@@ -3287,12 +3353,198 @@ mod tests {
             edge: 0.35,
             opposite_edge: Some(0.65),
             opposite_anchor: Some([0.66, 0.83]),
+            inventory_skills: false,
             tree: true,
         });
         assert!(
             check(&mut state, &frame, &snapshot).is_none(),
             "folded side-panel buttons must preserve the current passive tooltip"
         );
+    }
+
+    #[test]
+    fn poe2_native_tooltip_uses_the_visible_keystone_rim() {
+        let (mut graph, mut frame, selection, mut snapshot) = search_fixture();
+        graph.nodes.get_mut(&4).unwrap().is_keystone = true;
+        let reg = Registration {
+            scale: 0.072,
+            tx: 0.,
+            ty: 0.,
+            confidence: 0.99,
+        };
+        let (cx, cy) = (700., 300.);
+        frame.registration = Some(reg);
+        frame.target = Some(GameTarget {
+            game: Game::Poe2,
+            id: 1,
+            focused: true,
+            viewport: Viewport {
+                x: 0,
+                y: 0,
+                width: 2400,
+                height: 1600,
+            },
+        });
+        frame.surface = TreeSurface::default()
+            .with_tooltip_fractions([0.46, 0.20, 0.66, 0.35])
+            .unwrap();
+        frame.tooltip_pointer = Some([(cx + 7.) / 1200., cy / 800.]);
+        frame.tooltip_node = frame.nodes.iter().find(|n| n.id == 4).copied();
+        frame.nodes.clear();
+        snapshot.node_tooltips.allocated_unplanned = true;
+        snapshot.node_tooltips.unallocated_unplanned = true;
+        assert_eq!(
+            GameTooltip::under_pointer(
+                &frame,
+                &graph,
+                Some(&selection),
+                &snapshot,
+                (2400., 1600.),
+                None
+            )
+            .map(|tip| tip.id),
+            Some(4),
+            "the keystone rim extends seven sampled pixels from its centre"
+        );
+    }
+
+    #[test]
+    fn poe2_tooltip_prefers_fresh_allocation_then_the_same_visible_slot() {
+        let (graph, mut frame, selection, mut snapshot) = search_fixture();
+        frame.target = Some(GameTarget {
+            game: Game::Poe2,
+            id: 1,
+            focused: true,
+            viewport: Viewport {
+                x: 0,
+                y: 0,
+                width: 1200,
+                height: 800,
+            },
+        });
+        frame.surface = frame
+            .surface
+            .with_tooltip_fractions([0.35, 0.16, 0.58, 0.37])
+            .unwrap();
+        frame.tooltip_pointer = Some([400. / 1200., 300. / 800.]);
+        let current = VisibleNode {
+            id: 2,
+            x: 400.,
+            y: 300.,
+            allocation: Allocation::Allocated,
+        };
+        let unknown = VisibleNode {
+            allocation: Allocation::Unknown,
+            ..current
+        };
+        frame.tooltip_node = Some(unknown);
+        frame.nodes = vec![current];
+        snapshot.node_tooltips.allocated_planned = true;
+        snapshot.node_tooltips.unallocated_planned = false;
+        let card = |frame: &FrameUpdate| {
+            GameTooltip::under_pointer(
+                frame,
+                &graph,
+                Some(&selection),
+                &snapshot,
+                (1200., 800.),
+                None,
+            )
+            .map(|t| t.id)
+        };
+        assert_eq!(card(&frame), Some(2));
+        frame.tooltip_node = Some(VisibleNode {
+            allocation: Allocation::Unallocated,
+            ..current
+        });
+        assert_eq!(card(&frame), None, "the actually sampled state wins");
+        frame.tooltip_node = Some(unknown);
+        frame.known_endpoints.push(current);
+        frame.nodes[0].id = 1;
+        assert_eq!(
+            card(&frame),
+            None,
+            "a different node or a clipped endpoint supplies no allocation"
+        );
+        frame.tooltip_node = None;
+        frame.nodes = vec![current];
+        assert_eq!(
+            card(&frame),
+            None,
+            "the hovered ring itself must be verified"
+        );
+    }
+
+    #[test]
+    fn node_tooltip_switches_apply_to_the_hovered_node_in_both_games() {
+        let (mut graph, mut frame, mut build, _) = search_fixture();
+        frame.tooltip_pointer = Some([400. / 1200., 300. / 800.]);
+        frame.surface = frame
+            .surface
+            .with_tooltip_fractions([0.35, 0.16, 0.58, 0.37])
+            .unwrap();
+        let cases = [
+            ("allocated_planned", Allocation::Allocated, true),
+            ("unallocated_unplanned", Allocation::Unallocated, false),
+            ("unallocated_planned", Allocation::Unallocated, true),
+            ("allocated_unplanned", Allocation::Allocated, false),
+        ];
+        for (game, version) in [
+            (Game::Poe1, build::POE1_TREE_VERSION),
+            (Game::Poe2, build::TREE_VERSION),
+        ] {
+            graph.game = game;
+            graph.tree_version = version;
+            build.game = game;
+            build.tree_version = version;
+            frame.target = Some(GameTarget {
+                game,
+                id: 1,
+                focused: true,
+                viewport: Viewport {
+                    x: 0,
+                    y: 0,
+                    width: 1200,
+                    height: 800,
+                },
+            });
+            let mut state = PlanningState::new(Arc::new(vec![]));
+            state.revision = Some(1);
+            for (category, allocation, planned) in cases {
+                let visible = frame.nodes.iter_mut().find(|n| n.id == 2).unwrap();
+                visible.allocation = allocation;
+                frame.tooltip_node = Some(*visible);
+                build.nodes = if planned { vec![1, 2] } else { vec![1] };
+                for (enabled, _, _) in cases {
+                    let mut preferences = json!({});
+                    for (key, _, _) in cases {
+                        preferences[key] = json!(key == enabled);
+                    }
+                    for query in ["", "Life"] {
+                        let snapshot = serde_json::from_value(json!({
+                            "mode":"game","tree":true,"revision":1,"viewport":[1200,800],
+                            "planner_game":game,"search_query":query,"node_tooltips":preferences
+                        }))
+                        .unwrap();
+                        state.tick(
+                            Some(&snapshot),
+                            Some(&build),
+                            Some(&graph),
+                            &frame,
+                            (1200., 800.),
+                            true,
+                            true,
+                        );
+                        assert_eq!(
+                            state.game_tooltip.as_ref().map(|t| t.id),
+                            (category == enabled).then_some(2),
+                            "{game} {category} with only {enabled} enabled and search {query:?}"
+                        );
+                        assert_eq!(state.search.ids.contains(&2), !query.is_empty());
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -3323,8 +3575,10 @@ mod tests {
             confidence: 1.,
         };
         let mut frame = FrameUpdate {
+            tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3514,8 +3768,10 @@ mod tests {
             .collect();
         let dims = (f64::from(raw.width()), f64::from(raw.height()));
         let frame = FrameUpdate {
+            tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3529,6 +3785,7 @@ mod tests {
             locked: false,
         };
         let snapshot = Snapshot {
+            planner_game: overexile::game::Game::Poe2,
             game_panel: None,
             guide_context: 0,
             guide_buttons: None,
@@ -3538,6 +3795,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),
             node_power: false,
             node_power_loading: false,
@@ -3618,8 +3876,10 @@ mod tests {
         }))
         .unwrap();
         let frame = FrameUpdate {
+            tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3651,6 +3911,7 @@ mod tests {
             locked: false,
         };
         let snapshot = Snapshot {
+            planner_game: overexile::game::Game::Poe2,
             game_panel: None,
             guide_context: 0,
             guide_buttons: None,
@@ -3660,6 +3921,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),
             node_power: false,
             node_power_loading: false,
@@ -3934,8 +4196,10 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -4049,6 +4313,7 @@ mod tests {
         });
         state.rendered_signature = Some((1, 0, 1, 1, 1, 1, 0, 0));
         let snapshot = Snapshot {
+            planner_game: overexile::game::Game::Poe2,
             game_panel: None,
             guide_context: 0,
             guide_buttons: None,
@@ -4058,6 +4323,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),
             node_power: false,
             node_power_loading: false,
@@ -4109,8 +4375,10 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,

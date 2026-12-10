@@ -121,4 +121,4 @@ Use `scripts/package-release.py package` to create a local test archive. Supply 
 | `src/desktop.rs`, `src/desktop/` | Application controller, planning, camera alignment, motion cache, tray, and updates. |
 | `native/kde-overlay/` | KDE LayerShellQt/WebEngine presentation host. |
 
-References: [GGG build planner format](https://www.pathofexile.com/developer/docs/game#buildplanner) and [official PoE2 passive data](https://github.com/grindinggear/poe2-skilltree-export).
+References: [GGG build planner format](https://www.pathofexile.com/developer/docs/game#buildplanner), [official PoE1 passive data](https://github.com/grindinggear/skilltree-export) and [official PoE2 passive data](https://github.com/grindinggear/poe2-skilltree-export).

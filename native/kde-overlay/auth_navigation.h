@@ -60,7 +60,8 @@ inline bool authenticationReturned(const QUrl &url)
     // after it has navigated back to a clean planner route, without reading
     // or exporting any authentication state, credentials, code or fragment.
     return solvedExileOrigin(url) && !url.hasQuery() && !url.hasFragment()
-        && (url.path() == QStringLiteral("/poe2") || url.path().startsWith(QStringLiteral("/poe2/")));
+        && (url.path().section(QLatin1Char('/'), 1, 1) == QStringLiteral("poe1")
+            || url.path().section(QLatin1Char('/'), 1, 1) == QStringLiteral("poe2"));
 }
 
 inline QString authenticationOrigin(const QUrl &url)

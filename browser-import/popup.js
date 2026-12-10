@@ -22,7 +22,7 @@ function isPlanner(raw) {
   try {
     const url = new URL(raw);
     return url.origin === 'https://app.solvedexile.com' &&
-      (url.pathname === '/poe2' || url.pathname.startsWith('/poe2/'));
+      (url.pathname === '/' || /^\/poe[12](?:\/|$)/.test(url.pathname));
   } catch (_) { return false; }
 }
 
@@ -34,12 +34,12 @@ prepare.addEventListener('click', async event => {
   try {
     const [tab] = await api.tabs.query({active: true, currentWindow: true});
     if (!Number.isInteger(tab?.id) || !isPlanner(tab.url)) {
-      showStatus('Open the Solved Exile PoE2 planner in this profile, then try again.', true);
+      showStatus('Open the Solved Exile planner for the game you want to export, then try again.', true);
       return;
     }
     const results = await api.scripting.executeScript({
       target: {tabId: tab.id, frameIds: [0]},
-      func: collectLocalBuilds
+      files: ['device-library.js','collect.js']
     });
     const result = results.find(item => item.frameId === 0)?.result;
     if (!result?.bundle) {

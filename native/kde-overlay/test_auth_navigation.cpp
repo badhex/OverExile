@@ -25,6 +25,7 @@ int main()
     require(authenticationNavigation(QUrl("https://app.solvedexile.com/auth/callback?code=placeholder")), "site callback");
     require(!authenticationReturned(QUrl("https://app.solvedexile.com/poe2?code=placeholder")), "do not close pending callback");
     require(!authenticationReturned(QUrl("https://app.solvedexile.com/poe2#pending")), "do not close pending fragment");
+    require(authenticationReturned(QUrl("https://app.solvedexile.com/poe1")), "return to classic planner");
     require(authenticationReturned(QUrl("https://app.solvedexile.com/poe2")), "return to clean planner");
     std::cout << "Authentication navigation policy passed\n";
 }

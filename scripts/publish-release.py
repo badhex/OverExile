@@ -194,9 +194,9 @@ def publish(api: GitHub, args) -> None:
         changes = changes_path.read_text(encoding="utf-8").removeprefix(f"# OverExile {args.tag}").strip() + "\n\n"
     notes = f"""{marker(args.tag)}
 
-{changes}OverExile is an independent desktop companion for PoE2 and the actual Solved Exile planner. It uses rendered desktop pixels and public passive data, not game memory or input injection.
+{changes}OverExile brings the Solved Exile planner into Path of Exile 1 and 2. It uses rendered game pixels and public passive tree data.
 
-The release includes the managed updater, system tray controls, and the planner's update-ready button. Existing installations without the updater require a manual upgrade. A private GitHub repository does not support anonymous automatic update checks.
+The archives include the managed updater and system tray controls. Installations without the updater require a manual upgrade. Automatic update checks require access to a public GitHub release.
 
 ### Native builds
 
@@ -206,7 +206,7 @@ The release includes the managed updater, system tray controls, and the planner'
 
 Windows and macOS gameplay integration remains experimental; successful native builds/tests do not claim live gameplay compatibility. Extract the archive and read its `RUNTIME.md` and `README.md` before launching. Verify files with `SHA256SUMS`.
 
-Linux registration was exercised at actual zoom scales .072/.117/.162/.207 and a transformed .252 replay. At an extreme cold-start zoom, zoom out once if alignment cannot establish. Uncertain geometry clears marks rather than displaying stale positions.
+Linux tests covered PoE2 tree alignment at zoom scales 0.072, 0.117, 0.162 and 0.207, plus a replay at 0.252. If the overlay cannot align the tree at an extreme zoom level, zoom out once. Highlights return when OverExile recognizes the tree.
 
 Built from `{args.commit}`. Native build run: {run_url(api.repo)}.
 """

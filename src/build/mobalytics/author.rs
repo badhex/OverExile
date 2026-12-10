@@ -1,23 +1,27 @@
 //! Preserve an author's PoB document, including configuration and stash items,
 //! while adding the guide's own named loadouts to its native set containers.
 use super::*;
+use crate::game::Game;
 use xmltree::{Element, EmitterConfig, XMLNode};
 
 pub(crate) fn document(code: &str) -> Result<Element> {
+    document_for(Game::Poe2, code)
+}
+
+pub(crate) fn document_for(game: Game, code: &str) -> Result<Element> {
     let code = code.trim();
     ensure!(
         code.len() <= MAX_CODES,
-        "This PoB2 build exceeds the 2 MiB compressed import limit."
+        "This build exceeds the 2 MiB compressed import limit."
     );
-    let data = decode_base64(code)
-        .context("The publisher did not provide a Path of Building 2 export.")?;
+    let data = decode_base64(code).context("Choose a valid Path of Building export.")?;
     let mut xml = String::new();
     ZlibDecoder::new(data.as_slice())
         .take(MAX_BODY + 1)
         .read_to_string(&mut xml)?;
     ensure!(
         xml.len() <= MAX_BODY as usize && !xml.contains("<!DOCTYPE") && !xml.contains("<!ENTITY"),
-        "Unsupported PoB2 document."
+        "Unsupported Path of Building document."
     );
     // xmltree constructs nested elements recursively. Check the bounded input
     // with the same streaming XML parser before allocating a mutable tree.
@@ -26,16 +30,20 @@ pub(crate) fn document(code: &str) -> Result<Element> {
         match event? {
             xml::reader::XmlEvent::StartElement { .. } => {
                 depth += 1;
-                ensure!(depth <= 96, "The PoB2 document contains deeply nested XML.");
+                ensure!(depth <= 96, "The build contains deeply nested XML.");
             }
             xml::reader::XmlEvent::EndElement { .. } => depth -= 1,
             _ => {}
         }
     }
     let root = Element::parse(xml.as_bytes())?;
+    let expected_root = match game {
+        Game::Poe1 => "PathOfBuilding",
+        Game::Poe2 => "PathOfBuilding2",
+    };
     ensure!(
-        root.name == "PathOfBuilding2" && root.get_child("Build").is_some(),
-        "This share does not contain a Path of Building 2 build."
+        root.name == expected_root && root.get_child("Build").is_some(),
+        "The selected planner requires a {game} Path of Building export."
     );
     Ok(root)
 }
@@ -75,7 +83,11 @@ pub(crate) fn add_notes(root: &mut Element, text: &str) {
 }
 
 pub(crate) fn append_notes(code: &str, notes: &str) -> Result<String> {
-    let mut root = document(code)?;
+    append_notes_for(Game::Poe2, code, notes)
+}
+
+pub(crate) fn append_notes_for(game: Game, code: &str, notes: &str) -> Result<String> {
+    let mut root = document_for(game, code)?;
     add_notes(&mut root, notes);
     write_code(&root)
 }
@@ -104,8 +116,21 @@ fn offset(element: &mut Element, key: &str, delta: usize) -> Result<()> {
 }
 
 pub(crate) fn combine(code: &str, published: &str, base_label: &str) -> Result<String> {
-    let mut main = document(code)?;
+    combine_for(Game::Poe2, code, published, base_label)
+}
+
+pub(crate) fn combine_for(
+    game: Game,
+    code: &str,
+    published: &str,
+    base_label: &str,
+) -> Result<String> {
+    let mut main = document_for(game, code)?;
     let guide = Element::parse(published.as_bytes())?;
+    ensure!(
+        guide.name == main.name,
+        "Both linked builds must be for {game}."
+    );
     if let Some(name) = guide
         .get_child("Build")
         .and_then(|b| b.attributes.get("buildName"))

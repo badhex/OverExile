@@ -1,4 +1,5 @@
 use overexile::{
+    game::Game,
     overlay::{GuideKind, Mode, Snapshot},
     vision::GuidePanels,
 };
@@ -17,6 +18,9 @@ pub(super) struct GamePanel {
     pub opposite_edge: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opposite_anchor: Option<[f64; 2]>,
+    /// PoE1 places both guide launchers in the Inventory window.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub inventory_skills: bool,
     /// Both launchers remain available over a foreground passive tree.
     pub tree: bool,
 }
@@ -42,7 +46,7 @@ impl GamePanel {
     }
 
     pub fn status(self) -> &'static str {
-        if self.opposite_anchor.is_some() {
+        if self.inventory_skills || self.opposite_anchor.is_some() {
             return "Items and Skills guides";
         }
         match self.kind {
@@ -60,15 +64,42 @@ enum Screen {
 
 /// Remember opening order on the capture thread, before the latest-frame
 /// mailbox can coalesce an intermediate frame seen by the game.
-#[derive(Default)]
 pub(super) struct ScreenHistory {
+    game: Game,
     open: Vec<Screen>,
+    tree_opening: u64,
+    passives_open: bool,
 }
 
 impl ScreenHistory {
+    pub fn new(game: Game) -> Self {
+        Self {
+            game,
+            open: Vec::new(),
+            tree_opening: 0,
+            passives_open: false,
+        }
+    }
+
+    pub fn reset_window(&mut self) {
+        self.open.clear();
+        self.passives_open = false;
+    }
+
+    pub fn foreground_tree_opening(&self) -> Option<u64> {
+        (self.open.last() == Some(&Screen::Passives)).then_some(self.tree_opening)
+    }
+
     pub fn observe(&mut self, passives: bool, panels: GuidePanels) -> (bool, Option<GamePanel>) {
         use GuideKind::{Inventory, Skills};
         use Screen::{Guide, Passives};
+        if passives && !self.passives_open {
+            self.tree_opening += 1;
+            self.passives_open = true;
+        } else if !passives && panels.inventory.is_none() && panels.skills.is_none() {
+            // A side panel can hide the passive chrome without closing the tree.
+            self.passives_open = false;
+        }
         let visible = |screen: Screen| match screen {
             Passives => passives,
             Guide(Inventory) => panels.inventory.is_some(),
@@ -83,27 +114,36 @@ impl ScreenHistory {
             }
         }
         let tree = self.open.last() == Some(&Passives);
-        let screen = if tree && panels.inventory.is_some() && panels.skills.is_some() {
-            self.open.iter().rev().find(|s| matches!(s, Guide(_)))
+        let classic = self.game == Game::Poe1;
+        let screen = if classic {
+            // Character still bounds the canvas and participates in opening
+            // order. Only Inventory owns guide buttons in the classic UI.
+            panels.inventory.map(|_| Guide(Inventory))
+        } else if tree && panels.inventory.is_some() && panels.skills.is_some() {
+            self.open
+                .iter()
+                .rev()
+                .find(|s| matches!(s, Guide(_)))
+                .copied()
         } else {
-            self.open.last()
+            self.open.last().copied()
         };
-        let game_panel = match screen {
-            Some(Guide(kind)) => {
-                let (position, opposite) = match kind {
-                    Inventory => (panels.inventory, panels.skills),
-                    Skills => (panels.skills, panels.inventory),
-                };
-                position.map(|position| GamePanel {
-                    kind: *kind,
-                    anchor: position.anchor,
-                    edge: position.edge,
-                    opposite_edge: opposite.map(|p| p.edge),
-                    opposite_anchor: opposite.map(|p| p.anchor),
-                    tree,
-                })
-            }
-            _ => None,
+        let game_panel = if let Some(Guide(kind)) = screen {
+            let (position, opposite) = match kind {
+                Inventory => (panels.inventory, panels.skills),
+                Skills => (panels.skills, panels.inventory),
+            };
+            position.map(|position| GamePanel {
+                kind,
+                anchor: position.anchor,
+                edge: position.edge,
+                opposite_edge: opposite.map(|p| p.edge),
+                opposite_anchor: opposite.filter(|_| !classic).map(|p| p.anchor),
+                inventory_skills: classic,
+                tree,
+            })
+        } else {
+            None
         };
         (tree, game_panel)
     }
@@ -114,6 +154,7 @@ impl ScreenHistory {
 #[derive(Default)]
 pub(super) struct GuidePresentation {
     panel: Option<GamePanel>,
+    tree_opening: Option<u64>,
     context: u64,
     changed_at: Option<Instant>,
     last_sent: Option<Instant>,
@@ -123,18 +164,28 @@ impl GuidePresentation {
     pub fn synchronize(
         &mut self,
         panel: Option<GamePanel>,
+        tree_opening: Option<u64>,
         snapshot: Option<&Snapshot>,
         received_at: Instant,
         now: Instant,
     ) -> (Option<String>, bool) {
-        let layout = |p: GamePanel| (p.kind, p.opposite_anchor.is_some(), p.tree);
-        let changed = panel.map(layout) != self.panel.map(layout);
+        let layout = |p: GamePanel| {
+            (
+                p.kind,
+                p.opposite_anchor.is_some(),
+                p.inventory_skills,
+                p.tree,
+            )
+        };
+        let changed =
+            panel.map(layout) != self.panel.map(layout) || tree_opening != self.tree_opening;
         let moved = self.panel.zip(panel).is_some_and(|(previous, current)| {
             let viewport = snapshot.and_then(|s| s.viewport).unwrap_or([1920., 1080.]);
             current.moved_from(previous, viewport)
         });
         if changed {
             self.changed_at = Some(now);
+            self.tree_opening = tree_opening;
             self.context += 1;
         }
         if changed || moved {
@@ -144,7 +195,8 @@ impl GuidePresentation {
             s.guide_context == self.context
                 && match (panel, s.game_panel) {
                     (Some(p), Some(kind)) => {
-                        s.mode == Mode::Guide && (kind == p.kind || p.opposite_anchor.is_some())
+                        s.mode == Mode::Guide
+                            && (kind == p.kind || p.inventory_skills || p.opposite_anchor.is_some())
                     }
                     (Some(p), None) => {
                         p.tree
@@ -163,9 +215,10 @@ impl GuidePresentation {
         if changed || moved || retry {
             self.last_sent = Some(now);
             let argument = serde_json::json!(self.panel);
+            let opening = serde_json::json!(tree_opening);
             return (
                 Some(format!(
-                    "window.__overexile?.setGamePanel({argument},{})",
+                    "window.__overexile?.setGamePanel({argument},{},{opening})",
                     self.context
                 )),
                 matches && !changed,
@@ -178,6 +231,149 @@ impl GuidePresentation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_tree_tab_requests_identify_openings_even_across_coalesced_frames() {
+        use overexile::vision::GuidePanelPosition;
+        let inventory = GuidePanels {
+            inventory: Some(GuidePanelPosition {
+                anchor: [0.66, 0.83],
+                edge: 0.65,
+            }),
+            skills: None,
+        };
+        let now = Instant::now();
+        for game in [Game::Poe1, Game::Poe2] {
+            let mut history = ScreenHistory::new(game);
+            let mut host = GuidePresentation::default();
+            let (_, panel) = history.observe(true, GuidePanels::default());
+            let first = history
+                .foreground_tree_opening()
+                .expect("first attachment to an open tree");
+            let initial = host
+                .synchronize(panel, Some(first), None, now, now)
+                .0
+                .unwrap();
+            assert!(initial.contains(&format!("setGamePanel(null,1,{first})")));
+            history.observe(true, inventory);
+            assert_eq!(
+                history.foreground_tree_opening(),
+                None,
+                "the side panel takes precedence"
+            );
+            history.observe(false, inventory);
+            history.observe(true, GuidePanels::default());
+            assert_eq!(
+                history.foreground_tree_opening(),
+                Some(first),
+                "a side panel may have covered the tree"
+            );
+            let ack = serde_json::from_value(
+                serde_json::json!({"mode":"planner","tree":false,"guide_context":1}),
+            )
+            .unwrap();
+            assert_eq!(
+                host.synchronize(None, Some(first), Some(&ack), now, now),
+                (None, true)
+            );
+            // The UI mailbox can deliver just the last of these two captures.
+            history.observe(false, GuidePanels::default());
+            history.observe(true, GuidePanels::default());
+            let reopened = history.foreground_tree_opening().unwrap();
+            assert!(reopened > first);
+            let next = host
+                .synchronize(None, Some(reopened), Some(&ack), now, now)
+                .0
+                .unwrap();
+            assert!(next.contains(&format!("setGamePanel(null,2,{reopened})")));
+            history.reset_window();
+            history.observe(true, GuidePanels::default());
+            assert!(history.foreground_tree_opening().unwrap() > reopened);
+        }
+    }
+
+    #[test]
+    fn an_open_tree_reaches_a_planner_that_mounts_after_capture_starts() {
+        let now = Instant::now();
+        let mut host = GuidePresentation::default();
+        let (first, _) = host.synchronize(None, Some(12), None, now, now);
+        let stale: Snapshot =
+            serde_json::from_value(serde_json::json!({"mode":"planner","tree":false})).unwrap();
+        let mounted = now + Duration::from_secs(1);
+        let (replayed, ready) = host.synchronize(None, Some(12), Some(&stale), mounted, mounted);
+        assert!(first.is_some() && !ready);
+        assert_eq!(replayed, first);
+        let ack = Snapshot {
+            guide_context: 1,
+            ..stale
+        };
+        assert_eq!(
+            host.synchronize(None, Some(12), Some(&ack), mounted, mounted),
+            (None, true)
+        );
+    }
+
+    #[test]
+    fn classic_inventory_owns_both_guides_and_character_only_bounds_them() {
+        use overexile::vision::GuidePanelPosition;
+        let inventory = Some(GuidePanelPosition {
+            anchor: [0.66, 0.88],
+            edge: 0.65,
+        });
+        let skills = Some(GuidePanelPosition {
+            anchor: [0.34, 0.86],
+            edge: 0.35,
+        });
+        let mut history = ScreenHistory::new(Game::Poe1);
+        let character = GuidePanels {
+            inventory: None,
+            skills,
+        };
+        let backpack = GuidePanels {
+            inventory,
+            skills: None,
+        };
+        assert_eq!(history.observe(false, character), (false, None));
+        for (panels, tree) in [
+            (backpack, false),
+            (backpack, true),
+            (GuidePanels { inventory, skills }, false),
+        ] {
+            let (foreground, guide) = history.observe(tree, panels);
+            assert_eq!(foreground, tree);
+            let payload =
+                serde_json::to_value(guide.expect("Inventory launches both guides")).unwrap();
+            assert_eq!(payload["kind"], "inventory");
+            assert_eq!(payload["inventory_skills"], true);
+            assert_eq!(
+                payload["opposite_edge"].as_f64(),
+                panels.skills.map(|p| p.edge)
+            );
+            assert!(payload.get("opposite_anchor").is_none());
+        }
+        assert_eq!(history.observe(false, character), (false, None));
+    }
+
+    #[test]
+    fn a_classic_skills_snapshot_matches_an_inventory_without_character() {
+        use overexile::vision::GuidePanelPosition;
+        let panels = GuidePanels {
+            inventory: Some(GuidePanelPosition {
+                anchor: [0.66, 0.88],
+                edge: 0.65,
+            }),
+            skills: None,
+        };
+        let (_, panel) = ScreenHistory::new(Game::Poe1).observe(false, panels);
+        let mut host = GuidePresentation::default();
+        let now = Instant::now();
+        assert!(!host.synchronize(panel, None, None, now, now).1);
+        let skills: Snapshot = serde_json::from_value(serde_json::json!({
+            "mode":"guide","game_panel":"skills","guide_context":1,"tree":false
+        }))
+        .unwrap();
+        assert!(host.synchronize(panel, None, Some(&skills), now, now).1);
+    }
 
     #[test]
     fn an_open_guide_receives_both_measured_panel_edges_and_loses_the_closed_edge() {
@@ -202,7 +398,7 @@ mod tests {
             (inventory_only, skills_only, "skills", 0.32, 0.68),
             (skills_only, inventory_only, "inventory", 0.68, 0.32),
         ] {
-            let mut history = ScreenHistory::default();
+            let mut history = ScreenHistory::new(Game::Poe2);
             history.observe(false, first);
             let (_, guide) = history.observe(false, GuidePanels { inventory, skills });
             let payload = serde_json::to_value(guide.unwrap()).unwrap();
@@ -228,7 +424,7 @@ mod tests {
 
     #[test]
     fn reopening_a_game_screen_takes_precedence_and_closing_it_restores_the_previous_one() {
-        let mut history = ScreenHistory::default();
+        let mut history = ScreenHistory::new(Game::Poe2);
         use overexile::vision::GuidePanelPosition;
         let inventory = Some(GuidePanelPosition {
             anchor: [0.66, 0.54],
@@ -270,27 +466,28 @@ mod tests {
             edge: 0.346875,
             opposite_edge: None,
             opposite_anchor: None,
+            inventory_skills: false,
             tree: false,
         };
         let mut state = GuidePresentation::default();
-        assert!(!state.synchronize(Some(first), None, now, now).1);
+        assert!(!state.synchronize(Some(first), None, None, now, now).1);
         let jitter = GamePanel {
             anchor: [0.02646875, 0.14305555555555555],
             edge: 0.34375,
             ..first
         };
         assert_eq!(
-            state.synchronize(Some(jitter), Some(&skills), later, later),
+            state.synchronize(Some(jitter), None, Some(&skills), later, later),
             (None, true)
         );
         let moved = GamePanel {
             anchor: [0.04, 0.18],
             ..first
         };
-        let (update, ready) = state.synchronize(Some(moved), Some(&skills), later, later);
+        let (update, ready) = state.synchronize(Some(moved), None, Some(&skills), later, later);
         assert!(update.is_some() && ready);
         assert_eq!(
-            state.synchronize(Some(moved), Some(&skills), later, later),
+            state.synchronize(Some(moved), None, Some(&skills), later, later),
             (None, true)
         );
         for (edge, changed) in [
@@ -303,7 +500,7 @@ mod tests {
                 opposite_edge: edge,
                 ..moved
             };
-            let (update, ready) = state.synchronize(Some(panel), Some(&skills), later, later);
+            let (update, ready) = state.synchronize(Some(panel), None, Some(&skills), later, later);
             assert!(ready);
             assert_eq!(update.is_some(), changed);
         }
@@ -325,31 +522,33 @@ mod tests {
             edge: 0.35,
             opposite_edge: None,
             opposite_anchor: None,
+            inventory_skills: false,
             tree: false,
         });
         let mut presentation = GuidePresentation::default();
         assert_eq!(
-            presentation.synchronize(None, Some(&standard), now, now),
+            presentation.synchronize(None, None, Some(&standard), now, now),
             (None, true)
         );
-        let (command, ready) = presentation.synchronize(panel, Some(&standard), now, later(10));
+        let (command, ready) =
+            presentation.synchronize(panel, None, Some(&standard), now, later(10));
         assert!(command.unwrap().contains(r#""kind":"skills""#) && !ready);
         assert_eq!(
-            presentation.synchronize(panel, Some(&standard), later(15), later(20)),
+            presentation.synchronize(panel, None, Some(&standard), later(15), later(20)),
             (None, false)
         );
         assert_eq!(
-            presentation.synchronize(panel, Some(&skills), later(25), later(30)),
+            presentation.synchronize(panel, None, Some(&skills), later(25), later(30)),
             (None, true)
         );
         assert!(
             !presentation
-                .synchronize(None, Some(&skills), later(25), later(40))
+                .synchronize(None, None, Some(&skills), later(25), later(40))
                 .1
         );
         assert!(
             !presentation
-                .synchronize(None, Some(&standard), now, later(45))
+                .synchronize(None, None, Some(&standard), now, later(45))
                 .1
         );
         let cleared = Snapshot {
@@ -358,7 +557,7 @@ mod tests {
         };
         assert!(
             presentation
-                .synchronize(None, Some(&cleared), later(50), later(55))
+                .synchronize(None, None, Some(&cleared), later(50), later(55))
                 .1
         );
     }
@@ -374,7 +573,7 @@ mod tests {
             anchor: [0.34, 0.71],
             edge: 0.35,
         });
-        let mut history = ScreenHistory::default();
+        let mut history = ScreenHistory::new(Game::Poe2);
         let mut host = GuidePresentation::default();
         let now = Instant::now();
         let guide = |kind: &str, context: u64| {
@@ -383,8 +582,9 @@ mod tests {
             }))
             .unwrap()
         };
-        let mut sync =
-            |panels, snapshot: Option<&Snapshot>| host.synchronize(panels, snapshot, now, now).1;
+        let mut sync = |panels, snapshot: Option<&Snapshot>| {
+            host.synchronize(panels, None, snapshot, now, now).1
+        };
         let (_, one) = history.observe(
             false,
             GuidePanels {

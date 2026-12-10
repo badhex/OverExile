@@ -9,17 +9,20 @@ const {collectLocalBuilds}=require(path.join(extension,'collect.js'));
 const fixture=JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/browser-build-bundle.json'),'utf8'));
 const LIB='solved_exile_poe2_builds_v1', ACTIVE='solved_exile_poe2_active_build';
 
-function run(values={}, {origin=fixture.origin,pathname='/poe2',framed=false}={}){
+const ONE_LIB='solved_exile_builds_v1', ONE_ACTIVE='solved_exile_active_build';
+async function run(values={}, {origin=fixture.origin,pathname='/poe2',framed=false,toolbarGame}={}){
   const reads=[];
   const window={location:{origin,pathname}};
   window.top=framed?{}:window;
+  window.document={querySelector(){return toolbarGame?{dataset:{testid:'header-game-'+toolbarGame}}:null;}};
   window.localStorage={
-    getItem(key){reads.push(key);assert.ok([LIB,ACTIVE].includes(key),'Unexpected storage read');return values[key]??null;},
+    getItem(key){reads.push(key);assert.ok([LIB,ACTIVE,ONE_LIB,ONE_ACTIVE].includes(key),'Unexpected storage read');return values[key]??null;},
     setItem(){throw Error('Must not write browser storage');},
     key(){throw Error('Must not enumerate browser storage');},
     get length(){throw Error('Must not enumerate browser storage');}
   };
-  const result=vm.runInNewContext('('+collectLocalBuilds.toString()+')()', {window,TextEncoder});
+  const shared=fs.readFileSync(path.join(extension,'device-library.js'),'utf8');
+  const result=await vm.runInNewContext(shared+'\n('+collectLocalBuilds.toString()+')()', {window,TextEncoder});
   return {result:JSON.parse(JSON.stringify(result)),reads};
 }
 const values=()=>({[LIB]:JSON.stringify(fixture.builds),[ACTIVE]:JSON.stringify(fixture.active)});
@@ -33,19 +36,19 @@ test('companion uses only user-triggered active-tab scripting, no persistent hos
   assert.equal(manifest.action.default_popup,'popup.html');
 });
 
-test('wrong origin, route or frame cannot read storage',()=>{
+test('wrong origin, route or frame cannot read storage',async()=>{
   for(const options of [
     {origin:'http://app.solvedexile.com'},
     {origin:'https://app.solvedexile.com.evil.invalid'},
-    {pathname:'/poe1'}, {pathname:'/account'}, {framed:true}
+    {pathname:'/poe10'}, {pathname:'/account'}, {pathname:'/'}, {pathname:'/poe1/ptr'}, {framed:true}
   ]){
-    const {result,reads}=run(values(),options);
+    const {result,reads}=await run(values(),options);
     assert.ok(result.error);
     assert.deepEqual(reads,[]);
   }
 });
 
-test('export preserves only code-backed local build metadata and the verified active record',()=>{
+test('export preserves only code-backed local build metadata and the verified active record',async()=>{
   const builds=structuredClone(fixture.builds);
   builds[0].authToken='not-exported';
   builds[0].summary.access_token='not-exported';
@@ -53,39 +56,50 @@ test('export preserves only code-backed local build metadata and the verified ac
   builds.push({id:'b_opaque',name:'Draft',model:{token:'not-exported'}});
   builds.push({id:'b_cloud',scope:'cloud',name:'Account',code:'SEB1:example'});
   const active={...fixture.active,token:'not-exported'};
-  const {result,reads}=run({[LIB]:JSON.stringify(builds),[ACTIVE]:JSON.stringify(active)});
+  const {result,reads}=await run({[LIB]:JSON.stringify(builds),[ACTIVE]:JSON.stringify(active)});
   assert.deepEqual(reads,[LIB,ACTIVE]);
-  assert.deepEqual(result.bundle,fixture);
+  assert.deepEqual(result.bundle,{...fixture,game:'poe2'});
   assert.equal(result.skipped,2);
   assert.ok(!JSON.stringify(result).includes('not-exported'));
 });
 
-test('missing or stale local selection never becomes an exported active record',()=>{
+test('the PoE1 planner exports only its own library and same-game active build',async()=>{
+  const one={...fixture.builds[0],name:'PoE1 build',code:'SEB1:one'};
+  const active={...fixture.active,name:one.name,libraryCode:one.code};
+  const stored={...values(),[ONE_LIB]:JSON.stringify([one]),[ONE_ACTIVE]:JSON.stringify(active)};
+  for(const options of [{pathname:'/poe1'},{pathname:'/',toolbarGame:'poe1'}]){
+    const {result,reads}=await run(stored,options);
+    assert.deepEqual(reads,[ONE_LIB,ONE_ACTIVE]);
+    assert.deepEqual(result.bundle,{...fixture,game:'poe1',builds:[one],active});
+  }
+});
+
+test('missing or stale local selection never becomes an exported active record',async()=>{
   for(const active of [
     undefined, '{malformed', JSON.stringify({...fixture.active,scope:'cloud'}),
     JSON.stringify({...fixture.active,id:'b_missing'}),
     JSON.stringify({...fixture.active,libraryCode:'SEB1:old'}),
     JSON.stringify({...fixture.active,sourceValue:'opaque-model'})
   ]){
-    const {result}=run({[LIB]:JSON.stringify(fixture.builds),[ACTIVE]:active});
+    const {result}=await run({[LIB]:JSON.stringify(fixture.builds),[ACTIVE]:active});
     assert.deepEqual(result.bundle.builds,fixture.builds);
     assert.equal(result.bundle.active,null);
   }
 });
 
-test('invalid, oversized, empty or duplicate libraries fail before reading active',()=>{
+test('invalid, oversized, empty or duplicate libraries fail before reading active',async()=>{
   for(const library of [undefined,'null','{}','[broken','[]','x'.repeat(2*1024*1024+1),
     JSON.stringify([fixture.builds[0],fixture.builds[0]]),
     JSON.stringify([{id:'b_model',name:'Unbacked draft'}])]){
-    const {result,reads}=run({[LIB]:library,[ACTIVE]:JSON.stringify(fixture.active)});
+    const {result,reads}=await run({[LIB]:library,[ACTIVE]:JSON.stringify(fixture.active)});
     assert.ok(result.error);
     assert.deepEqual(reads,[LIB]);
   }
 });
 
-test('a valid library without optional metadata still preserves the complete saved code',()=>{
+test('a valid library without optional metadata still preserves the complete saved code',async()=>{
   const row={id:'b_simple',name:'Simple',code:'SEB1:complete-code'};
-  const {result}=run({[LIB]:JSON.stringify([row])});
+  const {result}=await run({[LIB]:JSON.stringify([row])});
   assert.deepEqual(result.bundle.builds,[row]);
 });
 
@@ -115,11 +129,11 @@ test('popup requires a trusted click, checks the active route, and prepares a re
     assert.equal(calls.length,1); // no script access to another site
     assert.equal(download.hidden,true);
     assert.equal(status.failed,true);
-    tab.url=fixture.origin+'/poe2';
+    tab.url=fixture.origin+(namespace==='chrome'?'/poe1':'/poe2');
     await listeners.click({isTrusted:true});
     assert.equal(calls.length,3);
     assert.deepEqual(JSON.parse(JSON.stringify(calls[2][1].target)),{tabId:7,frameIds:[0]});
-    assert.equal(calls[2][1].func,collectLocalBuilds);
+    assert.deepEqual(Array.from(calls[2][1].files),['device-library.js','collect.js']);
     assert.deepEqual(JSON.parse(await captured.text()),fixture);
     assert.equal(download.href,'blob:fixture');
     assert.equal(download.hidden,false);

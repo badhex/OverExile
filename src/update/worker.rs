@@ -48,7 +48,12 @@ struct Work {
     ticket: Ticket,
 }
 
-pub(super) fn launch(prepared: PreparedUpdate, args: &[String], data_dir: &Path) -> Result<()> {
+pub(super) fn launch(
+    prepared: PreparedUpdate,
+    args: &[String],
+    data_dir: &Path,
+    target: Option<crate::game::GameWindow>,
+) -> Result<()> {
     let PreparedUpdate {
         install,
         version,
@@ -120,6 +125,9 @@ pub(super) fn launch(prepared: PreparedUpdate, args: &[String], data_dir: &Path)
     drop(ticket_file);
     let log = paths::new_file(&root.join("worker.log"))?;
     let mut command = Command::new(&worker_path);
+    if let Some(target) = target {
+        command.env(crate::game::RELOAD_TARGET, serde_json::to_string(&target)?);
+    }
     hide_console(&mut command);
     command
         .arg("--ticket")

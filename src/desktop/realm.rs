@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use overexile::game::Game;
+
 const LIVE_URL: &str = "https://app.solvedexile.com/poe2";
 const PTR_URL: &str = "https://app.solvedexile.com/poe2/ptr";
 
@@ -52,7 +54,14 @@ impl RealmPreference {
         }
     }
 
-    pub(super) fn url(&self) -> &'static str {
+    pub(super) fn url_for(&self, game: Game) -> &'static str {
+        match game {
+            Game::Poe1 => "https://app.solvedexile.com/poe1",
+            Game::Poe2 => self.url(),
+        }
+    }
+
+    fn url(&self) -> &'static str {
         match self.current {
             Realm::Live => LIVE_URL,
             Realm::Ptr => PTR_URL,
@@ -92,9 +101,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut first = RealmPreference::new(dir.path(), None);
         assert_eq!(first.url(), LIVE_URL);
+        assert_eq!(
+            first.url_for(Game::Poe1),
+            "https://app.solvedexile.com/poe1"
+        );
         first.observe(Some(true));
         let mut next = RealmPreference::new(dir.path(), None);
         assert_eq!(next.url(), PTR_URL);
+        assert_eq!(next.url_for(Game::Poe1), "https://app.solvedexile.com/poe1");
         next.observe(None);
         assert_eq!(next.url(), PTR_URL);
         next.observe(Some(false));

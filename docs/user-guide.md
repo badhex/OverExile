@@ -2,7 +2,7 @@
 
 [Back to README](../README.md)
 
-OverExile currently supports the Path of Exile 2 passive tree. Path of Exile 1 support is planned.
+OverExile 0.4.0 detects Path of Exile 1 and 2. If both run, focus the game you want to use. The planner and Library select that game and disable the other selector.
 
 ## Installation
 
@@ -26,18 +26,20 @@ For build instructions and development tools, see the [development guide](develo
 
 ## Use the overlay
 
-1. Start OverExile and open Path of Exile 2.
-2. Open the game's passive skill tree.
+1. Start OverExile and open either Path of Exile game.
+2. Open the game's passive skill tree. OverExile selects **Tree** in Solved Exile each time you open the passive tree in either game. You can still choose another planner tab while the game tree is open.
 3. Select a build in Solved Exile's **Builds** menu.
 4. Use the tree toggle on the toolbar to switch between **Game tree** and **Planner**. The overlay starts on **Game tree**.
 
-OverExile follows the order in which you open Passives, Inventory, and Skills. When both side panels are open, you can choose either guide. Closing all three screens or minimizing the game hides the overlay.
+OverExile follows the most recently opened supported game screen. Closing those screens or minimizing the game hides the overlay.
 
 ### Compare items and skills
 
+In PoE1, open **Inventory** (default **I**). The lower-left edge has **Items guide** with **Skills guide** directly below it. Both guides are available while you inspect your socketed gear.
+
 In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just below the gold total at the panel’s left edge. In **Skills**, select **Skills guide** at the same height on the panel’s right edge. The selected section opens near the middle of the game window. Browsing the guide keeps keyboard focus in PoE2. Select a text field to type into the guide.
 
-When Skills and Inventory are both open, both guide buttons stay visible. Click the other button to switch guides or the active button to close the guide. The guide fits between the panels. Select guide gear or gems to inspect them. Hover an item or gem in PoE2 to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
+Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 
 The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.
 
@@ -55,13 +57,15 @@ For Actual allocation, select **Classic** in Solved Exile's appearance settings 
 | No highlight | Matching or unverified allocation, by default. |
 | Coral ring | Passive-tree search result. |
 
-Hover a highlighted, unallocated passive to see Solved Exile’s node tooltip. Click the node as usual to allocate it in PoE2. If OverExile cannot match the passive to the site’s card, the game tooltip stays visible.
+Hover a passive to see Solved Exile’s tooltip. By default it appears on allocated passives and on unallocated passives in your build. The game handles clicks as usual. If the game tooltip hides the allocation, OverExile can still show the Solved Exile card when your settings allow both allocation states for that passive. If OverExile cannot identify the passive or retrieve its card, you see the game tooltip.
 
 Select the **OverExile** version button in the upper-right bar to open its section below **Notes** in **Config**. Use **Show allocated** to show or hide matching nodes and paths.
 
+Choose which passives show Solved Exile tooltips using **Allocated in build**, **Unallocated outside build**, **Unallocated in build**, and **Allocated outside build**. Switch a category off to use the game tooltip for those nodes. OverExile saves these four settings separately for PoE1 and PoE2.
+
 Under **Highlight colors**, select a swatch to adjust its red, green, and blue values, or enter a six-digit hex color. OverExile saves each color in its planner profile. Select **Reset colors** to restore the defaults.
 
-Use Solved Exile's **Node power** button to display its real DPS, Defence, or Both effects. The dots, percentage labels, and marker rings appear on the game tree. Type into **Search nodes** to mark matching passives.
+Use Solved Exile's **Node power** button to display its real DPS, Defence, or Both effects. The dots, percentage labels, and marker rings appear on the game tree. Type into **Search nodes** to mark matching passives. When you collapse the right sidebar in PoE1, the search controls move to the right edge. In PoE2 they stay inset to leave room for the game's controls.
 
 **Planner** opens the complete Solved Exile planner, including its interactive tree, Items, Skills, Config, Calcs, and dialogs. Planner clicks do not reach the game. OverExile uses the current game camera to align the planner when it can verify the geometry. Select **Game tree** to restore the click-through overlay. The game camera and allocations do not change during alignment.
 
@@ -73,7 +77,7 @@ Select **Tree** from another planner section to return to the game tree in Actua
 - **Planned ascendancy:** view the selected guide's ascendancy locations. This diagram is a reference, not a comparison of the actual ascendancy wheel.
 - **Report bug:** open the [GitHub issue template](https://github.com/badhex/OverExile/issues/new?template=bug_report.md) in your browser. No logs or saved builds are submitted automatically.
 
-On KDE Wayland, the overlay follows the PoE2 window. Other windows, desktop panels, and the system tray can appear in front of it.
+On KDE Wayland, the overlay follows the active game window. Other windows, desktop panels, and the system tray can appear in front of it.
 
 ## Saved builds and sign-in
 
@@ -81,20 +85,22 @@ Open **Builds → My builds** to switch between saved builds. When you open a Li
 
 ### Import builds
 
-The first launch can import the local Firefox build library and restore its active build. If necessary, select your saved build from **Builds**. Live and PTR each keep their own planner state. OverExile remembers the last selected realm.
+The first launch can import builds saved in Firefox’s older local storage. Use the browser export companion below for device builds stored in IndexedDB. Each game has its own library. OverExile also remembers the last selected PoE2 realm.
 
 To open a planner build file, select **File** in the planner's import panel. Choose the file to import it, or cancel to return to the same panel.
 
-To import a public PoE2 guide, open **Builds → Import → Import a guide**. The **?** lists supported sites and link types. Paste the URL and select **Load guide**. Select **Import full guide as one build** to keep all published stages together, or choose a **Build variant** and select **Import selected variant**. Use Solved Exile’s **Save** to keep the new build. Switch stages with the build’s loadout selector. The build’s **Notes** include guide-wide advice and notes labeled by stage.
+To import a public guide for the active game, open **Builds → Import → Import a guide**. The **?** lists supported sites and link types. Paste the URL and select **Load guide**. Select **Import full guide as one build** to keep all published stages together, or choose a **Build variant** and select **Import selected variant**. Use Solved Exile’s **Save** to keep the new build. Switch stages with the build’s loadout selector. The build’s **Notes** include guide-wide advice and notes labeled by stage.
 
-The importer accepts Mobalytics, Maxroll, PoE2 Vault, PoE Vault, PoEBuilds.cc and RaidDex guides, plus pobb.in and poe.ninja PoE2 build shares. On PoE Vault and PoEBuilds.cc, choose a guide page that links a supported build or planner. PoE2 Vault’s suggested passive names appear in Notes when the author has only published recommendations.
+For PoE2, the importer accepts Mobalytics, Maxroll, PoE2 Vault, PoE Vault, PoEBuilds.cc and RaidDex guides, plus pobb.in and poe.ninja build shares. On PoE Vault and PoEBuilds.cc, choose a guide page that links a supported build or planner. PoE2 Vault’s suggested passive names appear in Notes when the author has only published recommendations.
+
+For PoE1, use a public pobb.in or poe.ninja PoB share, or a supported PoE Vault or PoEBuilds.cc guide that links a PoE1 export. A full guide keeps the stages, equipment sets, skill groups and notes supplied by its author.
 
 When a guide leaves the base type of a unique item ambiguous, the importer keeps its slot, name, and modifiers in the build’s Notes.
 
 For Chrome, Chromium, Edge, Opera, or a different Firefox profile, use the [browser export companion](../browser-import/README.md):
 
 1. Load the companion in the browser profile that contains your builds.
-2. Open Solved Exile PoE2. Select **Prepare build export**, then **Save build file**.
+2. Open the matching PoE1 or PoE2 planner in Solved Exile. Select **Prepare build export**, then **Save build file**.
 3. Save your work in OverExile and quit it.
 4. Start OverExile with `--import-builds FILE`, where `FILE` is the exported JSON file.
 
@@ -132,9 +138,15 @@ Version 0.2.0 is the first updater-enabled release. Upgrade older archives witho
 
 Managed installations check for newer stable releases at startup and every six hours by default. The updater verifies `SHA256SUMS` and GitHub's asset digest when available. It does not need a GitHub access token.
 
-An automatic restart waits until the overlay is idle. It does not restart during passive-tree editing, sign-in, or when the planner has unsaved changes. The toolbar shows **OverExile update ready · restart** when an update is ready. The tray offers the same update action. Save your work before you request a manual restart. The standalone planner requires an explicit restart request.
+The **↻ Reload OverExile** button sits beside the OverExile version. When a verified update is ready, the button shows an update indicator. Its tooltip names the new version. Select it to install that version and reopen your planner with the same profile. With no update ready, it reopens the current installation. If the planner asks about unsaved edits, **Stay** keeps your work open and the update ready. **Leave** continues the restart.
+
+Automatic restarts wait until the overlay is idle and the planner has finished saving. You can also install a ready update from the tray. The standalone planner waits for you to request a restart.
 
 The updater replaces the complete release and waits for the new controller to confirm startup. If startup fails, it restores the previous release. If the replacement remains running without confirmation, it keeps both releases and reports the unconfirmed result. Saved builds and browser profiles stay outside the installation folder.
+
+Your existing shortcut to the updated installation opens the new version. Starting with 0.4.0, a copy launched from another folder also opens the newest compatible installation that OverExile has verified and successfully started for your OS account. It keeps your shortcut’s profile, working directory, and launch options. If you remove that installation or change its files, OverExile looks for the next verified version.
+
+A separate copy built before this feature, including an early 0.4.0 development build, needs one in-place update to gain this behavior. Use `--version` to check the version of a particular executable.
 
 Development builds, incomplete or modified installations, and Wine installations without Windows access-control lists require manual updates. Use **Open release page** to download the archive. An unavailable GitHub repository does not prevent startup.
 
@@ -142,14 +154,14 @@ Checksum checks verify release integrity, not publisher signing or notarization.
 
 ## Troubleshooting and current limits
 
-- **No passive highlights:** the first implementation targets PoE2's live 0.5.5 graph (Solved Exile tree data version 5). Comparison requires matching public metadata for the selected tree patch or preview tree.
+- **No passive highlights:** the overlay uses the public PoE1 3.30 tree (revision 330) or PoE2 0.5.5 tree (revision 5). Choose a build with the matching revision. PoE1 passives created by equipped cluster jewels have no fixed position in the public base tree.
 - **Missing or uncertain allocations:** comparison covers playable main-tree nodes and official replacement positions. Obscured or ambiguous nodes remain unknown unless recent verified evidence is available. Independent jewel allocations can use visible node-frame evidence. A matching position across ascendancies does not prove equal bonuses.
 - **Alignment after pan or zoom:** large camera changes can require a new registration. OverExile clears marks when it cannot verify their position. If it starts at an extreme zoom, zoom out once to establish alignment.
 - **Tooltips and side windows:** the detector excludes native tooltips from allocation evidence. The overlay clips paths and highlights at tooltip and HUD boundaries. If tooltip bounds are uncertain, only the native highlights pause. The planner stays visible.
 - **Node power:** OverExile projects the site's calculated effect. It does not calculate separate scores. If the renderer or geometry cannot be verified, the effect is omitted.
 - **Search:** Actual allocation uses the site's visible result IDs or public node names and stats. Result counts can differ from the site's search engine. Planning uses the real site results.
 - **Mode switching:** if camera alignment fails, the planner opens after a short timeout. OverExile does not automate game allocations or camera movement.
-- **Platform support:** Windows and macOS require native validation of mixed-DPI positioning, focus, screen lock, and click-through timing. PoE1 is not yet supported.
+- **Platform support:** Windows and macOS require native validation of mixed-DPI positioning, focus, screen lock, and click-through timing.
 
 ## Command-line options
 
@@ -162,6 +174,8 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 | `--import-builds FILE` | Merge a browser-companion export once. |
 | `--firefox-profile PATH` | Select a Firefox profile. |
 | `--build-planner PATH` | Override the PoE2 BuildPlanner directory. |
+| `--poe1-tree-data PATH` | Use a local copy of the pinned PoE1 passive tree. |
+| `--tree-data PATH` | Use a local copy of the pinned PoE2 passive tree. |
 | `--no-native-guide` | Disable the optional native guide file. |
 | `--planner-only` | Open the full planner in a regular window. |
 | `--focus-only` | Hide the overlay when neither the game nor the overlay has focus. |

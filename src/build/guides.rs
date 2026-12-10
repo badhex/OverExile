@@ -1,5 +1,6 @@
-//! Import publicly shared PoE2 builds from the publishers listed in the Import sheet.
+//! Import public builds from the publishers listed for the selected game.
 use super::mobalytics;
+use crate::game::Game;
 use anyhow::{bail, ensure, Context, Result};
 pub use mobalytics::{Guide, Variant};
 use serde::Deserialize;
@@ -19,6 +20,7 @@ pub(crate) use mobalytics::sets::{from_stages, Stage};
 struct Source {
     id: &'static str,
     hosts: Vec<&'static str>,
+    poe1: Option<&'static str>,
 }
 
 fn sources() -> &'static [Source] {
@@ -29,48 +31,62 @@ fn sources() -> &'static [Source] {
     })
 }
 
-fn source(url: &Url) -> Result<&'static Source> {
+fn source(game: Game, url: &Url) -> Result<&'static Source> {
     sources()
         .iter()
-        .find(|s| transport::allowed(url, &s.hosts))
-        .context("Choose a public HTTPS guide from a site listed under Supported guide sites.")
+        .find(|s| (game == Game::Poe2 || s.poe1.is_some()) && transport::allowed(url, &s.hosts))
+        .with_context(|| format!("Choose a public HTTPS guide from a supported {game} guide site."))
 }
 
-pub fn load(input: &str) -> Result<Guide> {
+pub fn load(game: Game, input: &str) -> Result<Guide> {
     let input = input.trim();
     ensure!(
         input.len() <= 4096 && !input.chars().any(|c| c.is_control() || c == '\\'),
         "Enter a valid guide URL."
     );
     let url = Url::parse(input).context("Enter a valid guide URL.")?;
-    let s = source(&url)?;
+    let s = source(game, &url)?;
     match s.id {
         "mobalytics" => mobalytics::load(input),
-        "pobb" | "ninja" => load_shared_pob(&url),
-        "maxroll" if url.path().starts_with("/poe2/pob/") => load_shared_pob(&url),
+        "pobb" | "ninja" => load_shared_pob(game, &url),
+        "maxroll" if url.path().starts_with("/poe2/pob/") => load_shared_pob(game, &url),
         "maxroll" => maxroll::load(&url),
         "vault" => vault::load(&url),
         "raid" => raiddex::load(&url),
-        "poevault" | "poebuilds" => linked::load(&url),
-        _ => bail!("This publisher requires an individual PoE 2 build guide URL."),
+        "poevault" | "poebuilds" => linked::load(game, &url),
+        _ => bail!("This publisher requires an individual {game} build guide URL."),
     }
 }
 
-pub(crate) fn load_shared_pob(url: &Url) -> Result<Guide> {
-    let s = source(url)?;
+pub(crate) fn load_shared_pob(game: Game, url: &Url) -> Result<Guide> {
+    let s = source(game, url)?;
+    let (id, raw) = share_endpoint(game, s.id, url)?;
+    let code = get_text(&raw, &s.hosts)?;
+    pob::from_code(game, &format!("{game} build {id}"), &code, url.as_str())
+}
+
+fn share_endpoint<'a>(game: Game, publisher: &str, url: &'a Url) -> Result<(&'a str, Url)> {
     let pieces: Vec<_> = url.path().trim_end_matches('/').split('/').collect();
-    let (id, base, suffix) = match (s.id, pieces.as_slice()) {
-        ("pobb", ["", id] | ["", id, "raw"]) => (*id, "https://pobb.in/", "/raw"),
-        ("ninja", ["", "poe2", "pob", id] | ["", "poe2", "pob", "raw", id]) => {
+    let (id, base, suffix) = match (publisher, game, pieces.as_slice()) {
+        ("pobb", _, ["", id] | ["", id, "raw"]) => (*id, "https://pobb.in/", "/raw"),
+        (
+            "ninja",
+            Game::Poe1,
+            ["", "pob", id]
+            | ["", "pob", "raw", id]
+            | ["", "poe1", "pob", id]
+            | ["", "poe1", "pob", "raw", id],
+        ) => (*id, "https://poe.ninja/poe1/pob/raw/", ""),
+        ("ninja", Game::Poe2, ["", "poe2", "pob", id] | ["", "poe2", "pob", "raw", id]) => {
             (*id, "https://poe.ninja/poe2/pob/raw/", "")
         }
-        ("maxroll", ["", "poe2", "pob", id]) => (*id, "https://maxroll.gg/poe2/api/pob/", ""),
-        _ => bail!("Paste a Path of Building 2 share URL for an individual build."),
+        ("maxroll", Game::Poe2, ["", "poe2", "pob", id]) => {
+            (*id, "https://maxroll.gg/poe2/api/pob/", "")
+        }
+        _ => bail!("Paste a {game} Path of Building share URL for an individual build."),
     };
     ensure!(slug(id), "This build share has an invalid ID.");
-    let raw = Url::parse(&format!("{base}{id}{suffix}"))?;
-    let code = get_text(&raw, &s.hosts)?;
-    pob::from_code(&format!("PoE2 build {id}"), &code, url.as_str())
+    Ok((id, Url::parse(&format!("{base}{id}{suffix}"))?))
 }
 
 fn slug(s: &str) -> bool {
@@ -78,4 +94,55 @@ fn slug(s: &str) -> bool {
         && s.len() <= 180
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_legacy_and_game_specific_share_links_to_the_correct_raw_download() {
+        for (game, input, raw) in [
+            (
+                Game::Poe1,
+                "https://poe.ninja/pob/v",
+                "https://poe.ninja/poe1/pob/raw/v",
+            ),
+            (
+                Game::Poe1,
+                "https://poe.ninja/poe1/pob/v",
+                "https://poe.ninja/poe1/pob/raw/v",
+            ),
+            (
+                Game::Poe1,
+                "https://pobb.in/ab-c_d/raw",
+                "https://pobb.in/ab-c_d/raw",
+            ),
+            (
+                Game::Poe2,
+                "https://poe.ninja/poe2/pob/raw/v",
+                "https://poe.ninja/poe2/pob/raw/v",
+            ),
+        ] {
+            let url = Url::parse(input).unwrap();
+            let publisher = source(game, &url).unwrap();
+            assert_eq!(
+                share_endpoint(game, publisher.id, &url).unwrap().1.as_str(),
+                raw
+            );
+        }
+        for (game, input) in [
+            (Game::Poe1, "https://poe.ninja/poe2/pob/v"),
+            (Game::Poe2, "https://poe.ninja/pob/v"),
+            (Game::Poe1, "https://poe.ninja/poe1/builds/league/character"),
+            (Game::Poe1, "https://pobb.in/ab%2Fcd"),
+        ] {
+            let url = Url::parse(input).unwrap();
+            let publisher = source(game, &url).unwrap();
+            assert!(share_endpoint(game, publisher.id, &url).is_err(), "{input}");
+        }
+        let url = Url::parse("https://mobalytics.gg/poe-2/builds/test").unwrap();
+        assert!(source(Game::Poe1, &url).is_err());
+        assert!(source(Game::Poe2, &url).is_ok());
+    }
 }

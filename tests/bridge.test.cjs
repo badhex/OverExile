@@ -104,11 +104,27 @@ test('selected build snapshot uses the linked calculation and weapon-set assignm
   const {readSelection} = load();
   const f = fixture();
   assert.deepEqual(readSelection(f.storage, f.ui), {
-    id: 'b_test', name: 'Fixture build', tree_version: 5,
+    game: 'poe2', id: 'b_test', name: 'Fixture build', tree_version: 5,
     nodes: [11, 19, 42],
     weapon_sets: [{id: 11, set: 1}, {id: 42, set: 2}],
     ascendancy: 'Gemling Legionnaire', search_ids: [], selected_ids: []
   });
+});
+
+test('a cross-game navigation returns to the host planner before the other document mounts', () => {
+  const source = fs.readFileSync(bridgePath, 'utf8');
+  const origin = 'https://app.solvedexile.com';
+  for (const [game,path,home] of [['poe1','/poe2/ptr','/poe1'],['poe2','/poe1','/poe2/ptr']]) {
+    const redirects = [], reads = [];
+    const window = {__overexileGame:game, __overexilePlannerUrl:origin+home,
+      location:{origin,pathname:path,replace:dest=>redirects.push(dest)},
+      document:{readyState:'loading',addEventListener(){}},
+      localStorage:{getItem:key=>{reads.push(key);return null;}}};
+    window.top=window;
+    vm.runInNewContext(source,{window});
+    assert.deepEqual(redirects,[home]);
+    assert.deepEqual(reads,[]);
+  }
 });
 
 test('pending selection never exports the old calculation', () => {
@@ -193,7 +209,7 @@ test('a saved cloud selection without a local library code exports its linked gu
   const {readSelection} = load();
   const f = cloudFixture();
   assert.deepEqual(readSelection(f.storage, f.ui), {
-    id:'b_test', name:'Fixture build', tree_version:5,
+    game:'poe2', id:'b_test', name:'Fixture build', tree_version:5,
     nodes:[11,19,42], weapon_sets:[{id:11,set:1},{id:42,set:2}],
     ascendancy:'Gemling Legionnaire', search_ids:[], selected_ids:[]
   });
@@ -337,7 +353,7 @@ test('a current nonempty unsaved import projects without saving a library build'
   assert.equal(guide.name,'Imported build');
   assert.deepEqual(guide.nodes,[11,19,42]);
   assert.deepEqual(Object.keys(guide).sort(), [
-    'ascendancy','id','name','nodes','search_ids','selected_ids','tree_version','weapon_sets'
+    'ascendancy','game','id','name','nodes','search_ids','selected_ids','tree_version','weapon_sets'
   ]);
   // A fresh edited draft reports savedClean=true; it is still the
   // real nonempty current plan when its visible calculation agrees.
@@ -391,7 +407,7 @@ test('a coherent source-backed plan without a library selection exports the veri
   const f=sourceBackedPlan();
   const guide=readSelection(f.storage,f.ui);
   assert.deepEqual(guide,{
-    id:'overexile-current-draft',name:'Current external plan',tree_version:5,
+    game:'poe2',id:'overexile-current-draft',name:'Current external plan',tree_version:5,
     nodes:[11,19,42],weapon_sets:[{id:11,set:1},{id:42,set:2}],
     ascendancy:'Gemling Legionnaire',search_ids:[],selected_ids:[]
   });
@@ -428,7 +444,7 @@ test('a saved local PoB export retains its exact linked guide after library migr
   f.values.model_v1.savedSource='code:9a421a146aefdf7a';
   f.values.builds_v1[0].code=code;
   const expected={
-    id:'b_test',name:'Fixture build',tree_version:5,
+    game:'poe2',id:'b_test',name:'Fixture build',tree_version:5,
     nodes:[11,19,42],weapon_sets:[{id:11,set:1},{id:42,set:2}],
     ascendancy:'Gemling Legionnaire',search_ids:[],selected_ids:[]
   };
@@ -458,7 +474,7 @@ test('a first local save can publish its active source before its library code',
     const f=firstLocalSaveFixture();
     if(migrated)delete f.values.builds_v1;
     const expected={
-      id:'b_first_save',name:'Saved fixture',tree_version:5,
+      game:'poe2',id:'b_first_save',name:'Saved fixture',tree_version:5,
       nodes:[11,19,42],weapon_sets:[{id:11,set:1},{id:42,set:2}],
       ascendancy:'Gemling Legionnaire',search_ids:[],selected_ids:[]
     };
@@ -626,6 +642,61 @@ function realmStorage(live,ptr) {
   }};
 }
 
+function multigameStorage(entries) {
+  const stored = new Map();
+  for (const [prefix, values] of entries)
+    for (const [key, value] of Object.entries(values))
+      stored.set(prefix + key, JSON.stringify(value));
+  return {getItem: key => stored.get(key) ?? null};
+}
+
+test('PoE1 uses its own current calculation and same-ID library row', () => {
+  const {readSelection} = load();
+  const two = fixture(), one = fixture();
+  one.values.model_v1.game = 'poe1';
+  one.values.model_v1.savedSource = one.values.active_build.sourceValue = 'code:poe1';
+  one.values.active_build.libraryCode = one.values.builds_v1[0].code = 'SEB1:poe1';
+  // The PoE1 engine omits view.game and node_modes, and calls 3.30 tree version 330.
+  one.values.display_v1.shown.view = {reply:'view', tree_version:330, nodes:[5296, 1234], ascend:0};
+  const local = multigameStorage([[KEY, two.values], ['solved_exile_', one.values]]);
+  const tab = multigameStorage([['solved_exile_', {active_build:one.values.active_build,
+    model_v1:one.values.model_v1, display_v1:one.values.display_v1}]]);
+  assert.deepEqual(readSelection(local, one.ui, tab, '/poe1'), {
+    game:'poe1', id:'b_test', name:'Fixture build', tree_version:330, nodes:[1234, 5296],
+    weapon_sets:[], search_ids:[], selected_ids:[]
+  });
+  assert.deepEqual(readSelection(local, two.ui, tab, '/poe2').nodes, [11, 19, 42]);
+  assert.deepEqual(readSelection(local, {...one.ui, game:'poe1'}, tab, '/').nodes, [1234, 5296]);
+  assert.equal(readSelection(local, two.ui, null, '/'), null);
+  assert.equal(readSelection(multigameStorage([[KEY, two.values]]), two.ui, null, '/poe1'), null);
+  assert.equal(readSelection(local, two.ui, null, '/poe10'), null);
+  assert.equal(readSelection(local, two.ui, null, '/account'), null);
+  assert.equal(readSelection(local, one.ui, null, '/poe1/ptr'), null);
+  const mismatch = {...one.values, model_v1:two.values.model_v1};
+  assert.equal(readSelection(multigameStorage([['solved_exile_', mismatch]]), one.ui, null, '/poe1'), null);
+  one.values.display_v1.shown.view.game = 2;
+  assert.equal(readSelection(multigameStorage([['solved_exile_', one.values]]), one.ui, null, '/poe1'), null);
+});
+
+test('a PoE1 device save links its compressed active source to the verified model fingerprint', () => {
+  const {readSelection}=load(), one=fixture();
+  const code='eJyzCUgsyfBPcyrNzEnJzEu3swkpSk21swkuSE1WyMtPSS22VTI01DG01DExUtK3s9GHSOuj6QIAM40Wvw==';
+  // A device save stores the full PoB as both active fields while the model
+  // stores its fingerprint. The library itself may have moved to IndexedDB.
+  one.values.active_build.sourceValue=one.values.active_build.libraryCode=code;
+  one.values.model_v1.game='poe1';
+  one.values.model_v1.savedSource='code:9a421a146aefdf7a';
+  one.values.display_v1.shown.view={reply:'view',tree_version:330,nodes:[1234],ascend:0};
+  delete one.values.builds_v1;
+  const selected=()=>readSelection(multigameStorage([['solved_exile_',one.values]]),one.ui,null,'/poe1');
+  assert.deepEqual(selected()?.nodes,[1234]);
+  one.values.active_build.sourceValue=code+'x';
+  assert.equal(selected(),null);
+  one.values.active_build.sourceValue=code;
+  one.values.model_v1.savedSource='code:unrelated';
+  assert.equal(selected(),null);
+});
+
 test('PTR uses only its current realm model and display, not the older Live build', () => {
   const {readSelection}=load();
   const live=fixture(),ptr=unsavedImport();
@@ -702,7 +773,7 @@ test('only valid planned node IDs and bounded explicitly exposed highlights reac
   assert.deepEqual(selection.search_ids, [51]);
   assert.deepEqual(selection.selected_ids, [19]);
   assert.deepEqual(Object.keys(selection).sort(),
-    ['ascendancy','id','name','nodes','search_ids','selected_ids','tree_version','weapon_sets']);
+    ['ascendancy','game','id','name','nodes','search_ids','selected_ids','tree_version','weapon_sets']);
   assert.equal(readSelection({getItem: () => '{malformed'},{name:'Fixture build'}), null);
   assert.equal(readSelection({getItem: () => 'x'.repeat(2 * 1024 * 1024 + 1)},{}), null);
 });

@@ -127,15 +127,18 @@ def exercise(evaluate, wait_for, window, click, show_main, request_reload, reloa
     print("PASS automatic completion waits for Leave and restores the refreshed planner", flush=True)
 
     document = evaluate("window.documentId")
-    request_reload()
+    request_reload("a" * 64)
     press(question, -148, -29)
     wait_for(lambda: not window(question), "Stay left the reload confirmation open")
     assert not reload_accepted() and evaluate("window.documentId") == document
     assert evaluate("window.edits") == 1
     request_reload()
     press(question, -58, -29)
-    wait_for(reload_accepted, "Leave did not authorize the native overlay restart")
-    print("PASS toolbar reload preserves the draft on Stay and restarts on Leave", flush=True)
+    wait_for(lambda: reload_accepted() == [""], "Plain reload reused the canceled update")
+    request_reload("b" * 64)
+    press(question, -58, -29)
+    wait_for(lambda: reload_accepted() == ["", "b" * 64], "Leave did not return the current update offer")
+    print("PASS Stay preserves the draft, and Leave authorizes only the requested reload or update", flush=True)
 
 
 def kwin_windows(root, host_pid):

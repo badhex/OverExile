@@ -1,17 +1,20 @@
-use crate::platform::{self, Capture, GameTarget, NativeSurface};
+use crate::platform::{self, Capture, GameTarget, GameWindow, NativeSurface};
 use anyhow::{bail, Context, Result};
 use overexile::{
     build::{self, BuildSelection, TreeGraph},
+    game::{Game, RELOAD_TARGET},
     overlay::{self, Message, Mode, Rect, Snapshot, Viewport, Visibility},
-    update::StartupAck,
+    update::{latest, StartupAck},
     vision::{self, Allocation, Registration, TreeSurface, VisibleNode, WorldEdge, WorldNode},
 };
 use serde_json::Value;
 use std::{
-    cell::Cell,
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
+    process::Command,
     rc::Rc,
     sync::{mpsc, Arc, Condvar, Mutex},
     thread,
@@ -44,8 +47,6 @@ use realm::{Realm, RealmPreference};
 use tray::{Tray, TrayAction, TrayState};
 use update_manager::{update_button_script, Activity, UpdateManager, UpdateOffer, RELEASES_URL};
 
-const TREE_URL: &str = "https://raw.githubusercontent.com/grindinggear/poe2-skilltree-export/bd87e6512c92b868542eddfb1ba4ea8b6dc2da36/data.json";
-const TREE_FILE: &str = "poe2-0.5.5.json";
 const PLANNER_BRIDGE: &str = concat!(
     "(() => {\n",
     "const guideSources = ",
@@ -67,6 +68,7 @@ struct Options {
     browser_bundle: Option<PathBuf>,
     planner_dir: Option<PathBuf>,
     tree_data: Option<PathBuf>,
+    poe1_tree_data: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     no_native_guide: bool,
     reimport: bool,
@@ -81,11 +83,17 @@ struct Options {
     backend: Option<String>,
 }
 impl Options {
-    fn parse() -> Result<Self> {
-        let mut args = std::env::args().skip(1);
+    fn parse(raw_args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let mut args = raw_args
+            .map(|arg| {
+                arg.into_string()
+                    .map_err(|_| anyhow::anyhow!("this version expects Unicode launch arguments"))
+            })
+            .collect::<Result<Vec<_>>>()?
+            .into_iter();
         let mut o = Self::default();
         while let Some(arg) = args.next() {
-            let value = |args: &mut std::iter::Skip<std::env::Args>| -> Result<PathBuf> {
+            let value = |args: &mut std::vec::IntoIter<String>| -> Result<PathBuf> {
                 Ok(PathBuf::from(
                     args.next().with_context(|| format!("{arg} needs a path"))?,
                 ))
@@ -97,6 +105,7 @@ impl Options {
                     o.reimport = true;
                 }
                 "--build-planner" => o.planner_dir = Some(value(&mut args)?),
+                "--poe1-tree-data" => o.poe1_tree_data = Some(value(&mut args)?),
                 "--tree-data" => o.tree_data = Some(value(&mut args)?),
                 "--data-dir" => o.data_dir = Some(value(&mut args)?),
                 "--capture" => o.capture = Some(value(&mut args)?),
@@ -120,13 +129,14 @@ impl Options {
                     o.backend = Some(b);
                 }
                 "-h" | "--help" => {
-                    println!("OverExile — Solved Exile over the real PoE2 passive tree\n\
+                    println!("OverExile — Solved Exile over the Path of Exile 1 and 2 passive trees\n\
                         --firefox-profile PATH    Import from this Firefox profile\n\
                         --reimport                Refresh local library from Firefox\n\
                         --import-builds FILE      Merge a local browser build export (Chrome, Chromium, Edge, Firefox, Opera)\n\
                         --build-planner PATH      Override PoE2 BuildPlanner directory\n\
                         --no-native-guide         Do not write an optional native guide\n\
                         --tree-data PATH          Override public PoE2 tree metadata\n\
+                        --poe1-tree-data PATH     Override public PoE1 tree metadata\n\
                         --data-dir PATH           Isolated WebView data directory\n\
                         --planner-only            Open the complete planner in a normal window\n\
                         --capture PATH            Save a game-window diagnostic screenshot\n\
@@ -154,6 +164,7 @@ impl Options {
 struct FrameUpdate {
     target: Option<GameTarget>,
     tree: bool,
+    tree_opening: Option<u64>,
     game_panel: Option<GamePanel>,
     // Normalized rectangles measured on this game frame, independent of the website layout.
     guide_cutouts: Vec<Rect>,
@@ -162,6 +173,8 @@ struct FrameUpdate {
     surface: TreeSurface,
     // Fraction of the game window, sampled only while a native tree tooltip is visible.
     tooltip_pointer: Option<[f64; 2]>,
+    // PoE2 hover proof comes from this captured image, independent of cached marks.
+    tooltip_node: Option<VisibleNode>,
     registration: Option<Registration>,
     nodes: Vec<VisibleNode>,
     // Confirmed allocation endpoints retained beyond the visible icon
@@ -176,12 +189,14 @@ impl FrameUpdate {
         Self {
             target: None,
             tree: false,
+            tree_opening: None,
             game_panel: None,
             guide_cutouts: Vec::new(),
             captured_at: Instant::now(),
             size: (0, 0),
             surface: TreeSurface::default(),
             tooltip_pointer: None,
+            tooltip_node: None,
             registration: None,
             nodes: Vec::new(),
             known_endpoints: Vec::new(),
@@ -247,7 +262,7 @@ struct TargetObservation {
     observed_at: Instant,
 }
 type TargetMonitor = Arc<Mutex<TargetObservation>>;
-fn start_target_monitor() -> TargetMonitor {
+fn start_target_monitor(previous: Option<GameWindow>) -> TargetMonitor {
     let monitor = Arc::new(Mutex::new(TargetObservation {
         target: None,
         locked: false,
@@ -264,7 +279,7 @@ fn start_target_monitor() -> TargetMonitor {
                 last_lock = Instant::now();
             }
             if capture.is_none() {
-                capture = Capture::new().ok();
+                capture = Capture::following(previous).ok();
             }
             let target = match capture.as_ref().map(|c| c.target()) {
                 Some(Ok(target)) => target,
@@ -294,17 +309,48 @@ fn current_target(monitor: &TargetMonitor, frame: &FrameUpdate) -> (bool, bool, 
             .target
             .as_ref()
             .zip(frame.target.as_ref())
-            .is_some_and(|(a, b)| a.id == b.id && a.viewport == b.viewport);
+            .is_some_and(|(a, b)| a.id == b.id && a.game == b.game && a.viewport == b.viewport);
     (
         matches,
         matches && observation.target.as_ref().is_some_and(|t| t.focused),
         observation.locked || frame.locked,
     )
 }
+#[derive(Default)]
+struct GameSwitch {
+    offered: Option<GameWindow>,
+}
+
+impl GameSwitch {
+    /// Ask the browser once per new game window. Staying in an editor keeps that
+    /// document alive until the user switches games again or requests a reload.
+    fn should_request(&mut self, monitor: &TargetMonitor, game: Game, blocked: bool) -> bool {
+        let Ok(seen) = monitor.lock() else {
+            return false;
+        };
+        if blocked || seen.locked || seen.observed_at.elapsed() >= Duration::from_millis(550) {
+            return false;
+        }
+        let Some(target) = seen.target.as_ref() else {
+            return false;
+        };
+        if target.game == game {
+            self.offered = None;
+            return false;
+        }
+        let window = target.window();
+        if self.offered == Some(window) {
+            return false;
+        }
+        self.offered = Some(window);
+        true
+    }
+}
+
 enum UserEvent {
     Website(Message),
     PageReset,
-    ReloadAccepted,
+    ReloadAccepted(ReloadAction),
     Authentication(String),
     Evaluation(u64, Value),
     FrameReady,
@@ -342,16 +388,28 @@ fn data_dir(options: &Options) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn load_graph(options: &Options, dir: &Path) -> Result<TreeGraph> {
-    let path = if let Some(path) = &options.tree_data {
+fn load_graph(options: &Options, dir: &Path, game: Game) -> Result<TreeGraph> {
+    let (input, filename, url) = match game {
+        Game::Poe1 => (
+            &options.poe1_tree_data,
+            "poe1-3.30.0.json",
+            build::POE1_TREE_EXPORT_URL,
+        ),
+        Game::Poe2 => (
+            &options.tree_data,
+            "poe2-0.5.5.json",
+            build::TREE_EXPORT_URL,
+        ),
+    };
+    let path = if let Some(path) = input {
         path.clone()
     } else {
         let cache = dir.join("tree");
         fs::create_dir_all(&cache)?;
-        let path = cache.join(TREE_FILE);
+        let path = cache.join(filename);
         if !path.is_file() {
             let temp = tempfile::NamedTempFile::new_in(&cache)?;
-            eprintln!("Downloading public PoE2 0.5.5 tree metadata …");
+            eprintln!("Downloading public {filename} tree metadata …");
             let status = std::process::Command::new(if cfg!(target_os = "windows") {
                 "curl.exe"
             } else {
@@ -369,14 +427,14 @@ fn load_graph(options: &Options, dir: &Path) -> Result<TreeGraph> {
                 "--output",
             ])
             .arg(temp.path())
-            .arg(TREE_URL)
+            .arg(url)
             .status()
             .context("curl is required for first-run public tree download")?;
             if !status.success() {
                 bail!("failed to download official tree metadata");
             }
             // Validate before promoting the cache.
-            TreeGraph::from_pinned_json(&fs::read_to_string(temp.path())?)?;
+            TreeGraph::from_pinned_json_for(game, &fs::read_to_string(temp.path())?)?;
             temp.persist(&path)?;
         }
         path
@@ -384,12 +442,13 @@ fn load_graph(options: &Options, dir: &Path) -> Result<TreeGraph> {
     if fs::metadata(&path)?.len() > 12_000_000 {
         bail!("public tree file too large");
     }
-    TreeGraph::from_pinned_json(&fs::read_to_string(path)?)
+    TreeGraph::from_pinned_json_for(game, &fs::read_to_string(path)?)
 }
 
 /// Seed only the explicitly imported build data into a newly isolated
 /// origin store. Never overwrite the browser's original store.
 fn import_script(
+    game: Game,
     storage: &BTreeMap<String, String>,
     force: bool,
     preserve_active: bool,
@@ -397,94 +456,21 @@ fn import_script(
     if storage.is_empty() {
         return Ok(String::new());
     }
-    let data = serde_json::to_string(storage)?;
-    let run_id = serde_json::to_string(&format!(
+    let run = format!(
         "{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos()
-    ))?;
+    );
+    let options =
+        serde_json::json!({"game":game,"force":force,"preserveActive":preserve_active,"run":run});
+    let data = serde_json::to_string(storage)?;
     Ok(format!(
-        r#"(() => {{
-      if (location.origin !== "https://app.solvedexile.com" || window.top !== window ||
-          !(location.pathname === "/poe2" || location.pathname.startsWith("/poe2/"))) return;
-      const marker = "overexile:firefox-import-v1";
-      const pending = "overexile:initial-build-pending";
-      const run = {run_id};
-      window.__overexileImportError = "";
-      try {{
-        const savedRun = localStorage.getItem(marker);
-        if (savedRun && (!{force} || savedRun === run)) {{
-          window.__overexileInitialBuild = localStorage.getItem(pending);
-          return;
-        }}
-        const incoming = {data};
-        // Merge libraries by id so a refresh does not erase overlay-only builds.
-        const key = "solved_exile_poe2_builds_v1";
-        const activeKey = "solved_exile_poe2_active_build";
-        let selected = null, restoreId = null;
-        const activeRaw = incoming[activeKey];
-        try {{ selected = JSON.parse(activeRaw || "null"); }} catch (_) {{}}
-        delete incoming[activeKey];
-        const currentActiveRaw = localStorage.getItem(activeKey);
-        let retained = null;
-        if ({preserve_active}) {{
-          try {{ retained = JSON.parse(currentActiveRaw || "null"); }} catch (_) {{}}
-        }}
-        if (incoming[key] !== undefined) {{
-          const existing = JSON.parse(localStorage.getItem(key) || "[]");
-          const fresh = JSON.parse(incoming[key]);
-          const validRows = rows => Array.isArray(rows) && rows.every(x=>x && typeof x.id==="string" && x.id) &&
-            new Set(rows.map(x=>x.id)).size===rows.length;
-          if (!validRows(existing) || !validRows(fresh)) {{
-            window.__overexileImportError = "Cannot merge an unreadable or ambiguous saved build library.";
-            return;
-          }}
-          const combined = new Map(existing.map(x=>[x.id,x]));
-          const stamp = x => Number.isFinite(Number(x?.savedAt)) ? Number(x.savedAt) : 0;
-          for (const x of fresh) {{
-            // Preserve the currently linked local row as well as its active
-            // record. A different code would break an in-progress guide,
-            // including a local record retained through account migration.
-            if (retained?.scope==="local" && retained.id===x.id &&
-                typeof retained.libraryCode==="string" && retained.libraryCode!==x.code) continue;
-            const old = combined.get(x.id);
-            if (!old || stamp(x) > stamp(old)) combined.set(x.id,x);
-          }}
-          incoming[key] = JSON.stringify([...combined.values()]);
-          if (combined.size > 1024 || new TextEncoder().encode(incoming[key]).length > 2*1024*1024) {{
-            window.__overexileImportError = "Merged saved build library exceeds the overlay limit. Import fewer builds.";
-            return;
-          }}
-          // A newer local row may have won the merge. Never attach an old
-          // active-code record to that row or restore a cloud selection.
-          const source = fresh.find(row => row.id === selected?.id);
-          const winner = combined.get(selected?.id);
-          const sameSavedCopy = source && winner && source.code===winner.code &&
-            stamp(source)===stamp(winner) && source.name===winner.name;
-          if (selected?.scope === "local" && typeof selected.id === "string" &&
-              typeof selected.sourceValue === "string" && selected.sourceValue &&
-              typeof selected.libraryCode === "string" && selected.libraryCode.startsWith("SEB1:") &&
-              sameSavedCopy && source.code === selected.libraryCode &&
-              (({force} && !{preserve_active}) || currentActiveRaw === null || currentActiveRaw === "null")) {{
-            incoming[activeKey] = activeRaw;
-            restoreId = selected.id;
-          }}
-        }}
-        for (const [key, value] of Object.entries(incoming)) {{
-          if (key === "solved_exile_poe2_builds_v1" || {force}
-              || localStorage.getItem(key) === null) localStorage.setItem(key,value);
-        }}
-        localStorage.setItem(marker,run);
-        window.__overexileInitialBuild = restoreId;
-        if (restoreId) localStorage.setItem(pending,restoreId);
-        else localStorage.removeItem(pending);
-      }} catch (_) {{
-        window.__overexileImportError = "Browser build import could not complete. Check the planner's available storage.";
-      }}
-    }})();"#
+        "(() => {{\n{}\n{}\nimportPlannerBuilds({options},{data});\n}})();",
+        include_str!("../browser-import/device-library.js"),
+        include_str!("../assets/import-builds.js")
     ))
 }
 
@@ -493,12 +479,21 @@ fn private_channel() -> Result<String> {
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("generate IPC channel: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn channel_script(channel: &str, camera_sync: bool) -> String {
+fn channel_script(channel: &str, camera_sync: bool, planner_url: &str) -> String {
+    let game = if planner_url == "https://app.solvedexile.com/poe1" {
+        Game::Poe1
+    } else {
+        Game::Poe2
+    };
+    let planner_url = serde_json::json!(planner_url);
+    let game = serde_json::json!(game);
     let channel = serde_json::json!(channel);
     let version = serde_json::json!(env!("CARGO_PKG_VERSION"));
     format!(
         "if (location.origin === 'https://app.solvedexile.com' && window.top === window) {{
             window.__overexileChannel = {channel};
+            window.__overexileGame = {game};
+            window.__overexilePlannerUrl = {planner_url};
             window.__overexileVersion = {version};
             window.__overexileCameraSyncEnabled = {camera_sync};
         }}"
@@ -612,11 +607,66 @@ fn handle_tray_action(
 // lets the browser run the planner's beforeunload prompt, even offline.
 const RELOAD_PAGE: &str = "about:blank#overexile-reload";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
+enum ReloadAction {
+    #[default]
+    Reopen,
+    Update(String),
+}
+
+impl ReloadAction {
+    fn finish(
+        self,
+        updates: &mut UpdateManager,
+        activity: Activity,
+        target: Option<GameWindow>,
+    ) -> SessionEnd {
+        if let Self::Update(token) = self {
+            if updates.install_on_reload(&token, activity, target) {
+                return SessionEnd::Quit; // The updater launches the replacement.
+            }
+        }
+        SessionEnd::Reload(target)
+    }
+}
+
+#[derive(Default)]
 enum ReloadNavigation {
+    #[default]
     Idle,
-    Requested,
-    Leaving,
+    Requested(ReloadAction),
+    Leaving(ReloadAction),
+}
+
+impl ReloadNavigation {
+    fn begin(&mut self) -> bool {
+        let Self::Requested(action) = self else {
+            return false;
+        };
+        *self = Self::Leaving(std::mem::take(action));
+        true
+    }
+
+    fn accepted(&mut self) -> Option<ReloadAction> {
+        let Self::Leaving(action) = self else {
+            return None;
+        };
+        let action = std::mem::take(action);
+        *self = Self::Idle;
+        Some(action)
+    }
+}
+
+fn request_browser_reload(
+    view: &WebView,
+    reload: &RefCell<ReloadNavigation>,
+    action: ReloadAction,
+) {
+    *reload.borrow_mut() = ReloadNavigation::Requested(action);
+    if let Err(error) = view.load_url(RELOAD_PAGE) {
+        *reload.borrow_mut() = ReloadNavigation::Idle;
+        eprintln!("Could not reload OverExile: {error}");
+    }
 }
 
 fn webview(
@@ -626,7 +676,7 @@ fn webview(
     import: String,
     planner_only: bool,
     planner_url: &str,
-    reload: Rc<Cell<ReloadNavigation>>,
+    reload: Rc<RefCell<ReloadNavigation>>,
 ) -> Result<WebView> {
     let planner_init = if planner_only {
         "window.__overexileStartMode='planner';"
@@ -636,7 +686,7 @@ fn webview(
     let channel = private_channel()?;
     let script = format!(
         "{import}\n{planner_init}\n{}\n{}",
-        channel_script(&channel, !planner_only),
+        channel_script(&channel, !planner_only, planner_url),
         PLANNER_BRIDGE
     );
     let reload_finished = Rc::clone(&reload);
@@ -654,15 +704,14 @@ fn webview(
         .with_clipboard(true)
         .with_initialization_script_for_main_only(script, true)
         .with_on_page_load_handler(move |event, url| {
-            if url == RELOAD_PAGE
-                && matches!(event, wry::PageLoadEvent::Finished)
-                && reload_finished.replace(ReloadNavigation::Idle) == ReloadNavigation::Leaving
-            {
-                let _ = reset_proxy.send_event(UserEvent::ReloadAccepted);
+            if url == RELOAD_PAGE && matches!(event, wry::PageLoadEvent::Finished) {
+                if let Some(action) = reload_finished.borrow_mut().accepted() {
+                    let _ = reset_proxy.send_event(UserEvent::ReloadAccepted(action));
+                }
             } else if overlay::is_site_url(&url) {
                 let label = match event {
                     wry::PageLoadEvent::Started => {
-                        reload_finished.set(ReloadNavigation::Idle);
+                        *reload_finished.borrow_mut() = ReloadNavigation::Idle;
                         let _ = reset_proxy.send_event(UserEvent::PageReset);
                         "loading"
                     }
@@ -681,11 +730,7 @@ fn webview(
         })
         .with_navigation_handler(move |url| {
             if url == RELOAD_PAGE {
-                if reload.get() != ReloadNavigation::Requested {
-                    return false;
-                }
-                reload.set(ReloadNavigation::Leaving);
-                return true;
+                return reload.borrow_mut().begin();
             }
             if overlay::is_site_url(&url) {
                 true
@@ -726,8 +771,9 @@ fn remaining_frame_time(interval: Duration, elapsed: Duration) -> Duration {
 }
 
 fn start_capture(
+    game: Game,
     world: Arc<Vec<WorldNode>>,
-    edges: Arc<Vec<WorldEdge>>,
+    graph: Option<Arc<TreeGraph>>,
     mailbox: FrameMailbox,
     monitor: TargetMonitor,
     wake: Option<EventLoopProxy<UserEvent>>,
@@ -737,11 +783,11 @@ fn start_capture(
         let mut tracker = None::<vision::QuickTracker>;
         let mut previous = None::<Registration>;
         let mut previous_target = None::<(u64, Viewport)>;
-        let mut screens = ScreenHistory::default();
+        let mut screens = ScreenHistory::new(game);
         let mut panel_tracker = vision::GuidePanelTracker::default();
         let positions: HashMap<_, _> = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
-        let mut acquisition = motion::RegistrationWorker::new(world.clone());
-        let mut comparison = motion::ComparisonWorker::new(world.clone(), edges);
+        let mut acquisition = motion::RegistrationWorker::new(world.clone(), game);
+        let mut comparison = motion::ComparisonWorker::new(world.clone(), graph);
         let mut projection_paused = false;
         let mut locked = false;
         let mut last_error = Instant::now() - Duration::from_secs(10);
@@ -769,7 +815,7 @@ fn start_capture(
                 if locked {
                     return Ok(FrameUpdate::absent(true));
                 }
-                let Some(target) = target else {
+                let Some(target) = target.filter(|target| target.game == game) else {
                     return Ok(FrameUpdate::absent(false));
                 };
                 if capture.is_none() {
@@ -778,7 +824,7 @@ fn start_capture(
                 let c = capture.as_ref().unwrap();
                 let key = (target.id, target.viewport);
                 if previous_target.map(|(id, _)| id) != Some(target.id) {
-                    screens = ScreenHistory::default();
+                    screens.reset_window();
                 }
                 if previous_target != Some(key) {
                     panel_tracker = vision::GuidePanelTracker::default();
@@ -802,11 +848,13 @@ fn start_capture(
                 capture_cost = capture_started.elapsed();
                 let now = Instant::now();
                 let tracking_started = Instant::now();
-                let panels = panel_tracker.detect(&frame.image);
-                let detected = vision::passive_tree_surface_with_panels(&frame.image, panels);
+                let panels = panel_tracker.detect_for(&frame.image, game);
+                let detected =
+                    vision::passive_tree_surface_with_panels_for(&frame.image, panels, game);
                 let (tree, game_panel) = screens.observe(detected.is_some(), panels);
+                let tree_opening = screens.foreground_tree_opening();
                 let guide_cutouts = if game_panel.is_some() {
-                    vision::guide_tooltips(&frame.image, panels)
+                    vision::guide_tooltips_for(&frame.image, panels, game)
                 } else {
                     Vec::new()
                 };
@@ -824,12 +872,14 @@ fn start_capture(
                 let empty = || FrameUpdate {
                     target: Some(frame.target.clone()),
                     tree,
+                    tree_opening,
                     game_panel,
                     guide_cutouts: guide_cutouts.clone(),
                     captured_at: now,
                     size,
                     surface,
                     tooltip_pointer: None,
+                    tooltip_node: None,
                     registration: None,
                     nodes: Vec::new(),
                     known_endpoints: Vec::new(),
@@ -919,10 +969,24 @@ fn start_capture(
                 } else {
                     None
                 };
+                let tooltip_node =
+                    tooltip_pointer
+                        .zip(registration.as_ref())
+                        .and_then(|(pointer, reg)| {
+                            comparison.poe2_tooltip_node(
+                                &frame.image,
+                                &world,
+                                reg,
+                                surface,
+                                pointer,
+                            )
+                        });
                 Ok(FrameUpdate {
                     tooltip_pointer,
+                    tooltip_node,
                     target: Some(frame.target),
                     tree,
+                    tree_opening,
                     game_panel,
                     guide_cutouts,
                     captured_at: now,
@@ -1095,59 +1159,96 @@ fn invalidate_planning(view: &WebView, planning: &mut PlanningState, snapshot: O
     clear_projection(view);
 }
 
-fn acknowledge_startup(ack: &mut Option<StartupAck>) {
-    if let Some(ack) = ack.take() {
-        if let Err(error) = ack.acknowledge() {
-            eprintln!("Cannot acknowledge update startup: {error:#}");
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionEnd {
     Quit,
-    Reload,
+    Reload(Option<GameWindow>),
+}
+
+fn should_follow_latest(options: &Result<Options>, updater_launch: bool) -> bool {
+    // The worker needs the exact replacement or recovery executable to prove it starts.
+    // Let a newer executable parse its own options if this one cannot recognize them.
+    !updater_launch
+        && !options
+            .as_ref()
+            .is_ok_and(|o| o.inspect || o.capture.is_some())
+}
+
+fn launch_controller(mut command: Command) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        // Keep the foreground PID for service managers and terminals.
+        use std::os::unix::process::CommandExt;
+        Err(command.exec())
+    }
+    #[cfg(windows)]
+    {
+        command.spawn().map(|_| ())
+    }
 }
 
 pub fn run() -> Result<()> {
-    // A running dev binary can be replaced on disk before the user clicks Reload.
+    // Capture the launch path now. A running dev binary can be replaced before reload.
     let executable = std::env::current_exe();
-    if run_session()? == SessionEnd::Reload {
-        let mut command =
-            std::process::Command::new(executable.context("locate OverExile for reload")?);
+    // Consume the worker's private capability before launching any other process.
+    let startup_ack = StartupAck::from_env();
+    let options = Options::parse(std::env::args_os().skip(1));
+    if should_follow_latest(&options, startup_ack.is_some()) {
+        if let Ok(exe) = &executable {
+            let launched = latest::launch_newer(exe, env!("CARGO_PKG_VERSION"), |path| {
+                eprintln!(
+                    "Opening the newer OverExile installation at {}.",
+                    path.display()
+                );
+                let mut command = Command::new(path);
+                command.args(std::env::args_os().skip(1));
+                launch_controller(command)
+            });
+            match launched {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error) => eprintln!("Cannot look up installed OverExile versions: {error:#}"),
+            }
+        }
+    }
+    if let SessionEnd::Reload(preferred) = run_session(options?, startup_ack)? {
+        let mut command = Command::new(executable.context("locate OverExile for reload")?);
         command.args(update_manager::relaunch_args(
             &std::env::args().skip(1).collect::<Vec<_>>(),
         ));
-        eprintln!("Reopening OverExile.");
-        #[cfg(unix)]
-        {
-            // Keep the same foreground process when launched by a service or terminal.
-            use std::os::unix::process::CommandExt;
-            return Err(command.exec()).context("reopen OverExile");
+        if let Some(window) = preferred {
+            command.env(RELOAD_TARGET, serde_json::to_string(&window)?);
         }
-        #[cfg(windows)]
-        command.spawn().context("reopen OverExile")?;
+        eprintln!("Reopening OverExile.");
+        launch_controller(command).context("reopen OverExile")?;
     }
     Ok(())
 }
 
-fn run_session() -> Result<SessionEnd> {
-    // Consume the worker's private capability before starting browser,
-    // native helper, or network child processes.
-    let mut startup_ack = StartupAck::from_env();
-    let options = Options::parse()?;
+fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<SessionEnd> {
+    // The outgoing Leave dialog may still own focus. Use its game's identity
+    // only as a fallback among the live windows on this new session's desktop.
+    let preferred = std::env::var(RELOAD_TARGET)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok());
+    std::env::remove_var(RELOAD_TARGET);
     if let Some(output) = options.capture.as_ref() {
         let capture = Capture::new()?;
-        let target = capture.target()?.context("PoE2 window not found")?;
+        let target = capture
+            .target()?
+            .context("Path of Exile window not found")?;
+        let game = target.game;
         let frame = capture.capture(target)?;
         frame.image.save(output)?;
+        let panels = vision::guide_panels_for(&frame.image, game);
         println!(
-            "Captured {}×{}; passive tree: {}",
+            "Captured {} {}×{}; passive tree: {}",
+            game.as_str(),
             frame.image.width(),
             frame.image.height(),
-            vision::is_passive_tree(&frame.image)
+            vision::passive_tree_surface_with_panels_for(&frame.image, panels, game).is_some()
         );
-        let panels = vision::guide_panels(&frame.image);
+
         println!(
             "Inventory: {} · Skills: {}",
             panels.inventory.is_some(),
@@ -1173,10 +1274,21 @@ fn run_session() -> Result<SessionEnd> {
         let updates = UpdateManager::new(&dir, options.no_auto_update)?;
         Some((lock, updates))
     };
+    let detected_window = Capture::following(preferred)
+        .ok()
+        .and_then(|capture| capture.target().ok().flatten())
+        .map(|t| t.window());
+    let detected_game = detected_window.map(|w| w.game);
     let (source, imported) = if let Some(file) = options.browser_bundle.as_ref() {
         ("Browser build file", build::import_browser_bundle(file))
     } else {
-        ("Firefox", build::import_firefox(options.profile.as_deref()))
+        (
+            "Firefox",
+            build::import_firefox_for(
+                detected_game.unwrap_or(Game::Poe2),
+                options.profile.as_deref(),
+            ),
+        )
     };
     let import = match imported {
         Ok(storage) => {
@@ -1194,7 +1306,17 @@ fn run_session() -> Result<SessionEnd> {
             BTreeMap::new()
         }
     };
-    let graph = match load_graph(&options, &dir) {
+    let imported_game = if import.contains_key("solved_exile_builds_v1") {
+        Game::Poe1
+    } else {
+        Game::Poe2
+    };
+    let game = detected_game.unwrap_or(imported_game);
+    if options.browser_bundle.is_some() && imported_game != game {
+        bail!("This export belongs to {imported_game}; the active game is {game}");
+    }
+    eprintln!("Planner game: {game}");
+    let graph = match load_graph(&options, &dir, game) {
         Ok(g) => {
             eprintln!(
                 "Loaded public tree: {} nodes, version {}.",
@@ -1208,7 +1330,7 @@ fn run_session() -> Result<SessionEnd> {
             None
         }
     };
-    let guide_dir = if options.no_native_guide || options.planner_only {
+    let guide_dir = if game == Game::Poe1 || options.no_native_guide || options.planner_only {
         None
     } else {
         match build::find_build_planner(options.planner_dir.as_deref()) {
@@ -1253,6 +1375,8 @@ fn run_session() -> Result<SessionEnd> {
     {
         if let Some(helper) = qt_backend::find_helper() {
             let result = qt_backend::run(
+                game,
+                detected_window,
                 &options,
                 &dir,
                 helper,
@@ -1319,14 +1443,19 @@ fn run_session() -> Result<SessionEnd> {
     let eval_proxy = event_loop.create_proxy();
     let mut search_hotkey =
         search_hotkey::SearchHotkey::new(event_loop.create_proxy(), !options.planner_only);
-    let reload = Rc::new(Cell::new(ReloadNavigation::Idle));
+    let reload = Rc::new(RefCell::new(ReloadNavigation::Idle));
     let view = webview(
         &window,
         &mut context,
         event_loop.create_proxy(),
-        import_script(&import, options.reimport, options.browser_bundle.is_some())?,
+        import_script(
+            game,
+            &import,
+            options.reimport,
+            options.browser_bundle.is_some(),
+        )?,
         options.planner_only,
-        realm.url(),
+        realm.url_for(game),
         Rc::clone(&reload),
     )?;
     let world: Arc<Vec<WorldNode>> = Arc::new(
@@ -1346,19 +1475,15 @@ fn run_session() -> Result<SessionEnd> {
             })
             .unwrap_or_default(),
     );
-    let edges = Arc::new(
-        graph
-            .as_ref()
-            .map(|g| g.edges.iter().map(WorldEdge::from).collect())
-            .unwrap_or_default(),
-    );
     let frames = new_frames();
     let mut planning = PlanningState::new(world.clone());
-    let target_monitor = (!options.planner_only).then(start_target_monitor);
+    let target_monitor = (!options.planner_only).then(|| start_target_monitor(detected_window));
+    let mut game_switch = GameSwitch::default();
     if !options.planner_only {
         start_capture(
+            game,
             world,
-            edges,
+            graph.clone(),
             frames.clone(),
             target_monitor.as_ref().unwrap().clone(),
             Some(event_loop.create_proxy()),
@@ -1414,7 +1539,7 @@ fn run_session() -> Result<SessionEnd> {
                         window.set_visible(true);
                     }
                 }
-                acknowledge_startup(&mut startup_ack);
+                updates.native_ready(&mut startup_ack);
             }
             Event::WindowEvent {
                 window_id,
@@ -1513,28 +1638,24 @@ fn run_session() -> Result<SessionEnd> {
                     paused: visibility.paused(),
                     unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
                 };
-                if updates.restart_from_toolbar(&token, activity) {
-                    search_hotkey.set_active(false);
-                    if let Some(native) = surface.as_ref() {
-                        native.apply_input(&window, &[]);
-                        native.set_ready(&window, false);
-                        native.show(&window, false);
-                    } else { window.set_visible(false); }
-                    invalidate_planning(&view, &mut planning, snapshot.as_ref());
-                    *flow = ControlFlow::Exit;
+                if updates.authorize_toolbar_update(&token, activity) {
+                    request_browser_reload(&view, &reload, ReloadAction::Update(token));
                 }
             }
             Event::UserEvent(UserEvent::Website(Message::Reload)) => {
                 if visible && (page_ready || options.planner_only) && authentication.is_none() {
-                    reload.set(ReloadNavigation::Requested);
-                    if let Err(error) = view.load_url(RELOAD_PAGE) {
-                        reload.set(ReloadNavigation::Idle);
-                        eprintln!("Could not reload OverExile: {error}");
-                    }
+                    request_browser_reload(&view, &reload, ReloadAction::Reopen);
                 }
             }
-            Event::UserEvent(UserEvent::ReloadAccepted) => {
-                session_end = SessionEnd::Reload;
+            Event::UserEvent(UserEvent::ReloadAccepted(action)) => {
+                let activity = Activity {
+                    authenticating: authentication.is_some(),
+                    locked: target_monitor.as_ref().is_some_and(|m| current_target(m, &frame).2),
+                    paused: visibility.paused(),
+                    ..Activity::default()
+                };
+                let preferred = game_switch.offered.or_else(|| frame.target.as_ref().map(GameTarget::window));
+                session_end = action.finish(&mut updates, activity, preferred);
                 *flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::Website(Message::Close)) => {
@@ -1545,9 +1666,9 @@ fn run_session() -> Result<SessionEnd> {
                     open_external(BUG_REPORT_URL);
                 }
             }
-            Event::UserEvent(UserEvent::Website(Message::MobalyticsLoad { request, url })) => {
+            Event::UserEvent(UserEvent::Website(Message::MobalyticsLoad { game: requested_game, request, url })) => {
                 if visible && authentication.is_none() {
-                    guide_import.load(request, url);
+                    if requested_game == game { guide_import.load(game, request, url); }
                 }
             }
             Event::UserEvent(UserEvent::Website(Message::Hide)) => {
@@ -1559,7 +1680,8 @@ fn run_session() -> Result<SessionEnd> {
                 frame_dirty = true;
             }
             Event::UserEvent(UserEvent::Website(Message::Snapshot(message))) => {
-                realm.observe(message.planner_ptr);
+                if message.planner_game != game { return; }
+                if game == Game::Poe2 { realm.observe(message.planner_ptr); }
                 site_layout.observe(&message);
                 if snapshot.is_none() {
                     eprintln!("Live planner bridge connected.");
@@ -1570,7 +1692,7 @@ fn run_session() -> Result<SessionEnd> {
                     .build
                     .as_ref()
                     .and_then(|value| serde_json::from_value::<BuildSelection>(value.clone()).ok())
-                    .filter(|s| s.nodes.len() <= 6000 && s.id.len() <= 256 && s.name.len() <= 512);
+                    .filter(|s| s.game == game && s.nodes.len() <= 6000 && s.id.len() <= 256 && s.name.len() <= 512);
                 let changed = snapshot.as_ref().map(|s| &s.build) != Some(&message.build)
                     || snapshot.as_ref().map(|s| s.mode) != Some(message.mode)
                     || snapshot.as_ref().map(|s| s.rects.as_slice())
@@ -1615,6 +1737,10 @@ fn run_session() -> Result<SessionEnd> {
                         }
                         eprintln!("Sign-in window returned to the Solved Exile planner.");
                     }
+                }
+                if target_monitor.as_ref().is_some_and(|monitor|
+                    game_switch.should_request(monitor, game, authentication.is_some())) {
+                    request_browser_reload(&view, &reload, ReloadAction::Reopen);
                 }
                 if let Some(update) = take_frame(&frames) {
                     if let Some(native) = &surface {
@@ -1743,7 +1869,8 @@ fn run_session() -> Result<SessionEnd> {
                         frame_dirty = true;
                     }
                     let (guide_script, matching_panel) = guide_presentation.synchronize(
-                        frame.game_panel, snapshot.as_ref(), last_snapshot_at, Instant::now());
+                        frame.game_panel, frame.tree_opening.filter(|_| desired),
+                        snapshot.as_ref(), last_snapshot_at, Instant::now());
                     if let Some(script) = guide_script {
                         if !matching_panel {
                             native.apply_input(&window, &[]);
@@ -1931,6 +2058,128 @@ fn run_session() -> Result<SessionEnd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normal_launches_follow_the_latest_install_but_diagnostics_and_updater_launches_stay_local() {
+        let normal = Ok(Options::default());
+        assert!(should_follow_latest(&normal, false));
+        assert!(!should_follow_latest(&normal, true));
+        for options in [
+            Options {
+                capture: Some("capture.png".into()),
+                ..Options::default()
+            },
+            Options {
+                inspect: true,
+                ..Options::default()
+            },
+        ] {
+            assert!(!should_follow_latest(&Ok(options), false));
+        }
+        // A newer controller may understand an option that an older copy does not.
+        let unknown_option = Err(anyhow::anyhow!("unknown option"));
+        assert!(should_follow_latest(&unknown_option, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_older_launcher_can_forward_arguments_its_parser_cannot_decode() {
+        use std::os::unix::ffi::OsStringExt;
+        let args = [OsString::from("--data-dir"), OsString::from_vec(vec![0xff])];
+        let options = Options::parse(args.into_iter());
+        assert!(options.is_err());
+        assert!(should_follow_latest(&options, false));
+    }
+
+    #[test]
+    fn only_an_accepted_reload_carries_its_update_request() {
+        let token = "a".repeat(64);
+        let mut navigation = ReloadNavigation::Requested(ReloadAction::Update(token.clone()));
+        assert_eq!(navigation.accepted(), None);
+        assert!(navigation.begin());
+        assert!(!navigation.begin());
+        assert_eq!(
+            navigation.accepted(),
+            Some(ReloadAction::Update(token.clone()))
+        );
+        assert_eq!(navigation.accepted(), None);
+
+        // Stay can be followed by a different reload or a fresh attempt to update.
+        navigation = ReloadNavigation::Requested(ReloadAction::Update(token.clone()));
+        assert!(navigation.begin());
+        navigation = ReloadNavigation::Requested(ReloadAction::Reopen);
+        assert!(navigation.begin());
+        assert_eq!(navigation.accepted(), Some(ReloadAction::Reopen));
+        navigation = ReloadNavigation::Requested(ReloadAction::Update(token));
+        assert!(navigation.begin());
+        navigation = ReloadNavigation::Idle;
+        assert_eq!(navigation.accepted(), None);
+    }
+
+    fn window_for_game(id: u64, game: Game) -> GameTarget {
+        GameTarget {
+            id,
+            game,
+            focused: true,
+            viewport: Viewport {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            },
+        }
+    }
+
+    #[test]
+    fn a_game_switch_leaves_an_unanswered_or_declined_request_alone() {
+        let monitor = Arc::new(Mutex::new(TargetObservation {
+            target: Some(window_for_game(10, Game::Poe1)),
+            locked: false,
+            observed_at: Instant::now(),
+        }));
+        let mut switch = GameSwitch::default();
+        assert!(switch.should_request(&monitor, Game::Poe2, false));
+        monitor.lock().unwrap().target.as_mut().unwrap().focused = false;
+        assert!(!switch.should_request(&monitor, Game::Poe2, false));
+        monitor.lock().unwrap().target = None;
+        assert!(!switch.should_request(&monitor, Game::Poe2, false));
+        monitor.lock().unwrap().target = Some(window_for_game(10, Game::Poe1));
+        assert!(!switch.should_request(&monitor, Game::Poe2, false));
+        monitor.lock().unwrap().target = Some(window_for_game(20, Game::Poe2));
+        assert!(!switch.should_request(&monitor, Game::Poe2, false));
+        monitor.lock().unwrap().target = Some(window_for_game(10, Game::Poe1));
+        assert!(switch.should_request(&monitor, Game::Poe2, false));
+    }
+
+    #[test]
+    fn starting_before_either_game_switches_when_it_opens_and_the_desktop_is_available() {
+        for (initial, next) in [(Game::Poe2, Game::Poe1), (Game::Poe1, Game::Poe2)] {
+            let monitor = Arc::new(Mutex::new(TargetObservation {
+                target: None,
+                locked: false,
+                observed_at: Instant::now(),
+            }));
+            let mut switch = GameSwitch::default();
+            assert!(!switch.should_request(&monitor, initial, false));
+            monitor.lock().unwrap().target = Some(window_for_game(10, next));
+            // An authentication window or native file dialog can own the desktop.
+            assert!(!switch.should_request(&monitor, initial, true));
+            monitor.lock().unwrap().locked = true;
+            assert!(!switch.should_request(&monitor, initial, false));
+            {
+                let mut seen = monitor.lock().unwrap();
+                seen.locked = false;
+                seen.observed_at -= Duration::from_secs(2);
+            }
+            assert!(!switch.should_request(&monitor, initial, false));
+            monitor.lock().unwrap().observed_at = Instant::now();
+            assert!(switch.should_request(&monitor, initial, false));
+            assert_eq!(switch.offered, Some(GameWindow { id: 10, game: next }));
+            monitor.lock().unwrap().target.as_mut().unwrap().focused = false;
+            assert!(!GameSwitch::default().should_request(&monitor, next, false));
+        }
+    }
+
     #[test]
     fn search_shortcut_only_consumes_keys_in_an_open_focused_overlay() {
         assert!(!search_shortcut_active(
@@ -2062,7 +2311,7 @@ mod tests {
                 r#"{"id":"fixture","scope":"local","name":"Imported","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"}"#.to_owned(),
             ),
         ]);
-        let script = import_script(&storage, true, false).unwrap();
+        let script = import_script(Game::Poe2, &storage, true, false).unwrap();
         let test = format!(
             r#"
             global.location={{origin:"https://app.solvedexile.com",pathname:"/poe2"}};
@@ -2105,7 +2354,7 @@ mod tests {
         .unwrap();
         file.flush().unwrap();
         let storage = build::import_browser_bundle(file.path()).unwrap();
-        let script = import_script(&storage, true, true).unwrap();
+        let script = import_script(Game::Poe2, &storage, true, true).unwrap();
         let test = format!(
             r#"
             global.location={{origin:"https://app.solvedexile.com",pathname:"/poe2"}};
@@ -2156,7 +2405,7 @@ mod tests {
             "solved_exile_poe2_builds_v1".into(),
             r#"[{"id":"b_fixture","name":"Imported","code":"SEB1:fixture"}]"#.into(),
         )]);
-        let script = import_script(&storage, true, true).unwrap();
+        let script = import_script(Game::Poe2, &storage, true, true).unwrap();
         let test = format!(
             r#"
             global.location={{origin:"https://app.solvedexile.com",pathname:"/poe2"}};
@@ -2173,6 +2422,47 @@ mod tests {
             const many=JSON.stringify(Array.from({{length:1024}},(_,i)=>({{id:"b_"+i,code:"SEB1:x",name:"Existing"}})));
             m.set(key,many);run();
             if(m.get(key)!==many||!window.__overexileImportError)process.exit(3);
+        "#
+        );
+        assert!(std::process::Command::new("node")
+            .args(["-e", &test])
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    #[test]
+    fn poe1_device_import_restores_only_its_verified_compressed_selection() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let code =
+            "eJyzCUgsyfBPcyrNzEnJzEu3swkpSk21swkuSE1WyMtPSS22VTI01DG01DExUtK3s9GHSOuj6QIAM40Wvw==";
+        let row = serde_json::json!({"id":"b_one","name":"PoE1 fixture","code":code,"savedAt":19});
+        let active = serde_json::json!({"id":"b_one","name":"PoE1 fixture","scope":"local","sourceValue":code,"libraryCode":code});
+        let storage = BTreeMap::from([
+            (
+                "solved_exile_builds_v1".into(),
+                serde_json::json!([row]).to_string(),
+            ),
+            ("solved_exile_active_build".into(), active.to_string()),
+        ]);
+        let script = import_script(Game::Poe1, &storage, true, true).unwrap();
+        let test = format!(
+            r#"
+          const assert=require('node:assert/strict'),m=new Map();
+          global.window={{}};window.top=window;
+          global.location={{origin:'https://app.solvedexile.com',pathname:'/poe2'}};
+          global.localStorage={{getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v),removeItem:k=>m.delete(k)}};
+          const run=()=>{{{script}}};run();assert.equal(m.size,0);
+          location.pathname='/poe1';run();
+          assert.equal(m.get('overexile:poe1:initial-build-pending'),'b_one');
+          assert.equal(JSON.parse(m.get('solved_exile_active_build')).libraryCode,{code:?});
+          assert.equal(m.has('solved_exile_poe2_builds_v1'),false);
         "#
         );
         assert!(std::process::Command::new("node")

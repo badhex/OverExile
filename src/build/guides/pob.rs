@@ -1,10 +1,16 @@
 use super::{Guide, Variant};
 use crate::build::mobalytics::author;
-use anyhow::{Context, Result};
+use crate::game::Game;
+use anyhow::Result;
 use xmltree::XMLNode;
 
-pub(super) fn from_code(fallback_title: &str, code: &str, notes: &str) -> Result<Guide> {
-    let mut root=author::document(code.trim()).context("The publisher did not provide a valid Path of Building 2 export. Choose a PoE2 build share.")?;
+pub(super) fn from_code(
+    game: Game,
+    fallback_title: &str,
+    code: &str,
+    notes: &str,
+) -> Result<Guide> {
+    let mut root = author::document_for(game, code)?;
     let title = root
         .get_child("Build")
         .and_then(|b| b.attributes.get("buildName"))
@@ -102,12 +108,49 @@ pub(super) fn from_code(fallback_title: &str, code: &str, notes: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_the_original_games_tree_gems_and_author_notes() {
+        let xml = r#"<PathOfBuilding><Build targetVersion="3_0" className="Duelist" buildName="Lacerate starter"/>
+          <Tree activeSpec="1"><Spec treeVersion="3_30" classId="4" nodes="123,456"/></Tree>
+          <Skills><Skill label="Lacerate"><Gem nameSpec="Lacerate"/></Skill></Skills>
+          <Notes>Level with axes.</Notes></PathOfBuilding>"#;
+        let doc = xmltree::Element::parse(xml.as_bytes()).unwrap();
+        let code = author::write_code(&doc).unwrap();
+        let guide = from_code(Game::Poe1, "Untitled", &code, "Source guide").unwrap();
+        assert_eq!(guide.title, "Lacerate starter");
+        assert_eq!(guide.variants.len(), 1);
+        let out = author::document_for(Game::Poe1, &guide.full_guide.unwrap().code).unwrap();
+        assert_eq!(out.name, "PathOfBuilding");
+        assert_eq!(
+            out.get_child("Tree")
+                .unwrap()
+                .get_child("Spec")
+                .unwrap()
+                .attributes["nodes"],
+            "123,456"
+        );
+        assert!(out
+            .get_child("Skills")
+            .unwrap()
+            .get_child("Skill")
+            .unwrap()
+            .get_child("Gem")
+            .is_some());
+        assert_eq!(
+            out.get_child("Notes").unwrap().get_text().unwrap(),
+            "Level with axes.\n\nSource guide"
+        );
+        assert!(from_code(Game::Poe2, "Untitled", &code, "").is_err());
+    }
+
     #[test]
     fn keeps_the_authors_complete_build_and_links_each_individual_loadout() {
         let fixture = include_str!("../../../tests/fixtures/full-guide.xml");
         let root = xmltree::Element::parse(fixture.as_bytes()).unwrap();
         let code = author::write_code(&root).unwrap();
-        let g = from_code("Fallback", &code, "Source guide").unwrap();
+        assert!(from_code(Game::Poe1, "Fallback", &code, "").is_err());
+        let g = from_code(Game::Poe2, "Fallback", &code, "Source guide").unwrap();
         assert_eq!(g.title, "Campaign guide");
         assert_eq!(g.selected, 1);
         assert_eq!(

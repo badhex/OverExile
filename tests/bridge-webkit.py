@@ -71,8 +71,8 @@ FIXTURE = """<!doctype html><html>
    <button id="tab-config" role="tab" aria-controls="tabpanel-config" data-desk-view="config">Config</button>
    <button id="tab-compare" role="tab" data-desk-view="compare" aria-label="Compare" data-hint="Compare current builds">Compare</button>
   </nav><div class="desk-tb-r">
-   <a data-testid="header-game-poe1" href="/poe1">PoE 1</a>
-   <a data-testid="header-game-poe2" href="/poe2">PoE 2</a>
+   <a data-testid="header-game-poe1" href="/poe1" data-hint="Switch to Path of Exile 1" title="Original game 1 title">PoE 1</a>
+   <a data-testid="header-game-poe2" href="/poe2" data-hint="Path of Exile 2" title="Original game 2 title">PoE 2</a>
    <button data-testid="ptr-open-current-build">PTR</button>
    <button data-testid="desk-toggle-inspector" aria-pressed="true">Inspector</button>
   </div>
@@ -155,12 +155,13 @@ FIXTURE = """<!doctype html><html>
   // Like the site's global data-hint portal, retain delegation when the
   // toolbar is remounted in the earlier fixture regression.
   document.addEventListener('pointerover',e=>{
-    const anchor=e.target.closest('#tab-compare');if(!anchor||anchor.contains(e.relatedTarget))return;
+    const anchor=e.target.closest('#tab-compare,[data-testid^="header-game-"][data-hint]');if(!anchor||anchor.contains(e.relatedTarget))return;
     const r=anchor.getBoundingClientRect();hint.style.left=(r.x+r.width/2-115)+'px';hint.style.top=(r.bottom+5)+'px';
+    hint.textContent=anchor.dataset.hint;
     hint.hidden=false;hint.setAttribute('data-shown','');
   });
   document.addEventListener('pointerout',e=>{
-    const anchor=e.target.closest('#tab-compare');if(!anchor||anchor.contains(e.relatedTarget))return;
+    const anchor=e.target.closest('#tab-compare,[data-testid^="header-game-"][data-hint]');if(!anchor||anchor.contains(e.relatedTarget))return;
     hint.hidden=true;hint.removeAttribute('data-shown');
   });
   document.querySelector('nav.desk-seg').addEventListener('click',e=>{
@@ -280,7 +281,8 @@ capture = """(() => {
  const planMessage=window.messages.filter(m=>m.type==='plan-node').at(-1);
  const pngSize=url=>{if(!url)return null;const s=atob(url.slice(url.indexOf(',')+1));const u32=n=>((s.charCodeAt(n)*256+s.charCodeAt(n+1))*256+s.charCodeAt(n+2))*256+s.charCodeAt(n+3);return [u32(16),u32(20)];};
  return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),gameGuide:window.inspectGameGuide?.(),
-   mobalytics:window.inspectMobalytics?.(),
+   mobalytics:window.inspectMobalytics?.(), gameControls:window.inspectGameControls?.(),
+   beforeMount:window.bridgeModifiedLoadingShell, transfer:window.fixtureTransferResult,
    savedFailure:window.inspectSavedFailure?.(), realmChoice:window.inspectRealmChoice?.(),
    htmlBg:getComputedStyle(document.documentElement).backgroundColor,
    canvasVisibility:getComputedStyle(document.querySelector('.se-tree-bleed-canvas')).visibility,
@@ -329,6 +331,8 @@ capture = """(() => {
    pending:localStorage.getItem('overexile:initial-build-pending'),
    hasColorKey:!!options.querySelector('[data-overexile-legend]'),
    colorFields:Object.fromEntries([...options.querySelectorAll('[data-overexile-color]')].map(e=>[e.dataset.overexileColor,e.value])),
+   nodeTooltipSwitches:[...options.querySelectorAll('[role=switch][data-overexile-node-tooltip]')].map(e=>[
+     e.dataset.overexileNodeTooltip,e.getAttribute('aria-checked')==='true',realHit(e)]),
    allocatedToggleVisible:!!allocatedToggle&&getComputedStyle(allocatedToggle).display!=='none'&&getComputedStyle(allocatedToggle).visibility!=='hidden',
    allocatedTogglePressed:allocatedToggle?.getAttribute('aria-pressed')??null,
    allocatedPreference:localStorage.getItem('overexile:show-allocated'),
@@ -350,15 +354,18 @@ capture = """(() => {
    updateVisible:realVisible(updateButton),updateHit:realHit(updateButton),updateRect:r(updateButton),
    reload:{adjacent:!!reload&&versionButton?.nextElementSibling===reload,hit:realHit(reload),rect:r(reload),
      count:document.querySelectorAll('[data-overexile-reload]').length,name:reload?.getAttribute('aria-label'),
-     requests:window.messages.filter(m=>m.type==='reload').length},
+     requests:window.messages.filter(m=>m.type==='reload').length,baseline:window.reloadBeforeOffer??0},
    versionText:versionButton?.textContent,versionHit:realHit(versionButton),versionRect:r(versionButton),
    versionCount:document.querySelectorAll('[data-overexile-version]').length,versionNested:!!versionButton?.parentElement?.closest('button,a'),
    versionBannerRect:r(versionBanner),versionBesideBanner:!!versionBanner?.parentElement?.contains(versionButton),
    updateCount:document.querySelectorAll('[data-overexile-update-ready]').length,
-   updateAdjacent:!!updateButton&&updateButton.previousElementSibling===modes,
+   updateIsReload:!!updateButton&&updateButton===reload&&versionButton?.nextElementSibling===reload,
+   updateCaption:realVisible(updateButton?.querySelector('span')),
+   updateDot:updateButton&&updateButton.hasAttribute('data-overexile-update-compact')&&
+     parseFloat(getComputedStyle(updateButton,'::after').width)>=4&&parseFloat(getComputedStyle(updateButton,'::after').height)>=4,
    updateText:updateButton?.textContent,updateTitle:updateButton?.title,
    updateType:updateButton?.type,updateRole:updateButton?.getAttribute('role'),updateDeskView:updateButton?.getAttribute('data-desk-view'),
-   updatePosition:updateButton&&getComputedStyle(updateButton).position,
+   reloadZone:reload?.closest('[data-testid=pob-character-controls]')?'nostalgia':versionButton?.dataset.overexileVersion,
    updateRequests:window.messages.filter(m=>m.type==='install-update'),
    reportBug:{visible:realVisible(reportBug),hit:realHit(reportBug),rect:r(reportBug),type:reportBug?.type},
    reportBugRequests:window.messages.filter(m=>m.type==='report-bug'),
@@ -514,7 +521,7 @@ def toolbar_closed(state):
     assert 0 <= x-(cx+cw) <= 12 and abs((y+h/2)-(cy+ch/2))<3,state
     assert covers(state["s"]["panel_rects"],x+w/2,y+h/2),state
     assert state["shellAnimation"]=="none" and state["shellTransform"]=="none",state
-    assert state["poe1"]=={"disabled":"true","title":"PoE1 support not available in OverExile yet","tabIndex":-1,"href":None},state
+    assert state["poe1"]=={"disabled":"true","title":"","tabIndex":-1,"href":None},state
     assert state["poe2Href"]=="/poe2",state
 
 def config_section(state):
@@ -656,6 +663,79 @@ startup_checks = [
         ("native startup preference uses full planner mode", "", toolbar_planning),
         ("planner can opt into game mode", "window.__overexile.setMode('game')", game),
 ] if "--planner" in sys.argv else []
+
+def native_tree_tab(tab, clicks):
+    def check(state):
+        assert (state["activeTab"],state["treeTabClicks"])==(tab,clicks),(state["activeTab"],state["treeTabClicks"])
+        assert state["itemNameValue"]=="Uncommitted fixture edit",state["itemNameValue"]
+    return check
+
+native_tree_checks = [
+    ("opening the native passive tree selects the site's real Tree tab",
+     "document.querySelector('#tab-items').click();document.querySelector('#fixture-item-name').value='Uncommitted fixture edit';window.treeTabClicks=0;window.__overexile.setGamePanel(null,1,11)",native_tree_tab("tree",1)),
+    ("later samples of the open tree respect manual planner navigation",
+     "document.querySelector('#tab-config').click();window.__overexile.setGamePanel(null,1,11)",native_tree_tab("config",1)),
+    ("temporarily covering the same tree with a guide preserves the user's tab",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.83],edge:.65},2,null);window.__overexile.setGamePanel(null,3,11)",native_tree_tab("config",1)),
+    ("a genuine close and reopen selects Tree again",
+     "window.__overexile.setGamePanel(null,4,null);window.__overexile.setGamePanel(null,5,12)",native_tree_tab("tree",2)),
+    ("an open dialog keeps the opening request from activating a tab",
+     "document.querySelector('#tab-items').click();document.querySelector('#dialoghost').hidden=false;window.__overexile.setGamePanel(null,6,13)",native_tree_tab("items",2)),
+    ("a pending native opening takes effect after the player's dialog closes",
+     "document.querySelector('#dialoghost').hidden=true",native_tree_tab("tree",3)),
+    ("an opening waits for a disabled or unmounted Tree tab",
+     "document.querySelector('#tab-items').click();document.querySelector('#tab-tree').disabled=true;window.__overexile.setGamePanel(null,7,14)",native_tree_tab("items",3)),
+    ("the native opening selects the Tree tab once it becomes usable",
+     "document.querySelector('#tab-tree').disabled=false",native_tree_tab("tree",4)),
+    ("closing the real tree cancels a deferred tab switch",
+     "document.querySelector('#tab-config').click();document.querySelector('#dialoghost').hidden=false;window.__overexile.setGamePanel(null,8,15);window.__overexile.setGamePanel(null,9,null);document.querySelector('#dialoghost').hidden=true",native_tree_tab("config",4)),
+    ("the PoE1 planner also selects its own Tree tab on native opening",
+     "history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');window.__overexile.setGamePanel(null,10,16)",native_tree_tab("tree",5)),
+    ("restore the fixture to the PoE2 Tree tab",
+     "history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');window.__overexile.setGamePanel(null,11,null)",game),
+    ("an opening waits while the player edits an item",
+     """document.querySelector('#tab-items').click();window.__overexile.setGamePanel(null,11,null);
+     const edit=document.querySelector('#fixture-item-name');edit.focus();
+     if(document.activeElement!==edit)throw Error('The fixture item editor did not receive focus');
+     window.__overexile.setGamePanel(null,12,17)""",native_tree_tab("items",5)),
+    ("leaving the item editor preserves the draft and lets Tree open",
+     "document.querySelector('#fixture-item-name').blur()",native_tree_tab("tree",6)),
+    ("an opening waits for the site's Tree tab to mount",
+     "document.querySelector('#tab-config').click();window.detachedTreeTab=document.querySelector('#tab-tree');window.detachedTreeTab.remove();window.__overexile.setGamePanel(null,13,18)",native_tree_tab("config",6)),
+    ("a newly mounted real Tree tab receives the pending opening",
+     "document.querySelector('nav.desk-seg').prepend(window.detachedTreeTab)",native_tree_tab("tree",7)),
+    ("opening Tree remembers a pending Passives selection while Atlas mounts",
+     """document.querySelector('#tab-items').click();
+     const modes=document.createElement('div');modes.id='native-tree-modes';
+     modes.style.cssText='position:absolute;left:200px;top:150px;z-index:40';
+     modes.innerHTML='<button data-testid=tree-mode-atlas aria-pressed=true>Atlas</button><button data-testid=atlas-strategy-picker>Strategy</button>';
+     document.querySelector('#tabpanel-tree').append(modes);window.__overexile.setGamePanel(null,14,19)""",
+     lambda s:(native_tree_tab("tree",8)(s),interactive_login(s))),
+    ("a delayed Passives control switches from Atlas to the actual passive tree",
+     """const modes=document.querySelector('#native-tree-modes'),button=document.createElement('button');
+     button.dataset.testid='tree-mode-passives';button.textContent='Passives';
+     button.onclick=()=>modes.querySelector('[data-testid=tree-mode-atlas]').setAttribute('aria-pressed','false');
+     modes.append(button)""",lambda s:(native_tree_tab("tree",8)(s),game(s))),
+    ("an opening stays pending when a temporary Tree button has no site handler",
+     """document.querySelector('#native-tree-modes').remove();document.querySelector('#tab-config').click();
+     const tab=document.querySelector('#tab-tree'),placeholder=tab.cloneNode(true);window.detachedTreeTab=tab;
+     placeholder.addEventListener('click',event=>event.stopPropagation());tab.replaceWith(placeholder);
+     window.__overexile.setGamePanel(null,15,20)""",native_tree_tab("config",8)),
+    ("the mounted site's replacement Tree tab receives the pending opening",
+     "document.querySelector('#tab-tree').replaceWith(window.detachedTreeTab)",native_tree_tab("tree",9)),
+    ("an opened Items guide takes precedence over the still-open passive tree",
+     """document.querySelector('#tab-config').click();window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.83],edge:.65},16,null);
+     document.querySelector('[data-overexile-guide-toggle=inventory]').click()""",native_tree_tab("items",9)),
+    ("closing that guide restores the manual Config tab for the same opening",
+     "window.__overexile.setGamePanel(null,17,20)",native_tree_tab("config",9)),
+    ("an Items guide can also be open before a new passive tree opens",
+     """window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.83],edge:.65},18,null);
+     document.querySelector('[data-overexile-guide-toggle=inventory]').click()""",native_tree_tab("items",9)),
+    ("a new opening selects Tree after the Items guide restores its previous tab",
+     "window.__overexile.setGamePanel(null,19,21)",native_tree_tab("tree",10)),
+    ("finish native-opening checks on the original passive tree",
+     "window.__overexile.setGamePanel(null,0,null)",game),
+]
 checks.extend(startup_checks)
 checks.extend(toolbar_checks)
 
@@ -1355,6 +1435,19 @@ def hud_clicked(state):
     hud_shifted(state)
     assert state["hudSearchClicks"]==1 and state["hudPowerClicks"]==1,state
 
+def hud_poe1_collapsed(state):
+    game(state,inspector=False)
+    assert not state["inspectorExpanded"] and state["treeSearchHit"] and state["treePowerHit"],state
+    assert abs(rect_right(state["toolsRect"])-(rect_right(state["stageRect"])-8))<=1,state
+    x,y=rect_center(state["toolsRect"])
+    old_x,_=rect_center(state["layoutTest"]["expanded"])
+    for regions in (state["s"]["rects"],state["s"]["panel_rects"]):
+        assert covers(regions,x,y) and not covers(regions,old_x,y),state
+
+def hud_poe1_search_clicked(state):
+    hud_poe1_collapsed(state)
+    assert state["hudSearchClicks"]==2,state["hudSearchClicks"]
+
 def hud_planner(state):
     toolbar_planning(state)
     assert not state["inspectorExpanded"],state
@@ -1417,6 +1510,11 @@ layout_checks=[
      LAYOUT+"t.shiftRevision=snapshot().revision;",hud_idle,700),
     ("offset Search remains a real hit-tested control", "@hud-search-click",hud_shifted),
     ("offset Node power remains a real hit-tested control", "@hud-power-click",hud_clicked),
+    ("PoE1 uses the right edge for Search and Node power with the inspector collapsed",
+     LAYOUT+"history.replaceState(null,'','/poe1');api.setGame('poe1');",hud_poe1_collapsed),
+    ("right-aligned PoE1 Search receives a real click", "@hud-search-click",hud_poe1_search_clicked),
+    ("returning to PoE2 reserves room for the game controls again",
+     LAYOUT+"history.replaceState(null,'','/poe2');api.setGame('poe2');",hud_shifted),
     ("full visible Planning restores the site's own collapsed-inspector HUD position",LAYOUT+"api.setMode('planner');",hud_planner),
     ("Actual allocation reapplies the safe inset without double offset",LAYOUT+"api.setMode('game');",hud_shifted),
     ("Hide collapses the shifted website to its one restore control",LAYOUT+"api.setMode('collapsed');",lambda s:assert_layout_collapsed(s)),
@@ -1498,6 +1596,30 @@ tooltip_checks += [
 def assert_layout_collapsed(state):
     assert state["s"]["mode"]=="collapsed" and len(state["s"]["rects"])==1 and state["restoreVisible"],state
 
+NODE_TOOLTIP_KEYS = ["allocated_planned","unallocated_unplanned","unallocated_planned","allocated_unplanned"]
+
+def tooltip_options(values):
+    def check(state):
+        expected=dict(zip(NODE_TOOLTIP_KEYS,values))
+        assert state["nodeTooltipSwitches"]==[[key,enabled,True] for key,enabled in expected.items()],state["nodeTooltipSwitches"]
+        assert state["s"].get("node_tooltips")==expected,state["s"].get("node_tooltips")
+    return check
+
+def toggle_node_tip(key):
+    return f"document.querySelector('[data-overexile-node-tooltip={key}]').click();"
+
+tooltip_checks += [
+    ("Config offers four individually reachable passive tooltip switches",OPEN_CONFIG,tooltip_options([True,False,True,True])),
+    ("disabling allocated planned tooltips preserves the other categories",toggle_node_tip("allocated_planned"),tooltip_options([False,False,True,True])),
+    ("enabling unallocated unplanned tooltips preserves the other categories",toggle_node_tip("unallocated_unplanned"),tooltip_options([False,True,True,True])),
+    ("disabling the remaining tooltip categories updates the settings snapshot",
+     toggle_node_tip("unallocated_planned")+toggle_node_tip("allocated_unplanned"),tooltip_options([False,True,False,False])),
+    ("switching to PoE1 restores its tooltip defaults","history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');",tooltip_options([True,False,True,True])),
+    ("returning to PoE2 reads its saved tooltip choices","history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');",tooltip_options([False,True,False,False])),
+    ("reset the disposable tooltip choices and return to the game",
+     "".join(toggle_node_tip(key) for key in NODE_TOOLTIP_KEYS)+TREE_TOGGLE,game),
+]
+
 def assert_hud_narrow(state):
     hud_responsive(state,keep_width=False)  # the site's flexible column can shrink on resize
     assert state["s"]["viewport"][0]==900,state
@@ -1509,23 +1631,26 @@ def assert_tip_removed(state):
 UPDATE_TOKEN = "b"*64
 UPDATE_SET = "window.actionResult=window.__overexile.setUpdateReady?.('0.2.0','b'.repeat(64))??false"
 UPDATE_CLEAR = "window.actionResult=window.__overexile.setUpdateReady?.(null,null)??false"
-UPDATE_SELECTOR = '[data-overexile-update-ready]'
-UPDATE_BUTTON = "document.querySelector(" + json.dumps(UPDATE_SELECTOR) + ")"
+UPDATE_BUTTON = "document.querySelector('[data-overexile-reload]')"
 UPDATE_REQUEST = {"type":"install-update","token":UPDATE_TOKEN,"channel":"a"*64}
+REPLACEMENT_REQUEST = {**UPDATE_REQUEST,"token":"c"*64}
 
 def update_absent(state, requests=()):
     assert not state["updateVisible"] and state["updateCount"]==0,state
     assert state["updateRequests"]==list(requests) and not state["updateLeaks"],state
 
-def update_ready(state, requests=()):
+def update_ready(state, requests=(), version="0.2.0"):
     assert state["updateCount"]==1 and state["updateVisible"] and state["updateHit"],state
-    assert state["updateAdjacent"] and state["updatePosition"] in ("static","relative"),state
+    assert state["updateIsReload"],"The ready offer belongs inside the Reload button beside the version"
     assert state["updateType"]=="button" and state["updateRole"] is None and state["updateDeskView"] is None,state
-    assert "OverExile" in state["updateText"] and "update ready" in state["updateText"].lower(),state
-    assert "0.2.0" in state["updateTitle"],state
+    assert "↻" in state["updateText"] and "Update" in state["updateText"] and len(state["updateText"])<=10,state["updateText"]
+    assert state["updateCaption"]!=bool(state["updateDot"]),state["updateRect"]
+    for label in [state["reload"]["name"],state["updateTitle"]]:
+        assert version in label and "update" in label.lower() and "relaunch" in label.lower(),label
     assert state["updateRequests"]==list(requests) and not state["updateLeaks"],state
-    x,y,w,h=state["updateRect"];hx,hy,hw,hh=state["headerRect"]
-    assert hx<=x and hy<=y and x+w<=hx+hw+1 and y+h<=hy+hh+1,state
+    assert state["reload"]["requests"]==state["reload"]["baseline"],state["reload"]
+    x,y,w,h=state["updateRect"];vx,vy,vw,vh=state["versionRect"]
+    assert vx+vw<=x+1 and abs((vy+vh/2)-(y+h/2))<=1 and w<=74,state["updateRect"]
     for px,py in [(x+.5,y+.5),(x+w-.5,y+h-.5)]:
         assert covers(state["s"]["rects"],px,py) and covers(state["s"]["panel_rects"],px,py),state
 
@@ -1541,13 +1666,20 @@ def update_clicked(state):
     update_ready(state,[UPDATE_REQUEST])
     assert any(e[0]=="click" and e[1] is True for e in state["inputEvents"]),state
 
+def ready_location(state, zone):
+    update_ready(state,[UPDATE_REQUEST])
+    assert state["reloadZone"]==zone,state["reloadZone"]
+
+def update_wide(state):
+    update_ready(state,[UPDATE_REQUEST])
+    assert state["updateCaption"] and not state["updateDot"],state["updateRect"]
+
 def update_collapsed(state):
     assert_layout_collapsed(state)
     assert not state["updateVisible"] and not state["updateLeaks"],state
     assert state["updateRequests"]==[UPDATE_REQUEST],state
 
-# With the permanent Reload button, this width fits the normal controls
-# on one row but still requires a second row for a staged update.
+# The compact ready state fits beside the version at this width.
 UPDATE_TEST_WIDTH = 1120
 
 def update_narrow(state, ready):
@@ -1555,8 +1687,9 @@ def update_narrow(state, ready):
     assert state["s"]["viewport"][0]==UPDATE_TEST_WIDTH,state
     if ready:
         update_ready(state,[UPDATE_REQUEST])
-        assert state["headerWrap"]=="true",state
-        assert state["headerRect"][3]>state["layoutTest"]["updateBaseHeight"]+10,state
+        assert state["updateDot"],"Only the compact update mark fits this measured toolbar"
+        assert state["headerWrap"] is None,state
+        assert state["headerRect"][3]==state["layoutTest"]["updateBaseHeight"],state
     else:
         update_absent(state,[UPDATE_REQUEST])
         assert state["headerWrap"] is None,state
@@ -1666,38 +1799,73 @@ update_checks=[
        ['0.2.0',null],[null,token],[null,123]
      ].every(([version,value])=>(api.setUpdateReady?.(version,value)??false)===false);
     """,update_invalid),
-    ("verified native update appears as a normal-flow toolbar button with no stored capability",UPDATE_SET,update_accepted),
+    ("the reload button beside the version displays the verified update",
+     "window.reloadBeforeOffer=window.messages.filter(m=>m.type==='reload').length;"+UPDATE_SET,update_accepted),
     ("synthetic events cannot install an update",
      UPDATE_BUTTON+".click();"+UPDATE_BUTTON+".dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));",update_ready),
     ("repeated native readiness refreshes the existing button",UPDATE_SET,update_accepted),
-    ("header remount preserves one usable ready update next to the tree switch", """
+    ("header remount preserves the single ready reload button beside the version", """
      const header=document.querySelector('header.desk-toolbar');
      const rebuilt=header.cloneNode(true);
      rebuilt.querySelectorAll('[data-overexile-version-controls],[data-overexile-update-ready],[data-overexile-mode-switch]').forEach(e=>e.remove());
      header.replaceWith(rebuilt);
     """,update_ready),
-    ("real pointer click posts only the ready capability", "@update-ready-click",update_clicked),
+    ("a real click on Reload posts only the ready install capability", "@reload-click",update_clicked),
     ("collapse hides the ready indicator and leaves only the restore crop","window.__overexile.setMode('collapsed')",update_collapsed),
     ("hidden update cannot be activated by synthetic events",UPDATE_BUTTON+"?.click()",update_collapsed),
     ("restoring shows the same ready update","window.__overexile.setMode('game')",lambda s:update_ready(s,[UPDATE_REQUEST])),
     ("full planner remains opaque, with its usual controls and ready indicator","window.__overexile.setMode('planner')",lambda s:(toolbar_planning(s),update_ready(s,[UPDATE_REQUEST]))),
+    ("the compact revision strip keeps its own clickable area beside the ready reload", """
+     const banner=document.createElement('button');banner.dataset.testid='ptr-active-banner';
+     banner.style.cssText='width:100%;height:24px';banner.textContent='Revision';
+     document.querySelector('.desk-shell').before(banner)""",lambda s:ready_location(s,"collapsed-strip")),
+    ("Workstation keeps the ready reload in the version group", """
+     document.querySelector('[data-testid=ptr-active-banner]').remove();
+     document.querySelector('.desk-shell').dataset.ws='true';const dock=document.createElement('div');
+     dock.dataset.testid='ws-dock';dock.innerHTML='<button role=tab data-testid=ws-tab-tree>Tree</button>';
+     document.querySelector('main.desk-work').append(dock)""",lambda s:ready_location(s,"toolbar")),
+    ("Nostalgia keeps the ready reload beside its version within the character controls", """
+     document.querySelector('[data-testid=ws-dock]').remove();delete document.querySelector('.desk-shell').dataset.ws;
+     document.querySelector('.desk-shell').hidden=true;const shell=document.createElement('div');shell.id='ready-nostalgia';
+     shell.innerHTML='<div data-testid=pob-top-band><div data-testid=pob-character-controls><button data-testid=pob-options>Options</button></div></div><button data-testid=pob-mode-tree>Tree</button><main data-testid=pob-viewport style="height:400px">Tree</main>';
+     document.body.prepend(shell)""",lambda s:ready_location(s,"nostalgia")),
+    ("a mobile header with only Build actions retains the version and ready reload", """
+     document.querySelector('#ready-nostalgia').remove();const header=document.createElement('header');
+     header.id='ready-onebar';header.className='se-onebar';header.style.cssText='height:44px';
+     header.innerHTML='<div class=se-onebar-row><button data-testid=header-more-button>Build actions</button></div>';
+     document.body.prepend(header)""",lambda s:ready_location(s,"toolbar")),
     ("measure the narrow toolbar with the tree switch", """
+     document.querySelector('#ready-onebar').remove();document.querySelector('.desk-shell').hidden=false;
      window.__overexile.setMode('game');window.__overexile.setUpdateReady(null,null);
      const header=document.querySelector('header.desk-toolbar');header.setAttribute('data-testid','desk-toolbar');
      header.querySelector('nav.desk-seg').style.flex='none';header.querySelector('.desk-tb-r').style.flex='none';
     """,lambda s:update_absent(s,[UPDATE_REQUEST])),
     ("toolbar fits the tree switch before an update is ready", "@update-width",lambda s:update_narrow(s,False),600),
-    ("an update at narrow width uses the real toolbar's measured extra row", """
+    ("the ready reload button fits in the same narrow toolbar row", """
      const s=window.messages.filter(m=>m.type==='snapshot').at(-1);
      window.layoutTest={updateBaseInput:s.rects,updateBasePanels:s.panel_rects,
        updateBaseHeight:document.querySelector('header.desk-toolbar').getBoundingClientRect().height};
     """+UPDATE_SET,lambda s:update_narrow(s,True),800),
+    ("a wider toolbar shows the update caption beside the arrow again", "@update-wide",update_wide),
+    ("returning to the constrained toolbar restores its compact update mark",
+     "@update-width",lambda s:update_narrow(s,True),800),
     ("native clear removes the update and old extended crop in the same call",UPDATE_CLEAR+"""
      const s=window.messages.filter(m=>m.type==='snapshot').at(-1);
      window.layoutTest.immediateClear=!document.querySelector('[data-overexile-update-ready]')&&
        JSON.stringify(s.rects)===JSON.stringify(window.layoutTest.updateBaseInput)&&
        JSON.stringify(s.panel_rects)===JSON.stringify(window.layoutTest.updateBasePanels);
     """,update_cleared),
+    ("clearing the offer restores the ordinary native reload action",
+     "@reload-click",lambda s:(update_absent(s,[UPDATE_REQUEST]),expect_reload(s,s["reload"]["baseline"]+1))),
+    ("a newly staged offer replaces the version and capability on the same button",
+     """window.reloadBeforeOffer=window.messages.filter(m=>m.type==='reload').length;
+     const reload=document.querySelector('[data-overexile-reload]');
+     window.__overexile.setUpdateReady('0.2.0','b'.repeat(64));window.__overexile.setUpdateReady('0.3.1','c'.repeat(64));reload.focus()""",
+     lambda s:update_ready(s,[UPDATE_REQUEST],"0.3.1")),
+    ("keyboard activation of Reload installs only the current offer", "@reload-enter",
+     lambda s:update_ready(s,[UPDATE_REQUEST,REPLACEMENT_REQUEST],"0.3.1")),
+    ("clearing a replacement offer restores the ordinary reload button",UPDATE_CLEAR,
+     lambda s:(update_absent(s,[UPDATE_REQUEST,REPLACEMENT_REQUEST]),reload_location(s))),
 ]
 
 NODE_QUERY = "document.querySelector('#fixture-node-query')"
@@ -1919,7 +2087,7 @@ SOURCE_PLAN_SETUP = r"""
 
 def source_plan_selected(state):
     game(state)
-    assert state["s"]["build"] == {"id":"overexile-current-draft","name":"Current external plan",
+    assert state["s"]["build"] == {"game":"poe2","id":"overexile-current-draft","name":"Current external plan",
         "tree_version":5,"nodes":[11,19,42],"weapon_sets":[],"search_ids":[],"selected_ids":[]},state
 
 def cloud_plan_selected(state):
@@ -1927,7 +2095,7 @@ def cloud_plan_selected(state):
 
 def saved_source_plan_selected(state,build_id,name="Current external plan"):
     game(state)
-    assert state["s"]["build"] == {"id":build_id,"name":name,
+    assert state["s"]["build"] == {"game":"poe2","id":build_id,"name":name,
         "tree_version":5,"nodes":[11,19,42],"weapon_sets":[],"search_ids":[],"selected_ids":[]},state
 
 def source_plan_unverified(state):
@@ -2175,9 +2343,22 @@ window.inspectGameGuide=()=>{
  const hit=(x,y,k)=>s[k].some(r=>contains(r,x,y));
  const sc=box(scroll),buttonHit=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
    return [hit(x,y,'rects'),e.contains(document.elementFromPoint(x,y))];};
+ const labelFits=e=>{
+   if(e.scrollWidth>e.clientWidth)return false;
+   if(!e.hasAttribute('data-overexile-inventory-guide') || e.disabled)return true;
+   const caption=e.firstElementChild||e,text=caption.firstChild,b=caption.getBoundingClientRect();
+   const space=text.textContent.indexOf(' '),range=document.createRange();
+   range.setStart(text,0);range.setEnd(text,space<0?text.length:space);
+   const inside=r=>r.left>=b.left-1 && r.right<=b.right+1 && r.top+r.height/2<b.bottom;
+   if(!inside(range.getBoundingClientRect()))return false;
+   if(space<0)return true;
+   range.setStart(text,space+1);range.setEnd(text,text.length);
+   const suffix=range.getBoundingClientRect();
+   return inside(suffix) || suffix.top>=b.bottom-1;
+ };
  const buttons=Object.fromEntries(toggles.map(e=>{
    const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
-   return [e.getAttribute('aria-controls'),{box:box(e),open:e.getAttribute('aria-expanded')==='true',
+   return [e.getAttribute('aria-controls'),{box:box(e),open:e.getAttribute('aria-expanded')==='true',fits:labelFits(e),
      hit:e.contains(document.elementFromPoint(x,y)) && hit(x,y,'rects') && hit(x,y,'panel_rects')}];
  }));
  return {buttons,toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
@@ -2278,6 +2459,34 @@ def dual_search(state):
     assert state["s"]["mode"]=="planner" and state["searchOpen"] and state["searchFocused"],state["s"]
     assert len(state["s"]["guide_buttons"])==2,state["s"]
 
+CLASSIC_INVENTORY = "{kind:'inventory',anchor:[.662,.883],edge:.653,inventory_skills:true}"
+
+def assert_no_guide_buttons(state):
+    assert not state["gameGuide"]["buttons"] and not state["s"].get("guide_buttons"),state
+
+def classic_inventory_guides(state, expanded=None, character=False, tree=False):
+    guide,s=state["gameGuide"],state["s"]
+    assert set(guide["buttons"])=={"tabpanel-items","tabpanel-skills"},guide
+    items,skills=(guide["buttons"]["tabpanel-"+tab] for tab in ("items","skills"))
+    x,y,w,h=items["box"]
+    sx,sy,sw,sh=skills["box"]
+    vw,vh=s["viewport"]
+    assert abs(x-.662*vw)<=1 and abs(sx-x)<=1 and abs(y-.883*vh)<=1,guide
+    assert 2<=sy-y-h<=6 and sy+sh<=vh,guide
+    assert max(w,sw)<=vh*.11 and items["fits"] and skills["fits"],guide
+    assert not covers(s["rects"],x+min(w,sw)/2,(y+h+sy)/2),s
+    assert items["hit"] and skills["hit"],guide
+    assert items["open"]==(expanded=="items") and skills["open"]==(expanded=="skills"),guide
+    if expanded:
+        assert s["game_panel"]==("inventory" if expanded=="items" else "skills") and guide["tab"]==expanded,guide
+        assert guide["gear" if expanded=="items" else "skill"]==[True,True],guide
+        pane=guide["pane"]
+        assert (.347*vw if character else 0)<pane[0] and pane[0]+pane[2]<.653*vw,pane
+    elif tree:
+        assert s["mode"]=="game" and s["tree"] and len(s["guide_buttons"])==2,s
+    else:
+        assert s["mode"]=="guide" and not s.get("guide_frame") and len(s["rects"])==2,s
+
 TOGGLE_GUIDE="document.querySelector('[data-overexile-guide-toggle]').click()"
 game_guide_checks=[
     ("game Inventory starts with only its anchored guide launcher",
@@ -2373,6 +2582,25 @@ game_guide_checks=[
      "window.__overexile.openSearch()",dual_search),
     ("closing the search palette returns to the passive tree with both buttons",
      ESCAPE_SEARCH,lambda s:both_guides(s,tree=True,context=23)),
+    ("PoE1 Inventory stacks both guides with a click-through gap",
+     "window.__overexile.setGamePanel(null);history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');"
+     "document.querySelector('#tab-config').click();window.__overexile.setGamePanel("+CLASSIC_INVENTORY+",24)",classic_inventory_guides),
+    ("PoE1 Inventory labels still fit with wider system glyphs",
+     "const style=document.createElement('style');style.id='fixture-wide-guide-font';"
+     "style.textContent='[data-overexile-inventory-guide]{letter-spacing:1.8px !important}';document.head.append(style);",classic_inventory_guides),
+    ("restoring the normal font preserves both guide hit targets",
+     "document.querySelector('#fixture-wide-guide-font').remove();",classic_inventory_guides),
+    ("Inventory Skills works with Character closed","@skills-guide-click",lambda s:classic_inventory_guides(s,"skills")),
+    ("opening Character preserves the guide and both Inventory buttons",
+     "window.__overexile.setGamePanel({..."+CLASSIC_INVENTORY+",opposite_edge:.347},24)",lambda s:classic_inventory_guides(s,"skills",character=True)),
+    ("the Inventory Items button switches from Skills","@items-guide-click",lambda s:classic_inventory_guides(s,"items",character=True)),
+    ("closing Inventory while Character remains removes both guides and restores the draft",
+     "window.__overexile.setGamePanel(null,25)",lambda s:(guide_original_tab(s),assert_no_guide_buttons(s))),
+    ("the foreground PoE1 passive tree keeps both folded Inventory buttons",
+     "document.querySelector('#tab-tree').click();window.__overexile.setMode('game');window.__overexile.setGamePanel({..."+CLASSIC_INVENTORY+",tree:true},26)",
+     lambda s:classic_inventory_guides(s,tree=True)),
+    ("closing the PoE1 inventory removes the folded buttons",
+     "window.__overexile.setGamePanel(null,27);history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2')",assert_no_guide_buttons),
 ]
 
 def assert_dialog_preserved(state):
@@ -2403,7 +2631,7 @@ window.inspectMobalytics=()=>{
  const picked=root?.querySelector('#overexile-guide-variant');
  const help=root?.querySelector('[data-overexile-guide-help]'),helpRegion=help&&document.getElementById(help.getAttribute('aria-controls'));
  const messages=window.messages.filter(m=>m.type==='mobalytics-load');
- return {mounted:!!root,requests:messages.length,lastUrl:messages.at(-1)?.url,summary:root?.querySelector('summary')?.textContent,
+ return {mounted:!!root,requests:messages.length,lastUrl:messages.at(-1)?.url,game:messages.at(-1)?.game,summary:root?.querySelector('summary')?.textContent,
    invalid:root?.querySelector('input[type=url]')?.getAttribute('aria-invalid'),helpName:help?.getAttribute('aria-label'),
    helpOpen:help?.getAttribute('aria-expanded'),helpVisible:!!helpRegion?.getClientRects().length,helpFocus:document.activeElement===help,
    sources:helpRegion&&[...helpRegion.querySelectorAll('dt')].map(e=>[e.textContent,e.nextElementSibling.textContent]),
@@ -2433,7 +2661,7 @@ mobalytics_checks=[
      moba_expect(helpOpen="true",helpVisible=True,sources=[[s["name"],s["help"]] for s in GUIDE_SOURCES])),
     ("Escape closes help and returns focus to the question button","@guide-help-escape",
      moba_expect(helpOpen="false",helpVisible=False,helpFocus=True)),
-    ("a trusted click requests the guide","@moba-load",moba_expect(requests=1)),
+    ("a trusted click requests the PoE2 guide","@moba-load",moba_expect(requests=1,game="poe2")),
     ("a full guide exposes both import actions while retaining the linked variant",
      "window.mobaReply({fullGuide:{name:'Campaign guide',code:'FULL'}})",moba_expect(full=True,choice=1,single="Import selected variant")),
     ("the complete guide is delivered as exactly one file through the real file input",
@@ -2457,6 +2685,166 @@ for url in ("https://mobalytics.gg.example.invalid/build", "http://mobalytics.gg
     mobalytics_checks.append((f"invalid guide address stays in the import sheet ({url})","@guide-url:"+url,
                               moba_expect(requests=3+len(guide_test_hosts),invalid="true",
                                           status="Enter an HTTPS guide URL from a supported site."),100))
+
+GAME_SWITCH_SETUP = """
+const headerLink=document.querySelector('[data-testid=header-game-poe1]');
+headerLink.replaceWith(headerLink.cloneNode(true));
+document.querySelector('[data-testid=header-game-poe1]').dataset.hint='Path of Exile 1';
+document.querySelector('[data-testid=header-game-poe2]').dataset.hint='Switch to Path of Exile 2';
+history.replaceState(null, '', '/poe1');
+window.__overexile.setGame?.('poe1');
+window.__overexile.setGamePanel(null);
+document.querySelector('[data-testid=observatory]')?.remove();
+document.querySelector('#tab-tree').click();
+const container = document.createElement('div');
+container.id='game-pickers'; document.body.append(container);
+window.mountGamePickers = selected => {
+  container.replaceChildren();
+  for (const group of ['first-run-game','library-build-game','import-account-game']) {
+    const picker = document.createElement('div'), radio = group==='first-run-game';
+    const attr = radio ? 'aria-checked' : 'aria-pressed';
+    if (radio) picker.setAttribute('role','radiogroup');
+    for (const game of ['poe1','poe2']) {
+      const button=document.createElement('button');
+      button.dataset.testid=group+'-'+game;
+      if (radio) button.setAttribute('role','radio');
+      button.setAttribute(attr,String(game===selected)); picker.append(button);
+    }
+    // Mount the interactive handlers after the first bridge correction,
+    // just as a pre-rendered picker can survive client hydration.
+    setTimeout(()=>picker.addEventListener('click',e=>{
+      for (const b of picker.children) b.setAttribute(attr,String(b===e.target));
+    }),360);
+    container.append(picker);
+  }
+};
+window.inspectGameControls=()=>({
+  hrefs:['poe1','poe2'].map(g=>document.querySelector('[data-testid=header-game-'+g+']').getAttribute('href')),
+  hints:window.headerHints,
+  pickerTitles:[...container.firstElementChild.children].map(b=>b.getAttribute('title')),
+  pickers:[...container.children].map(p=>[...p.children].map(b=>
+    [b.disabled,b.getAttribute('aria-checked')||b.getAttribute('aria-pressed')]))
+});
+window.hoverGameLinks=()=>{
+  window.headerHints=['poe1','poe2'].map(g=>{
+    const link=document.querySelector('[data-testid=header-game-'+g+']');
+    link.dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));
+    const text=document.querySelector('#se-hint[data-shown]')?.textContent;
+    link.dispatchEvent(new PointerEvent('pointerout',{bubbles:true}));
+    return [text,link.getAttribute('title')];
+  });
+};
+window.mountGamePickers('poe2');
+"""
+
+def check_game_pickers(which):
+    def check(state):
+        one=which=="poe1"
+        controls=state["gameControls"]
+        assert controls["hrefs"]==(["/poe1",None] if one else [None,"/poe2"]),controls
+        assert controls["pickers"]==[[[not one,str(one).lower()],[one,str(not one).lower()]]]*3,controls
+        reason=f"OverExile is following Path of Exile {1 if one else 2}"
+        assert controls["pickerTitles"]==([None,reason] if one else [reason,None]),controls
+        assert state["s"]["planner_game"]==which,state["s"]
+    return check
+
+def check_game_hints(which):
+    def check(state):
+        actual=state["gameControls"]["hints"]
+        assert actual==[[f"Path of Exile {n}",f"Original game {n} title"] if n==which else [f"OverExile is following Path of Exile {which}",None]
+                        for n in (1,2)],actual
+    return check
+
+poe1_game_checks=[
+    ("PoE1 selects the hydrated Welcome, Library and Import pickers and locks PoE2",
+     GAME_SWITCH_SETUP,check_game_pickers("poe1"),1100),
+    ("a remounted PoE1 Library cannot retain an opposite-game selection",
+     "window.mountGamePickers('poe2')",check_game_pickers("poe1"),1100),
+    ("the Classic header tooltip explains why PoE2 is locked in a PoE1 session",
+     "window.hoverGameLinks()",check_game_hints(1)),
+    ("a late React update keeps the native PoE2 hint available for unlocking",
+     "window.headerHints=null;document.querySelector('[data-testid=header-game-poe2]').dataset.hint='Path of Exile 2';setTimeout(window.hoverGameLinks,180)",
+     check_game_hints(1),400),
+    ("changing the active client restores PoE2 controls on the same document",
+     "history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2')",check_game_pickers("poe2")),
+    ("switching to PoE2 restores its Classic tooltip and explains the disabled PoE1 link",
+     "window.hoverGameLinks()",check_game_hints(2)),
+    ("the PoE1 Import sheet keeps the site's native input and its matching guide publishers",
+     "document.querySelector('#game-pickers').remove();history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');"+MOBA_SETUP,
+     moba_expect(mounted=True)),
+    ("PoE1 guide help lists only publishers that carry PoE1 exports",
+     "document.querySelector('[data-overexile-guide]').open=true;document.querySelector('[data-overexile-guide-help]').click()",
+     moba_expect(helpOpen="true",sources=[[s["name"],s["poe1"]] for s in GUIDE_SOURCES if s.get("poe1")])),
+    ("a PoE1 URL request reaches its matching native importer","@guide-url:https://pobb.in/fixture",
+     moba_expect(game="poe1",lastUrl="https://pobb.in/fixture")),
+    ("a reply carrying the opposite game's export cannot populate the PoE1 importer",
+     "window.mobaReply({game:'poe2',fullGuide:{name:'Wrong game',code:'WRONG'}})",
+     moba_expect(full=False,status="Loading guide…")),
+    ("the matching game's reply can open the planner's native PoE1 file input",
+     "window.mobaReply({game:'poe1',fullGuide:{name:'Campaign',code:'POE1'}})",moba_expect(full=True)),
+    ("PoE1 import uses the site's native file action exactly once",
+     "@moba-full",moba_expect(files=[["Campaign.txt","POE1"]])),
+    ("a PoE2-only publisher stays in the PoE1 Import sheet","@guide-url:https://poe2vault.com/fixture",
+     moba_expect(invalid="true",lastUrl="https://pobb.in/fixture")),
+]
+
+DEVICE_LIBRARY_SETUP = """
+history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');
+window.fixtureTransferResult=null;
+const key='solved_exile_builds_v1',active='solved_exile_active_build';
+const code='eJyzCUgsyfBPcyrNzEnJzEu3swkpSk21swkuSE1WyMtPSS22VTI01DG01DExUtK3s9GHSOuj6QIAM40Wvw==';
+const one={id:'b_shared',name:'Device PoE1',code,savedAt:14},two={...one,name:'Device PoE2',code:'SEB1:other'};
+localStorage.setItem(key,JSON.stringify([{...one,name:'Legacy copy',code:'SEB1:old'}]));
+localStorage.setItem(active,JSON.stringify({scope:'local',id:one.id,name:one.name,sourceValue:code,libraryCode:code}));
+const open=indexedDB.open('solved_exile_local_builds_v1');
+open.onupgradeneeded=()=>open.result.createObjectStore('libraries');
+open.onsuccess=()=>{
+  const db=open.result,tx=db.transaction('libraries','readwrite'),store=tx.objectStore('libraries');
+  const packed=Uint8Array.from([3,...atob(code).split('').map(c=>c.charCodeAt(0))]);
+  const {code:unused,...metadata}=one;
+  store.put({rows:[{...metadata,codeBytes:packed}],updatedAt:14},key);
+  store.put({rows:[{...two,codeBytes:new Uint8Array([1,...new TextEncoder().encode(two.code)])}],updatedAt:14},'solved_exile_poe2_builds_v1');
+  tx.oncomplete=async()=>{
+    db.close();const exported=await window.fixtureCollectBuilds();
+    window.fixtureTransferResult={game:exported.bundle?.game,names:exported.bundle?.builds.map(b=>b.name),
+      active:exported.bundle?.active?.id,raw:exported.bundle?.active?.sourceValue===code};
+  };
+};
+"""
+
+def device_exported(state):
+    assert state.get("transfer")=={"game":"poe1","names":["Device PoE1"],"active":"b_shared","raw":True},state.get("transfer")
+
+DEVICE_IMPORT = """
+window.fixtureTransferResult=null;
+const key='solved_exile_builds_v1',activeKey='solved_exile_active_build',otherKey='solved_exile_poe2_builds_v1';
+const priorOther=localStorage.getItem(otherKey);
+const active=localStorage.getItem(activeKey), added={id:'b_added',name:'Imported build',code:'SEB1:fixture',savedAt:55};
+const conflicting={...added,id:'b_shared',name:'Conflicting active save',savedAt:100};
+const incoming={[key]:JSON.stringify([added,conflicting]),[otherKey]:JSON.stringify([conflicting]),[activeKey]:JSON.stringify({
+  id:added.id,scope:'local',name:added.name,libraryCode:added.code,sourceValue:'code:fixture'
+})};
+window.fixtureImportBuilds({game:'poe1',force:true,preserveActive:true,run:'device-test'},incoming);
+window.__overexileImportReady.then(async()=>{
+  const one=await window.fixtureCollectBuilds();
+  history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');
+  const two=await window.fixtureCollectBuilds();
+  window.fixtureTransferResult={one:one.bundle?.builds.map(b=>b.name),two:two.bundle?.builds.map(b=>b.name),
+    active:localStorage.getItem(activeKey)===active,otherUntouched:localStorage.getItem(otherKey)===priorOther,
+    pending:localStorage.getItem('overexile:poe1:initial-build-pending')};
+});
+"""
+
+def device_imported(state):
+    assert state.get("transfer")=={"one":["Device PoE1","Imported build"],"two":["Device PoE2"],
+                                  "active":True,"otherUntouched":True,"pending":None},state.get("transfer")
+
+browser_transfer_checks=[
+    ("the companion exports the current game's IndexedDB device library and compressed active source",
+     DEVICE_LIBRARY_SETUP,device_exported,650),
+    ("the import merges the active game's device rows and preserves the retained and opposite-game builds",
+     DEVICE_IMPORT,device_imported,650),
+]
 
 SAVED_FAILURE_SETUP = """
 window.__overexile.setGamePanel(null);
@@ -2659,6 +3047,10 @@ if "--current-toolbar-only" in sys.argv:
          "document.querySelector('#tab-compare').click()", compare_ready),
         ("the switch returns from Compare to the game tree", TREE_TOGGLE, current_tree),
     ] + game_guide_checks
+elif "--poe1-only" in sys.argv:
+    checks=poe1_game_checks+browser_transfer_checks
+elif "--browser-transfer-only" in sys.argv:
+    checks=browser_transfer_checks
 elif "--realm-choice-only" in sys.argv:
     checks=realm_choice_checks
 elif "--saved-builds-only" in sys.argv:
@@ -2689,8 +3081,28 @@ elif "--camera-sync-only" in sys.argv:
     checks=camera_checks
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
+elif "--native-tree-only" in sys.argv:
+    checks=native_tree_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks)
+    checks.extend(native_tree_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
+
+# The live server renders a loading shell before React mounts the planner.
+# Retain fixture listeners while withholding its app DOM for the first frame.
+FIXTURE=FIXTURE.replace("</body>", """<script>
+const siteContent=document.createDocumentFragment();
+siteContent.append(...document.body.childNodes);
+setTimeout(()=>{
+  window.bridgeModifiedLoadingShell=!!document.querySelector('[data-overexile-style],[data-overexile-markers]');
+  document.body.append(siteContent);
+},130);
+</script></body>""")
+
+def hydrated(state):
+    assert state["beforeMount"] is False, "Bridge changed the site's loading shell before hydration"
+    assert state["s"]["interactive"],state["s"]
+
+checks.insert(0,("the client mounts its own loading shell before overlay regions are published","",hydrated))
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
@@ -2708,6 +3120,12 @@ app.set_default_size(1100, 740)
 context = WebKit2.WebContext.new_ephemeral()
 view = WebKit2.WebView.new_with_context(context)
 manager = view.get_user_content_manager()
+companion=BRIDGE.parents[1]/"browser-import"
+manager.add_script(WebKit2.UserScript.new(
+    "(()=>{const module={exports:{}};"+(companion/"device-library.js").read_text()+"\n"+
+    (companion/"collect.js").read_text()+"\n"+BRIDGE.with_name("import-builds.js").read_text()+
+    "\nwindow.fixtureCollectBuilds=collectLocalBuilds;window.fixtureImportBuilds=importPlannerBuilds;})();",
+    WebKit2.UserContentInjectedFrames.TOP_FRAME, WebKit2.UserScriptInjectionTime.START, None, None))
 manager.add_script(WebKit2.UserScript.new(
     seed_script + "window.messages=[];window.__overexileChannel='a'.repeat(64);window.ipc={postMessage(s){window.messages.push(JSON.parse(s));}};" +
     "window.__overexileVersion='4.12.3-dev.2';" +
@@ -2748,7 +3166,7 @@ def trusted_input(action,point=None):
     xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
     x11.XFlush.argtypes=[ctypes.c_void_p]
     x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
-    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape"):
+    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape","@reload-enter"):
         x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
         x11.XKeysymToKeycode.restype=ctypes.c_uint
         xtst.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
@@ -2763,7 +3181,7 @@ def trusted_input(action,point=None):
                 assert xtst.XTestFakeKeyEvent(dpy,code,pressed,0)
         else:
             view.grab_focus()
-            keysym={"@guide-help-key":0xff0d,"@guide-help-escape":0xff1b}.get(action,0xFFC5)
+            keysym={"@reload-enter":0xff0d,"@guide-help-key":0xff0d,"@guide-help-escape":0xff1b}.get(action,0xFFC5)
             key=x11.XKeysymToKeycode(dpy,keysym)
             assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
             assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
@@ -2804,15 +3222,15 @@ def check(index):
 
         GLib.timeout_add(delay[0] if delay else 400, after_wait)
 
-    if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width"):
-        app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":UPDATE_TEST_WIDTH}[action],740)
+    if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width", "@update-wide"):
+        app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":UPDATE_TEST_WIDTH,"@update-wide":1440}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click") or action.startswith("@guide-url:"):
+    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click") or action.startswith("@guide-url:"):
         setup=""
         if action.startswith("@guide-url:"):
             setup="const url=document.querySelector('#overexile-guide-url');url.value="+json.dumps(action.removeprefix("@guide-url:"))+";url.dispatchEvent(new Event('input',{bubbles:true}));"
             action="@moba-load"
-        selector={"@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,
+        selector={"@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,
                   "@moba-load":"[data-overexile-guide-load]","@moba-full":"[data-overexile-guide-full]","@moba-single":"[data-overexile-guide-create]",
                   "@items-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-items]",
                   "@skills-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-skills]"}[action]
@@ -2837,7 +3255,7 @@ def check(index):
             except Exception as exc:
                 return fail(exc)
         view.evaluate_javascript("(()=>{const p=e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]};return JSON.stringify([p(document.querySelector("+json.dumps(IMPORT_TOGGLE)+")),p(document.querySelector('#fixture-import-other'))]);})()",-1,None,None,None,located)
-    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape"):
+    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape","@reload-enter"):
         trusted_input(action)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
     else:
