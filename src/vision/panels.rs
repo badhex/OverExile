@@ -507,9 +507,99 @@ fn inventory_under_tooltip(image: &RgbImage) -> Option<Frame> {
 }
 
 fn skills_frame(image: &RgbImage, frame: Frame) -> Option<Frame> {
+    if english_skills_title(image, frame) {
+        return Some(frame);
+    }
     let rails = Rails::new(image, frame);
     let list = capacity_bar(&rails, frame)?;
     (skill_caption(image, frame) || repeated_skill_rows(&rails, frame, list)).then_some(frame)
+}
+
+// Match the lettering itself on the native gold plaque. The four rows give
+// the ink density of the English small-cap word "Skills", left to right.
+// Normalizing the printed bounds removes the subpixel shift in the header
+// measurement and keeps lettering from other native panels distinct.
+fn english_skills_title(image: &RgbImage, frame: Frame) -> bool {
+    let (w, h) = image.dimensions();
+    let center = in_bounds(frame.y(0.004), h);
+    let paper = [0.42, 0.435, 0.565, 0.58]
+        .into_iter()
+        .filter(|&x| gold(image.get_pixel(in_bounds(frame.x(x), w), center).0))
+        .count();
+    if paper < 3 {
+        return false;
+    }
+
+    let middle = in_bounds(frame.y(-0.001), h)..=in_bounds(frame.y(0.011), h);
+    let needed = ((middle.end() - middle.start() + 1) as f64 * 0.12)
+        .round()
+        .max(1.) as usize;
+    let mut letters = (in_bounds(frame.x(0.392), w)..=in_bounds(frame.x(0.608), w)).filter(|&x| {
+        middle
+            .clone()
+            .filter(|&y| image.get_pixel(x, y)[0] < 128)
+            .take(needed)
+            .count()
+            == needed
+    });
+    let Some(left) = letters.next() else {
+        return false;
+    };
+    let width = letters.next_back().unwrap_or(left) - left + 1;
+    if !(0.071 * frame.width..=0.111 * frame.width).contains(&f64::from(width)) {
+        return false;
+    }
+    // Use the common cap height; the initial S also has fine serifs
+    // extending above and below the smaller capital letters.
+    let needed = (f64::from(width) * 0.073).round().max(2.) as usize;
+    let text_row = |y| {
+        (left..left + width)
+            .filter(|&x| image.get_pixel(x, y)[0] < 128)
+            .take(needed)
+            .count()
+            == needed
+    };
+    if !text_row(center) {
+        return false;
+    }
+    let (mut top, mut bottom) = (center, center);
+    while top > in_bounds(frame.y(-0.014), h) && text_row(top - 1) {
+        top -= 1;
+    }
+    while bottom < in_bounds(frame.y(0.021), h) && text_row(bottom + 1) {
+        bottom += 1;
+    }
+    let height = bottom - top + 1;
+    if !(0.011 * frame.width..=0.029 * frame.width).contains(&f64::from(height)) {
+        return false;
+    }
+
+    let ink = image::GrayImage::from_fn(width, height, |x, y| {
+        image::Luma([180u8.saturating_sub(image.get_pixel(left + x, top + y)[0])])
+    });
+    let ink = image::imageops::resize(&ink, 24, 4, image::imageops::FilterType::Triangle);
+    const SKILLS: &[u8; 96] = b"\
+        820075151064181007300524\
+        373066200063171007200541\
+        028366520063171007200047\
+        104364252075194318532325";
+    let mut ink_sum = 0.;
+    let mut glyph_sum = 0.;
+    let (mut product, mut ink_squared, mut glyph_squared) = (0., 0., 0.);
+    for (&value, &glyph) in ink.as_raw().iter().zip(SKILLS) {
+        let value = f64::from(value);
+        let glyph = f64::from(glyph - b'0');
+        ink_sum += value;
+        glyph_sum += glyph;
+        product += value * glyph;
+        ink_squared += value * value;
+        glyph_squared += glyph * glyph;
+    }
+    let samples = SKILLS.len() as f64;
+    let covariance = product - ink_sum * glyph_sum / samples;
+    let variance = (ink_squared - ink_sum * ink_sum / samples)
+        * (glyph_squared - glyph_sum * glyph_sum / samples);
+    variance > 0. && covariance >= 0.50 * variance.sqrt()
 }
 
 fn repeated_skill_rows(rails: &Rails<'_>, frame: Frame, list: u32) -> bool {
@@ -630,6 +720,9 @@ impl TrackedSkills {
     fn visible(&self, image: &RgbImage) -> bool {
         (capacity_bar(&Rails::new(image, self.frame), self.frame).is_some()
             && skill_caption(image, self.frame))
+            || (self.header.is_some()
+                && english_skills_title(image, self.frame)
+                && Self::header_landmarks(image, self.frame)[1] >= 3)
             || find_skill_cards(image, Some(self.frame)).is_some()
     }
 
@@ -1107,6 +1200,59 @@ mod tests {
         for (step, dx, dy) in SAMPLING {
             let panels = guide_panels(&sampled(&frame, step, dx, dy));
             check_position(panels.skills, frame.dimensions(), [325., 453.], 333., 5.);
+        }
+    }
+
+    #[test]
+    fn english_skills_title_identifies_the_panel_with_its_entire_body_covered() {
+        use image::imageops::{crop_imm, resize, FilterType};
+        // Only the glyphs are present in the fixture. The rows are Skills,
+        // Character, Inventory, and a same-width Stash title.
+        let glyphs = image::load_from_memory(include_bytes!(
+            "../../tests/fixtures/panel-title-glyphs.png"
+        ))
+        .unwrap()
+        .into_luma8();
+        let mut native = RgbImage::new(960, 540);
+        header(&mut native, 0);
+        let blank = resize(&native, 1920, 1080, FilterType::Nearest);
+        let titled = |index| {
+            let word = crop_imm(&glyphs, 0, index * 25, 180, 25).to_image();
+            let word = resize(&word, 135, 19, FilterType::Triangle);
+            let mut frame = blank.clone();
+            for (x, y, ink) in word.enumerate_pixels() {
+                let paper = frame.get_pixel_mut(265 + x, 60 + y);
+                paper.0 = paper
+                    .0
+                    .map(|v| (u16::from(v) * u16::from(255 - ink[0]) / 255) as u8);
+            }
+            frame
+        };
+        let skills = titled(0_u32);
+        let mut missing_close = skills.clone();
+        rect(&mut missing_close, 610, 54, 35, 31, Rgb([17, 16, 14]));
+        let other_titles = [
+            blank.clone(),
+            titled(1),
+            titled(2),
+            titled(3),
+            missing_close,
+        ];
+        for (step, dx, dy) in SAMPLING {
+            let hovered = sampled(&skills, step, dx, dy);
+            let mut tracker = GuidePanelTracker::default();
+            let found = tracker.detect(&hovered);
+            assert!(
+                found.skills.is_some(),
+                "title alone, sample {step} ({dx},{dy})"
+            );
+            assert_eq!(tracker.detect(&hovered), found);
+            for other in &other_titles {
+                let other = sampled(other, step, dx, dy);
+                assert_eq!(tracker.detect(&hovered), found);
+                assert!(tracker.detect(&other).skills.is_none());
+                assert!(guide_panels(&other).skills.is_none());
+            }
         }
     }
 
