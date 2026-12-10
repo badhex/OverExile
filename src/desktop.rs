@@ -308,7 +308,7 @@ enum UserEvent {
     Authentication(String),
     Evaluation(u64, Value),
     FrameReady,
-    SearchHotkey,
+    SearchHotkey(u32),
 }
 
 /// Register the one requested shortcut only in the active game/overlay
@@ -1377,6 +1377,7 @@ fn run_session() -> Result<SessionEnd> {
     let mut last_regions = Vec::<Rect>::new();
     let mut last_guide_cutouts = Vec::<Rect>::new();
     let mut accepts_keyboard = options.planner_only;
+    let mut search_focus_request = None::<Instant>;
     let mut guide_sync = GuideSync::new();
     let mut guide_import = GuideImport::default();
     let mut guide_presentation = GuidePresentation::default();
@@ -1452,7 +1453,7 @@ fn run_session() -> Result<SessionEnd> {
                     eprintln!("Could not open the sign-in window; the planner remains available.");
                 }
             }
-            Event::UserEvent(UserEvent::SearchHotkey) => {
+            Event::UserEvent(UserEvent::SearchHotkey(timestamp)) => {
                 if authentication.is_some() { return; }
                 let (_, game_focused, locked) = target_monitor.as_ref()
                     .map(|m| current_target(m, &frame))
@@ -1466,7 +1467,8 @@ fn run_session() -> Result<SessionEnd> {
                         window.set_focusable(true);
                         accepts_keyboard = true;
                     }
-                    window.set_focus();
+                    if !search_hotkey.focus(&window, frame.target.as_ref().map(|g| g.id), timestamp) { return; }
+                    search_focus_request = Some(Instant::now());
                     let _ = view.focus();
                     let _ = view.evaluate_script("window.__overexile?.openSearch()");
                 }
@@ -1767,8 +1769,14 @@ fn run_session() -> Result<SessionEnd> {
                     let guide = snapshot.as_ref().filter(|s| s.mode == Mode::Guide);
                     let editing = visible && ready && guide.is_some_and(|s| s.guide_editing);
                     let folded_buttons = snapshot.as_ref().and_then(|s| s.guide_buttons.as_ref());
+                    // Keep the explicit shortcut focusable while the WM acknowledges
+                    // it, even when the pointer still rests on a folded launcher.
+                    if overlay_focus || !game_focused || !ready || !visible || guide.is_some() {
+                        search_focus_request = None;
+                    }
+                    let opening_search = search_focus_request.is_some_and(|at| at.elapsed() < Duration::from_millis(750));
                     let planner_focus = frame.game_panel.is_none() || (ready && folded_buttons.is_some_and(|buttons| {
-                        overlay_focus || !platform::cursor_in_regions(&window, buttons)
+                        overlay_focus || opening_search || !platform::cursor_in_regions(&window, buttons)
                     }));
                     let focusable = editing || (planner_focus && guide.is_none());
                     if accepts_keyboard != focusable {

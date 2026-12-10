@@ -3,6 +3,7 @@
 use super::UserEvent;
 use anyhow::Result;
 use tao::event_loop::EventLoopProxy;
+use tao::window::Window;
 
 #[cfg(target_os = "linux")]
 mod backend {
@@ -12,7 +13,7 @@ mod backend {
     use x11rb::{
         connection::Connection,
         protocol::{
-            xproto::{ConnectionExt, GrabMode, ModMask},
+            xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, GrabMode, ModMask},
             Event,
         },
         rust_connection::RustConnection,
@@ -123,21 +124,61 @@ mod backend {
             Ok(())
         }
 
-        pub(super) fn poll(&mut self) -> Result<bool> {
-            let mut fired = false;
+        pub(super) fn poll(&mut self) -> Result<Option<u32>> {
+            let mut fired = None;
             while let Some(event) = self.conn.poll_for_event()? {
-                if let Event::KeyPress(key) = event {
+                // The window manager can transfer the keyboard seat once the
+                // X11 passive key grab has ended on release.
+                if let Event::KeyRelease(key) = event {
                     if key.detail == self.keycode
                         && self
                             .last_fire
                             .is_none_or(|t| t.elapsed() > Duration::from_millis(200))
                     {
-                        fired = true;
+                        fired = Some(key.time);
                         self.last_fire = Some(Instant::now());
                     }
                 }
             }
             Ok(fired)
+        }
+
+        pub(super) fn focus(
+            &self,
+            overlay: u32,
+            game: Option<u32>,
+            timestamp: u32,
+        ) -> Result<bool> {
+            let atom = self
+                .conn
+                .intern_atom(false, b"_NET_ACTIVE_WINDOW")?
+                .reply()?
+                .atom;
+            let active = self
+                .conn
+                .get_property(false, self.root, atom, AtomEnum::WINDOW, 0, 1)?
+                .reply()?
+                .value32()
+                .and_then(|mut words| words.next());
+            if active == Some(overlay) {
+                return Ok(true);
+            }
+            let Some(game) = game.filter(|&id| active == Some(id)) else {
+                return Ok(false);
+            };
+            // This registered shortcut is the user's explicit window switch.
+            // KWin can decline an ordinary application focus request from the
+            // pointer-only overlay over another process's fullscreen window.
+            let request = ClientMessageEvent::new(32, overlay, atom, [2, timestamp, game, 0, 0]);
+            self.conn
+                .send_event(
+                    false,
+                    self.root,
+                    EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                    request,
+                )?
+                .check()?;
+            Ok(true)
         }
     }
 }
@@ -163,7 +204,7 @@ mod backend {
             let id = key.id();
             GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
                 if event.id() == id && event.state() == HotKeyState::Pressed {
-                    let _ = proxy.send_event(UserEvent::SearchHotkey);
+                    let _ = proxy.send_event(UserEvent::SearchHotkey(0));
                 }
             }));
             Ok(Self { manager, key })
@@ -176,8 +217,8 @@ mod backend {
             self.manager.unregister(self.key)?;
             Ok(())
         }
-        pub(super) fn poll(&mut self) -> Result<bool> {
-            Ok(false)
+        pub(super) fn poll(&mut self) -> Result<Option<u32>> {
+            Ok(None)
         }
     }
 }
@@ -241,10 +282,10 @@ impl SearchHotkey {
         if self.registered {
             if let Some(native) = &mut self.native {
                 match native.poll() {
-                    Ok(true) => {
-                        let _ = self.proxy.send_event(UserEvent::SearchHotkey);
+                    Ok(Some(timestamp)) => {
+                        let _ = self.proxy.send_event(UserEvent::SearchHotkey(timestamp));
                     }
-                    Ok(false) => {}
+                    Ok(None) => {}
                     Err(error) => {
                         eprintln!("Ctrl+K shortcut connection lost: {error}");
                         self.registered = false;
@@ -252,6 +293,31 @@ impl SearchHotkey {
                     }
                 }
             }
+        }
+    }
+
+    pub(super) fn focus(&self, window: &Window, game: Option<u64>, timestamp: u32) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use tao::rwh_06::{HasWindowHandle, RawWindowHandle};
+            let Some(RawWindowHandle::Xlib(handle)) =
+                window.window_handle().ok().map(|h| h.as_raw())
+            else {
+                return false;
+            };
+            let Ok(overlay) = u32::try_from(handle.window) else {
+                return false;
+            };
+            let game = game.and_then(|id| u32::try_from(id).ok());
+            self.native
+                .as_ref()
+                .is_some_and(|native| native.focus(overlay, game, timestamp).unwrap_or(false))
+        }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            let _ = (game, timestamp);
+            window.set_focus();
+            true
         }
     }
 }
@@ -269,10 +335,14 @@ mod tests {
     use x11rb::{
         connection::Connection,
         protocol::{
-            xproto::{ConnectionExt, CreateWindowAux, EventMask, InputFocus, WindowClass},
+            xproto::{
+                AtomEnum, ChangeWindowAttributesAux, ConnectionExt, CreateWindowAux, EventMask,
+                InputFocus, PropMode, WindowClass,
+            },
             xtest::ConnectionExt as XTestConnectionExt,
             Event,
         },
+        wrapper::ConnectionExt as _,
     };
 
     #[test]
@@ -351,16 +421,54 @@ mod tests {
         assert!(other.register().is_err());
         send();
         let deadline = Instant::now() + Duration::from_secs(2);
-        let mut fired = false;
-        while !fired && Instant::now() < deadline {
+        let mut fired = None;
+        while fired.is_none() && Instant::now() < deadline {
             fired = manager.poll().unwrap();
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(fired, "registered shortcut did not trigger");
+        assert!(
+            fired.is_some_and(|time| time != 0),
+            "missing shortcut timestamp"
+        );
         assert!(
             !received_by_fixture(),
             "registered shortcut leaked to focused fixture"
         );
+        // Observe exactly the window-manager request for the real key event.
+        let overlay = conn.generate_id().unwrap();
+        let active = conn
+            .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom;
+        conn.change_window_attributes(
+            root.root,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn.change_property32(
+            PropMode::REPLACE,
+            root.root,
+            active,
+            AtomEnum::WINDOW,
+            &[fixture],
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        let time = fired.unwrap();
+        assert!(!manager.focus(overlay, None, time).unwrap());
+        assert!(!manager.focus(overlay, Some(root.root), time).unwrap());
+        assert!(conn.poll_for_event().unwrap().is_none());
+        assert!(manager.focus(overlay, Some(fixture), time).unwrap());
+        let Some(Event::ClientMessage(event)) = conn.poll_for_event().unwrap() else {
+            panic!("missing window-manager activation");
+        };
+        assert_eq!((event.window, event.type_), (overlay, active));
+        assert_eq!(event.data.as_data32(), [2, time, fixture, 0, 0]);
         manager.unregister().unwrap();
         send();
         assert!(
