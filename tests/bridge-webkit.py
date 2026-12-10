@@ -354,15 +354,18 @@ capture = """(() => {
    updateVisible:realVisible(updateButton),updateHit:realHit(updateButton),updateRect:r(updateButton),
    reload:{adjacent:!!reload&&versionButton?.nextElementSibling===reload,hit:realHit(reload),rect:r(reload),
      count:document.querySelectorAll('[data-overexile-reload]').length,name:reload?.getAttribute('aria-label'),
-     requests:window.messages.filter(m=>m.type==='reload').length},
+     requests:window.messages.filter(m=>m.type==='reload').length,baseline:window.reloadBeforeOffer??0},
    versionText:versionButton?.textContent,versionHit:realHit(versionButton),versionRect:r(versionButton),
    versionCount:document.querySelectorAll('[data-overexile-version]').length,versionNested:!!versionButton?.parentElement?.closest('button,a'),
    versionBannerRect:r(versionBanner),versionBesideBanner:!!versionBanner?.parentElement?.contains(versionButton),
    updateCount:document.querySelectorAll('[data-overexile-update-ready]').length,
-   updateAdjacent:!!updateButton&&updateButton.previousElementSibling===modes,
+   updateIsReload:!!updateButton&&updateButton===reload&&versionButton?.nextElementSibling===reload,
+   updateCaption:realVisible(updateButton?.querySelector('span')),
+   updateDot:updateButton&&updateButton.hasAttribute('data-overexile-update-compact')&&
+     parseFloat(getComputedStyle(updateButton,'::after').width)>=4&&parseFloat(getComputedStyle(updateButton,'::after').height)>=4,
    updateText:updateButton?.textContent,updateTitle:updateButton?.title,
    updateType:updateButton?.type,updateRole:updateButton?.getAttribute('role'),updateDeskView:updateButton?.getAttribute('data-desk-view'),
-   updatePosition:updateButton&&getComputedStyle(updateButton).position,
+   reloadZone:reload?.closest('[data-testid=pob-character-controls]')?'nostalgia':versionButton?.dataset.overexileVersion,
    updateRequests:window.messages.filter(m=>m.type==='install-update'),
    reportBug:{visible:realVisible(reportBug),hit:realHit(reportBug),rect:r(reportBug),type:reportBug?.type},
    reportBugRequests:window.messages.filter(m=>m.type==='report-bug'),
@@ -1628,23 +1631,26 @@ def assert_tip_removed(state):
 UPDATE_TOKEN = "b"*64
 UPDATE_SET = "window.actionResult=window.__overexile.setUpdateReady?.('0.2.0','b'.repeat(64))??false"
 UPDATE_CLEAR = "window.actionResult=window.__overexile.setUpdateReady?.(null,null)??false"
-UPDATE_SELECTOR = '[data-overexile-update-ready]'
-UPDATE_BUTTON = "document.querySelector(" + json.dumps(UPDATE_SELECTOR) + ")"
+UPDATE_BUTTON = "document.querySelector('[data-overexile-reload]')"
 UPDATE_REQUEST = {"type":"install-update","token":UPDATE_TOKEN,"channel":"a"*64}
+REPLACEMENT_REQUEST = {**UPDATE_REQUEST,"token":"c"*64}
 
 def update_absent(state, requests=()):
     assert not state["updateVisible"] and state["updateCount"]==0,state
     assert state["updateRequests"]==list(requests) and not state["updateLeaks"],state
 
-def update_ready(state, requests=()):
+def update_ready(state, requests=(), version="0.2.0"):
     assert state["updateCount"]==1 and state["updateVisible"] and state["updateHit"],state
-    assert state["updateAdjacent"] and state["updatePosition"] in ("static","relative"),state
+    assert state["updateIsReload"],"The ready offer belongs inside the Reload button beside the version"
     assert state["updateType"]=="button" and state["updateRole"] is None and state["updateDeskView"] is None,state
-    assert "OverExile" in state["updateText"] and "update ready" in state["updateText"].lower(),state
-    assert "0.2.0" in state["updateTitle"],state
+    assert "↻" in state["updateText"] and "Update" in state["updateText"] and len(state["updateText"])<=10,state["updateText"]
+    assert state["updateCaption"]!=bool(state["updateDot"]),state["updateRect"]
+    for label in [state["reload"]["name"],state["updateTitle"]]:
+        assert version in label and "update" in label.lower() and "relaunch" in label.lower(),label
     assert state["updateRequests"]==list(requests) and not state["updateLeaks"],state
-    x,y,w,h=state["updateRect"];hx,hy,hw,hh=state["headerRect"]
-    assert hx<=x and hy<=y and x+w<=hx+hw+1 and y+h<=hy+hh+1,state
+    assert state["reload"]["requests"]==state["reload"]["baseline"],state["reload"]
+    x,y,w,h=state["updateRect"];vx,vy,vw,vh=state["versionRect"]
+    assert vx+vw<=x+1 and abs((vy+vh/2)-(y+h/2))<=1 and w<=74,state["updateRect"]
     for px,py in [(x+.5,y+.5),(x+w-.5,y+h-.5)]:
         assert covers(state["s"]["rects"],px,py) and covers(state["s"]["panel_rects"],px,py),state
 
@@ -1660,13 +1666,20 @@ def update_clicked(state):
     update_ready(state,[UPDATE_REQUEST])
     assert any(e[0]=="click" and e[1] is True for e in state["inputEvents"]),state
 
+def ready_location(state, zone):
+    update_ready(state,[UPDATE_REQUEST])
+    assert state["reloadZone"]==zone,state["reloadZone"]
+
+def update_wide(state):
+    update_ready(state,[UPDATE_REQUEST])
+    assert state["updateCaption"] and not state["updateDot"],state["updateRect"]
+
 def update_collapsed(state):
     assert_layout_collapsed(state)
     assert not state["updateVisible"] and not state["updateLeaks"],state
     assert state["updateRequests"]==[UPDATE_REQUEST],state
 
-# With the permanent Reload button, this width fits the normal controls
-# on one row but still requires a second row for a staged update.
+# The compact ready state fits beside the version at this width.
 UPDATE_TEST_WIDTH = 1120
 
 def update_narrow(state, ready):
@@ -1674,8 +1687,9 @@ def update_narrow(state, ready):
     assert state["s"]["viewport"][0]==UPDATE_TEST_WIDTH,state
     if ready:
         update_ready(state,[UPDATE_REQUEST])
-        assert state["headerWrap"]=="true",state
-        assert state["headerRect"][3]>state["layoutTest"]["updateBaseHeight"]+10,state
+        assert state["updateDot"],"Only the compact update mark fits this measured toolbar"
+        assert state["headerWrap"] is None,state
+        assert state["headerRect"][3]==state["layoutTest"]["updateBaseHeight"],state
     else:
         update_absent(state,[UPDATE_REQUEST])
         assert state["headerWrap"] is None,state
@@ -1785,38 +1799,73 @@ update_checks=[
        ['0.2.0',null],[null,token],[null,123]
      ].every(([version,value])=>(api.setUpdateReady?.(version,value)??false)===false);
     """,update_invalid),
-    ("verified native update appears as a normal-flow toolbar button with no stored capability",UPDATE_SET,update_accepted),
+    ("the reload button beside the version displays the verified update",
+     "window.reloadBeforeOffer=window.messages.filter(m=>m.type==='reload').length;"+UPDATE_SET,update_accepted),
     ("synthetic events cannot install an update",
      UPDATE_BUTTON+".click();"+UPDATE_BUTTON+".dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));",update_ready),
     ("repeated native readiness refreshes the existing button",UPDATE_SET,update_accepted),
-    ("header remount preserves one usable ready update next to the tree switch", """
+    ("header remount preserves the single ready reload button beside the version", """
      const header=document.querySelector('header.desk-toolbar');
      const rebuilt=header.cloneNode(true);
      rebuilt.querySelectorAll('[data-overexile-version-controls],[data-overexile-update-ready],[data-overexile-mode-switch]').forEach(e=>e.remove());
      header.replaceWith(rebuilt);
     """,update_ready),
-    ("real pointer click posts only the ready capability", "@update-ready-click",update_clicked),
+    ("a real click on Reload posts only the ready install capability", "@reload-click",update_clicked),
     ("collapse hides the ready indicator and leaves only the restore crop","window.__overexile.setMode('collapsed')",update_collapsed),
     ("hidden update cannot be activated by synthetic events",UPDATE_BUTTON+"?.click()",update_collapsed),
     ("restoring shows the same ready update","window.__overexile.setMode('game')",lambda s:update_ready(s,[UPDATE_REQUEST])),
     ("full planner remains opaque, with its usual controls and ready indicator","window.__overexile.setMode('planner')",lambda s:(toolbar_planning(s),update_ready(s,[UPDATE_REQUEST]))),
+    ("the compact revision strip keeps its own clickable area beside the ready reload", """
+     const banner=document.createElement('button');banner.dataset.testid='ptr-active-banner';
+     banner.style.cssText='width:100%;height:24px';banner.textContent='Revision';
+     document.querySelector('.desk-shell').before(banner)""",lambda s:ready_location(s,"collapsed-strip")),
+    ("Workstation keeps the ready reload in the version group", """
+     document.querySelector('[data-testid=ptr-active-banner]').remove();
+     document.querySelector('.desk-shell').dataset.ws='true';const dock=document.createElement('div');
+     dock.dataset.testid='ws-dock';dock.innerHTML='<button role=tab data-testid=ws-tab-tree>Tree</button>';
+     document.querySelector('main.desk-work').append(dock)""",lambda s:ready_location(s,"toolbar")),
+    ("Nostalgia keeps the ready reload beside its version within the character controls", """
+     document.querySelector('[data-testid=ws-dock]').remove();delete document.querySelector('.desk-shell').dataset.ws;
+     document.querySelector('.desk-shell').hidden=true;const shell=document.createElement('div');shell.id='ready-nostalgia';
+     shell.innerHTML='<div data-testid=pob-top-band><div data-testid=pob-character-controls><button data-testid=pob-options>Options</button></div></div><button data-testid=pob-mode-tree>Tree</button><main data-testid=pob-viewport style="height:400px">Tree</main>';
+     document.body.prepend(shell)""",lambda s:ready_location(s,"nostalgia")),
+    ("a mobile header with only Build actions retains the version and ready reload", """
+     document.querySelector('#ready-nostalgia').remove();const header=document.createElement('header');
+     header.id='ready-onebar';header.className='se-onebar';header.style.cssText='height:44px';
+     header.innerHTML='<div class=se-onebar-row><button data-testid=header-more-button>Build actions</button></div>';
+     document.body.prepend(header)""",lambda s:ready_location(s,"toolbar")),
     ("measure the narrow toolbar with the tree switch", """
+     document.querySelector('#ready-onebar').remove();document.querySelector('.desk-shell').hidden=false;
      window.__overexile.setMode('game');window.__overexile.setUpdateReady(null,null);
      const header=document.querySelector('header.desk-toolbar');header.setAttribute('data-testid','desk-toolbar');
      header.querySelector('nav.desk-seg').style.flex='none';header.querySelector('.desk-tb-r').style.flex='none';
     """,lambda s:update_absent(s,[UPDATE_REQUEST])),
     ("toolbar fits the tree switch before an update is ready", "@update-width",lambda s:update_narrow(s,False),600),
-    ("an update at narrow width uses the real toolbar's measured extra row", """
+    ("the ready reload button fits in the same narrow toolbar row", """
      const s=window.messages.filter(m=>m.type==='snapshot').at(-1);
      window.layoutTest={updateBaseInput:s.rects,updateBasePanels:s.panel_rects,
        updateBaseHeight:document.querySelector('header.desk-toolbar').getBoundingClientRect().height};
     """+UPDATE_SET,lambda s:update_narrow(s,True),800),
+    ("a wider toolbar shows the update caption beside the arrow again", "@update-wide",update_wide),
+    ("returning to the constrained toolbar restores its compact update mark",
+     "@update-width",lambda s:update_narrow(s,True),800),
     ("native clear removes the update and old extended crop in the same call",UPDATE_CLEAR+"""
      const s=window.messages.filter(m=>m.type==='snapshot').at(-1);
      window.layoutTest.immediateClear=!document.querySelector('[data-overexile-update-ready]')&&
        JSON.stringify(s.rects)===JSON.stringify(window.layoutTest.updateBaseInput)&&
        JSON.stringify(s.panel_rects)===JSON.stringify(window.layoutTest.updateBasePanels);
     """,update_cleared),
+    ("clearing the offer restores the ordinary native reload action",
+     "@reload-click",lambda s:(update_absent(s,[UPDATE_REQUEST]),expect_reload(s,s["reload"]["baseline"]+1))),
+    ("a newly staged offer replaces the version and capability on the same button",
+     """window.reloadBeforeOffer=window.messages.filter(m=>m.type==='reload').length;
+     const reload=document.querySelector('[data-overexile-reload]');
+     window.__overexile.setUpdateReady('0.2.0','b'.repeat(64));window.__overexile.setUpdateReady('0.3.1','c'.repeat(64));reload.focus()""",
+     lambda s:update_ready(s,[UPDATE_REQUEST],"0.3.1")),
+    ("keyboard activation of Reload installs only the current offer", "@reload-enter",
+     lambda s:update_ready(s,[UPDATE_REQUEST,REPLACEMENT_REQUEST],"0.3.1")),
+    ("clearing a replacement offer restores the ordinary reload button",UPDATE_CLEAR,
+     lambda s:(update_absent(s,[UPDATE_REQUEST,REPLACEMENT_REQUEST]),reload_location(s))),
 ]
 
 NODE_QUERY = "document.querySelector('#fixture-node-query')"
@@ -3117,7 +3166,7 @@ def trusted_input(action,point=None):
     xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
     x11.XFlush.argtypes=[ctypes.c_void_p]
     x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
-    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape"):
+    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape","@reload-enter"):
         x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
         x11.XKeysymToKeycode.restype=ctypes.c_uint
         xtst.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
@@ -3132,7 +3181,7 @@ def trusted_input(action,point=None):
                 assert xtst.XTestFakeKeyEvent(dpy,code,pressed,0)
         else:
             view.grab_focus()
-            keysym={"@guide-help-key":0xff0d,"@guide-help-escape":0xff1b}.get(action,0xFFC5)
+            keysym={"@reload-enter":0xff0d,"@guide-help-key":0xff0d,"@guide-help-escape":0xff1b}.get(action,0xFFC5)
             key=x11.XKeysymToKeycode(dpy,keysym)
             assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
             assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
@@ -3173,15 +3222,15 @@ def check(index):
 
         GLib.timeout_add(delay[0] if delay else 400, after_wait)
 
-    if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width"):
-        app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":UPDATE_TEST_WIDTH}[action],740)
+    if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width", "@update-wide"):
+        app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":UPDATE_TEST_WIDTH,"@update-wide":1440}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click") or action.startswith("@guide-url:"):
+    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click") or action.startswith("@guide-url:"):
         setup=""
         if action.startswith("@guide-url:"):
             setup="const url=document.querySelector('#overexile-guide-url');url.value="+json.dumps(action.removeprefix("@guide-url:"))+";url.dispatchEvent(new Event('input',{bubbles:true}));"
             action="@moba-load"
-        selector={"@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,
+        selector={"@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,
                   "@moba-load":"[data-overexile-guide-load]","@moba-full":"[data-overexile-guide-full]","@moba-single":"[data-overexile-guide-create]",
                   "@items-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-items]",
                   "@skills-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-skills]"}[action]
@@ -3206,7 +3255,7 @@ def check(index):
             except Exception as exc:
                 return fail(exc)
         view.evaluate_javascript("(()=>{const p=e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]};return JSON.stringify([p(document.querySelector("+json.dumps(IMPORT_TOGGLE)+")),p(document.querySelector('#fixture-import-other'))]);})()",-1,None,None,None,located)
-    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape"):
+    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape","@reload-enter"):
         trusted_input(action)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
     else:

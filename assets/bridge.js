@@ -709,7 +709,7 @@ html[data-overexile-camera-hold] [data-overexile-plan-piece] { cursor: wait !imp
   font: 12px/1.35 system-ui, sans-serif !important; pointer-events: auto !important;
 }
 html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: block !important; }
-[data-overexile-mode-switch], [data-overexile-version], [data-overexile-reload], [data-overexile-update-ready], [data-overexile-restore], [data-overexile-control] button {
+[data-overexile-mode-switch], [data-overexile-version], [data-overexile-reload], [data-overexile-restore], [data-overexile-control] button {
   box-sizing: border-box !important; margin: 0 !important; white-space: nowrap !important;
   color: var(--se-ink-2, var(--color-ink-secondary, ButtonText)) !important;
   background: var(--se-surface-solid, var(--panel-solid, ButtonFace)) !important;
@@ -719,18 +719,15 @@ html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: blo
   font-size: var(--oe-font-size, 13px) !important; font-weight: 600 !important;
   line-height: var(--oe-line-height, 1.3) !important;
 }
-[data-overexile-mode-switch], [data-overexile-update-ready] {
+[data-overexile-mode-switch] {
   display: inline-flex !important; align-items: center !important; justify-content: center !important;
   position: fixed !important; z-index: 54 !important; flex: none !important;
   min-height: var(--oe-trigger-height, 28px) !important; height: auto !important;
   min-width: 0 !important; width: max-content !important; padding: 0 9px !important;
 }
-[data-overexile-anchor="toolbar"], [data-overexile-update-ready] {
+[data-overexile-anchor="toolbar"] {
   position: relative !important; inset: auto !important; z-index: 2 !important;
   flex: 0 0 auto !important; align-self: center !important;
-}
-[data-overexile-update-ready] {
-  border-color: var(--accent, var(--se-accent-ink, Highlight)) !important;
 }
 [data-overexile-version-controls] {
   display: inline-flex; flex: none; align-items: center; gap: 3px;
@@ -738,6 +735,21 @@ html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: blo
 [data-overexile-reload] {
   display: inline-grid; place-items: center; flex: none; width: 24px; height: 22px;
   padding: 0; font: 16px/1 system-ui, sans-serif !important;
+}
+[data-overexile-reload][data-overexile-update-ready] {
+  display: inline-flex; align-items: center; justify-content: center; gap: 2px;
+  width: auto; min-width: 24px; padding: 0 2px; font-size: 14px !important;
+  border-color: var(--accent, var(--se-accent-ink, Highlight)) !important;
+}
+[data-overexile-reload] > span { display: none; }
+[data-overexile-reload][data-overexile-update-ready] > span {
+  display: inline; font: 600 10px/1.2 var(--oe-font, system-ui, sans-serif);
+}
+[data-overexile-reload][data-overexile-update-compact] { position: relative; width: 24px; }
+[data-overexile-reload][data-overexile-update-compact] > span { display: none; }
+[data-overexile-reload][data-overexile-update-compact]::after {
+  content: ''; position: absolute; right: 2px; top: 2px; width: 5px; height: 5px;
+  border-radius: 50%; background: var(--accent, var(--se-accent-ink, Highlight));
 }
 [data-overexile-version] {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
@@ -762,7 +774,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   order: 1 !important; flex: 1 0 100% !important; justify-content: center !important;
   background: transparent !important; border-color: transparent !important;
 }
-[data-overexile-version]:hover, [data-overexile-reload]:hover, [data-overexile-update-ready]:hover, [data-overexile-control] button:hover {
+[data-overexile-version]:hover, [data-overexile-reload]:hover, [data-overexile-control] button:hover {
   background: var(--bg-hover, var(--se-surface-raised, ButtonFace)) !important;
 }
 [data-overexile-control] button[aria-pressed="true"] {
@@ -770,7 +782,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   border-color: var(--accent, var(--se-accent-ink, Highlight)) !important;
   color: var(--se-selected-ink, var(--color-ink, ButtonText)) !important;
 }
-[data-overexile-version]:focus-visible, [data-overexile-reload]:focus-visible, [data-overexile-update-ready]:focus-visible, [data-overexile-control] button:focus-visible,
+[data-overexile-version]:focus-visible, [data-overexile-reload]:focus-visible, [data-overexile-control] button:focus-visible,
 [data-overexile-restore]:focus-visible {
   outline: 2px solid var(--accent, Highlight) !important; outline-offset: 2px !important;
 }
@@ -1044,8 +1056,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   let preferredMode = ['planner','planning','collapsed'].includes(win.__overexileStartMode) ? win.__overexileStartMode : 'game';
   let effectiveMode = 'planner';
   let controls, modeSwitch, configLink, configOption, statusNode, markerCanvas, markerContext, planHitLayer, showControl, cameraProgress, style;
-  let updateButton, readyUpdate = null;
-  let versionControls, versionButton, compactVersionStrip;
+  let readyUpdate = null;
+  let versionControls, versionButton, reloadButton, compactVersionStrip;
   let configJump = null, configSelection = null, configArrivalTimer;
   let passiveTabUntil = 0;
   let nativeTreeOpening=null, handledTreeOpening=0, clickedTreeButton=null;
@@ -1472,7 +1484,6 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (layout.compact) addRect(result,layout.nav,viewport);
     for (const element of doc.querySelectorAll(CORE)) addRect(result, element, viewport);
     for (const rect of hud) result.push(rect);
-    addRect(result, updateButton, viewport);
     addRect(result, modeSwitch, viewport);
     addRect(result, versionControls, viewport);
     addRect(result, cameraProgress, viewport);
@@ -1488,7 +1499,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // Site portal popups can be siblings of the app root rather than
     // standard ARIA widgets. Capture visible, interactive floating hosts.
     for (const element of doc.body?.children || []) {
-      if (element === controls || element === modeSwitch || element === updateButton || element === markerCanvas || element === planHitLayer || element === showControl || element === cameraProgress ||
+      if (element === controls || element === modeSwitch || element === markerCanvas || element === planHitLayer || element === showControl || element === cameraProgress ||
           element.hasAttribute('data-build-root')) continue;
       const computed = win.getComputedStyle(element);
       if (computed.position === 'fixed' || computed.position === 'absolute') addRect(result, element, viewport);
@@ -2320,26 +2331,36 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
           (r.left<row.right-1&&r.right>row.left+1&&r.top<row.bottom&&r.bottom>row.top);
       });
     if (!overlap) {toolbarFit.overlapSince=0;return;}
+    if (readyUpdate && reloadButton && header.contains(reloadButton) && !reloadButton.hasAttribute('data-overexile-update-compact')) {
+      reloadButton.setAttribute('data-overexile-update-compact','');
+      toolbarFit.overlapSince=0;
+      return;
+    }
     // Wait for the site's own compact-label/resize pass. Only a genuine
     // continuing overlap justifies its familiar two-row arrangement.
     if (!toolbarFit.overlapSince) toolbarFit.overlapSince=Date.now();
-    else if (Date.now()-toolbarFit.overlapSince>=200)
+    else if (Date.now()-toolbarFit.overlapSince>=200) {
       setAttr(header,'data-overexile-toolbar-wrap','true');
+      reloadButton?.removeAttribute('data-overexile-update-compact');
+    }
   }
 
-  function removeUpdateButton() {
-    if (!updateButton?.parentNode) return;
-    updateButton.remove();
-    // Its normal-flow width may have required an extra toolbar row.
-    // Refit immediately so the native crop does not retain that row.
-    toolbarFit.header?.removeAttribute('data-overexile-toolbar-wrap');
-    toolbarFit={header:null,width:0,overlapSince:0};
+  function refreshReloadButton() {
+    if (!reloadButton) return;
+    if (reloadButton.hasAttribute('data-overexile-update-ready')!==!!readyUpdate) {
+      reloadButton.removeAttribute('data-overexile-update-compact');
+      toolbarFit.header?.removeAttribute('data-overexile-toolbar-wrap');
+      toolbarFit.overlapSince=0;
+    }
+    const label=readyUpdate?'Update to OverExile v'+readyUpdate.version+' and relaunch':'Reload OverExile';
+    reloadButton.toggleAttribute('data-overexile-update-ready',!!readyUpdate);
+    setAttr(reloadButton,'aria-label',label);
+    setAttr(reloadButton,'title',label);
   }
 
   function setUpdateReady(version,token) {
     if (version===null&&token===null) {
       readyUpdate=null;
-      removeUpdateButton();
     } else {
       // Match the stable numeric release format accepted by the updater.
       // The opaque per-ready capability never enters the DOM or storage.
@@ -2351,6 +2372,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
           (part.length===20&&part>'18446744073709551615'))) return false;
       readyUpdate={version,token};
     }
+    refreshReloadButton();
     update();
     return true;
   }
@@ -2373,7 +2395,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (compact) {
       // The entire collapsed revision strip is a site button. Reserve
       // space for the two adjacent overlay buttons without nesting them in the site button.
-      if (compact.nextElementSibling!==versionControls) compact.after(versionControls);
+      if (compact.nextElementSibling!==versionControls) {
+        reloadButton.removeAttribute('data-overexile-update-compact');
+        compact.after(versionControls);
+      }
       setAttr(versionButton,'data-overexile-version','collapsed-strip');
       const width=versionControls.offsetWidth,height=versionControls.offsetHeight;
       setCss(compact,'--oe-version-room',(width+6)+'px');
@@ -2384,10 +2409,14 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     }
     const toggle=banner?.querySelector?.('[data-testid="ptr-banner-toggle"]');
     const siteRelease=banner?.querySelector?.('[data-testid="ptr-changelog-button"],[data-testid="ptr-open-current-build"]');
+    const desk=toolbarActions(layout.header);
+    // The phone header can expose Build actions without a Builds button or desktop tab strip.
     const toolbar=layout.nostalgia ? doc.querySelector('[data-testid="pob-top-band"] [data-testid="pob-character-controls"]') :
-      toolbarActions(layout.header);
+      visible(desk,viewport) ? desk : [...doc.querySelectorAll('header [data-testid="header-more-button"]')]
+        .find(button=>visible(button,viewport,true))?.parentElement;
     const row=toggle?.parentElement || siteRelease?.parentElement || (liveRoute() && visible(toolbar,viewport) && toolbar);
     if (!row) {versionControls.remove();return;}
+    if (versionControls.parentElement!==row) reloadButton.removeAttribute('data-overexile-update-compact');
     setAttr(versionButton,'data-overexile-version',banner?'revision-strip':'toolbar');
     versionControls.style.removeProperty('left');
     versionControls.style.removeProperty('top');
@@ -2397,6 +2426,11 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   function positionControls(layout, viewport) {
     positionVersion(layout,viewport);
+    if (readyUpdate && reloadButton?.isConnected) {
+      const r=rawRect(reloadButton);
+      if (r && (r.left<0 || r.right>viewport[0]))
+        setAttr(reloadButton,'data-overexile-update-compact','');
+    }
     const header=layout.header;
     const compare=sectionTab(layout.nav,'compare');
     const compareRect=visible(compare,viewport)?rawRect(compare):null;
@@ -2404,14 +2438,14 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const reference=compareRect?compare:header?.querySelector('button') || legacy;
     if (reference) {
       const computed=win.getComputedStyle(reference);
-      for (const element of [modeSwitch,updateButton,controls,showControl]) {
+      for (const element of [modeSwitch,controls,showControl]) {
         setCss(element,'--oe-font',computed.fontFamily);
         setCss(element,'--oe-font-size',computed.fontSize);
         setCss(element,'--oe-line-height',computed.lineHeight);
       }
     }
-    if (compareRect) for (const element of [modeSwitch,updateButton])
-      setCss(element,'--oe-trigger-height',Math.max(24,Math.min(44,Math.round(compareRect.height)))+'px');
+    if (compareRect)
+      setCss(modeSwitch,'--oe-trigger-height',Math.max(24,Math.min(44,Math.round(compareRect.height)))+'px');
     const tablist=compare?.closest('nav[role="tablist"]');
     const anchor=compareRect&&tablist&&compare.parentElement===tablist ? compare :
       visible(legacy,viewport) ? legacy : null;
@@ -2426,14 +2460,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       setAttr(modeSwitch,'data-overexile-anchor','toolbar');
       modeSwitch.style.removeProperty('left');
       modeSwitch.style.removeProperty('top');
-      if (readyUpdate && liveRoute() && visible(modeSwitch,viewport)) {
-        setAttr(updateButton,'title','OverExile '+readyUpdate.version+' — restart to install update');
-        if (modeSwitch.nextElementSibling!==updateButton) modeSwitch.after(updateButton);
-      } else removeUpdateButton();
       fitToolbar(header,tablist);
     } else {
       // Compact or unfamiliar layouts can omit the tab strip entirely.
-      removeUpdateButton();
       if (header) fitToolbar(header,null);
       if (modeSwitch.parentElement!==doc.body) doc.body.append(modeSwitch);
       setAttr(modeSwitch,'data-overexile-anchor','fallback');
@@ -3636,18 +3665,25 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       versionButton.setAttribute('aria-controls','overexile-options');
       versionButton.addEventListener('click',event=>{event.stopPropagation();openConfig();});
 
-      const reload=doc.createElement('button');
-      reload.type='button';
-      reload.setAttribute('data-overexile-reload','');
-      reload.setAttribute('aria-label','Reload OverExile');
-      reload.title='Reload OverExile';
-      reload.textContent='↻';
-      reload.addEventListener('click',event=>{
+      reloadButton=doc.createElement('button');
+      reloadButton.type='button';
+      reloadButton.setAttribute('data-overexile-reload','');
+      const indicator=doc.createElement('span');
+      indicator.textContent='Update';
+      reloadButton.append('↻',indicator);
+      refreshReloadButton();
+      reloadButton.addEventListener('click',event=>{
         event.stopPropagation();
-        if (event.isTrusted && liveRoute() && visible(reload,[win.innerWidth,win.innerHeight],true))
-          post({type:'reload'});
+        if (!event.isTrusted || preferredMode==='collapsed' || !liveRoute() ||
+            reloadButton.parentElement!==versionControls || reloadButton.previousElementSibling!==versionButton ||
+            !visible(reloadButton,[win.innerWidth,win.innerHeight],true)) return;
+        post(readyUpdate ? {type:'install-update',token:readyUpdate.token} : {type:'reload'});
       });
-      versionControls.append(versionButton,reload);
+      reloadButton.addEventListener('keydown',event=>{
+        if (['Enter',' ','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key))
+          event.stopPropagation();
+      });
+      versionControls.append(versionButton,reloadButton);
     }
     if (!modeSwitch) {
       modeSwitch=doc.createElement('button');
@@ -3665,23 +3701,6 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       // Keep the site's parent tablist from handling the switch keys.
       // The button supplies native Enter and Space activation.
       modeSwitch.addEventListener('keydown',event=>{
-        if (['Enter',' ','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key))
-          event.stopPropagation();
-      });
-    }
-    if (!updateButton) {
-      updateButton=doc.createElement('button');
-      updateButton.type='button';
-      updateButton.setAttribute('data-overexile-update-ready','');
-      updateButton.textContent='OverExile update ready · restart';
-      updateButton.addEventListener('click',event=>{
-        event.stopPropagation();
-        if (event.isTrusted&&readyUpdate&&preferredMode!=='collapsed'&&liveRoute()&&
-            updateButton.isConnected&&updateButton.previousElementSibling===modeSwitch&&
-            visible(updateButton,[win.innerWidth,win.innerHeight],true))
-          post({type:'install-update',token:readyUpdate.token});
-      });
-      updateButton.addEventListener('keydown',event=>{
         if (['Enter',' ','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key))
           event.stopPropagation();
       });
@@ -4141,12 +4160,15 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       if (records.some(record =>
         record.target !== controls && !controls.contains(record.target) &&
         !modeSwitch.contains(record.target) && record.target !== configLink &&
-        record.target !== updateButton && !updateButton.contains(record.target) &&
+        !reloadButton?.contains(record.target) &&
         record.target !== markerCanvas && record.target !== planHitLayer && record.target !== showControl && record.target !== cameraProgress && !record.target.hasAttribute?.('data-overexile-guide-toggle') && record.target!==guideFrame &&
         !planHitLayer.contains(record.target) && record.target !== style &&
         !['data-overexile-mode','data-overexile-camera-hold','data-overexile-guide-part','data-overexile-guide-pane'].includes(record.attributeName))) schedule();
     }).observe(doc.documentElement, {subtree: true, childList: true, attributes: true, characterData: true});
-    const refreshCameraLayout=()=>{if(cameraSync)update();else schedule();};
+    const refreshCameraLayout=()=>{
+      reloadButton?.removeAttribute('data-overexile-update-compact');
+      if(cameraSync)update();else schedule();
+    };
     // A resized or navigated page must not retain the old camera request
     // until the next periodic poll or native evaluation.
     win.addEventListener('resize', refreshCameraLayout, {passive: true});

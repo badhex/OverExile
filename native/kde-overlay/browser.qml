@@ -12,8 +12,10 @@ Item {
     property rect guideFrameRect: Qt.rect(0, 0, 0, 0)
 
     property bool reloadRequested: false
-    function nativeRequestReload() {
+    property string reloadUpdateToken: ""
+    function nativeRequestReload(updateToken) {
         if (reloadRequested || authenticationActive) return
+        reloadUpdateToken = updateToken
         reloadRequested = true
         web.triggerWebAction(WebEngineView.RequestClose)
     }
@@ -134,7 +136,8 @@ Item {
         onWindowCloseRequested: {
             if (root.reloadRequested) {
                 root.reloadRequested = false
-                nativeControl.reloadAccepted()
+                nativeControl.reloadAccepted(root.reloadUpdateToken)
+                root.reloadUpdateToken = ""
             }
         }
         onRenderProcessTerminated: (status, code) => nativeControl.rendererTerminated()
@@ -291,6 +294,7 @@ Item {
             if (leave) request.dialogAccept()
             else {
                 root.reloadRequested = false
+                root.reloadUpdateToken = ""
                 request.dialogReject()
             }
         }

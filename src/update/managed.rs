@@ -266,7 +266,18 @@ impl PreparedUpdate {
     }
 
     pub fn launch(self, args: &[String], data_dir: &Path) -> Result<()> {
-        super::worker::launch(self, args, data_dir)
+        self.launch_for_game_window(args, data_dir, None)
+    }
+
+    /// Pass the controller's current game-window preference through the worker
+    /// to the replacement process. It applies only to this relaunch.
+    pub fn launch_for_game_window(
+        self,
+        args: &[String],
+        data_dir: &Path,
+        target: Option<crate::game::GameWindow>,
+    ) -> Result<()> {
+        super::worker::launch(self, args, data_dir, target)
     }
 }
 

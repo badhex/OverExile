@@ -339,7 +339,26 @@ pub(super) fn run(
         while let Ok(event) = events.try_recv() {
             match event.get("kind").and_then(Value::as_str).unwrap_or("") {
                 "initialized" => acknowledge_startup(startup_ack),
-                "reload-accepted" => return Ok(SessionEnd::Reload(game_switch.offered)),
+                "reload-accepted" => {
+                    let action = event
+                        .get("update_token")
+                        .and_then(Value::as_str)
+                        .filter(|token| !token.is_empty())
+                        .map_or(ReloadAction::Reopen, |token| {
+                            ReloadAction::Update(token.into())
+                        });
+                    let activity = Activity {
+                        authenticating,
+                        native_dialog,
+                        locked: current_target(&target_monitor, &frame).2,
+                        paused: gate.paused(),
+                        ..Activity::default()
+                    };
+                    let preferred = game_switch
+                        .offered
+                        .or_else(|| frame.target.as_ref().map(GameTarget::window));
+                    return Ok(action.finish(updates, activity, preferred));
+                }
                 "closed" | "eof" => {
                     eprintln!(
                         "KDE host reported {}",
@@ -570,9 +589,9 @@ pub(super) fn run(
                                 paused: gate.paused(),
                                 unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
                             };
-                            if updates.restart_from_toolbar(&token, activity) {
-                                let _ = helper.send(json!({"cmd":"show","visible":false}));
-                                return Ok(SessionEnd::Quit);
+                            if updates.authorize_toolbar_update(&token, activity) {
+                                helper
+                                    .send(json!({"cmd":"request-reload","update_token":token}))?;
                             }
                         }
                         Message::Hide => {

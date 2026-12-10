@@ -138,7 +138,9 @@ Version 0.2.0 is the first updater-enabled release. Upgrade older archives witho
 
 Managed installations check for newer stable releases at startup and every six hours by default. The updater verifies `SHA256SUMS` and GitHub's asset digest when available. It does not need a GitHub access token.
 
-An automatic restart waits until the overlay is idle. It does not restart during passive-tree editing, sign-in, or when the planner has unsaved changes. The toolbar shows **OverExile update ready · restart** when an update is ready. The tray offers the same update action. Save your work before you request a manual restart. The standalone planner requires an explicit restart request.
+The **↻ Reload OverExile** button sits beside the OverExile version. When a verified update is ready, the button shows an update indicator. Its tooltip names the new version. Select it to install that version and reopen your planner with the same profile. With no update ready, it reopens the current installation. If the planner asks about unsaved edits, **Stay** keeps your work open and the update ready. **Leave** continues the restart.
+
+Automatic restarts wait until the overlay is idle and the planner has finished saving. You can also install a ready update from the tray. The standalone planner waits for you to request a restart.
 
 The updater replaces the complete release and waits for the new controller to confirm startup. If startup fails, it restores the previous release. If the replacement remains running without confirmation, it keeps both releases and reports the unconfirmed result. Saved builds and browser profiles stay outside the installation folder.
 

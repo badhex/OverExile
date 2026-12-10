@@ -1,5 +1,6 @@
 //! Desktop-only window tracking/capture and native input-region adapters.
 use image::RgbImage;
+pub use overexile::game::GameWindow;
 use overexile::{
     game::Game,
     overlay::{Rect, Viewport},
@@ -13,12 +14,6 @@ pub struct GameTarget {
     pub game: Game,
     pub viewport: Viewport,
     pub focused: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct GameWindow {
-    pub id: u64,
-    pub game: Game,
 }
 
 impl GameTarget {

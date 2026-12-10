@@ -2,14 +2,14 @@ use crate::platform::{self, Capture, GameTarget, GameWindow, NativeSurface};
 use anyhow::{bail, Context, Result};
 use overexile::{
     build::{self, BuildSelection, TreeGraph},
-    game::Game,
+    game::{Game, RELOAD_TARGET},
     overlay::{self, Message, Mode, Rect, Snapshot, Viewport, Visibility},
     update::StartupAck,
     vision::{self, Allocation, Registration, TreeSurface, VisibleNode, WorldEdge, WorldNode},
 };
 use serde_json::Value;
 use std::{
-    cell::Cell,
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
@@ -342,7 +342,7 @@ impl GameSwitch {
 enum UserEvent {
     Website(Message),
     PageReset,
-    ReloadAccepted,
+    ReloadAccepted(ReloadAction),
     Authentication(String),
     Evaluation(u64, Value),
     FrameReady,
@@ -599,17 +599,64 @@ fn handle_tray_action(
 // lets the browser run the planner's beforeunload prompt, even offline.
 const RELOAD_PAGE: &str = "about:blank#overexile-reload";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ReloadNavigation {
-    Idle,
-    Requested,
-    Leaving,
+#[derive(Debug, Default, PartialEq, Eq)]
+enum ReloadAction {
+    #[default]
+    Reopen,
+    Update(String),
 }
 
-fn request_browser_reload(view: &WebView, reload: &Cell<ReloadNavigation>) {
-    reload.set(ReloadNavigation::Requested);
+impl ReloadAction {
+    fn finish(
+        self,
+        updates: &mut UpdateManager,
+        activity: Activity,
+        target: Option<GameWindow>,
+    ) -> SessionEnd {
+        if let Self::Update(token) = self {
+            if updates.install_on_reload(&token, activity, target) {
+                return SessionEnd::Quit; // The updater launches the replacement.
+            }
+        }
+        SessionEnd::Reload(target)
+    }
+}
+
+#[derive(Default)]
+enum ReloadNavigation {
+    #[default]
+    Idle,
+    Requested(ReloadAction),
+    Leaving(ReloadAction),
+}
+
+impl ReloadNavigation {
+    fn begin(&mut self) -> bool {
+        let Self::Requested(action) = self else {
+            return false;
+        };
+        *self = Self::Leaving(std::mem::take(action));
+        true
+    }
+
+    fn accepted(&mut self) -> Option<ReloadAction> {
+        let Self::Leaving(action) = self else {
+            return None;
+        };
+        let action = std::mem::take(action);
+        *self = Self::Idle;
+        Some(action)
+    }
+}
+
+fn request_browser_reload(
+    view: &WebView,
+    reload: &RefCell<ReloadNavigation>,
+    action: ReloadAction,
+) {
+    *reload.borrow_mut() = ReloadNavigation::Requested(action);
     if let Err(error) = view.load_url(RELOAD_PAGE) {
-        reload.set(ReloadNavigation::Idle);
+        *reload.borrow_mut() = ReloadNavigation::Idle;
         eprintln!("Could not reload OverExile: {error}");
     }
 }
@@ -621,7 +668,7 @@ fn webview(
     import: String,
     planner_only: bool,
     planner_url: &str,
-    reload: Rc<Cell<ReloadNavigation>>,
+    reload: Rc<RefCell<ReloadNavigation>>,
 ) -> Result<WebView> {
     let planner_init = if planner_only {
         "window.__overexileStartMode='planner';"
@@ -649,15 +696,14 @@ fn webview(
         .with_clipboard(true)
         .with_initialization_script_for_main_only(script, true)
         .with_on_page_load_handler(move |event, url| {
-            if url == RELOAD_PAGE
-                && matches!(event, wry::PageLoadEvent::Finished)
-                && reload_finished.replace(ReloadNavigation::Idle) == ReloadNavigation::Leaving
-            {
-                let _ = reset_proxy.send_event(UserEvent::ReloadAccepted);
+            if url == RELOAD_PAGE && matches!(event, wry::PageLoadEvent::Finished) {
+                if let Some(action) = reload_finished.borrow_mut().accepted() {
+                    let _ = reset_proxy.send_event(UserEvent::ReloadAccepted(action));
+                }
             } else if overlay::is_site_url(&url) {
                 let label = match event {
                     wry::PageLoadEvent::Started => {
-                        reload_finished.set(ReloadNavigation::Idle);
+                        *reload_finished.borrow_mut() = ReloadNavigation::Idle;
                         let _ = reset_proxy.send_event(UserEvent::PageReset);
                         "loading"
                     }
@@ -676,11 +722,7 @@ fn webview(
         })
         .with_navigation_handler(move |url| {
             if url == RELOAD_PAGE {
-                if reload.get() != ReloadNavigation::Requested {
-                    return false;
-                }
-                reload.set(ReloadNavigation::Leaving);
-                return true;
+                return reload.borrow_mut().begin();
             }
             if overlay::is_site_url(&url) {
                 true
@@ -1123,8 +1165,6 @@ enum SessionEnd {
     Reload(Option<GameWindow>),
 }
 
-const RELOAD_TARGET: &str = "OVEREXILE_RELOAD_TARGET";
-
 pub fn run() -> Result<()> {
     // A running dev binary can be replaced on disk before the user clicks Reload.
     let executable = std::env::current_exe();
@@ -1372,7 +1412,7 @@ fn run_session() -> Result<SessionEnd> {
     let eval_proxy = event_loop.create_proxy();
     let mut search_hotkey =
         search_hotkey::SearchHotkey::new(event_loop.create_proxy(), !options.planner_only);
-    let reload = Rc::new(Cell::new(ReloadNavigation::Idle));
+    let reload = Rc::new(RefCell::new(ReloadNavigation::Idle));
     let view = webview(
         &window,
         &mut context,
@@ -1567,24 +1607,24 @@ fn run_session() -> Result<SessionEnd> {
                     paused: visibility.paused(),
                     unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
                 };
-                if updates.restart_from_toolbar(&token, activity) {
-                    search_hotkey.set_active(false);
-                    if let Some(native) = surface.as_ref() {
-                        native.apply_input(&window, &[]);
-                        native.set_ready(&window, false);
-                        native.show(&window, false);
-                    } else { window.set_visible(false); }
-                    invalidate_planning(&view, &mut planning, snapshot.as_ref());
-                    *flow = ControlFlow::Exit;
+                if updates.authorize_toolbar_update(&token, activity) {
+                    request_browser_reload(&view, &reload, ReloadAction::Update(token));
                 }
             }
             Event::UserEvent(UserEvent::Website(Message::Reload)) => {
                 if visible && (page_ready || options.planner_only) && authentication.is_none() {
-                    request_browser_reload(&view, &reload);
+                    request_browser_reload(&view, &reload, ReloadAction::Reopen);
                 }
             }
-            Event::UserEvent(UserEvent::ReloadAccepted) => {
-                session_end = SessionEnd::Reload(game_switch.offered);
+            Event::UserEvent(UserEvent::ReloadAccepted(action)) => {
+                let activity = Activity {
+                    authenticating: authentication.is_some(),
+                    locked: target_monitor.as_ref().is_some_and(|m| current_target(m, &frame).2),
+                    paused: visibility.paused(),
+                    ..Activity::default()
+                };
+                let preferred = game_switch.offered.or_else(|| frame.target.as_ref().map(GameTarget::window));
+                session_end = action.finish(&mut updates, activity, preferred);
                 *flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::Website(Message::Close)) => {
@@ -1669,7 +1709,7 @@ fn run_session() -> Result<SessionEnd> {
                 }
                 if target_monitor.as_ref().is_some_and(|monitor|
                     game_switch.should_request(monitor, game, authentication.is_some())) {
-                    request_browser_reload(&view, &reload);
+                    request_browser_reload(&view, &reload, ReloadAction::Reopen);
                 }
                 if let Some(update) = take_frame(&frames) {
                     if let Some(native) = &surface {
@@ -1987,6 +2027,31 @@ fn run_session() -> Result<SessionEnd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_accepted_reload_carries_its_update_request() {
+        let token = "a".repeat(64);
+        let mut navigation = ReloadNavigation::Requested(ReloadAction::Update(token.clone()));
+        assert_eq!(navigation.accepted(), None);
+        assert!(navigation.begin());
+        assert!(!navigation.begin());
+        assert_eq!(
+            navigation.accepted(),
+            Some(ReloadAction::Update(token.clone()))
+        );
+        assert_eq!(navigation.accepted(), None);
+
+        // Stay can be followed by a different reload or a fresh attempt to update.
+        navigation = ReloadNavigation::Requested(ReloadAction::Update(token.clone()));
+        assert!(navigation.begin());
+        navigation = ReloadNavigation::Requested(ReloadAction::Reopen);
+        assert!(navigation.begin());
+        assert_eq!(navigation.accepted(), Some(ReloadAction::Reopen));
+        navigation = ReloadNavigation::Requested(ReloadAction::Update(token));
+        assert!(navigation.begin());
+        navigation = ReloadNavigation::Idle;
+        assert_eq!(navigation.accepted(), None);
+    }
 
     fn window_for_game(id: u64, game: Game) -> GameTarget {
         GameTarget {

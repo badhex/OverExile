@@ -1,5 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+pub const RELOAD_TARGET: &str = "OVEREXILE_RELOAD_TARGET";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameWindow {
+    pub id: u64,
+    pub game: Game,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Game {
