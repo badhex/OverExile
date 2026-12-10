@@ -1,7 +1,7 @@
 //! Explicit, portable local-build import. No source browser databases,
 //! auth state, or other-origin data are involved.
 
-use super::{read_limited, LIBRARY_KEY, MAX_LOCAL_BUILDS};
+use super::{read_limited, Game, MAX_LOCAL_BUILDS};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,7 +11,6 @@ use std::{
 
 const FORMAT: &str = "overexile-local-builds-v1";
 const ORIGIN: &str = "https://app.solvedexile.com";
-const ACTIVE_KEY: &str = "solved_exile_poe2_active_build";
 const MAX_FILE: usize = 8 * 1024 * 1024;
 // The live bridge deliberately bounds the local library decoder to 2 MiB.
 const MAX_LIBRARY: usize = 2 * 1024 * 1024;
@@ -23,6 +22,8 @@ const MAX_JS_INTEGER: u64 = (1u64 << 53) - 1;
 #[serde(deny_unknown_fields)]
 struct Bundle {
     format: String,
+    #[serde(default = "super::legacy_planner_game")]
+    game: Game,
     origin: String,
     builds: Vec<LocalBuild>,
     #[serde(default)]
@@ -91,11 +92,28 @@ fn code_text(value: &str, prefix: &str) -> bool {
         && value.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// SolvedExile stores both its versioned share strings and URL-safe or
+/// standard base64 zlib PoB codes. Treat them as opaque build data here.
+pub(super) fn saved_code(value: &str) -> bool {
+    if code_text(value, "SEB1:") {
+        return true;
+    }
+    if !(16..=MAX_LIBRARY).contains(&value.len()) {
+        return false;
+    }
+    let bytes = value.trim_end_matches('=').as_bytes();
+    value.len() - bytes.len() <= 2
+        && matches!(bytes, [b'e', b'A' | b'F' | b'J' | b'N', ..])
+        && bytes[2..]
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'_' | b'-'))
+}
+
 fn build_valid(build: &LocalBuild) -> bool {
     valid_id(&build.id)
         && !build.name.trim().is_empty()
         && build.name.len() <= MAX_NAME
-        && code_text(&build.code, "SEB1:")
+        && saved_code(&build.code)
         && [build.created_at, build.saved_at]
             .into_iter()
             .flatten()
@@ -140,19 +158,24 @@ pub fn import_browser_bundle(path: &Path) -> Result<BTreeMap<String, String>> {
         library.len() <= MAX_LIBRARY,
         "Saved build library exceeds the overlay size limit"
     );
-    let mut map = BTreeMap::from([(LIBRARY_KEY.to_owned(), library)]);
+    let prefix = bundle.game.storage_prefix();
+    let mut map = BTreeMap::from([(format!("{prefix}builds_v1"), library)]);
     if let Some(active) = bundle.active.filter(|active| {
         active.scope == "local"
             && valid_id(&active.id)
             && !active.name.trim().is_empty()
             && active.name.len() <= MAX_NAME
-            && code_text(&active.source_value, "code:")
+            && (code_text(&active.source_value, "code:")
+                || (saved_code(&active.library_code) && active.source_value == active.library_code))
             && bundle
                 .builds
                 .iter()
                 .any(|row| row.id == active.id && row.code == active.library_code)
     }) {
-        map.insert(ACTIVE_KEY.to_owned(), serde_json::to_string(&active)?);
+        map.insert(
+            format!("{prefix}active_build"),
+            serde_json::to_string(&active)?,
+        );
     }
     Ok(map)
 }
@@ -176,6 +199,26 @@ mod tests {
         serde_json::to_writer(&mut file, value).unwrap();
         file.flush().unwrap();
         import_browser_bundle(file.path())
+    }
+
+    #[test]
+    fn classic_bundle_restores_only_the_classic_library_and_active_row() {
+        let mut source = fixture();
+        source["game"] = json!("poe1");
+        let compressed = json!("eNrtTUvDMBDB7_oqBg");
+        source["builds"][0]["code"] = compressed.clone();
+        source["active"]["libraryCode"] = compressed.clone();
+        source["active"]["sourceValue"] = compressed;
+        let map = load(&source).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&map["solved_exile_builds_v1"]).unwrap(),
+            source["builds"]
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&map["solved_exile_active_build"]).unwrap(),
+            source["active"]
+        );
+        assert_eq!(map.len(), 2);
     }
 
     #[test]

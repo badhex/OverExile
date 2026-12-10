@@ -1,6 +1,10 @@
 //! Identify the visible passive canvas, including native game side windows.
 //! All measurements use rendered colors and geometry, not game state.
 use super::hud::Hud;
+use crate::game::Game;
+
+#[path = "poe1_screen.rs"]
+mod poe1;
 use image::RgbImage;
 
 const FALLBACK_HUD_TOP: f64 = 0.965;
@@ -12,9 +16,36 @@ pub struct TreeSurface {
     left: f64,
     right: f64,
     experience_bar_top: f64,
-    hud: Hud,
+    hud: NativeHud,
     tooltip: Option<[f64; 4]>,
     projection_safe: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NativeHud {
+    Poe1(poe1::Controls),
+    Poe2(Hud),
+}
+
+impl NativeHud {
+    fn occludes(self, x: f64, y: f64, w: f64, h: f64, pad: f64) -> bool {
+        match self {
+            Self::Poe1(hud) => hud.occludes(x, y, w, h, pad),
+            Self::Poe2(hud) => {
+                (y < 0.058 * h + pad && (x - w * 0.5).abs() < 0.34 * h)
+                    || hud.occludes(x, y, w, h, pad)
+            }
+        }
+    }
+
+    fn rects(self, w: f64, h: f64) -> Vec<[f64; 4]> {
+        match self {
+            Self::Poe1(hud) => hud.rects(w, h).collect(),
+            Self::Poe2(hud) => std::iter::once([w * 0.5 - h * 0.34, 0., h * 0.68, h * 0.058])
+                .chain(hud.rects(w, h))
+                .collect(),
+        }
+    }
 }
 
 impl Default for TreeSurface {
@@ -23,7 +54,7 @@ impl Default for TreeSurface {
             left: 0.0,
             right: 1.0,
             experience_bar_top: FALLBACK_HUD_TOP,
-            hud: Hud::default(),
+            hud: NativeHud::Poe2(Hud::default()),
             tooltip: None,
             projection_safe: true,
         }
@@ -129,7 +160,6 @@ impl TreeSurface {
             && x < right - pad
             && y >= pad
             && y < height * self.experience_bar_top - pad
-            && !(y < 0.058 * height + pad && (x - width * 0.5).abs() < 0.34 * height)
             && !self.hud.occludes(x, y, width, height, pad)
             && !self.tooltip_occludes(x, y, width, height, pad)
     }
@@ -158,17 +188,13 @@ impl TreeSurface {
         }
         let (left, right) = self.bounds(width);
         let mut regions = vec![[left, 0., right - left, height * self.experience_bar_top]];
-        let title = [
-            width * 0.5 - height * 0.34,
-            0.,
-            height * 0.68,
-            height * 0.058,
-        ];
         let tooltip = self
             .tooltip_bounds(width, height)
             .map(|[l, t, r, b]| [l, t, r - l, b - t]);
-        for cut in std::iter::once(title)
-            .chain(self.hud.rects(width, height))
+        for cut in self
+            .hud
+            .rects(width, height)
+            .into_iter()
             .chain(tooltip)
             .chain(exclusions.iter().copied())
         {
@@ -526,7 +552,7 @@ fn experience_bar_top(image: &RgbImage) -> Option<f64> {
 
 fn mask_game_hud(image: &RgbImage, mut surface: TreeSurface) -> TreeSurface {
     surface.experience_bar_top = experience_bar_top(image).unwrap_or(FALLBACK_HUD_TOP);
-    surface.hud = Hud::measure(image);
+    surface.hud = NativeHud::Poe2(Hud::measure(image));
     tooltip_bounds(image, surface)
         .and_then(|rect| surface.with_tooltip_fractions(rect))
         .unwrap_or(surface)
@@ -614,6 +640,17 @@ pub fn passive_tree_surface_with_panels(
     image: &RgbImage,
     panels: super::GuidePanels,
 ) -> Option<TreeSurface> {
+    passive_tree_surface_with_panels_for(image, panels, Game::Poe2)
+}
+
+pub fn passive_tree_surface_with_panels_for(
+    image: &RgbImage,
+    panels: super::GuidePanels,
+    game: Game,
+) -> Option<TreeSurface> {
+    if game == Game::Poe1 {
+        return poe1::surface(image, panels);
+    }
     let (w, h) = image.dimensions();
     if w < 320 || h < 220 || w < h / 2 {
         return None;

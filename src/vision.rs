@@ -1,11 +1,14 @@
+use crate::game::Game;
 mod panels;
-pub use panels::{guide_panels, GuidePanelPosition, GuidePanelTracker, GuidePanels};
+pub use panels::{
+    guide_panels, guide_panels_for, GuidePanelPosition, GuidePanelTracker, GuidePanels,
+};
 mod guide_tooltips;
-pub use guide_tooltips::guide_tooltips;
+pub use guide_tooltips::{guide_tooltips, guide_tooltips_for};
 mod power;
 pub use power::register_power_image;
 mod quick;
-pub use quick::{recover_tree_registration, QuickTracker};
+pub use quick::{recover_tree_registration, recover_tree_registration_for_game, QuickTracker};
 
 use image::RgbImage;
 
@@ -49,7 +52,8 @@ pub struct VisibleNode {
 mod hud;
 mod screen;
 pub use screen::{
-    is_passive_tree, passive_tree_surface, passive_tree_surface_with_panels, TreeSurface,
+    is_passive_tree, passive_tree_surface, passive_tree_surface_with_panels,
+    passive_tree_surface_with_panels_for, TreeSurface,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -154,6 +158,11 @@ impl FeatureImage {
         } else {
             w.div_ceil(2200).max(h.div_ceil(1440)).max(1)
         };
+        Self::sample(image, step)
+    }
+
+    fn sample(image: &RgbImage, step: u32) -> Self {
+        let (w, h) = image.dimensions();
         let (width, height) = ((w / step) as usize, (h / step) as usize);
         let mut luma = vec![0; width * height];
         for y in 0..height {
@@ -1099,7 +1108,7 @@ pub fn register_tree_image(
     nodes: &[WorldNode],
     previous: Option<&Registration>,
 ) -> Option<Registration> {
-    register_geometry(image, nodes, previous, false, || {})
+    register_geometry(image, nodes, previous, None, || {})
         .or_else(|| register_dense_canvas(image, nodes, previous))
 }
 
@@ -1123,14 +1132,27 @@ pub fn register_with_invalidation(
     previous: Option<&Registration>,
     on_lost: impl FnOnce(),
 ) -> Option<Registration> {
-    register_geometry(image, nodes, previous, true, on_lost)
+    register_geometry(image, nodes, previous, Some(Game::Poe2), on_lost)
+}
+
+pub fn register_for_game(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    previous: Option<&Registration>,
+    game: Game,
+) -> Option<Registration> {
+    register_geometry(image, nodes, previous, Some(game), || {})
+}
+
+fn surface_for_game(image: &RgbImage, game: Game) -> Option<TreeSurface> {
+    passive_tree_surface_with_panels_for(image, guide_panels_for(image, game), game)
 }
 
 fn register_geometry(
     image: &RgbImage,
     nodes: &[WorldNode],
     previous: Option<&Registration>,
-    game_ui: bool,
+    game: Option<Game>,
     on_lost: impl FnOnce(),
 ) -> Option<Registration> {
     if nodes.len() < 15 || nodes.len() > 20_000 || image.width() < 320 || image.height() < 220 {
@@ -1139,8 +1161,9 @@ fn register_geometry(
         }
         return None;
     }
-    let surface = if game_ui {
-        let Some(surface) = passive_tree_surface(image) else {
+    let game_ui = game.is_some();
+    let surface = if let Some(game) = game {
+        let Some(surface) = surface_for_game(image, game) else {
             if previous.is_some() {
                 on_lost();
             }
@@ -1156,19 +1179,53 @@ fn register_geometry(
     } else {
         TreeSurface::default()
     };
+    let world = unique_world(nodes);
     let features = FeatureImage::new_in(image, game_ui).with_surface(surface);
+    match match_features(&features, &world, previous, game_ui, on_lost) {
+        FeatureMatch::Found(r) => Some(r),
+        FeatureMatch::Insufficient
+            if game == Some(Game::Poe1) && features.width >= 640 && features.height >= 440 =>
+        {
+            // At close PoE1 zoom each ornate node and its background can
+            // produce several radial peaks. At half scale they resolve into
+            // one center. Run the same global graph and ambiguity checks, then
+            // independently confirm the projected rings on the original image.
+            let coarse = FeatureImage::sample(image, features.step * 2).with_surface(surface);
+            let FeatureMatch::Found(seed) = match_features(&coarse, &world, None, true, || {})
+            else {
+                return None;
+            };
+            quick::confirm_current_geometry(image, surface, &world, seed)
+        }
+        _ => None,
+    }
+}
+
+enum FeatureMatch {
+    Found(Registration),
+    Insufficient,
+    Ambiguous,
+}
+
+fn match_features(
+    features: &FeatureImage,
+    world: &[Point],
+    previous: Option<&Registration>,
+    game_ui: bool,
+    on_lost: impl FnOnce(),
+) -> FeatureMatch {
     let points = features.points_in(game_ui);
     if points.len() < 15 {
         if previous.is_some() {
             on_lost();
         }
-        return None;
+        return FeatureMatch::Insufficient;
     }
-    let world = unique_world(nodes);
     let (width, height) = (features.width as f64, features.height as f64);
-    let grid = PixelGrid::new(&points, features.width, features.height).with_surface(surface);
+    let grid =
+        PixelGrid::new(&points, features.width, features.height).with_surface(features.surface);
     let prior = previous.map(|r| features.to_feature_registration(*r));
-    let prior_match = prior.and_then(|r| verify_in(&world, &grid, r, width, height, game_ui));
+    let prior_match = prior.and_then(|r| verify_in(world, &grid, r, width, height, game_ui));
     // An already verified, essentially stationary view can be checked
     // against current pixels without another global search. This is not a
     // fallback to stale coordinates: the current frame must match strongly.
@@ -1178,7 +1235,7 @@ fn register_geometry(
             && current.count >= 25
             && !distinct(old, current.registration, width, height)
         {
-            return Some(features.to_image_registration(current.registration));
+            return FeatureMatch::Found(features.to_image_registration(current.registration));
         }
     }
 
@@ -1186,17 +1243,19 @@ fn register_geometry(
         on_lost();
     }
     if let Some(old) = prior {
-        if let Some(updated) = local_registration_in(&world, &grid, old, width, height, game_ui) {
-            return Some(features.to_image_registration(updated));
+        if let Some(updated) = local_registration_in(world, &grid, old, width, height, game_ui) {
+            return FeatureMatch::Found(features.to_image_registration(updated));
         }
     }
-    let mut candidates = propose(&world, &points, width, height, false)?;
+    let Some(mut candidates) = propose(world, &points, width, height, false) else {
+        return FeatureMatch::Insufficient;
+    };
     if let Some(r) = prior_match {
         candidates.push(r.registration);
     }
     let mut verified: Vec<Verified> = Vec::new();
     for reg in candidates {
-        if let Some(v) = verify_in(&world, &grid, reg, width, height, game_ui) {
+        if let Some(v) = verify_in(world, &grid, reg, width, height, game_ui) {
             if let Some(existing) = verified
                 .iter_mut()
                 .find(|e| !distinct(e.registration, v.registration, width, height))
@@ -1210,13 +1269,15 @@ fn register_geometry(
         }
     }
     verified.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
-    let best = *verified.first()?;
+    let Some(best) = verified.first() else {
+        return FeatureMatch::Insufficient;
+    };
     if let Some(runner) = verified.get(1) {
         if runner.score >= best.score * 0.87 {
-            return None;
+            return FeatureMatch::Ambiguous;
         }
     }
-    Some(features.to_image_registration(best.registration))
+    FeatureMatch::Found(features.to_image_registration(best.registration))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

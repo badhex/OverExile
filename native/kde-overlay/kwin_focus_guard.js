@@ -8,6 +8,7 @@ function createFullscreenFocusGuard(workspace, helperPid) {
     let editorEpoch = null, coveredDocks = [];
     let lastActive = workspace.activeWindow, activeSince = Date.now();
     const pointerHandoverMs = 450;
+    const gameCaption = /^Path of Exile(?: 2)?(?: \([^()\r\n]+\))?$/;
 
     function observeActivation() {
         const active = workspace.activeWindow;
@@ -67,7 +68,7 @@ function createFullscreenFocusGuard(workspace, helperPid) {
         if (!target || !windows.includes(target) || target.deleted || target.minimized || target.hidden ||
             !onDesktop || ((target.activities || []).length && !target.activities.includes(workspace.currentActivity)) ||
             !output || (lease.output && String(output.name) !== lease.output) ||
-            (title !== 'Path of Exile 2' && !title.startsWith('Path of Exile 2 (')) ||
+            !gameCaption.test(title) ||
             !identity || identity === 'undefined' || identity === 'null' ||
             (bound && (bound.window !== target || bound.identity !== identity))) {
             restore();

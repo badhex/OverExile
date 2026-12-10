@@ -1,6 +1,6 @@
 # OverExile Local Build Export
 
-This companion transfers code-backed local Solved Exile PoE2 builds from
+This companion transfers code-backed local Solved Exile builds from
 your current browser profile into OverExile. No account sign-in is required.
 
 ## Install in your browser
@@ -26,8 +26,8 @@ temporary installation lasts for the current browser session.
 
 ## Export and import
 
-1. Open [Solved Exile PoE2](https://app.solvedexile.com/poe2) in the browser
-   profile that contains your saved builds.
+1. Open the planner for the game you want to export in the browser profile that contains
+   your saved builds. [PoE1 planner](https://app.solvedexile.com/poe1) · [PoE2 Live planner](https://app.solvedexile.com/poe2)
 2. Save your intended builds to the site's local build library. Open the
    OverExile Local Build Export toolbar action.
 3. Select **Prepare build export**, then **Save build file**. The browser saves
@@ -52,7 +52,7 @@ temporary installation lasts for the current browser session.
 
    From the source repository on Linux, use `./scripts/run.sh --import-builds FILE`.
 
-OverExile merges saved builds into its isolated planner library. It keeps
+OverExile merges saved builds into the matching game's planner library. It keeps
 the current active build and more recent saved copies. If a different code
 conflicts with the active build, OverExile keeps the active copy.
 On an empty profile, it opens the exported active build when the code matches.
@@ -66,8 +66,9 @@ Ordinary subsequent launches do not reapply the export.
 
 ## What transfers
 
-The companion reads only the current site's two local saved-build keys after
-you click its action. It exports the complete saved SEB1 codes, supported
+The companion reads the selected game's device library and local active-build record after
+you click its action. It supports both current IndexedDB libraries and older localStorage
+libraries. It exports the complete saved Solved Exile or compressed Path of Building codes, supported
 build metadata, and a matching code-backed active selection. It does not
 copy unsaved drafts, browser-only history or folders, account libraries,
 calculation caches, cookies, logins, or other sites' data. The exported file

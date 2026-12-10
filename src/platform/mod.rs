@@ -1,13 +1,61 @@
 //! Desktop-only window tracking/capture and native input-region adapters.
 use image::RgbImage;
-use overexile::overlay::{Rect, Viewport};
+use overexile::{
+    game::Game,
+    overlay::{Rect, Viewport},
+};
+use std::cell::Cell;
 use tao::window::Window;
 
 #[derive(Clone, Debug)]
 pub struct GameTarget {
     pub id: u64,
+    pub game: Game,
     pub viewport: Viewport,
     pub focused: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GameWindow {
+    pub id: u64,
+    pub game: Game,
+}
+
+impl GameTarget {
+    pub fn window(&self) -> GameWindow {
+        GameWindow {
+            id: self.id,
+            game: self.game,
+        }
+    }
+}
+
+#[derive(Default)]
+struct TargetTracker {
+    previous: Cell<Option<GameWindow>>,
+}
+
+impl TargetTracker {
+    /// Candidates arrive front to back. Keep following the same game when an
+    /// overlay or another application takes focus, while that game is eligible.
+    fn select(
+        &self,
+        candidates: impl Iterator<Item = anyhow::Result<GameTarget>>,
+    ) -> anyhow::Result<Option<GameTarget>> {
+        let mut selected = None;
+        for candidate in candidates {
+            let target = candidate?;
+            if target.focused {
+                selected = Some(target);
+                break;
+            }
+            if selected.is_none() || self.previous.get() == Some(target.window()) {
+                selected = Some(target);
+            }
+        }
+        self.previous.set(selected.as_ref().map(GameTarget::window));
+        Ok(selected)
+    }
 }
 
 pub struct GameFrame {
@@ -24,9 +72,12 @@ mod portable;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub use portable::*;
 
-pub fn game_title(title: &str) -> bool {
-    let title = title.trim();
-    title == "Path of Exile 2" || title.starts_with("Path of Exile 2 (")
+impl Capture {
+    pub fn following(previous: Option<GameWindow>) -> anyhow::Result<Self> {
+        let capture = Self::new()?;
+        capture.tracker.previous.set(previous);
+        Ok(capture)
+    }
 }
 
 pub fn logical_size(window: &Window) -> (f64, f64) {
@@ -47,4 +98,43 @@ pub fn cursor_in_regions(window: &Window, regions: &[Rect]) -> bool {
     let x = (cursor.x - origin.x as f64) / scale;
     let y = (cursor.y - origin.y as f64) / scale;
     regions.iter().any(|r| r.contains(x, y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retains_the_last_game_only_while_its_window_and_identity_are_present() {
+        let tracker = TargetTracker::default();
+        let observe = |windows: &[(u64, Game, bool)]| {
+            let candidates = windows.iter().map(|&(id, game, focused)| {
+                Ok(GameTarget {
+                    id,
+                    game,
+                    focused,
+                    viewport: Viewport {
+                        x: 0,
+                        y: 0,
+                        width: 2560,
+                        height: 1440,
+                    },
+                })
+            });
+            tracker.select(candidates).unwrap().map(|t| (t.id, t.game))
+        };
+        let one = (10, Game::Poe1, false);
+        let two = (20, Game::Poe2, false);
+        assert_eq!(
+            observe(&[two, (10, Game::Poe1, true)]),
+            Some((10, Game::Poe1))
+        );
+        assert_eq!(observe(&[two, one]), Some((10, Game::Poe1)));
+        assert_eq!(
+            observe(&[two, (10, Game::Poe2, false)]),
+            Some((20, Game::Poe2))
+        );
+        assert_eq!(observe(&[]), None);
+        assert_eq!(observe(&[one, two]), Some((10, Game::Poe1)));
+    }
 }

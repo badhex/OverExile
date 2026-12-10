@@ -161,6 +161,8 @@ impl From<serde_json::Value> for HighlightColors {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Snapshot {
+    #[serde(default = "crate::build::legacy_planner_game")]
+    pub planner_game: crate::game::Game,
     pub mode: Mode,
     pub tree: bool,
     /// Native game panel whose launcher and guide own these rectangles.
@@ -286,6 +288,8 @@ pub enum Message {
     MobalyticsLoad {
         request: String,
         url: String,
+        #[serde(default = "crate::build::legacy_planner_game")]
+        game: crate::game::Game,
     },
     #[serde(rename = "install-update")]
     InstallUpdate {
@@ -312,7 +316,7 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         return None;
     }
     let message: Message = serde_json::from_str(body).ok()?;
-    if let Message::MobalyticsLoad { request, url } = &message {
+    if let Message::MobalyticsLoad { request, url, .. } = &message {
         if request.len() != 32
             || !request.bytes().all(|c| c.is_ascii_hexdigit())
             || url.is_empty()
@@ -562,6 +566,24 @@ mod tests {
         .is_none());
         assert!(parse_message(SITE, &body("invalid", url)).is_none());
         assert!(parse_message(SITE, &body(request, &"x".repeat(4097))).is_none());
+        let mut message: serde_json::Value = serde_json::from_str(&body(request, url)).unwrap();
+        assert!(matches!(
+            parse_message(SITE, &message.to_string()),
+            Some(Message::MobalyticsLoad {
+                game: crate::game::Game::Poe2,
+                ..
+            })
+        ));
+        message["game"] = "poe1".into();
+        assert!(matches!(
+            parse_message(SITE, &message.to_string()),
+            Some(Message::MobalyticsLoad {
+                game: crate::game::Game::Poe1,
+                ..
+            })
+        ));
+        message["game"] = "poe3".into();
+        assert!(parse_message(SITE, &message.to_string()).is_none());
     }
 
     #[test]
@@ -766,6 +788,7 @@ mod tests {
     #[test]
     fn initial_loading_frame_cannot_become_an_opaque_overlay() {
         let snapshot = |mode, tree| Snapshot {
+            planner_game: crate::game::Game::Poe2,
             game_panel: None,
             guide_context: 0,
             guide_buttons: None,

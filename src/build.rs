@@ -1,9 +1,9 @@
-//! Read-only browser build import and the public PoE2 passive-tree / Build Planner formats.
+//! Browser build imports, public passive-tree data for both games, and PoE2 native guides.
 //!
 //! The embedded website remains the source of truth for calculated selections.
 //! This module never connects to the browser or game processes.
 
-use crate::geometry::CircularArc;
+use crate::{game::Game, geometry::CircularArc};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -18,19 +18,11 @@ use tempfile::{NamedTempFile, TempDir};
 mod browser_bundle;
 pub mod guides;
 pub mod mobalytics;
+mod poe1_tree;
 pub use browser_bundle::import_browser_bundle;
 
 const ORIGIN_DB: &str = "storage/default/https+++app.solvedexile.com/ls/data.sqlite";
-const LIBRARY_KEY: &str = "solved_exile_poe2_builds_v1";
-const RECOVERY_KEY: &str = "solved_exile_poe2_tab_recovery_v1";
-const HISTORY_PREFIX: &str = "solved_exile_poe2_history_v1:local:";
-const STORAGE_KEYS: &[&str] = &[
-    LIBRARY_KEY,
-    "solved_exile_poe2_active_build",
-    "solved_exile_poe2_build_folders_v1",
-    "solved_exile_poe2_active_tab",
-    RECOVERY_KEY,
-    "se:game",
+const SHARED_KEYS: &[&str] = &[
     "se:firstRunPromptDone",
     "se_save_local_chosen",
     "se:ws:layouts",
@@ -48,6 +40,10 @@ const MAX_TREE_NODES: usize = 100_000;
 /// export does not include a revision field, so its caller must use the pinned
 /// data at TREE_EXPORT_URL, not a moving branch or another patch's export.
 pub const TREE_VERSION: u32 = 5;
+pub const POE1_TREE_VERSION: u32 = 330;
+pub const POE1_TREE_EXPORT_URL: &str = "https://raw.githubusercontent.com/grindinggear/skilltree-export/550fb34ae7fca9ec4d760a2ac845bb2ba1032ec3/data.json";
+const POE1_TREE_EXPORT_SHA256: &str =
+    "9686b969bbd744a77f13eeadc57bb71be5032b0ed22be1ee4dbf2025649ccab0";
 pub const TREE_EXPORT_PATCH: &str = "0.5.5";
 pub const TREE_EXPORT_SHA256: &str =
     "b52be9c4f17e4114064255ef1b8c58292e9db0e395d95af235a8d3fef0d44642";
@@ -68,6 +64,8 @@ pub struct WeaponSet {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildSelection {
+    #[serde(default = "legacy_planner_game")]
+    pub game: Game,
     pub id: String,
     pub name: String,
     pub tree_version: u32,
@@ -84,6 +82,10 @@ pub struct BuildSelection {
     pub selected_ids: Vec<u32>,
 }
 
+pub(crate) fn legacy_planner_game() -> Game {
+    Game::Poe2
+}
+
 #[derive(Debug, Clone)]
 pub struct TreeNode {
     pub id: u32,
@@ -98,6 +100,7 @@ pub struct TreeNode {
     class_start_indices: Vec<u32>,
     pub is_ascendancy_start: bool,
     pub is_mastery: bool,
+    allocatable_mastery: bool,
     pub is_blighted: bool,
     pub is_notable: bool,
     pub is_keystone: bool,
@@ -112,7 +115,7 @@ impl TreeNode {
             && !self.name.is_empty()
             && !self.is_class_start
             && !self.is_ascendancy_start
-            && !self.is_mastery
+            && (!self.is_mastery || self.allocatable_mastery)
             && !self.is_blighted
     }
 
@@ -120,6 +123,7 @@ impl TreeNode {
     /// repeating node features independently of special artwork.
     pub fn is_ordinary(&self) -> bool {
         self.is_playable()
+            && !self.is_mastery
             && self.ascendancy.is_none()
             && !self.is_notable
             && !self.is_keystone
@@ -139,6 +143,7 @@ pub struct TreeEdge {
 
 #[derive(Debug, Clone)]
 pub struct TreeGraph {
+    pub game: Game,
     ascendancy_names: BTreeMap<String, String>,
     ascendancy_classes: BTreeMap<String, usize>,
     // Alternate ascendancies may reuse one public base branch. These are
@@ -327,8 +332,12 @@ fn shared_orbit_center(
 }
 
 impl TreeGraph {
-    /// Parse the pinned official GGG export. Geometry is supplied directly by
-    /// GGG; graph node numbers are not the documented native-guide string IDs.
+    /// Reconstruct classic passive positions from the public group and orbit data.
+    fn from_poe1_json(input: &str) -> Result<Self> {
+        Self::assemble(poe1_tree::parse(input)?, Game::Poe1, POE1_TREE_VERSION)
+    }
+
+    /// The PoE2 export includes positions and separate native-guide string IDs.
     pub fn from_json(input: &str) -> Result<Self> {
         ensure!(
             input.len() <= MAX_TREE_BYTES,
@@ -336,13 +345,14 @@ impl TreeGraph {
         );
         let raw: ExportGraph =
             serde_json::from_str(input).context("Invalid passive tree export")?;
-        ensure!(
-            raw.tree == "Default",
-            "Expected the PoE2 default passive tree"
-        );
+        Self::assemble(raw, Game::Poe2, TREE_VERSION)
+    }
+
+    fn assemble(raw: ExportGraph, game: Game, tree_version: u32) -> Result<Self> {
+        ensure!(raw.tree == "Default", "Expected the default passive tree");
         ensure!(
             raw.tree_version
-                .is_none_or(|version| version == TREE_VERSION),
+                .is_none_or(|version| version == tree_version),
             "Unsupported passive tree revision"
         );
         ensure!(
@@ -406,6 +416,7 @@ impl TreeGraph {
                     class_start_indices: node.class_start_index.unwrap_or_default(),
                     is_ascendancy_start: node.is_ascendancy_start,
                     is_mastery: node.is_mastery,
+                    allocatable_mastery: game == Game::Poe1 && node.is_mastery,
                     is_blighted: node.is_blighted,
                     is_notable: node.is_notable,
                     is_keystone: node.is_keystone,
@@ -609,7 +620,8 @@ impl TreeGraph {
             overrides,
             edges: graph_edges,
             nodes,
-            tree_version: TREE_VERSION,
+            tree_version,
+            game,
         })
     }
 
@@ -617,17 +629,40 @@ impl TreeGraph {
     /// runtime downloads, cached copies, and manually supplied data files:
     /// the GGG JSON itself does not identify its patch.
     pub fn from_pinned_json(input: &str) -> Result<Self> {
+        Self::from_pinned_json_for(Game::Poe2, input)
+    }
+
+    pub fn from_pinned_json_for(game: Game, input: &str) -> Result<Self> {
         use sha2::{Digest, Sha256};
         ensure!(
             input.len() <= MAX_TREE_BYTES,
             "Passive tree export is too large"
         );
         let checksum = Sha256::digest(input.as_bytes());
+        let expected = match game {
+            Game::Poe1 => POE1_TREE_EXPORT_SHA256,
+            Game::Poe2 => TREE_EXPORT_SHA256,
+        };
         ensure!(
-            format!("{checksum:x}") == TREE_EXPORT_SHA256,
-            "Passive tree export does not match the pinned 0.5.5 data"
+            format!("{checksum:x}") == expected,
+            "Passive tree export does not match the pinned {} data",
+            game.as_str()
         );
-        Self::from_json(input)
+        match game {
+            Game::Poe1 => Self::from_poe1_json(input),
+            Game::Poe2 => Self::from_json(input),
+        }
+    }
+
+    pub fn can_project_selection(&self, selection: &BuildSelection) -> bool {
+        match self.game {
+            Game::Poe2 => native_guide(selection, self).is_ok(),
+            Game::Poe1 => {
+                selection.game == self.game
+                    && selection.tree_version == self.tree_version
+                    && selection.weapon_sets.is_empty()
+            }
+        }
     }
 
     /// Text fallback for the real site's search input when its canvas
@@ -670,9 +705,32 @@ impl TreeGraph {
     /// pair. This is independent of the game character's unknown class.
     pub fn planned_context(&self, selection: &BuildSelection) -> Result<PlannedContext> {
         ensure!(
-            selection.tree_version == self.tree_version && self.tree_version == TREE_VERSION,
+            selection.game == self.game && selection.tree_version == self.tree_version,
             "Selected build tree revision does not match the pinned public export"
         );
+        if self.game == Game::Poe1 {
+            // Generated cluster-jewel passives and bloodline specializations can coexist
+            // with the main ascendancy. Only placed nodes supply base-tree geometry.
+            let ascendancy = selection
+                .ascendancy
+                .as_deref()
+                .and_then(|s| self.ascendancy_id(s).ok())
+                .or_else(|| {
+                    selection
+                        .nodes
+                        .iter()
+                        .filter_map(|id| self.nodes.get(id)?.ascendancy.as_ref())
+                        .find(|name| self.ascendancy_classes.contains_key(*name))
+                        .cloned()
+                });
+            return Ok(PlannedContext {
+                class: ascendancy
+                    .as_ref()
+                    .and_then(|s| self.ascendancy_classes.get(s))
+                    .copied(),
+                ascendancy,
+            });
+        }
         let mut context = PlannedContext {
             class: None,
             ascendancy: selection
@@ -833,6 +891,13 @@ impl TreeGraph {
 /// touch its lock/shared-memory files, so even recovery is done on a private
 /// bounded snapshot.
 pub fn import_firefox(explicit_profile: Option<&Path>) -> Result<BTreeMap<String, String>> {
+    import_firefox_for(Game::Poe2, explicit_profile)
+}
+
+pub fn import_firefox_for(
+    game: Game,
+    explicit_profile: Option<&Path>,
+) -> Result<BTreeMap<String, String>> {
     let profile = match explicit_profile {
         Some(path) => path.to_path_buf(),
         None => discover_firefox_profile(&firefox_roots())?,
@@ -872,10 +937,24 @@ pub fn import_firefox(explicit_profile: Option<&Path>) -> Result<BTreeMap<String
 
     let mut map = BTreeMap::new();
     let mut decoded_bytes = 0usize;
-    for &key in STORAGE_KEYS {
+    let prefix = game.storage_prefix();
+    let library_key = format!("{prefix}builds_v1");
+    let recovery_key = format!("{prefix}tab_recovery_v1");
+    let keys = [
+        library_key.clone(),
+        format!("{prefix}active_build"),
+        format!("{prefix}build_folders_v1"),
+        format!("{prefix}active_tab"),
+        recovery_key.clone(),
+    ];
+    for key in keys
+        .iter()
+        .map(String::as_str)
+        .chain(SHARED_KEYS.iter().copied())
+    {
         if let Some(value) = read_storage_value(&conn, key)? {
             add_import_size(&mut decoded_bytes, value.len())?;
-            if key == RECOVERY_KEY {
+            if key == recovery_key {
                 // Recovery can contain serialized engine model tokens rather
                 // than a normal share code. Never forward the opaque models.
                 if let Some(recovery) = sanitize_recovery(&value)? {
@@ -889,17 +968,14 @@ pub fn import_firefox(explicit_profile: Option<&Path>) -> Result<BTreeMap<String
 
     // Request each known local build's exact history key. Do not select
     // values by a broad prefix (which can also match unrelated/private keys).
-    if let Some(library) = map.get(LIBRARY_KEY) {
+    if let Some(library) = map.get(&library_key) {
         #[derive(Deserialize)]
         struct StoredBuild {
             id: String,
         }
         let builds: Vec<StoredBuild> = serde_json::from_str(library)
-            .map_err(|_| anyhow::anyhow!("Invalid Firefox PoE2 saved-build library"))?;
-        ensure!(
-            builds.len() <= MAX_LOCAL_BUILDS,
-            "Too many stored PoE2 builds"
-        );
+            .map_err(|_| anyhow::anyhow!("Invalid Firefox saved-build library"))?;
+        ensure!(builds.len() <= MAX_LOCAL_BUILDS, "Too many stored builds");
         let ids: BTreeSet<_> = builds.into_iter().map(|build| build.id).collect();
         for id in ids {
             if !id.starts_with("b_")
@@ -910,7 +986,7 @@ pub fn import_firefox(explicit_profile: Option<&Path>) -> Result<BTreeMap<String
             {
                 continue;
             }
-            let key = format!("{HISTORY_PREFIX}{id}");
+            let key = format!("{prefix}history_v1:local:{id}");
             if let Some(history) = read_storage_value(&conn, &key)? {
                 add_import_size(&mut decoded_bytes, history.len())?;
                 map.insert(key, sanitize_build_storage(history)?);
@@ -1066,7 +1142,7 @@ fn decode_storage_value(
 
 fn sanitize_recovery(input: &str) -> Result<Option<String>> {
     let entries: Vec<Value> = serde_json::from_str(input)
-        .map_err(|_| anyhow::anyhow!("Invalid Firefox PoE2 tab recovery data"))?;
+        .map_err(|_| anyhow::anyhow!("Invalid Firefox tab recovery data"))?;
     let mut safe = Vec::new();
     for entry in entries {
         let Some(entry) = entry.as_object() else {
@@ -1078,12 +1154,12 @@ fn sanitize_recovery(input: &str) -> Result<Option<String>> {
         let Some(code) = entry
             .get("code")
             .and_then(Value::as_str)
-            .filter(|code| code.starts_with("SEB1:"))
+            .filter(|code| browser_bundle::saved_code(code))
             .or_else(|| {
                 entry
                     .get("savedCode")
                     .and_then(Value::as_str)
-                    .filter(|code| code.starts_with("SEB1:"))
+                    .filter(|code| browser_bundle::saved_code(code))
             })
         else {
             continue;
@@ -1105,7 +1181,7 @@ fn sanitize_recovery(input: &str) -> Result<Option<String>> {
         }
         if let Some(value) = entry
             .get("savedCode")
-            .filter(|v| v.is_null() || v.as_str().is_some_and(|s| s.starts_with("SEB1:")))
+            .filter(|v| v.is_null() || v.as_str().is_some_and(browser_bundle::saved_code))
         {
             clean.insert("savedCode".into(), value.clone());
         }
@@ -1408,7 +1484,9 @@ fn read_limited(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
 /// stale tree revisions and inconsistent weapon assignments fail closed.
 pub fn native_guide(selection: &BuildSelection, graph: &TreeGraph) -> Result<Value> {
     ensure!(
-        selection.tree_version == graph.tree_version && graph.tree_version == TREE_VERSION,
+        graph.game == Game::Poe2
+            && selection.game == graph.game
+            && selection.tree_version == graph.tree_version,
         "Selected build tree revision does not match the pinned public export"
     );
     ensure!(
@@ -1554,8 +1632,13 @@ pub fn ascendancy_guide(
     selection: &BuildSelection,
     graph: &TreeGraph,
 ) -> Result<Option<AscendancyGuide>> {
-    let guide = native_guide(selection, graph)?;
-    let Some(branch) = guide["ascendancy"].as_str() else {
+    let branch = match graph.game {
+        Game::Poe1 => graph.planned_context(selection)?.ascendancy,
+        Game::Poe2 => native_guide(selection, graph)?["ascendancy"]
+            .as_str()
+            .map(str::to_owned),
+    };
+    let Some(branch) = branch.as_deref() else {
         return Ok(None);
     };
     let base_branch = graph
@@ -1915,6 +1998,27 @@ mod tests {
     }
 
     #[test]
+    fn firefox_classic_import_keeps_the_two_libraries_separate() {
+        let profile = tempdir().unwrap();
+        let (_, conn) = fixture_database(profile.path());
+        let classic = library();
+        let key = format!("solved_exile_history_v1:local:{BUILD_ID}");
+        for (key, value) in [
+            ("solved_exile_builds_v1", classic.as_str()),
+            (key.as_str(), "{}"),
+            (LIBRARY, "[]"),
+            ("solved_exile_model_v1", "private"),
+        ] {
+            insert(&conn, key, value, false);
+        }
+        drop(conn);
+        let imported = import_firefox_for(Game::Poe1, Some(profile.path())).unwrap();
+        assert_eq!(imported.len(), 2);
+        assert_eq!(imported["solved_exile_builds_v1"], classic);
+        assert_eq!(imported[&key], "{}");
+    }
+
+    #[test]
     fn copies_only_poe2_saved_build_keys_and_their_local_histories() {
         let profile = tempdir().unwrap();
         let (_, conn) = fixture_database(profile.path());
@@ -2090,6 +2194,34 @@ mod tests {
     // Fixture reflects the official 0.5.5 export's numeric object keys,
     // nullable placeholder ids, explicit geometry, string links, and
     // nonnumeric root.
+    #[test]
+    fn classic_tree_uses_its_own_revision_and_actual_group_orbits() {
+        let export = json!({
+            "tree":"Default", "classes":[], "constants":{"skillsPerOrbit":[1,16],"orbitRadii":[0,100]},
+            "groups":{"1":{"x":200,"y":300}},
+            "nodes":{
+                "1":{"skill":1,"name":"Start","classStartIndex":0,"group":1,"orbit":0,"orbitIndex":0,"out":["2"]},
+                "2":{"skill":2,"name":"Life","group":1,"orbit":1,"orbitIndex":2,"out":["3"]},
+                "3":{"skill":3,"name":"Mastery","isMastery":true,"group":1,"orbit":1,"orbitIndex":4},
+                "4":{"skill":4,"name":"Cluster-only passive"}
+            }
+        });
+        let graph = TreeGraph::from_poe1_json(&export.to_string()).unwrap();
+        assert_eq!(graph.tree_version, 330);
+        let life = &graph.nodes[&2];
+        assert!((life.x - 270.710678).abs() < 0.001);
+        assert!((life.y - 229.289322).abs() < 0.001);
+        assert!(graph.nodes[&1].is_class_start && graph.nodes[&3].is_playable());
+        assert_eq!(graph.nodes[&3].neighbors, [2]);
+        assert!(!graph.nodes.contains_key(&4));
+        let selection =
+            serde_json::from_value(json!({"game":"poe1","tree_version":330,"nodes":[1,2,3],
+            "id":"classic","name":"Classic"}))
+            .unwrap();
+        assert!(graph.planned_context(&selection).is_ok());
+        assert!(native_guide(&selection, &graph).is_err());
+    }
+
     fn graph_json() -> String {
         json!({
             "tree":"Default",

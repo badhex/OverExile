@@ -87,7 +87,7 @@ pub(super) struct RegistrationWorker {
 }
 
 impl RegistrationWorker {
-    pub(super) fn new(world: Arc<Vec<WorldNode>>) -> Self {
+    pub(super) fn new(world: Arc<Vec<WorldNode>>, game: Game) -> Self {
         let (sender, jobs) = mpsc::sync_channel::<RegistrationJob>(1);
         let (results, receiver) = mpsc::channel();
         let history = Arc::new(Mutex::new(AcquisitionHistory::default()));
@@ -101,7 +101,8 @@ impl RegistrationWorker {
                 // frame independently verifies it, then use the broader
                 // local/global acquisition when that quick proof fails.
                 let mut tracker = job.prior.and_then(|prior| {
-                    let mut seeded = vision::QuickTracker::new(&job.image, &world, prior)?;
+                    let mut seeded =
+                        vision::QuickTracker::new_for_game(&job.image, &world, prior, game)?;
                     seeded.track(&job.image)?;
                     Some(seeded)
                 });
@@ -111,11 +112,16 @@ impl RegistrationWorker {
                         .prior
                         .as_ref()
                         .and_then(|prior| {
-                            vision::recover_tree_registration(&job.image, &world, prior)
+                            vision::recover_tree_registration_for_game(
+                                &job.image, &world, prior, game,
+                            )
                         })
-                        .or_else(|| vision::register(&job.image, &world, job.prior.as_ref()));
-                    tracker =
-                        baseline.and_then(|reg| vision::QuickTracker::new(&job.image, &world, reg));
+                        .or_else(|| {
+                            vision::register_for_game(&job.image, &world, job.prior.as_ref(), game)
+                        });
+                    tracker = baseline.and_then(|reg| {
+                        vision::QuickTracker::new_for_game(&job.image, &world, reg, game)
+                    });
                 }
                 let frames = snapshots
                     .lock()
@@ -131,7 +137,8 @@ impl RegistrationWorker {
                             // The camera may have changed more than one
                             // tracker's search window. Replay sampled
                             // intervening frames privately on the worker.
-                            tracker = vision::QuickTracker::new(&job.image, &world, reg);
+                            tracker =
+                                vision::QuickTracker::new_for_game(&job.image, &world, reg, game);
                             if let Some(replay) = tracker.as_mut() {
                                 for frame in &frames {
                                     if let Some(current) = replay.track(frame) {
@@ -149,10 +156,11 @@ impl RegistrationWorker {
                 if tracker.as_ref().is_none_or(|t| t.current().is_none()) {
                     if let Some(prior) = baseline {
                         let latest = frames.back().map(|im| im.as_ref()).unwrap_or(&job.image);
-                        if let Some(reg) = vision::recover_tree_registration(latest, &world, &prior)
+                        if let Some(reg) =
+                            vision::recover_tree_registration_for_game(latest, &world, &prior, game)
                         {
                             baseline = Some(reg);
-                            tracker = vision::QuickTracker::new(latest, &world, reg);
+                            tracker = vision::QuickTracker::new_for_game(latest, &world, reg, game);
                         }
                     }
                 }
@@ -1050,7 +1058,7 @@ mod tests {
             confidence: 0.9,
         };
         let started = Instant::now();
-        let mut worker = RegistrationWorker::new(world);
+        let mut worker = RegistrationWorker::new(world, Game::Poe2);
         worker.request(&image, Some(prior));
         let candidate = loop {
             if let Some(candidate) = worker.take_ready() {
@@ -1075,7 +1083,7 @@ mod tests {
 
     #[test]
     fn registration_acquisition_discards_completed_work_from_a_previous_scene() {
-        let mut worker = RegistrationWorker::new(Arc::new(Vec::new()));
+        let mut worker = RegistrationWorker::new(Arc::new(Vec::new()), Game::Poe2);
         let image = RgbImage::new(320, 240);
         worker.request(&image, None);
         assert!(worker.pending);

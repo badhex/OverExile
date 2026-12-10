@@ -58,6 +58,37 @@ function fixture() {
 
 {
     const f = fixture();
+    const poe1 = {...f.game, captionNormal: 'Path of Exile', internalId: 'poe1'};
+    f.ws.windowList().push(poe1);
+    const getClient = f.ws.getClient;
+    f.ws.getClient = id => id === 43 ? poe1 : getClient(id);
+    assert.equal(f.policy.update(f.lease), 'ready');
+    f.ws.activeWindow = poe1;
+    const lease = {...f.lease, target_id: 43, epoch: '2'};
+    assert.equal(f.policy.update(lease), 'ready');
+    assert.deepEqual(f.constraints, [[poe1, f.projection], [f.projection, f.helper]]);
+    f.ws.activeWindow = f.helper;
+    assert.equal(f.policy.update(lease), 'ready');
+    assert.equal(f.ws.activeWindow, f.helper);
+    assert.equal(f.raised(), 0);
+}
+
+for (const [caption, expected] of [
+    ['Path of Exile (Vulkan)', 'ready'],
+    ['Path of Exile 2 (Vulkan)', 'ready'],
+    ['Path of Exile 2 (Vulkan) — Firefox', 'denied'],
+    ['Path of Exile (Vulkan', 'denied'],
+    ['Path of Exile 2 Wiki', 'denied'],
+    ['Path of Exile 20', 'denied']
+]) {
+    const f = fixture();
+    f.game.captionNormal = caption;
+    assert.equal(f.policy.update(f.lease), expected, caption);
+    assert.equal(f.constrained(f.game, f.projection), expected === 'ready');
+}
+
+{
+    const f = fixture();
     assert.equal(f.policy.update(f.lease), 'ready');
     assert.deepEqual(f.constraints, [[f.game, f.projection], [f.projection, f.helper]],
         'Only the two overlay surfaces should follow the game in the compositor stack');

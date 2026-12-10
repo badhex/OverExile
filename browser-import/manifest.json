@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "OverExile Local Build Export",
   "version": "0.1.0",
-  "description": "Export locally saved Solved Exile PoE2 builds for OverExile.",
+  "description": "Export locally saved Solved Exile builds for Path of Exile 1 or 2 into OverExile.",
   "permissions": ["activeTab", "scripting"],
   "action": {
     "default_title": "Export local Solved Exile builds",

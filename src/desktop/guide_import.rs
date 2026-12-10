@@ -1,4 +1,4 @@
-use overexile::build::guides;
+use overexile::{build::guides, game::Game};
 use serde_json::{json, Value};
 use std::{sync::mpsc, thread};
 
@@ -6,22 +6,22 @@ use std::{sync::mpsc, thread};
 /// guides mid-request, only the most recently requested result is delivered.
 #[derive(Default)]
 pub(super) struct GuideImport {
-    active: Option<(String, mpsc::Receiver<Value>)>,
-    next: Option<(String, String)>,
+    active: Option<(Game, String, mpsc::Receiver<Value>)>,
+    next: Option<(Game, String, String)>,
 }
 
 impl GuideImport {
-    pub(super) fn load(&mut self, request: String, url: String) {
+    pub(super) fn load(&mut self, game: Game, request: String, url: String) {
         if self.active.is_some() {
-            self.next = Some((request, url));
+            self.next = Some((game, request, url));
             return;
         }
         let (send, receive) = mpsc::channel();
-        self.active = Some((request, receive));
+        self.active = Some((game, request, receive));
         let _ = thread::Builder::new()
             .name("guide-import".into())
             .spawn(move || {
-                let response = match guides::load(&url) {
+                let response = match guides::load(game, &url) {
                     Ok(guide) => json!(guide),
                     Err(error) => json!({"error": error.to_string()}),
                 };
@@ -30,7 +30,7 @@ impl GuideImport {
     }
 
     pub(super) fn poll(&mut self) -> Option<String> {
-        let (request, receive) = self.active.as_ref()?;
+        let (game, request, receive) = self.active.as_ref()?;
         let mut result = match receive.try_recv() {
             Ok(value) => value,
             Err(mpsc::TryRecvError::Empty) => return None,
@@ -39,9 +39,10 @@ impl GuideImport {
             }
         };
         result["request"] = json!(request);
+        result["game"] = json!(game);
         self.active = None;
-        if let Some((request, url)) = self.next.take() {
-            self.load(request, url);
+        if let Some((game, request, url)) = self.next.take() {
+            self.load(game, request, url);
             return None;
         }
         let payload = response_payload(result);
@@ -75,7 +76,7 @@ fn response_payload(mut result: Value) -> String {
             }
         }
         if !fits(&payload) {
-            return json!({"request":result["request"],"error":"This guide is too large to import."})
+            return json!({"request":result["request"],"game":result["game"],"error":"This guide is too large to import."})
                 .to_string();
         }
     }

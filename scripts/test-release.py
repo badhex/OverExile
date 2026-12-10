@@ -156,7 +156,7 @@ class ReleaseTests(unittest.TestCase):
             pack.copy_browser_companion(stage)
             folder=stage/'browser-import'
             self.assertEqual({p.name for p in folder.iterdir()},
-                {'manifest.json','collect.js','popup.html','popup.css','popup.js','README.md'})
+                {'manifest.json','device-library.js','collect.js','popup.html','popup.css','popup.js','README.md'})
             manifest=json.loads((folder/'manifest.json').read_text())
             self.assertEqual(set(manifest['permissions']),{'activeTab','scripting'})
             self.assertNotIn('host_permissions',manifest)
@@ -171,7 +171,7 @@ class PackageTests(unittest.TestCase):
         "assets/overexile-banner.svg", "assets/buy-me-a-coffee.png",
         "assets/overexile-live-node-power.png",
         "browser-import/README.md", "browser-import/manifest.json",
-        "browser-import/collect.js", "browser-import/popup.html",
+        "browser-import/device-library.js", "browser-import/collect.js", "browser-import/popup.html",
         "browser-import/popup.css", "browser-import/popup.js",
     }
     APP_FILES = {
@@ -202,7 +202,7 @@ class PackageTests(unittest.TestCase):
         (branding / "private-preview.png").write_bytes(b"Private screenshot")
         companion = source / "browser-import"
         companion.mkdir()
-        for name in ("manifest.json", "collect.js", "popup.html", "popup.css", "popup.js", "README.md"):
+        for name in ("manifest.json", "device-library.js", "collect.js", "popup.html", "popup.css", "popup.js", "README.md"):
             (companion / name).write_text(f"Public companion file {name}")
         (companion / "private-export.json").write_text("Private build export")
         (source / "profile.json").write_text("Private planner profile")

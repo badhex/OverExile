@@ -856,6 +856,16 @@ fn strict_seed_geometry(
     graph_check_with(world, current, refined, 1.45, 65, 25, 0.85, true)
 }
 
+/// Confirm a coarse global fit against distinct full-resolution rendered rings.
+pub(super) fn confirm_current_geometry(
+    image: &RgbImage,
+    surface: TreeSurface,
+    world: &[Point],
+    seed: Registration,
+) -> Option<Registration> {
+    strict_seed_geometry(world, &Pyramid::new_in(image, surface), seed)
+}
+
 fn verified_seeds(
     world: &[Point],
     current: &Pyramid,
@@ -1025,7 +1035,16 @@ pub fn recover_tree_registration(
     nodes: &[WorldNode],
     prior: &Registration,
 ) -> Option<Registration> {
-    let surface = passive_tree_surface(image)?;
+    recover_tree_registration_for_game(image, nodes, prior, Game::Poe2)
+}
+
+pub fn recover_tree_registration_for_game(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    prior: &Registration,
+    game: Game,
+) -> Option<Registration> {
+    let surface = surface_for_game(image, game)?;
     if !surface.can_project()
         || nodes.len() < 30
         || nodes.len() > 20_000
@@ -1054,6 +1073,7 @@ pub fn recover_tree_registration(
 /// projection; at most two missed samples retain a private recovery seed.
 /// Leaving the tree or exhausting this budget requires fresh acquisition.
 pub struct QuickTracker {
+    game: Game,
     previous: Pyramid,
     scratch: Option<Pyramid>,
     world: Vec<Point>,
@@ -1071,7 +1091,16 @@ pub struct QuickTracker {
 
 impl QuickTracker {
     pub fn new(image: &RgbImage, nodes: &[WorldNode], registration: Registration) -> Option<Self> {
-        let surface = passive_tree_surface(image)?;
+        Self::new_for_game(image, nodes, registration, Game::Poe2)
+    }
+
+    pub fn new_for_game(
+        image: &RgbImage,
+        nodes: &[WorldNode],
+        registration: Registration,
+        game: Game,
+    ) -> Option<Self> {
+        let surface = surface_for_game(image, game)?;
         if !surface.can_project()
             || !registration.scale.is_finite()
             || registration.scale <= 0.0
@@ -1089,6 +1118,7 @@ impl QuickTracker {
         }
         graph_check(&world, &previous, registration)?;
         Some(Self {
+            game,
             previous,
             scratch: None,
             world,
@@ -1132,7 +1162,7 @@ impl QuickTracker {
     /// Detect the passive screen and track its current projection in one
     /// call. Hosts can use both results without scanning pixels twice.
     pub fn track_with_detection(&mut self, image: &RgbImage) -> (bool, Option<Registration>) {
-        let Some(surface) = passive_tree_surface(image) else {
+        let Some(surface) = surface_for_game(image, self.game) else {
             self.clear_prior();
             return (false, None);
         };

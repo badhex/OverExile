@@ -4,7 +4,8 @@
   'use strict';
 
   const ORIGIN = 'https://app.solvedexile.com';
-  const PREFIX = 'solved_exile_poe2_';
+  const POE1_PREFIX = 'solved_exile_';
+  const POE2_PREFIX = 'solved_exile_poe2_';
   const PTR_PREFIX = 'solved_exile_poe2_ptr_';
   const MAX_STORAGE = 2 * 1024 * 1024;
   // Larger than any playable passive allocation; also bounds combined
@@ -19,7 +20,7 @@
   const PLAN_TARGET_TTL = 1800;
   const CAPTURE_ACTION_TTL = 15000;
   const CAMERA_SYNC_TTL = 5000;
-  const PENDING_IMPORT = 'overexile:initial-build-pending';
+  const pendingImportKey = game => game==='poe1'?'overexile:poe1:initial-build-pending':'overexile:initial-build-pending';
   const SHOW_ALLOCATED_PREF = 'overexile:show-allocated';
   const HIGHLIGHT_PREF = 'overexile:highlight-colors';
   const DEFAULT_HIGHLIGHT_COLORS = Object.freeze({
@@ -39,8 +40,9 @@
   const IMPORT_TOGGLE = 'button[data-testid="import-paste-toggle"]';
   const IMPORT_INPUT = 'textarea[data-testid="build-import-textarea"]';
   const COMPACT_TREE_TAB = 'button[role="tab"][data-testid="mobile-tab-tree"][aria-controls="tabpanel-tree"]';
-  const POE1_SWITCH = '[data-testid="header-game-poe1"], [data-testid="pob-game-poe1"], [data-testid="first-run-game-poe1"]';
-  const POE1_DISABLED_REASON = 'PoE1 support not available in OverExile yet';
+  const GAME_PICKERS = ['header-game','pob-game','first-run-game','library-build-game','import-account-game'];
+  const gameControls = game => GAME_PICKERS.map(id=>'[data-testid="'+id+'-'+game+'"]').join(',');
+  const GAME_SWITCH = {poe1:gameControls('poe1'),poe2:gameControls('poe2')};
   const TREE_TOOLS = '[data-tree-hud-band] > [data-tree-hud-tools-col]';
   const INSPECTOR_TOGGLE = '[data-testid="desk-toggle-inspector"]';
   const TREE_NODE_TIP = '[data-testid="tree-node-tooltip"][data-node]';
@@ -87,11 +89,20 @@
     }
   }
 
-  function realmPrefix(pathname) {
-    return pathname==='/poe2/ptr'||pathname.startsWith('/poe2/ptr/')?PTR_PREFIX:PREFIX;
+  function routeGame(pathname, rootGame) {
+    // Public build links can finish at / with the active game in the toolbar.
+    if (pathname==='/') return ['poe1','poe2'].includes(rootGame)?rootGame:null;
+    if (/^\/poe1(?:\/|$)/.test(pathname) && !/^\/poe1\/ptr(?:\/|$)/.test(pathname)) return 'poe1';
+    if (/^\/poe2(?:\/|$)/.test(pathname)) return 'poe2';
+    return null;
   }
 
-  function readJson(storage, key, prefix = PREFIX) {
+  function realmPrefix(pathname, game) {
+    if (game==='poe1') return POE1_PREFIX;
+    return /^\/poe2\/ptr(?:\/|$)/.test(pathname)?PTR_PREFIX:POE2_PREFIX;
+  }
+
+  function readJson(storage, key, prefix) {
     try { return parseStoredJson(storage.getItem(prefix + key)); }
     catch (_) { return null; }
   }
@@ -129,7 +140,7 @@
     return [...new Set(values.filter(validNode))].sort((a, b) => a - b);
   }
 
-  function readLocalLibrary(storage, prefix = PREFIX) {
+  function readLocalLibrary(storage, prefix) {
     try {
       const raw = storage.getItem(prefix + 'builds_v1');
       // An absent key can result from an account migration. A present but
@@ -159,8 +170,15 @@
     return hash.toString(16).padStart(8,'0');
   }
 
+  let previousCode, previousFingerprint;
   function codeSource(code) {
-    return 'code:'+sourceHash(code)+sourceHash(code,0x050c5d1f);
+    // A device save can retain the entire PoB as its sourceValue. The same
+    // code is checked on each layout update while that build is selected.
+    if (code!==previousCode) {
+      previousCode=code;
+      previousFingerprint='code:'+sourceHash(code)+sourceHash(code,0x050c5d1f);
+    }
+    return previousFingerprint;
   }
 
   const isBaselineSource=value=>typeof value==='string' && /^build:[a-f0-9]{24}$/.test(value);
@@ -179,7 +197,7 @@
       sourceHash(JSON.stringify(baseline.meta.meta));
   }
 
-  function readActive(storage, libraryStorage = storage, prefix = PREFIX) {
+  function readActive(storage, libraryStorage, prefix) {
     const active = readJson(storage, 'active_build',prefix);
     if (!active || !['local','cloud'].includes(active.scope) || !validId(active.id) ||
         typeof active.sourceValue !== 'string' || !active.sourceValue) return null;
@@ -213,11 +231,9 @@
   }
 
   function readSelection(storage, ui = {}, tabStorage = null, pathname = '/poe2') {
-    if (ui.loading) return null;
-    // Solved Exile keeps Live and PTR model/library data separately,
-    // even when both use tree_version 5. Never reuse the other realm's
-    // stored pair or active ID while the current route is changing.
-    const prefix=realmPrefix(pathname);
+    const game=routeGame(pathname,ui.game);
+    if (ui.loading || !game || (ui.game && ui.game!==game)) return null;
+    const prefix=realmPrefix(pathname,game);
     // A tab can have a newer calculation than persisted localStorage.
     // Take the model/display/active record from the same store; a partial
     // tab transition must not fall back to a stale global calculation.
@@ -251,12 +267,14 @@
     // a different build (including the default draft on a fresh profile).
     // Compare opaque calculation state only within this page. Never send
     // its values, URLs, build codes, or unrelated storage through IPC.
-    if (!model || model.v !== 1 || model.game !== 'poe2' ||
+    if (!model || model.v !== 1 || model.game !== game ||
         !display || display.v !== 1 ||
         typeof model.token !== 'string' || !model.token || model.token !== display.token ||
         typeof model.item_view !== 'string' || !model.item_view || model.item_view !== display.item_view ||
-        !view || view.reply !== 'view' || view.game !== 2 ||
-        !Number.isSafeInteger(view.tree_version) || view.tree_version < 1 || view.tree_version > 255) return null;
+        !view || view.reply !== 'view' ||
+        (game==='poe2' ? view.game!==2 : view.game!==undefined && view.game!==1) ||
+        !Number.isSafeInteger(view.tree_version) || view.tree_version < 1 ||
+        view.tree_version > (game==='poe2'?255:65535)) return null;
 
     // A coherent stored pair may still describe the previous build.
     // Check independent, real visible calculation counters when present.
@@ -270,6 +288,8 @@
     const currentEvidence=evidence.every(([live,stored])=>
       Number.isSafeInteger(live)&&Number.isSafeInteger(stored)&&live===stored);
     const sourceLinked=!!active&&(model.savedSource===active.sourceValue ||
+      (active.scope==='local' && active.sourceValue===active.libraryCode &&
+       model.savedSource===codeSource(active.libraryCode)) ||
       (model.savedSource===undefined && currentEvidence &&
        isBaselineSource(active.sourceValue) &&
        savedBaselineSource(model)===active.sourceValue));
@@ -314,8 +334,10 @@
     }
     const name = liveName || savedName;
     const nodes = ids(view.nodes, true);
+    // PoE1 reports ordinary passive IDs and has no weapon-set allocations.
+    const nodeModes=game==='poe1'?[]:view.node_modes;
     if (!nodes || (!sourceLinked && !nodes.length) ||
-        !Array.isArray(view.node_modes) || view.node_modes.length > MAX_NODES) return null;
+        !Array.isArray(nodeModes) || nodeModes.length > MAX_NODES) return null;
 
     const planned = new Set(nodes);
     const weapons = new Map();
@@ -323,7 +345,7 @@
     // A value of 0 means shared allocation; current views also use 3
     // for the combined weapon-set mode. Keep it in the consistency check
     // but not as an exclusive assignment in the native 1/2 guide format.
-    for (const mode of view.node_modes) {
+    for (const mode of nodeModes) {
       if (!Array.isArray(mode) || mode.length < 2 || !validNode(mode[0]) ||
           ![0, 1, 2, 3].includes(mode[1])) return null;
       const [id, set] = mode;
@@ -332,7 +354,7 @@
       weapons.set(id, set);
     }
     const build = {
-      id: sourceLinked?active.id:'overexile-current-draft',
+      game, id: sourceLinked?active.id:'overexile-current-draft',
       name: name || 'Saved build',
       tree_version: view.tree_version, nodes,
       weapon_sets: [...weapons].filter(([,set])=>set!==3)
@@ -530,13 +552,17 @@
 
   const win = window;
   const doc = win.document;
+  let selectedGame = ['poe1','poe2'].includes(win.__overexileGame)?win.__overexileGame:routeGame(win.location.pathname)||'poe2';
+  let poe2Home = win.__overexilePlannerUrl===ORIGIN+'/poe2/ptr'?'/poe2/ptr':'/poe2';
+  let redirectingFrom=null;
+  if (correctPlannerRoute()) return;
   const appVersion = typeof win.__overexileVersion==='string' && win.__overexileVersion.length<=100 &&
     /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(win.__overexileVersion) ? win.__overexileVersion : '';
   // The Qt layer-shell host cannot keep Chromium's native HTML select
   // popup mapped and its inline native picker also drops option clicks.
   // Other browser hosts retain their unmodified browser controls.
   const nativeListboxes = win.__overexileNativeListboxes===true;
-  const guideImport = typeof createMobalyticsImport === 'function' ? createMobalyticsImport(win, post) : null;
+  const guideImport = typeof createMobalyticsImport === 'function' ? createMobalyticsImport(win, post, ()=>liveRoute()?selectedGame:null) : null;
   const CSS = `
 [data-overexile-guide] {
   margin: 6px 0; padding: 10px 14px; border: 1px solid var(--border-card,#494653);
@@ -592,7 +618,7 @@ body:has([data-testid="observatory"]) > [data-modal-action-host]:has(button[data
 body > .animate-shell-in, [data-build-root].animate-shell-in {
   animation: none !important; transform: none !important;
 }
-:is(${POE1_SWITCH})[aria-disabled="true"], [data-overexile-library-lock]:disabled {
+[data-overexile-game-lock][aria-disabled="true"] {
   opacity: .45 !important; cursor: not-allowed !important;
 }
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]),
@@ -1033,6 +1059,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   let scheduled = false;
   let timerStarted = false;
   let restore = null;
+  let awaitingImport=!!win.__overexileImportReady;
   let savedOpen = null;
   let searchFocusRequest = null;
   let importFocusRequest = null;
@@ -1075,8 +1102,52 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return readSelection(storage(),ui,tab,win.location.pathname);
   }
 
+  function toolbarGame() {
+    const current=doc.querySelector('[data-testid^="header-game-poe"][aria-current="page"], [data-testid^="pob-game-poe"][aria-current="page"]');
+    return current?.dataset.testid.split('-').pop();
+  }
+
+  function pageGame() {
+    return routeGame(win.location.pathname,win.location.pathname==='/'?toolbarGame():null);
+  }
+
   function liveRoute() {
-    return win.location.pathname === '/poe2' || win.location.pathname.startsWith('/poe2/');
+    return pageGame()===selectedGame;
+  }
+
+  function correctPlannerRoute() {
+    const game=pageGame();
+    if (!game || game===selectedGame) {
+      redirectingFrom=null;
+      if (game==='poe2' && win.location.pathname!=='/')
+        poe2Home=realmPrefix(win.location.pathname,game)===PTR_PREFIX?'/poe2/ptr':'/poe2';
+      return false;
+    }
+    // An external build or a client-side route change can reach the other
+    // planner without pressing one of its game switches. Let sign-in and
+    // public-build resolver pages finish until they expose a planner game.
+    if (redirectingFrom!==win.location.href) {
+      redirectingFrom=win.location.href;
+      win.location.replace(selectedGame==='poe1'?'/poe1':poe2Home);
+    }
+    return true;
+  }
+
+  function setGame(game) {
+    if (!['poe1','poe2'].includes(game)) return false;
+    if (selectedGame!==game) {
+      selectedGame=game;
+      win.__overexileGame=game;
+      redirectingFrom=null;
+      restore=null;
+      savedOpen=null;
+      guideImport?.mount(false);
+      guideSession=null;
+      gamePanels=[];selectedGuide=null;guideContext=0;guideTree=false;
+      clearCameraSync();
+    }
+    schedule();
+    return true;
   }
 
   function rawRect(element) {
@@ -1143,6 +1214,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const pointsText=visible(points,viewport)?boundedText(points.textContent,8):'';
     const level=/^Lv\s*(\d{1,3})\b/.exec(text('[data-testid="character-readout-name"]'));
     return {
+      game: toolbarGame(),
       name: boundedText(title?.textContent,240),
       draft: title?.hasAttribute('data-unnamed')===true,
       savedIndicator: visible(save,viewport) && save.getAttribute('data-tone')==='quiet' &&
@@ -1150,7 +1222,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       pointsUsed: /^\d{1,4}$/.test(pointsText)?Number(pointsText):undefined,
       level: level?Number(level[1]):undefined,
       ascendancy: text('[data-testid="character-readout-ascendancy"]'),
-      loading: visible(doc.querySelector('[data-testid="header-loading-bar"]'), viewport),
+      loading: awaitingImport || visible(doc.querySelector('[data-testid="header-loading-bar"]'), viewport),
       skillGroup: skillGroup ? Number(skillGroup[1])+1 : undefined,
       searchQuery, searchIds,
       selectedIds: collect('[data-node-id][aria-selected="true"], [data-passive-id][aria-selected="true"]')
@@ -2090,35 +2162,61 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     selectConfigSection(pane);
   }
 
-  let lastLibraryCorrection = null;
-  function matchLibraryGame() {
-    if (!liveRoute()) return;
-    const own = doc.querySelector('[data-testid="library-build-game-poe2"]');
-    const other = doc.querySelector('[data-testid="library-build-game-poe1"]');
-    if (!own || !other) { lastLibraryCorrection=null; return; }
-    if (!other.disabled) {
-      other.setAttribute('data-overexile-library-lock','');
-      other.disabled=true;
-    }
-    if (own.getAttribute('aria-pressed')==='true') lastLibraryCorrection=null;
-    else if (!own.disabled && lastLibraryCorrection!==own) {
-      lastLibraryCorrection=own;
-      own.click();
-    }
-  }
-
-  function disablePoe1() {
-    for (const element of doc.querySelectorAll(POE1_SWITCH)) {
+  const pickerAttempts=new WeakMap();
+  const lockAttribute='data-overexile-game-lock';
+  const lockFields=element=>['aria-disabled','title','tabindex',...(element.tagName==='A'?['href','role']:['disabled'])];
+  function matchGameControls() {
+    const other=selectedGame==='poe1'?'poe2':'poe1';
+    for (const element of doc.querySelectorAll(GAME_SWITCH[other])) {
+      // Retain the site's actual href, role and tab order if it clones a
+      // toolbar section while this game switch is locked.
+      if (!element.hasAttribute(lockAttribute))
+        element.setAttribute(lockAttribute,JSON.stringify(lockFields(element).map(name=>element.getAttribute(name))));
       setAttr(element,'aria-disabled','true');
-      setAttr(element,'title',POE1_DISABLED_REASON);
+      setAttr(element,'title','OverExile is following Path of Exile '+selectedGame.slice(-1));
       setAttr(element,'tabindex','-1');
       if (element.tagName==='A') {
-        // Removing href also prevents native middle-click/new-tab
-        // navigation. Keep an explicitly disabled accessible link.
         if (element.hasAttribute('href')) element.removeAttribute('href');
         setAttr(element,'role','link');
       } else if (element.tagName==='BUTTON'&&!element.disabled) element.disabled=true;
     }
+    for (const element of doc.querySelectorAll(GAME_SWITCH[selectedGame])) {
+      if (element.hasAttribute(lockAttribute)) {
+        const previous=parseStoredJson(element.getAttribute(lockAttribute));
+        lockFields(element).forEach((name,index)=>{
+          const value=previous?.[index];
+          if (typeof value==='string') setAttr(element,name,value);
+          else element.removeAttribute(name);
+        });
+        element.removeAttribute(lockAttribute);
+      }
+      if (!element.matches('button[aria-checked="false"], button[aria-pressed="false"]') || element.disabled) {
+        pickerAttempts.delete(element);
+        continue;
+      }
+      // Use the site's own selection action. Hydration may attach it to the
+      // same button after the first attempt without replacing any markup.
+      const now=Date.now();
+      if (now-(pickerAttempts.get(element) || 0)>=350) {
+        pickerAttempts.set(element,now);
+        element.click();
+      }
+    }
+  }
+
+  function blockOtherGame(event) {
+    const target=event.target;
+    if (!(target instanceof win.Element)) return;
+    const other=selectedGame==='poe1'?'poe2':'poe1';
+    // The welcome radiogroup navigates its own item array on arrow keys,
+    // including disabled DOM radios.
+    const radioKey=event.type.startsWith('key') &&
+      ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key) &&
+      target.closest('[data-testid="first-run-game-'+selectedGame+'"]');
+    if (!radioKey && (!target.closest(GAME_SWITCH[other]) ||
+        (event.type.startsWith('key') && !['Enter',' ','Spacebar'].includes(event.key)))) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   }
 
   function fitToolbar(header,tablist) {
@@ -2296,7 +2394,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   function ascendancyPlanKey(build) {
-    return build ? JSON.stringify([realmPrefix(win.location.pathname),build.id,build.name,
+    return build ? JSON.stringify([realmPrefix(win.location.pathname,selectedGame),build.id,build.name,
       build.tree_version,build.ascendancy||'',build.nodes,build.weapon_sets]) : '';
   }
 
@@ -3329,6 +3427,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   function ensureElements() {
     if (!doc.body || !doc.documentElement) return false;
     if (!style) {
+      // The server initially renders only a loading shell. Inserting our
+      // siblings before React hydrates it can force a full client remount.
+      if (!doc.querySelector(DESK_HEADER+', [data-build-root], [data-testid="pob-viewport"], '+
+          '[data-testid="settings-sheet"], '+DIALOG)) return false;
       style = doc.createElement('style');
       style.setAttribute('data-overexile-style', '');
       style.textContent = CSS;
@@ -3515,10 +3617,11 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return true;
   }
 
-  function clearPending(id) {
+  function clearPending(id,game) {
     try {
       const store = storage();
-      if (store?.getItem(PENDING_IMPORT) === id) store.removeItem(PENDING_IMPORT);
+      const key=pendingImportKey(game);
+      if (store?.getItem(key) === id) store.removeItem(key);
     } catch (_) { /* Site remains usable when storage is unavailable. */ }
   }
 
@@ -3612,25 +3715,25 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   function finishRestore(clear) {
-    if (clear && restore) clearPending(restore.id);
+    if (clear && restore) clearPending(restore.id,restore.game);
     restore = null;
     refreshStatus();
   }
 
   function updateRestore(viewport, selected) {
     if (!restore) return;
+    const prefix=realmPrefix(win.location.pathname,selectedGame);
+    if (Date.now() > restore.deadline || !liveRoute() || selectedGame!==restore.game || prefix===PTR_PREFIX) {
+      finishRestore(false);
+      return;
+    }
     if (selected?.id === restore.id) {
       finishRestore(true);
       return;
     }
-    // The browser import's pending saved ID belongs to the Live library.
-    // Never open that build while the planner is displaying its PTR copy.
-    if (Date.now() > restore.deadline || !liveRoute() || realmPrefix(win.location.pathname)!==PREFIX) {
-      finishRestore(false);
-      return;
-    }
-    const linked = readActive(storage());
-    if (!linked || linked.active.scope !== 'local' || !linked.row || linked.active.id !== restore.id) {
+    const store=storage(), linked=readActive(store,store,prefix);
+    if (!linked || linked.active.scope !== 'local' || !validLibraryCode(linked.active.libraryCode) ||
+        linked.active.id !== restore.id) {
       finishRestore(!!linked);
       return;
     }
@@ -3669,11 +3772,11 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   function update() {
     scheduled = false;
-    matchLibraryGame();
+    if (correctPlannerRoute()) return;
     if (!ensureElements()) return;
+    matchGameControls();
     showSavedOpenError();
     guideImport?.mount(liveRoute() && preferredMode !== 'collapsed');
-    disablePoe1();
     const viewport = [win.innerWidth, win.innerHeight];
     if (cameraSync&&!cameraSourceMatches(cameraSync,viewport)) clearCameraSync();
     if (!viewport.every(value => Number.isFinite(value) && value > 0)) return;
@@ -3791,14 +3894,15 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const search_query=mode!=='collapsed'&&layout.tree?ui?.searchQuery||'':'';
     const search_ids=search_query?ui.searchIds:[];
     const planner_dirty=!!ui&&!!doc.querySelector(DESK_HEADER+' [data-testid="desk-save"] .desk-tb-save-dot');
-    const planner_ptr=ui?realmPrefix(win.location.pathname)===PTR_PREFIX:undefined;
+    const planner_game=ui?selectedGame:undefined;
+    const planner_ptr=planner_game==='poe2'?realmPrefix(win.location.pathname,selectedGame)===PTR_PREFIX:undefined;
     const state = {mode, tree: !guide&&mode!=='collapsed'&&layout.tree, interactive:guide?true:mode!=='collapsed'&&layout.interactive,
       ...(guide?{game_panel:guide.kind}:{}), ...(guide?.frame?{guide_frame:guide.frame}:{}),
       ...(guideContext?{guide_context:guideContext}:{}),
       ...(passiveButtons && !guide?{guide_buttons:passiveButtons.input}:{}),
       ...(guide?.editing?{guide_editing:true}:{}),
       show_allocated:showAllocated, highlight_colors:highlightColors,
-      ...readNodePower(viewport),search_query,search_ids,planner_dirty,planner_ptr,rects,panel_rects:inputPanels,build,viewport};
+      ...readNodePower(viewport),search_query,search_ids,planner_dirty,planner_game,planner_ptr,rects,panel_rects:inputPanels,build,viewport};
     const stateKey = JSON.stringify(state);
     if (stateKey !== lastStateKey) {
       // Never carry old marker positions forward after a selection or a
@@ -3851,29 +3955,54 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   Object.defineProperty(win, '__overexile', {
-    value: Object.freeze({setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch,
+    value: Object.freeze({setGame,setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch,
       receiveMobalytics:payload=>guideImport?.receive(payload)}),
     configurable: false, enumerable: false
   });
 
   // Seeding this ID is an explicit first-run import action by the native
   // host. Ordinary navigation and subsequent launches leave the site alone.
-  const initialId = win.__overexileInitialBuild;
-  if (liveRoute() && validId(initialId)) {
-    restore = {id: initialId, step: 'wait', deadline: Date.now() + 30000};
+  const initialGame=selectedGame;
+  if (awaitingImport || validId(win.__overexileInitialBuild)) {
+    let interrupted=false;
     const cancelOnUserInput = event => {
       if (!event.isTrusted) return;
+      interrupted=true;
       if (restore) finishRestore(true);
-      else clearPending(initialId);
+      else if (selectedGame===initialGame && liveRoute() && realmPrefix(win.location.pathname,initialGame)!==PTR_PREFIX)
+        clearPending(win.__overexileInitialBuild,initialGame);
       doc.removeEventListener('pointerdown', cancelOnUserInput, true);
       doc.removeEventListener('keydown', cancelOnUserInput, true);
     };
     doc.addEventListener('pointerdown', cancelOnUserInput, {capture: true, passive: true});
     doc.addEventListener('keydown', cancelOnUserInput, {capture: true, passive: true});
+    const armRestore=()=>{
+      awaitingImport=false;
+      const id=win.__overexileInitialBuild;
+      if (selectedGame!==initialGame || !liveRoute() || !validId(id) ||
+          realmPrefix(win.location.pathname,initialGame)===PTR_PREFIX) return;
+      if (interrupted) clearPending(id,initialGame);
+      else restore={id,game:initialGame,step:'wait',deadline:Date.now()+30000};
+    };
+    if (awaitingImport) win.__overexileImportReady.then(()=>{armRestore();schedule();});
+    else armRestore();
   }
 
+  for (const type of ['pointerdown','click','auxclick','contextmenu','keydown','keyup'])
+    doc.addEventListener(type,blockOtherGame,{capture:true,passive:false});
+
+  let waitingForSite=null;
   function start() {
-    if (timerStarted || !ensureElements()) return;
+    if (timerStarted) return;
+    if (!ensureElements()) {
+      if (!waitingForSite && doc.documentElement) {
+        waitingForSite=new MutationObserver(start);
+        waitingForSite.observe(doc.documentElement,{childList:true,subtree:true});
+      }
+      return;
+    }
+    waitingForSite?.disconnect();
+    waitingForSite=null;
     timerStarted = true;
     installNativeListboxes();
     new MutationObserver(records => {
@@ -3904,25 +4033,6 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     doc.addEventListener('transitionend',event=>{
       if (event.target instanceof win.Element&&event.target.matches(SITE_HINT)) schedule();
     },{capture:true,passive:true});
-    // Block the unsupported choice in the toolbar and welcome dialog,
-    // including delegated handlers on the site's radio group.
-    const blockPoe1=event=>{
-      if (!(event.target instanceof win.Element)) return;
-      const welcome=event.target.closest('[data-testid="first-run-game-poe2"]');
-      if (welcome && event.type.startsWith('key') &&
-          ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key) &&
-          welcome.closest('[role="radiogroup"]')?.querySelectorAll('[role="radio"]:not(:disabled)').length===1) {
-        // The site's roving radio handler selects from its own two-item array
-        // even when the other DOM button is disabled.
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        return;
-      }
-      if (!event.target.closest(POE1_SWITCH)) return;
-      if (event.type.startsWith('key')&&!['Enter',' ','Spacebar'].includes(event.key)) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
     // Capture before the real site's document-level delegates. Ordinary
     // trusted events still reach those handlers unless a held gesture is
     // the one canceling the handoff.
@@ -3930,8 +4040,6 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       win.addEventListener(type,cancelCameraOnInput,{capture:true,passive:false});
     for (const type of ['pointermove','pointerup','pointercancel','mousedown','mousemove','mouseup','click','auxclick','contextmenu'])
       win.addEventListener(type,guardCameraPointer,{capture:true,passive:false});
-    for (const type of ['pointerdown','click','auxclick','contextmenu','keydown','keyup'])
-      doc.addEventListener(type,blockPoe1,{capture:true,passive:false});
     doc.addEventListener('click',focusBuildImport,{capture:true,passive:true});
     doc.addEventListener('click',rememberSavedOpen,{capture:true,passive:true});
     // Compact Config uses a native section picker. Let the site handle all

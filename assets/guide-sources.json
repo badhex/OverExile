@@ -2,9 +2,9 @@
   {"id":"mobalytics","name":"Mobalytics","hosts":["mobalytics.gg","www.mobalytics.gg"],"help":"Published PoE 2 build guides and their variants."},
   {"id":"maxroll","name":"Maxroll","hosts":["maxroll.gg","www.maxroll.gg"],"help":"PoE 2 build guides, planners and Path of Building shares."},
   {"id":"vault","name":"PoE2 Vault","hosts":["poe2vault.com","www.poe2vault.com"],"help":"Individual PoE 2 build guides with published recommendations."},
-  {"id":"poevault","name":"PoE Vault","hosts":["poe-vault.com","www.poe-vault.com"],"help":"PoE 2 guide articles that publish a supported build or planner link."},
-  {"id":"poebuilds","name":"PoEBuilds.cc","hosts":["poebuilds.cc","www.poebuilds.cc"],"help":"PoE 2 build detail pages with a supported planner or build link."},
+  {"id":"poevault","name":"PoE Vault","hosts":["poe-vault.com","www.poe-vault.com"],"help":"PoE 2 guide articles that publish a supported build or planner link.","poe1":"PoE 1 guide articles with a public Path of Building share."},
+  {"id":"poebuilds","name":"PoEBuilds.cc","hosts":["poebuilds.cc","www.poebuilds.cc"],"help":"PoE 2 build detail pages with a supported planner or build link.","poe1":"PoE 1 build guides that link to a supported Path of Building share."},
   {"id":"raid","name":"RaidDex","hosts":["raiddex.com","www.raiddex.com"],"help":"Published Path of Exile 2 build pages."},
-  {"id":"pobb","name":"pobb.in","hosts":["pobb.in","www.pobb.in"],"help":"Path of Building 2 share links."},
-  {"id":"ninja","name":"poe.ninja","hosts":["poe.ninja","www.poe.ninja"],"help":"PoE 2 Path of Building share links under /poe2/pob/."}
+  {"id":"pobb","name":"pobb.in","hosts":["pobb.in","www.pobb.in"],"help":"Path of Building 2 share links.","poe1":"Path of Building share links for PoE 1."},
+  {"id":"ninja","name":"poe.ninja","hosts":["poe.ninja","www.poe.ninja"],"help":"PoE 2 Path of Building share links under /poe2/pob/.","poe1":"PoE 1 Path of Building share links under /pob/."}
 ]

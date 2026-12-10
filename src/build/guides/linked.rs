@@ -1,6 +1,7 @@
 //! Resolve only the build sources attached to the requested article or video.
-use super::{get_text, slug, source, Guide, Variant};
+use super::{get_text, share_endpoint, slug, source, Guide, Variant};
 use crate::build::mobalytics::author;
+use crate::game::Game;
 use anyhow::{bail, ensure, Context, Result};
 use scraper::{ElementRef, Html, Selector};
 use std::{collections::HashSet, fmt::Write as _};
@@ -21,7 +22,7 @@ struct Article {
     links: Vec<(String, Url)>,
 }
 
-fn read(url: &Url, html: &str, publisher: &str) -> Result<Article> {
+fn read(game: Game, url: &Url, html: &str, publisher: &str) -> Result<Article> {
     let doc = Html::parse_document(html);
     let title = doc
         .select(&css("main h1"))
@@ -51,9 +52,10 @@ fn read(url: &Url, html: &str, publisher: &str) -> Result<Article> {
         card
     } else {
         let article = doc
-            .select(&css(
-                "main article [class*='ArticleContent_article_content']",
-            ))
+            .select(&css(match game {
+                Game::Poe1 => "main article.textile-content",
+                Game::Poe2 => "main article [class*='ArticleContent_article_content']",
+            }))
             .next()
             .context("This PoE Vault page has no published build guide.")?;
         for block in article.select(&css("h2,h3,h4,p,li")) {
@@ -76,9 +78,14 @@ fn read(url: &Url, html: &str, publisher: &str) -> Result<Article> {
         let Some(link_url) = link.attr("href").and_then(|h| url.join(h).ok()) else {
             continue;
         };
-        let Ok(provider) = source(&link_url) else {
+        let Ok(provider) = source(game, &link_url) else {
             continue;
         };
+        if matches!(provider.id, "pobb" | "ninja")
+            && share_endpoint(game, provider.id, &link_url).is_err()
+        {
+            continue;
+        }
         if provider.id == "poebuilds" || (provider.id == "poevault" && publisher != "poebuilds") {
             continue;
         }
@@ -91,7 +98,7 @@ fn read(url: &Url, html: &str, publisher: &str) -> Result<Article> {
     }
     ensure!(
         !links.is_empty(),
-        "This guide does not publish a supported PoE2 build or planner link."
+        "Open a guide article or PoB chapter that publishes a supported {game} build link."
     );
     ensure!(
         links.len() <= 16,
@@ -107,27 +114,29 @@ fn read(url: &Url, html: &str, publisher: &str) -> Result<Article> {
     })
 }
 
-pub(super) fn load(url: &Url) -> Result<Guide> {
-    let publisher = source(url)?;
+pub(super) fn load(game: Game, url: &Url) -> Result<Guide> {
+    let publisher = source(game, url)?;
     let path: Vec<_> = url.path().trim_matches('/').split('/').collect();
     let valid = if publisher.id == "poebuilds" {
-        matches!(path.as_slice(),["poe2","build",id] if slug(id))
+        matches!(path.as_slice(),[realm,"build",id] if *realm == game.as_str() && slug(id))
+    } else if game == Game::Poe1 {
+        matches!(path.as_slice(), ["guides", id] if slug(id))
     } else {
         path.len() >= 3 && path[0] == "poe2" && path.iter().all(|p| slug(p))
     };
-    ensure!(valid, "Choose an individual PoE2 build detail page.");
-    let article = read(url, &get_text(url, &publisher.hosts)?, publisher.id)?;
-    resolve(article, publisher.id, |url| super::load(url.as_str()))
-}
-
-fn is_share(url: &Url) -> bool {
-    source(url).is_ok_and(|s| {
-        matches!(s.id, "ninja" | "pobb")
-            || (s.id == "maxroll" && url.path().starts_with("/poe2/pob/"))
+    ensure!(valid, "Choose an individual {game} build detail page.");
+    let article = read(game, url, &get_text(url, &publisher.hosts)?, publisher.id)?;
+    resolve(game, article, publisher.id, |url| {
+        super::load(game, url.as_str())
     })
 }
 
+fn is_share(game: Game, url: &Url) -> bool {
+    source(game, url).is_ok_and(|s| share_endpoint(game, s.id, url).is_ok())
+}
+
 fn resolve(
+    game: Game,
     article: Article,
     publisher: &str,
     mut load: impl FnMut(&Url) -> Result<Guide>,
@@ -135,7 +144,7 @@ fn resolve(
     let mut targets = article.links;
     if publisher == "poebuilds" {
         // An index card often links both an article and that article's raw PoB.
-        targets.sort_by_key(|(_, u)| is_share(u));
+        targets.sort_by_key(|(_, u)| is_share(game, u));
     }
     let mut cited_shares = HashSet::new();
     let mut names = HashSet::new();
@@ -156,9 +165,9 @@ fn resolve(
                     .with_context(|| format!("Could not import the linked build {label}."))
             }
         };
-        if publisher == "poebuilds" && !is_share(&target) {
+        if publisher == "poebuilds" && !is_share(game, &target) {
             if let Some(full) = &guide.full_guide {
-                let document = author::document(&full.code)?;
+                let document = author::document_for(game, &full.code)?;
                 if let Some(notes) = document
                     .get_child("Notes")
                     .and_then(xmltree::Element::get_text)
@@ -166,7 +175,7 @@ fn resolve(
                     for url in notes
                         .split_whitespace()
                         .filter_map(|t| Url::parse(t).ok())
-                        .filter(is_share)
+                        .filter(|u| is_share(game, u))
                     {
                         cited_shares.insert(url);
                     }
@@ -175,7 +184,7 @@ fn resolve(
         }
         // Index cards label their shares by host. Give each setup the source
         // build name or share ID so two links to the same host stay selectable.
-        let label = if label.is_empty() || source(&target)?.hosts.contains(&label.as_str()) {
+        let label = if label.is_empty() || source(game, &target)?.hosts.contains(&label.as_str()) {
             guide.title.clone()
         } else {
             label
@@ -209,7 +218,7 @@ fn resolve(
         if first.code == other.code {
             continue;
         }
-        let mut doc = author::document(&other.code)?;
+        let mut doc = author::document_for(game, &other.code)?;
         // A lone, unnamed setup still needs a visible name in the loadout chooser.
         for (section, set) in [
             ("Tree", "Spec"),
@@ -231,7 +240,8 @@ fn resolve(
         }
         let mut xml = Vec::new();
         doc.write(&mut xml)?;
-        first.code = author::combine(&first.code, std::str::from_utf8(&xml)?, &first_label)?;
+        first.code =
+            author::combine_for(game, &first.code, std::str::from_utf8(&xml)?, &first_label)?;
         if guide.variants.len() == 1 && first_label != label {
             guide.variants[0].name = first_label.clone();
         }
@@ -256,15 +266,15 @@ fn resolve(
     if !errors.is_empty() {
         write!(notes, "\n\nUnavailable build links\n{}", errors.join("\n"))?;
     }
-    append(&mut guide, &article.title, &notes)?;
+    append(game, &mut guide, &article.title, &notes)?;
     Ok(guide)
 }
 
-fn append(guide: &mut Guide, title: &str, notes: &str) -> Result<()> {
+fn append(game: Game, guide: &mut Guide, title: &str, notes: &str) -> Result<()> {
     guide.title = title.to_owned();
     if let Some(full) = &mut guide.full_guide {
         full.name = title.to_owned();
-        let mut document = author::document(&full.code)?;
+        let mut document = author::document_for(game, &full.code)?;
         if let Some(build) = document.get_mut_child("Build") {
             build
                 .attributes
@@ -274,7 +284,7 @@ fn append(guide: &mut Guide, title: &str, notes: &str) -> Result<()> {
         full.code = author::write_code(&document)?;
     }
     for v in &mut guide.variants {
-        v.code = author::append_notes(&v.code, notes)?;
+        v.code = author::append_notes_for(game, &v.code, notes)?;
     }
     Ok(())
 }
@@ -282,6 +292,20 @@ fn append(guide: &mut Guide, title: &str, notes: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_the_poe1_vault_article_without_related_or_sidebar_builds() {
+        let url =
+            Url::parse("https://www.poe-vault.com/guides/lacerate-gladiator-build-guide").unwrap();
+        let html = r#"<main><article class="article | chapternumber | textile-content">
+        <header><h1>Lacerate Gladiator</h1></header><h2>Path of Building</h2>
+        <p>Equip axes. <a href="https://pobb.in/gladiator">Complete PoB</a></p>
+        </article><aside><a href="https://pobb.in/other">Another build</a></aside></main>"#;
+        let article = read(Game::Poe1, &url, html, "poevault").unwrap();
+        assert_eq!(article.links.len(), 1);
+        assert_eq!(article.links[0].1.path(), "/gladiator");
+        assert!(article.notes.contains("Equip axes."));
+    }
+
     #[test]
     fn retains_distinct_video_shares_and_skips_a_raw_mirror_already_in_the_article() {
         let mirror = "https://pobb.in/first";
@@ -297,7 +321,7 @@ mod tests {
             ],
         };
         let mut loaded = Vec::new();
-        let combined = resolve(page, "poebuilds", |u| {
+        let combined = resolve(Game::Poe2, page, "poebuilds", |u| {
             loaded.push(u.as_str().to_owned());
             let (name, id, note) = if u.as_str() == planner {
                 ("Starter", "12", mirror)
@@ -306,7 +330,7 @@ mod tests {
             };
             let xml = format!(r#"<PathOfBuilding2><Build buildName="{name}"/><Tree activeSpec="1"><Spec nodes="{id}"/></Tree><Items activeItemSet="1"><Item id="1">{name} boots</Item><ItemSet id="1"><Slot name="Boots" itemId="1"/></ItemSet></Items><Skills activeSkillSet="1"><SkillSet id="1"/></Skills><Config activeConfigSet="1"><ConfigSet id="1"/></Config></PathOfBuilding2>"#);
             let doc = xmltree::Element::parse(xml.as_bytes())?;
-            super::super::pob::from_code(name, &author::write_code(&doc)?, note)
+            super::super::pob::from_code(Game::Poe2, name, &author::write_code(&doc)?, note)
         }).unwrap();
         assert_eq!(loaded, [planner, other]);
         assert_eq!(
@@ -360,10 +384,11 @@ mod tests {
         let page = r#"<main><h1>Chosen build</h1><div class="build-card"><a class="build-card-title" href="https://www.youtube.com/watch?v=chosen">Chosen</a><a class="build-card-tag--ext" href="https://pobb.in/current">PoB</a></div>
         <div class="build-card"><a class="build-card-title" href="https://www.youtube.com/watch?v=related">Related</a><a class="build-card-tag--ext" href="https://pobb.in/different">PoB</a></div></main>"#;
         let u = Url::parse("https://poebuilds.cc/poe2/build/chosen").unwrap();
-        let article = read(&u, page, "poebuilds").unwrap();
+        let article = read(Game::Poe2, &u, page, "poebuilds").unwrap();
         assert_eq!(article.links.len(), 1);
         assert_eq!(article.links[0].1.path(), "/current");
         assert!(read(
+            Game::Poe2,
             &u,
             &page.replace("https://pobb.in/current", "https://example.net/current"),
             "poebuilds"

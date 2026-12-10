@@ -1,6 +1,6 @@
 // Extend the site's existing Import sheet. Let Solved Exile parse the
 // guide or individual variant through its normal local PoB build importer.
-function createMobalyticsImport(win, post) {
+function createMobalyticsImport(win, post, getGame) {
   const doc = win.document;
   const sources = typeof guideSources === 'undefined' ? [] : guideSources;
   const pasteSection = '[data-testid="import-paste-section"]';
@@ -16,7 +16,7 @@ function createMobalyticsImport(win, post) {
   function connected(state) {
     return current === state && state.root.open && state.root.isConnected &&
       state.anchor.isConnected && state.anchor.getClientRects().length > 0 &&
-      state.sheet.contains(state.root) && state.path === win.location.pathname;
+      state.sheet.contains(state.root) && state.path === win.location.pathname && state.game === getGame();
   }
 
   function reset(state) {
@@ -37,7 +37,7 @@ function createMobalyticsImport(win, post) {
     let parsed;
     try { parsed = new win.URL(value); } catch (_) { /* Show the URL guidance below. */ }
     if (!parsed || parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port ||
-        !sources.some(source => source.hosts.includes(parsed.hostname))) {
+        !state.sources.some(source => source.hosts.includes(parsed.hostname))) {
       state.status.textContent = 'Enter an HTTPS guide URL from a supported site.';
       state.url.setAttribute('aria-invalid', 'true');
       state.url.focus();
@@ -47,7 +47,7 @@ function createMobalyticsImport(win, post) {
     state.request = request;
     state.load.disabled = true;
     state.status.textContent = 'Loading guide…';
-    if (!post({type:'mobalytics-load', request, url:value})) {
+    if (!post({type:'mobalytics-load', game:state.game, request, url:value})) {
       reset(state);
       state.status.textContent = 'Open this guide from the OverExile desktop app.';
       return;
@@ -95,8 +95,10 @@ function createMobalyticsImport(win, post) {
   }
 
   function mount(enabled) {
-    const anchor = enabled && sources.length && doc.querySelector('[data-testid="observatory"] ' + pasteSection);
-    if (anchor && current?.anchor === anchor && current.root.isConnected) return;
+    const game = enabled && getGame();
+    const anchor = game && sources.length && doc.querySelector('[data-testid="observatory"] ' + pasteSection);
+    if (anchor && current?.anchor === anchor && current.game === game &&
+        current.path === win.location.pathname && current.root.isConnected) return;
     if (current) {
       reset(current);
       current.root.remove();
@@ -123,9 +125,10 @@ function createMobalyticsImport(win, post) {
     helpRegion.setAttribute('aria-labelledby', helpHeading.id);
     help.setAttribute('aria-controls', helpRegion.id);
     const sites = element('dl', '', helpRegion);
-    for (const source of sources) {
+    const supported = game==='poe1'?sources.filter(source=>source.poe1):sources;
+    for (const source of supported) {
       element('dt', source.name, sites);
-      element('dd', source.help, sites);
+      element('dd', game==='poe1'?source.poe1:source.help, sites);
     }
     function showHelp(open) {
       helpRegion.hidden = !open;
@@ -171,7 +174,7 @@ function createMobalyticsImport(win, post) {
     status.id = 'overexile-guide-status';
     status.setAttribute('role','status');
     url.setAttribute('aria-describedby', status.id);
-    const state = {root, anchor, sheet:anchor.closest('[data-testid="observatory"]'), path:win.location.pathname,
+    const state = {root, anchor, game, sources:supported, sheet:anchor.closest('[data-testid="observatory"]'), path:win.location.pathname,
       url, load:loadButton, result, heading, variant, create, importFull, status,
       variants:[], fullGuide:null, request:null, timeout:0};
     current = state;
@@ -191,7 +194,8 @@ function createMobalyticsImport(win, post) {
 
   function receive(payload) {
     const state = current;
-    if (!state || !connected(state) || !state.load.disabled || payload?.request !== state.request) return;
+    if (!state || !connected(state) || !state.load.disabled || payload?.request !== state.request ||
+        (payload.game ?? 'poe2') !== state.game) return;
     win.clearTimeout(state.timeout);
     state.load.disabled = false;
     if (!Array.isArray(payload.variants) || !payload.variants.length) {

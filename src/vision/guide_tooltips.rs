@@ -1,7 +1,10 @@
 //! Native item plaques and illustrated skill-gem hover cards in a game-only capture.
 use super::GuidePanels;
-use crate::overlay::Rect;
+use crate::{game::Game, overlay::Rect};
 use image::RgbImage;
+
+#[path = "poe1_tooltips.rs"]
+mod poe1;
 
 #[derive(Clone, Copy, Debug)]
 struct Run {
@@ -378,9 +381,16 @@ impl Capture<'_> {
 
 /// Bounds of visible cards in normalized game-window coordinates, including their outer rims.
 pub fn guide_tooltips(image: &RgbImage, panels: GuidePanels) -> Vec<Rect> {
+    guide_tooltips_for(image, panels, Game::Poe2)
+}
+
+pub fn guide_tooltips_for(image: &RgbImage, panels: GuidePanels, game: Game) -> Vec<Rect> {
     let (width, height) = image.dimensions();
     if width < 160 || height < 120 {
         return Vec::new();
+    }
+    if game == Game::Poe1 {
+        return poe1::cards(image);
     }
     let capture = Capture {
         image,

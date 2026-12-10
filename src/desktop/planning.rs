@@ -183,7 +183,7 @@ impl GameTooltip {
         let bounds @ [left, top, right, bottom] = frame.surface.tooltip_bounds(dims.0, dims.1)?;
         let reg = frame.registration?;
         let (x, y) = (px * dims.0, py * dims.1);
-        if graph.tree_version != build::TREE_VERSION
+        if graph.game != snapshot.planner_game
             || !frame.tree
             || frame.locked
             || !frame.target.as_ref().is_some_and(|t| t.focused)
@@ -227,7 +227,7 @@ impl GameTooltip {
             || graph.main_tree_slot(n.id) != Some(n.id)
             || !(search.contains(&n.id)
                 || selection
-                    .filter(|b| b.tree_version == graph.tree_version)
+                    .filter(|b| b.game == graph.game && b.tree_version == graph.tree_version)
                     .is_some_and(|b| {
                         b.nodes
                             .iter()
@@ -1175,8 +1175,7 @@ impl PlanningState {
         // Ordinary Actual allocation needs no planner bitmap. Only the
         // site's real Node power visualization and Planning need a mapped
         // canvas. Do not use an in-progress scoring frame.
-        let selection =
-            selection.filter(|sel| graph.is_some_and(|g| build::native_guide(sel, g).is_ok()));
+        let selection = selection.filter(|sel| graph.is_some_and(|g| g.can_project_selection(sel)));
         let capture_needed = !s.node_power_loading
             && (s.mode == Mode::Planning || (s.mode == Mode::Game && s.node_power));
         if s.camera_sync.is_some() {
@@ -1283,7 +1282,7 @@ impl PlanningState {
             || frame.captured_at.elapsed() > overlay::FRAME_TTL
             || frame.size.0 == 0
             || frame.size.1 == 0
-            || graph.tree_version != build::TREE_VERSION
+            || graph.game != s.planner_game
             || (selection.is_none() && !(s.mode == Mode::Game && !self.search.ids.is_empty()))
         {
             if self.projection_published {
@@ -3172,6 +3171,7 @@ mod tests {
         frame.tree = true;
         frame.size = (1000, 600);
         frame.target = Some(GameTarget {
+            game: overexile::game::Game::Poe2,
             id: 1,
             focused: true,
             viewport: Viewport {
@@ -3529,6 +3529,7 @@ mod tests {
             locked: false,
         };
         let snapshot = Snapshot {
+            planner_game: overexile::game::Game::Poe2,
             game_panel: None,
             guide_context: 0,
             guide_buttons: None,
@@ -3651,6 +3652,7 @@ mod tests {
             locked: false,
         };
         let snapshot = Snapshot {
+            planner_game: overexile::game::Game::Poe2,
             game_panel: None,
             guide_context: 0,
             guide_buttons: None,
@@ -4049,6 +4051,7 @@ mod tests {
         });
         state.rendered_signature = Some((1, 0, 1, 1, 1, 1, 0, 0));
         let snapshot = Snapshot {
+            planner_game: overexile::game::Game::Poe2,
             game_panel: None,
             guide_context: 0,
             guide_buttons: None,

@@ -280,7 +280,8 @@ capture = """(() => {
  const planMessage=window.messages.filter(m=>m.type==='plan-node').at(-1);
  const pngSize=url=>{if(!url)return null;const s=atob(url.slice(url.indexOf(',')+1));const u32=n=>((s.charCodeAt(n)*256+s.charCodeAt(n+1))*256+s.charCodeAt(n+2))*256+s.charCodeAt(n+3);return [u32(16),u32(20)];};
  return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),gameGuide:window.inspectGameGuide?.(),
-   mobalytics:window.inspectMobalytics?.(),
+   mobalytics:window.inspectMobalytics?.(), gameControls:window.inspectGameControls?.(),
+   beforeMount:window.bridgeModifiedLoadingShell, transfer:window.fixtureTransferResult,
    savedFailure:window.inspectSavedFailure?.(), realmChoice:window.inspectRealmChoice?.(),
    htmlBg:getComputedStyle(document.documentElement).backgroundColor,
    canvasVisibility:getComputedStyle(document.querySelector('.se-tree-bleed-canvas')).visibility,
@@ -514,7 +515,7 @@ def toolbar_closed(state):
     assert 0 <= x-(cx+cw) <= 12 and abs((y+h/2)-(cy+ch/2))<3,state
     assert covers(state["s"]["panel_rects"],x+w/2,y+h/2),state
     assert state["shellAnimation"]=="none" and state["shellTransform"]=="none",state
-    assert state["poe1"]=={"disabled":"true","title":"PoE1 support not available in OverExile yet","tabIndex":-1,"href":None},state
+    assert state["poe1"]=={"disabled":"true","title":"OverExile is following Path of Exile 2","tabIndex":-1,"href":None},state
     assert state["poe2Href"]=="/poe2",state
 
 def config_section(state):
@@ -1919,7 +1920,7 @@ SOURCE_PLAN_SETUP = r"""
 
 def source_plan_selected(state):
     game(state)
-    assert state["s"]["build"] == {"id":"overexile-current-draft","name":"Current external plan",
+    assert state["s"]["build"] == {"game":"poe2","id":"overexile-current-draft","name":"Current external plan",
         "tree_version":5,"nodes":[11,19,42],"weapon_sets":[],"search_ids":[],"selected_ids":[]},state
 
 def cloud_plan_selected(state):
@@ -1927,7 +1928,7 @@ def cloud_plan_selected(state):
 
 def saved_source_plan_selected(state,build_id,name="Current external plan"):
     game(state)
-    assert state["s"]["build"] == {"id":build_id,"name":name,
+    assert state["s"]["build"] == {"game":"poe2","id":build_id,"name":name,
         "tree_version":5,"nodes":[11,19,42],"weapon_sets":[],"search_ids":[],"selected_ids":[]},state
 
 def source_plan_unverified(state):
@@ -2403,7 +2404,7 @@ window.inspectMobalytics=()=>{
  const picked=root?.querySelector('#overexile-guide-variant');
  const help=root?.querySelector('[data-overexile-guide-help]'),helpRegion=help&&document.getElementById(help.getAttribute('aria-controls'));
  const messages=window.messages.filter(m=>m.type==='mobalytics-load');
- return {mounted:!!root,requests:messages.length,lastUrl:messages.at(-1)?.url,summary:root?.querySelector('summary')?.textContent,
+ return {mounted:!!root,requests:messages.length,lastUrl:messages.at(-1)?.url,game:messages.at(-1)?.game,summary:root?.querySelector('summary')?.textContent,
    invalid:root?.querySelector('input[type=url]')?.getAttribute('aria-invalid'),helpName:help?.getAttribute('aria-label'),
    helpOpen:help?.getAttribute('aria-expanded'),helpVisible:!!helpRegion?.getClientRects().length,helpFocus:document.activeElement===help,
    sources:helpRegion&&[...helpRegion.querySelectorAll('dt')].map(e=>[e.textContent,e.nextElementSibling.textContent]),
@@ -2433,7 +2434,7 @@ mobalytics_checks=[
      moba_expect(helpOpen="true",helpVisible=True,sources=[[s["name"],s["help"]] for s in GUIDE_SOURCES])),
     ("Escape closes help and returns focus to the question button","@guide-help-escape",
      moba_expect(helpOpen="false",helpVisible=False,helpFocus=True)),
-    ("a trusted click requests the guide","@moba-load",moba_expect(requests=1)),
+    ("a trusted click requests the PoE2 guide","@moba-load",moba_expect(requests=1,game="poe2")),
     ("a full guide exposes both import actions while retaining the linked variant",
      "window.mobaReply({fullGuide:{name:'Campaign guide',code:'FULL'}})",moba_expect(full=True,choice=1,single="Import selected variant")),
     ("the complete guide is delivered as exactly one file through the real file input",
@@ -2457,6 +2458,135 @@ for url in ("https://mobalytics.gg.example.invalid/build", "http://mobalytics.gg
     mobalytics_checks.append((f"invalid guide address stays in the import sheet ({url})","@guide-url:"+url,
                               moba_expect(requests=3+len(guide_test_hosts),invalid="true",
                                           status="Enter an HTTPS guide URL from a supported site."),100))
+
+GAME_SWITCH_SETUP = """
+const headerLink=document.querySelector('[data-testid=header-game-poe1]');
+headerLink.replaceWith(headerLink.cloneNode(true));
+history.replaceState(null, '', '/poe1');
+window.__overexile.setGame?.('poe1');
+window.__overexile.setGamePanel(null);
+document.querySelector('[data-testid=observatory]')?.remove();
+document.querySelector('#tab-tree').click();
+const container = document.createElement('div');
+container.id='game-pickers'; document.body.append(container);
+window.mountGamePickers = selected => {
+  container.replaceChildren();
+  for (const group of ['first-run-game','library-build-game','import-account-game']) {
+    const picker = document.createElement('div'), radio = group==='first-run-game';
+    const attr = radio ? 'aria-checked' : 'aria-pressed';
+    if (radio) picker.setAttribute('role','radiogroup');
+    for (const game of ['poe1','poe2']) {
+      const button=document.createElement('button');
+      button.dataset.testid=group+'-'+game;
+      if (radio) button.setAttribute('role','radio');
+      button.setAttribute(attr,String(game===selected)); picker.append(button);
+    }
+    // Mount the interactive handlers after the first bridge correction,
+    // just as a pre-rendered picker can survive client hydration.
+    setTimeout(()=>picker.addEventListener('click',e=>{
+      for (const b of picker.children) b.setAttribute(attr,String(b===e.target));
+    }),360);
+    container.append(picker);
+  }
+};
+window.inspectGameControls=()=>({
+  hrefs:['poe1','poe2'].map(g=>document.querySelector('[data-testid=header-game-'+g+']').getAttribute('href')),
+  pickers:[...container.children].map(p=>[...p.children].map(b=>
+    [b.disabled,b.getAttribute('aria-checked')||b.getAttribute('aria-pressed')]))
+});
+window.mountGamePickers('poe2');
+"""
+
+def check_game_pickers(which):
+    def check(state):
+        one=which=="poe1"
+        controls=state["gameControls"]
+        assert controls["hrefs"]==(["/poe1",None] if one else [None,"/poe2"]),controls
+        assert controls["pickers"]==[[[not one,str(one).lower()],[one,str(not one).lower()]]]*3,controls
+        assert state["s"]["planner_game"]==which,state["s"]
+    return check
+
+poe1_game_checks=[
+    ("PoE1 selects the hydrated Welcome, Library and Import pickers and locks PoE2",
+     GAME_SWITCH_SETUP,check_game_pickers("poe1"),1100),
+    ("a remounted PoE1 Library cannot retain an opposite-game selection",
+     "window.mountGamePickers('poe2')",check_game_pickers("poe1"),1100),
+    ("changing the active client restores PoE2 controls on the same document",
+     "history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2')",check_game_pickers("poe2")),
+    ("the PoE1 Import sheet keeps the site's native input and its matching guide publishers",
+     "document.querySelector('#game-pickers').remove();history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');"+MOBA_SETUP,
+     moba_expect(mounted=True)),
+    ("PoE1 guide help lists only publishers that carry PoE1 exports",
+     "document.querySelector('[data-overexile-guide]').open=true;document.querySelector('[data-overexile-guide-help]').click()",
+     moba_expect(helpOpen="true",sources=[[s["name"],s["poe1"]] for s in GUIDE_SOURCES if s.get("poe1")])),
+    ("a PoE1 URL request reaches its matching native importer","@guide-url:https://pobb.in/fixture",
+     moba_expect(game="poe1",lastUrl="https://pobb.in/fixture")),
+    ("a reply carrying the opposite game's export cannot populate the PoE1 importer",
+     "window.mobaReply({game:'poe2',fullGuide:{name:'Wrong game',code:'WRONG'}})",
+     moba_expect(full=False,status="Loading guide…")),
+    ("the matching game's reply can open the planner's native PoE1 file input",
+     "window.mobaReply({game:'poe1',fullGuide:{name:'Campaign',code:'POE1'}})",moba_expect(full=True)),
+    ("PoE1 import uses the site's native file action exactly once",
+     "@moba-full",moba_expect(files=[["Campaign.txt","POE1"]])),
+    ("a PoE2-only publisher stays in the PoE1 Import sheet","@guide-url:https://poe2vault.com/fixture",
+     moba_expect(invalid="true",lastUrl="https://pobb.in/fixture")),
+]
+
+DEVICE_LIBRARY_SETUP = """
+history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');
+window.fixtureTransferResult=null;
+const key='solved_exile_builds_v1',active='solved_exile_active_build';
+const code='eJyzCUgsyfBPcyrNzEnJzEu3swkpSk21swkuSE1WyMtPSS22VTI01DG01DExUtK3s9GHSOuj6QIAM40Wvw==';
+const one={id:'b_shared',name:'Device PoE1',code,savedAt:14},two={...one,name:'Device PoE2',code:'SEB1:other'};
+localStorage.setItem(key,JSON.stringify([{...one,name:'Legacy copy',code:'SEB1:old'}]));
+localStorage.setItem(active,JSON.stringify({scope:'local',id:one.id,name:one.name,sourceValue:code,libraryCode:code}));
+const open=indexedDB.open('solved_exile_local_builds_v1');
+open.onupgradeneeded=()=>open.result.createObjectStore('libraries');
+open.onsuccess=()=>{
+  const db=open.result,tx=db.transaction('libraries','readwrite'),store=tx.objectStore('libraries');
+  const packed=Uint8Array.from([3,...atob(code).split('').map(c=>c.charCodeAt(0))]);
+  const {code:unused,...metadata}=one;
+  store.put({rows:[{...metadata,codeBytes:packed}],updatedAt:14},key);
+  store.put({rows:[{...two,codeBytes:new Uint8Array([1,...new TextEncoder().encode(two.code)])}],updatedAt:14},'solved_exile_poe2_builds_v1');
+  tx.oncomplete=async()=>{
+    db.close();const exported=await window.fixtureCollectBuilds();
+    window.fixtureTransferResult={game:exported.bundle?.game,names:exported.bundle?.builds.map(b=>b.name),
+      active:exported.bundle?.active?.id,raw:exported.bundle?.active?.sourceValue===code};
+  };
+};
+"""
+
+def device_exported(state):
+    assert state.get("transfer")=={"game":"poe1","names":["Device PoE1"],"active":"b_shared","raw":True},state.get("transfer")
+
+DEVICE_IMPORT = """
+window.fixtureTransferResult=null;
+const key='solved_exile_builds_v1',activeKey='solved_exile_active_build';
+const active=localStorage.getItem(activeKey), added={id:'b_added',name:'Imported build',code:'SEB1:fixture',savedAt:55};
+const conflicting={...added,id:'b_shared',name:'Conflicting active save',savedAt:100};
+const incoming={[key]:JSON.stringify([added,conflicting]),[activeKey]:JSON.stringify({
+  id:added.id,scope:'local',name:added.name,libraryCode:added.code,sourceValue:'code:fixture'
+})};
+window.fixtureImportBuilds({game:'poe1',force:true,preserveActive:true,run:'device-test'},incoming);
+window.__overexileImportReady.then(async()=>{
+  const one=await window.fixtureCollectBuilds();
+  history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');
+  const two=await window.fixtureCollectBuilds();
+  window.fixtureTransferResult={one:one.bundle?.builds.map(b=>b.name),two:two.bundle?.builds.map(b=>b.name),
+    active:localStorage.getItem(activeKey)===active,pending:localStorage.getItem('overexile:poe1:initial-build-pending')};
+});
+"""
+
+def device_imported(state):
+    assert state.get("transfer")=={"one":["Device PoE1","Imported build"],"two":["Device PoE2"],
+                                  "active":True,"pending":None},state.get("transfer")
+
+browser_transfer_checks=[
+    ("the companion exports the current game's IndexedDB device library and compressed active source",
+     DEVICE_LIBRARY_SETUP,device_exported,650),
+    ("the import merges the active game's device rows and preserves the retained and opposite-game builds",
+     DEVICE_IMPORT,device_imported,650),
+]
 
 SAVED_FAILURE_SETUP = """
 window.__overexile.setGamePanel(null);
@@ -2659,6 +2789,10 @@ if "--current-toolbar-only" in sys.argv:
          "document.querySelector('#tab-compare').click()", compare_ready),
         ("the switch returns from Compare to the game tree", TREE_TOGGLE, current_tree),
     ] + game_guide_checks
+elif "--poe1-only" in sys.argv:
+    checks=poe1_game_checks+browser_transfer_checks
+elif "--browser-transfer-only" in sys.argv:
+    checks=browser_transfer_checks
 elif "--realm-choice-only" in sys.argv:
     checks=realm_choice_checks
 elif "--saved-builds-only" in sys.argv:
@@ -2690,7 +2824,24 @@ elif "--camera-sync-only" in sys.argv:
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
 else:
-    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
+
+# The live server renders a loading shell before React mounts the planner.
+# Retain fixture listeners while withholding its app DOM for the first frame.
+FIXTURE=FIXTURE.replace("</body>", """<script>
+const siteContent=document.createDocumentFragment();
+siteContent.append(...document.body.childNodes);
+setTimeout(()=>{
+  window.bridgeModifiedLoadingShell=!!document.querySelector('[data-overexile-style],[data-overexile-markers]');
+  document.body.append(siteContent);
+},130);
+</script></body>""")
+
+def hydrated(state):
+    assert state["beforeMount"] is False, "Bridge changed the site's loading shell before hydration"
+    assert state["s"]["interactive"],state["s"]
+
+checks.insert(0,("the client mounts its own loading shell before overlay regions are published","",hydrated))
 
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
@@ -2708,6 +2859,12 @@ app.set_default_size(1100, 740)
 context = WebKit2.WebContext.new_ephemeral()
 view = WebKit2.WebView.new_with_context(context)
 manager = view.get_user_content_manager()
+companion=BRIDGE.parents[1]/"browser-import"
+manager.add_script(WebKit2.UserScript.new(
+    "(()=>{const module={exports:{}};"+(companion/"device-library.js").read_text()+"\n"+
+    (companion/"collect.js").read_text()+"\n"+BRIDGE.with_name("import-builds.js").read_text()+
+    "\nwindow.fixtureCollectBuilds=collectLocalBuilds;window.fixtureImportBuilds=importPlannerBuilds;})();",
+    WebKit2.UserContentInjectedFrames.TOP_FRAME, WebKit2.UserScriptInjectionTime.START, None, None))
 manager.add_script(WebKit2.UserScript.new(
     seed_script + "window.messages=[];window.__overexileChannel='a'.repeat(64);window.ipc={postMessage(s){window.messages.push(JSON.parse(s));}};" +
     "window.__overexileVersion='4.12.3-dev.2';" +
