@@ -1025,6 +1025,11 @@ html[data-overexile-mode="guide"] [data-overexile-guide-part="tip"] * { pointer-
 @media (max-height: 1023px) {
   [data-overexile-inventory-guide] { padding-inline: 3px !important; font-size: clamp(10px, 1.7vh, 12px) !important; }
   [data-overexile-guide-toggle][data-overexile-inventory-guide]::before { content: none; }
+  /* If the font is wide, wrap "guide" below the visible line and keep
+     the entire Items or Skills label inside the native controls. */
+  [data-overexile-inventory-guide]:enabled > span {
+    display: block; white-space: normal; max-height: 1.25em; overflow: hidden;
+  }
   [data-overexile-inventory-guide][aria-expanded="true"] { background: #403525 !important; border-color: #f7dc9f !important; }
 }
 [data-overexile-guide-toggle]:focus-visible { outline: 2px solid #f7dc9f !important; outline-offset: -3px !important; }
@@ -1781,6 +1786,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         button=doc.createElement('button');
         button.type='button';
         button.setAttribute('data-overexile-guide-toggle',kind);
+        button.append(doc.createElement('span'));
         button.addEventListener('click',event=>{event.stopPropagation();toggleGameGuide(kind);});
         button.addEventListener('keydown',event=>{
           if (event.key==='Enter' || event.key===' ') event.stopPropagation();
@@ -1801,8 +1807,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       setAttr(button,'aria-controls',nav?.paneId || 'tabpanel-'+target);
       setAttr(button,'aria-expanded',String(open));
       setAttr(button,'aria-label',unavailable || (open?'Hide ':'Show ')+name+' guide');
-      const label=unavailable || (stacked && viewport[1]<680?name:name+' guide');
-      if (button.textContent!==label) button.textContent=label;
+      const label=unavailable || name+' guide';
+      const caption=button.firstElementChild;
+      if (caption.textContent!==label) caption.textContent=label;
       const [w,h]=viewport, x=anchor[0]*w;
       // The native shop and hotbar start just to the right of this strip.
       setCss(button,'max-width',(stacked?Math.min(w-x,.11*h):leftPanel?x:w-x)+'px');

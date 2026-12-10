@@ -2221,9 +2221,22 @@ window.inspectGameGuide=()=>{
  const hit=(x,y,k)=>s[k].some(r=>contains(r,x,y));
  const sc=box(scroll),buttonHit=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
    return [hit(x,y,'rects'),e.contains(document.elementFromPoint(x,y))];};
+ const labelFits=e=>{
+   if(e.scrollWidth>e.clientWidth)return false;
+   if(!e.hasAttribute('data-overexile-inventory-guide') || e.disabled)return true;
+   const caption=e.firstElementChild||e,text=caption.firstChild,b=caption.getBoundingClientRect();
+   const space=text.textContent.indexOf(' '),range=document.createRange();
+   range.setStart(text,0);range.setEnd(text,space<0?text.length:space);
+   const inside=r=>r.left>=b.left-1 && r.right<=b.right+1 && r.top+r.height/2<b.bottom;
+   if(!inside(range.getBoundingClientRect()))return false;
+   if(space<0)return true;
+   range.setStart(text,space+1);range.setEnd(text,text.length);
+   const suffix=range.getBoundingClientRect();
+   return inside(suffix) || suffix.top>=b.bottom-1;
+ };
  const buttons=Object.fromEntries(toggles.map(e=>{
    const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
-   return [e.getAttribute('aria-controls'),{box:box(e),open:e.getAttribute('aria-expanded')==='true',fits:e.scrollWidth<=e.clientWidth,
+   return [e.getAttribute('aria-controls'),{box:box(e),open:e.getAttribute('aria-expanded')==='true',fits:labelFits(e),
      hit:e.contains(document.elementFromPoint(x,y)) && hit(x,y,'rects') && hit(x,y,'panel_rects')}];
  }));
  return {buttons,toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
@@ -2450,6 +2463,11 @@ game_guide_checks=[
     ("PoE1 Inventory stacks both guides with a click-through gap",
      "window.__overexile.setGamePanel(null);history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');"
      "document.querySelector('#tab-config').click();window.__overexile.setGamePanel("+CLASSIC_INVENTORY+",24)",classic_inventory_guides),
+    ("PoE1 Inventory labels still fit with wider system glyphs",
+     "const style=document.createElement('style');style.id='fixture-wide-guide-font';"
+     "style.textContent='[data-overexile-inventory-guide]{letter-spacing:1.8px !important}';document.head.append(style);",classic_inventory_guides),
+    ("restoring the normal font preserves both guide hit targets",
+     "document.querySelector('#fixture-wide-guide-font').remove();",classic_inventory_guides),
     ("Inventory Skills works with Character closed","@skills-guide-click",lambda s:classic_inventory_guides(s,"skills")),
     ("opening Character preserves the guide and both Inventory buttons",
      "window.__overexile.setGamePanel({..."+CLASSIC_INVENTORY+",opposite_edge:.347},24)",lambda s:classic_inventory_guides(s,"skills",character=True)),
