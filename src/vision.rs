@@ -1541,6 +1541,55 @@ fn icon_radii(
     }
 }
 
+// A travel tooltip may sit immediately above the icon. Confirm its exposed
+// circular rim using only direction pairs whose actual sampled pixels are
+// outside the card. Opposing portions of the rim distinguish it from a link.
+fn exposed_tooltip_rim(
+    image: &RgbImage,
+    p: Point,
+    unit: f64,
+    limit: f64,
+    surface: TreeSurface,
+) -> Option<IconRadii> {
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    if !surface.contains(p.x, p.y, w, h, 0.)
+        || !surface.tooltip_occludes(p.x, p.y, w, h, limit * 1.3 + 2. * unit)
+    {
+        return None;
+    }
+    let step = unit * 0.5;
+    for i in (4..=(limit / step) as u32).rev() {
+        let radius = f64::from(i) * step;
+        let beyond = radius + (radius * 0.3).max(1.5 * unit);
+        let mut supported = 0u16;
+        let mut total_contrast = 0;
+        for (index, (dx, dy)) in RING_DIRECTIONS.into_iter().enumerate() {
+            let position = |r: f64| ((p.x + dx * r).round(), (p.y + dy * r).round());
+            let (x, y) = position(radius);
+            let (ox, oy) = position(beyond);
+            if !surface.contains(x, y, w, h, 0.) || !surface.contains(ox, oy, w, h, 0.) {
+                continue;
+            }
+            let value = |x, y| i32::from(*sample_rgb(image, x, y).iter().max().unwrap());
+            let contrast = value(x, y) - value(ox, oy);
+            if contrast > 6 {
+                supported |= 1 << index;
+                total_contrast += contrast.min(90);
+            }
+        }
+        if supported.count_ones() >= 8
+            && (supported & supported.rotate_left(8)).count_ones() >= 4
+            && total_contrast >= 160
+        {
+            return Some(IconRadii {
+                core: radius,
+                outer: radius,
+            });
+        }
+    }
+    None
+}
+
 fn allocated_gold(rgb: [u8; 3]) -> bool {
     let [r, g, b] = rgb.map(i32::from);
     // The allocated metal frame is brighter and warmer than the inactive
@@ -2033,6 +2082,18 @@ impl LinkPath {
     }
 
     fn touches_tooltip(self, surface: TreeSurface, width: f64, height: f64, pad: f64) -> bool {
+        self.section_touches_tooltip(surface, width, height, pad, 0., self.length())
+    }
+
+    fn section_touches_tooltip(
+        self,
+        surface: TreeSurface,
+        width: f64,
+        height: f64,
+        pad: f64,
+        start: f64,
+        end: f64,
+    ) -> bool {
         if surface.tooltip_bounds(width, height).is_none() {
             return false;
         }
@@ -2041,7 +2102,8 @@ impl LinkPath {
         // to bound their deviation from a chord to about one pixel.
         let (count, margin) = match self {
             Self::Line { .. } => (1, pad),
-            Self::Arc { radius, length, .. } => {
+            Self::Arc { radius, .. } => {
+                let length = end - start;
                 let tolerance = (height / 720.0).max(0.75);
                 let count = (length / (8.0 * radius * tolerance).sqrt())
                     .ceil()
@@ -2050,9 +2112,9 @@ impl LinkPath {
                 (count, pad + sagitta_bound)
             }
         };
-        let (mut prev, _) = self.sample(0.0);
+        let (mut prev, _) = self.sample(start);
         for i in 1..=count {
-            let (next, _) = self.sample(self.length() * i as f64 / count as f64);
+            let (next, _) = self.sample(start + (end - start) * i as f64 / count as f64);
             if surface.tooltip_intersects_segment(
                 (prev.x, prev.y),
                 (next.x, next.y),
@@ -2245,6 +2307,7 @@ fn link_evidence(
     radius_q: IconRadii,
     unit: f64,
     surface: TreeSurface,
+    hover: bool,
 ) -> LinkEvidence {
     let Some(path) = LinkPath::new(p, q, center) else {
         return LinkEvidence::Unknown;
@@ -2253,14 +2316,23 @@ fn link_evidence(
     let margin = unit.max(1.5);
     let start = radius_p.core + margin;
     let end = length - radius_q.core - margin;
+    // A hover can sit immediately outside the card. Test the whole pixel
+    // corridor between its exposed rims, including the rounded flank samples.
+    let (from, to, pad) = if hover {
+        (start, end, 2.6 * unit + 0.5)
+    } else {
+        (0., length, 5. * unit)
+    };
     if !length.is_finite()
         || end - start < (3.2 * unit).max(3.5)
         || length > 0.8 * image.height() as f64
-        || path.touches_tooltip(
+        || path.section_touches_tooltip(
             surface,
-            image.width() as f64,
-            image.height() as f64,
-            5.0 * unit,
+            f64::from(image.width()),
+            f64::from(image.height()),
+            pad,
+            from,
+            to,
         )
     {
         return LinkEvidence::Unknown;
@@ -2277,7 +2349,7 @@ fn link_evidence(
             point.y,
             image.width() as f64,
             image.height() as f64,
-            2.7 * unit,
+            if hover { pad } else { 2.7 * unit },
         ) {
             return LinkEvidence::Unknown;
         }
@@ -2615,6 +2687,69 @@ pub fn scan_tree_allocations(
     surface: TreeSurface,
     graph: Option<&crate::build::TreeGraph>,
 ) -> AllocationScan {
+    scan_allocations(image, nodes, edges, registration, surface, graph, None)
+}
+
+/// Read the PoE2 passive under a native tooltip from this capture. Only the
+/// selected icon and the icons at the ends of its incident paths need sampling.
+pub fn poe2_tooltip_node(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    edges: &[WorldEdge],
+    reg: &Registration,
+    surface: TreeSurface,
+    pointer: [f64; 2],
+) -> Option<VisibleNode> {
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    let (x, y) = (pointer[0] * w, pointer[1] * h);
+    if surface.game() != Game::Poe2 {
+        return None;
+    }
+    surface.tooltip_bounds_near(x, y, w, h)?;
+    let mut nearest = None;
+    let mut first = f64::INFINITY;
+    let mut second = f64::INFINITY;
+    for node in nodes {
+        let (cx, cy) = reg.position(node.x, node.y);
+        let distance = (cx - x).powi(2) + (cy - y).powi(2);
+        if distance < first {
+            second = first;
+            first = distance;
+            nearest = Some(node);
+        } else {
+            second = second.min(distance);
+        }
+    }
+    let unit = (h / 720.).clamp(0.75, 3.);
+    let distance = first.sqrt();
+    if distance > max_scale_aware_icon_radius(reg.scale, unit) + 0.5 * unit
+        || second.sqrt() - distance <= 1.5 * unit
+    {
+        return None;
+    }
+    scan_allocations(
+        image,
+        nodes,
+        edges,
+        reg,
+        surface,
+        None,
+        Some((nearest?, distance)),
+    )
+    .observations
+    .first()
+    .map(|o| o.node)
+}
+
+fn scan_allocations(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    edges: &[WorldEdge],
+    registration: &Registration,
+    surface: TreeSurface,
+    graph: Option<&crate::build::TreeGraph>,
+    hover: Option<(&WorldNode, f64)>,
+) -> AllocationScan {
     use std::collections::{HashMap, HashSet};
     if !surface.can_project()
         || !registration.scale.is_finite()
@@ -2656,13 +2791,18 @@ pub fn scan_tree_allocations(
     }
     let mut icons = HashMap::new();
     for node in nodes {
+        if hover.is_some_and(|(hit, _)| hit.id != node.id && !hit.neighbors.contains(&node.id)) {
+            continue;
+        }
         if ambiguous.contains(&node.id) {
             continue;
         }
         let Some(&p) = positions.get(&node.id) else {
             continue;
         };
-        if surface.contains(p.x, p.y, width, height, 3.0 * unit) {
+        let hit = hover.filter(|(hit, _)| hit.id == node.id);
+        let pad = if hit.is_some() { 0. } else { 3. * unit };
+        if surface.contains(p.x, p.y, width, height, pad) {
             // Restrict any outer-rim candidate to this node's local
             // projected neighborhood, including unrelated nearby nodes.
             let reach = (registration.scale * 110.0).clamp(3.0 * unit, 45.0 * unit) * 2.2;
@@ -2675,9 +2815,16 @@ pub fn scan_tree_allocations(
                 .min_by(f64::total_cmp)
                 .unwrap_or(f64::INFINITY)
                 .sqrt();
-            if let Some(radius) =
-                icon_radii(image, p, unit, registration.scale, separation, surface)
-            {
+            let radius = icon_radii(image, p, unit, registration.scale, separation, surface)
+                .filter(|r| hit.is_none_or(|(_, d)| d <= r.outer + 0.5 * unit))
+                .or_else(|| {
+                    let (_, distance) = hit?;
+                    let limit = max_scale_aware_icon_radius(registration.scale, unit)
+                        .min(separation * 0.46);
+                    exposed_tooltip_rim(image, p, unit, limit, surface)
+                        .filter(|r| distance <= r.outer + 0.5 * unit)
+                });
+            if let Some(radius) = radius {
                 icons.insert(node.id, (p, radius, separation));
             }
         }
@@ -2687,6 +2834,9 @@ pub fn scan_tree_allocations(
     let mut geometry = HashMap::new();
     let mut ambiguous_edges = HashSet::new();
     for edge in edges {
+        if hover.is_some_and(|(hit, _)| edge.from != hit.id && edge.to != hit.id) {
+            continue;
+        }
         if edge.from == edge.to {
             continue;
         }
@@ -2708,6 +2858,9 @@ pub fn scan_tree_allocations(
     let classic = graph.filter(|g| classic_surface && g.game == Game::Poe1);
     let mastery = |id: &u32| classic.is_some_and(|g| g.nodes.get(id).is_some_and(|n| n.is_mastery));
     for node in nodes {
+        if hover.is_some_and(|(hit, _)| hit.id != node.id) {
+            continue;
+        }
         let Some(&(p, r, separation)) = icons.get(&node.id) else {
             continue;
         };
@@ -2748,9 +2901,9 @@ pub fn scan_tree_allocations(
                     // and default shared orbits. Do not guess a curve from
                     // pixel colors for a remaining straight connection.
                     let center = geometry.get(&k).copied().flatten();
-                    *links
-                        .entry(k)
-                        .or_insert_with(|| link_evidence(image, p, q, center, r, s, unit, surface))
+                    *links.entry(k).or_insert_with(|| {
+                        link_evidence(image, p, q, center, r, s, unit, surface, hover.is_some())
+                    })
                 }
             } else {
                 // Missing evidence in the playable canvas is not a
@@ -3122,6 +3275,193 @@ mod tests {
                 im.put_pixel(x, y, Rgb(color));
             }
         }
+    }
+
+    #[test]
+    fn poe2_tooltip_uses_current_exposed_rims_at_the_native_hit_point() {
+        let mut image = scene(1280, 720);
+        let reg = Registration {
+            scale: 0.072,
+            tx: 500.,
+            ty: 340.,
+            confidence: 1.,
+        };
+        let surface = TreeSurface::default()
+            .with_tooltip_fractions([440. / 1280., 210. / 720., 640. / 1280., 320. / 720.])
+            .unwrap();
+        let mut world = Vec::new();
+        for (index, (cx, radius)) in [(500., 5.), (550., 7.5)].into_iter().enumerate() {
+            world.push(WorldNode {
+                id: index as u32 + 1,
+                x: (cx - reg.tx) / reg.scale,
+                y: 0.,
+                neighbors: vec![2 - index as u32],
+            });
+            paint_passive_frame(
+                &mut image,
+                (cx, 340.),
+                radius,
+                [135, 108, 60],
+                [112, 138, 216],
+            );
+        }
+        paint_link(&mut image, (506., 340.), (542., 340.), [225, 184, 123]);
+        let hover =
+            |x: f64, scene: &RgbImage, camera: &Registration, surface, world: &[WorldNode]| {
+                poe2_tooltip_node(scene, world, &[], camera, surface, [x / 1280., 340. / 720.])
+                    .map(|n| (n.id, n.allocation))
+            };
+        assert!(surface.tooltip_occludes(
+            500.,
+            340.,
+            1280.,
+            720.,
+            allocation_icon_sample_extent(reg.scale, 720)
+        ));
+        for (x, id) in [(504.8, 1), (557., 2)] {
+            assert_eq!(
+                hover(x, &image, &reg, surface, &world),
+                Some((id, Allocation::Allocated))
+            );
+        }
+        assert_eq!(
+            hover(559., &image, &reg, surface, &world),
+            None,
+            "outside the ring"
+        );
+        assert_eq!(
+            hover(500., &image, &reg, TreeSurface::default(), &world),
+            None
+        );
+        let covered = surface
+            .with_tooltip_fractions([0.3, 0.25, 0.45, 0.5])
+            .unwrap();
+        assert_eq!(hover(500., &image, &reg, covered, &world), None);
+        let moved = Registration {
+            tx: reg.tx + 20.,
+            ..reg
+        };
+        assert_eq!(
+            hover(520., &image, &moved, surface, &world),
+            None,
+            "no rim in this camera"
+        );
+        let mut tied = world.clone();
+        tied.push(WorldNode {
+            id: 3,
+            ..world[0].clone()
+        });
+        assert_eq!(hover(501., &image, &reg, surface, &tied), None);
+    }
+
+    #[test]
+    fn muted_inset_attribute_tooltip_ends_at_the_edge_above_its_node() {
+        let (left, top, right, bottom) = (492, 253, 660, 348);
+        let mut image = scene(1280, 720);
+        for y in top..bottom {
+            for x in left..right {
+                let rgb = if y == top {
+                    [95, 92, 78]
+                } else if y == top + 26 && (left + 18..right - 18).contains(&x) {
+                    [59, 59, 53]
+                } else if y <= top + 28 {
+                    [19, 17, 13]
+                } else {
+                    [2, 2, 3]
+                };
+                image.put_pixel(x, y, Rgb(rgb));
+            }
+        }
+        let bare_panel = passive_tree_surface(&image).unwrap();
+        assert!(
+            bare_panel.tooltip_bounds(1280., 720.).is_none(),
+            "metal and a dark rectangle alone"
+        );
+        for line in [300, 314, 335] {
+            for y in line..line + 5 {
+                for x in left + 35..right - 35 {
+                    if x % 5 < 2 {
+                        image.put_pixel(x, y, Rgb([120, 116, 191]));
+                    }
+                }
+            }
+        }
+        // A nearby tree ornament continues the vertical edge down past the card.
+        for y in bottom..bottom + 16 {
+            image.put_pixel(right - 1, y, Rgb([2, 2, 4]));
+            image.put_pixel(right, y, Rgb([23, 24, 29]));
+        }
+        // Half-resolution sampling can keep a neutral outer line and a narrower
+        // gold inset, with the actual body extending to the outer line.
+        for x in left..right {
+            image.put_pixel(x, top, Rgb([95, 93, 89]));
+            if (left + 19..right - 19).contains(&x) {
+                image.put_pixel(x, top + 1, Rgb([46, 42, 30]));
+            }
+        }
+        let surface = passive_tree_surface(&image).unwrap();
+        let [l, t, r, b] = surface
+            .tooltip_bounds(1280., 720.)
+            .expect("native attribute tooltip");
+        assert!(l <= f64::from(left) && t <= f64::from(top) && r >= f64::from(right));
+        assert!(
+            (b - f64::from(bottom)).abs() <= 1.,
+            "first exposed row is {bottom}, got {b}"
+        );
+        assert!(!surface.contains(575., 345., 1280., 720., 0.));
+        assert!(surface.contains(575., 352., 1280., 720., 0.));
+
+        let reg = Registration {
+            scale: 0.09,
+            tx: 575.,
+            ty: 352.,
+            confidence: 1.,
+        };
+        let nodes = [
+            WorldNode {
+                id: 1,
+                x: 0.,
+                y: 0.,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 500.,
+                y: 700.,
+                neighbors: vec![1],
+            },
+        ];
+        let other = reg.position(nodes[1].x, nodes[1].y);
+        paint_link(&mut image, (575., 352.), other, [225, 184, 123]);
+        paint_passive_frame(&mut image, other, 5., [135, 108, 60], [112, 138, 216]);
+        let read = |image: &RgbImage| {
+            poe2_tooltip_node(
+                image,
+                &nodes,
+                &[],
+                &reg,
+                surface,
+                [575. / 1280., 352. / 720.],
+            )
+            .map(|n| (n.id, n.allocation))
+        };
+        assert_eq!(
+            read(&image),
+            None,
+            "one exposed link cannot identify a node"
+        );
+        paint_passive_frame(
+            &mut image,
+            (575., 352.),
+            4.5,
+            [135, 108, 60],
+            [112, 138, 216],
+        );
+        assert_eq!(
+            read(&image),
+            Some((1, Allocation::Allocated)),
+            "visible rim and lit incident path"
+        );
     }
 
     #[test]
@@ -6079,6 +6419,7 @@ mod tests {
                             rr,
                             unit,
                             TreeSurface::default(),
+                            false,
                         ),
                     ));
                 }

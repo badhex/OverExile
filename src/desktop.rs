@@ -165,6 +165,8 @@ struct FrameUpdate {
     surface: TreeSurface,
     // Fraction of the game window, sampled only while a native tree tooltip is visible.
     tooltip_pointer: Option<[f64; 2]>,
+    // PoE2 hover proof comes from this captured image, independent of cached marks.
+    tooltip_node: Option<VisibleNode>,
     registration: Option<Registration>,
     nodes: Vec<VisibleNode>,
     // Confirmed allocation endpoints retained beyond the visible icon
@@ -186,6 +188,7 @@ impl FrameUpdate {
             size: (0, 0),
             surface: TreeSurface::default(),
             tooltip_pointer: None,
+            tooltip_node: None,
             registration: None,
             nodes: Vec::new(),
             known_endpoints: Vec::new(),
@@ -826,6 +829,7 @@ fn start_capture(
                     size,
                     surface,
                     tooltip_pointer: None,
+                    tooltip_node: None,
                     registration: None,
                     nodes: Vec::new(),
                     known_endpoints: Vec::new(),
@@ -915,8 +919,21 @@ fn start_capture(
                 } else {
                     None
                 };
+                let tooltip_node =
+                    tooltip_pointer
+                        .zip(registration.as_ref())
+                        .and_then(|(pointer, reg)| {
+                            comparison.poe2_tooltip_node(
+                                &frame.image,
+                                &world,
+                                reg,
+                                surface,
+                                pointer,
+                            )
+                        });
                 Ok(FrameUpdate {
                     tooltip_pointer,
+                    tooltip_node,
                     target: Some(frame.target),
                     tree,
                     tree_opening,

@@ -57,7 +57,7 @@ For Actual allocation, select **Classic** in Solved Exile's appearance settings 
 | No highlight | Matching or unverified allocation, by default. |
 | Coral ring | Passive-tree search result. |
 
-Hover a passive to see Solved Exile’s tooltip. By default it appears on allocated passives and on unallocated passives in your build. The game handles clicks as usual. When the allocation is uncertain or Solved Exile’s card is unavailable, the game displays its own tooltip.
+Hover a passive to see Solved Exile’s tooltip. By default it appears on allocated passives and on unallocated passives in your build. The game handles clicks as usual. If the game tooltip hides the allocation, OverExile can still show the Solved Exile card when your settings allow both allocation states for that passive. If OverExile cannot identify the passive or retrieve its card, you see the game tooltip.
 
 Select the **OverExile** version button in the upper-right bar to open its section below **Notes** in **Config**. Use **Show allocated** to show or hide matching nodes and paths.
 

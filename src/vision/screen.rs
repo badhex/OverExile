@@ -95,6 +95,17 @@ impl TreeSurface {
             .map(|[l, t, r, b]| [l * width, t * height, r * width, b * height])
     }
 
+    /// A native tooltip can belong to a passive only while the pointer is on
+    /// the exposed canvas and close to the card, in the same viewport.
+    pub fn tooltip_bounds_near(self, x: f64, y: f64, width: f64, height: f64) -> Option<[f64; 4]> {
+        let bounds @ [left, top, right, bottom] = self.tooltip_bounds(width, height)?;
+        if !self.contains(x, y, width, height, 0.) {
+            return None;
+        }
+        let distance = (x - x.clamp(left, right)).hypot(y - y.clamp(top, bottom));
+        (distance <= height * 0.09).then_some(bounds)
+    }
+
     pub fn tooltip_occludes(self, x: f64, y: f64, width: f64, height: f64, pad: f64) -> bool {
         self.tooltip_bounds(width, height)
             .is_some_and(|[l, t, r, b]| {
@@ -296,6 +307,7 @@ struct HeaderRun {
     left: u32,
     right: u32,
     y: u32,
+    warm: bool,
 }
 
 // The tooltip plaque has thin, possibly almost neutral gold rims at its
@@ -322,14 +334,26 @@ fn header_runs(image: &RgbImage, x_step: u32, y_step: u32) -> Vec<HeaderRun> {
             .step_by(x_step as usize)
             .enumerate()
             .map(|(i, p)| {
-                (
-                    i as u32 * x_step,
-                    tooltip_rim(&[p[0], p[1], p[2]]).then_some(0),
-                )
+                (i as u32 * x_step, {
+                    let [r, g, b] = [p[0], p[1], p[2]].map(i16::from);
+                    let silver = r >= 42 && (r - g).abs() <= 4 && g >= b + 3 && r >= b + 4;
+                    (tooltip_rim(&[p[0], p[1], p[2]]) || silver).then_some(0)
+                })
             });
         // Tolerate a one-sample interruption in the ornate rim.
         super::hud::horizontal_runs(samples, x_step, minimum, 2, |left, right| {
-            runs.push(HeaderRun { left, right, y })
+            let colors = row[left as usize * 3..right as usize * 3]
+                .chunks_exact(3)
+                .step_by(x_step as usize);
+            let total = colors.len();
+            let warm =
+                colors.filter(|p| tooltip_rim(&[p[0], p[1], p[2]])).count() * 100 >= total * 72;
+            runs.push(HeaderRun {
+                left,
+                right,
+                y,
+                warm,
+            });
         });
     }
     runs
@@ -381,6 +405,52 @@ fn refine_tooltip_edge(
     best
 }
 
+// On attribute cards the silver lower title rim is inset. The node sits just
+// below the body, where a tree link can continue either vertical edge. Require
+// the game's violet stat text and locate the bottom by its horizontal opacity
+// change before accepting this less distinctive plaque.
+fn attribute_body_bottom(
+    image: &RgbImage,
+    left: u32,
+    right: u32,
+    header_bottom: u32,
+    estimate: u32,
+) -> Option<u32> {
+    let h = image.height();
+    let dy = (h / 720).max(1);
+    let step = (h / 180).max(2);
+    let from = estimate.saturating_sub(h / 28).max(header_bottom + h / 40);
+    let end = estimate.min(h.saturating_sub(2 * dy));
+    let bottom = (from..=end).rev().find(|&y| {
+        let xs = (left + step..right.saturating_sub(step)).step_by(step as usize);
+        let total = xs.len();
+        let contrast = xs
+            .filter(|&x| {
+                let value = |y| max_channel(&image.get_pixel(x, y).0);
+                let above = value(y - dy).max(value(y - 2 * dy));
+                let below = value(y).min(value(y + dy));
+                above <= 13 && below >= above + 6
+            })
+            .count();
+        total > 0 && contrast * 100 >= total * 62
+    })?;
+    let text = fraction(
+        image,
+        [
+            f64::from(left + step),
+            f64::from(header_bottom + dy),
+            f64::from(right - step),
+            f64::from(bottom),
+        ],
+        2 * dy,
+        |p| {
+            let [r, g, b] = p.map(i16::from);
+            b >= 60 && b >= r + 18 && b >= g + 18
+        },
+    );
+    (text >= 0.008).then_some(bottom)
+}
+
 fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
     let (w, h) = image.dimensions();
     let (wf, hf) = (f64::from(w), f64::from(h));
@@ -410,7 +480,10 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             } else {
                 edge_tolerance
             };
-            if top.left.abs_diff(bottom.left) > tolerance
+            let inset_silver =
+                top.left + x_step <= bottom.left && bottom.right + x_step <= top.right;
+            if (!top.warm && !bottom.warm && !inset_silver)
+                || top.left.abs_diff(bottom.left) > tolerance
                 || top.right.abs_diff(bottom.right) > tolerance
             {
                 continue;
@@ -458,7 +531,7 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             {
                 continue;
             }
-            let (seed_l, seed_r) = if near_top {
+            let (seed_l, seed_r) = if near_top || !bottom.warm {
                 (left, right - 1)
             } else {
                 (bottom.left, bottom.right - 1)
@@ -507,11 +580,18 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
                 continue;
             }
             let margin = (hf * 0.0042).ceil();
+            let bottom_edge = if bottom.warm {
+                (f64::from(b) + margin).min(hf)
+            } else if let Some(edge) = attribute_body_bottom(image, l, r, bottom.y, b) {
+                f64::from(edge)
+            } else {
+                continue;
+            };
             result = Some([
                 (f64::from(l) - margin).max(0.0) / wf,
                 (f64::from(top.y) - margin).max(0.0) / hf,
                 (f64::from(r + 1) + margin).min(wf) / wf,
-                (f64::from(b) + margin).min(hf) / hf,
+                bottom_edge / hf,
             ]);
             break;
         }

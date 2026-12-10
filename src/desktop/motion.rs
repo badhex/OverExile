@@ -964,6 +964,17 @@ impl ComparisonWorker {
             .project_in(positions, reg, image.dimensions(), surface, now)
     }
 
+    pub(super) fn poe2_tooltip_node(
+        &self,
+        image: &RgbImage,
+        world: &[WorldNode],
+        reg: &Registration,
+        surface: TreeSurface,
+        pointer: [f64; 2],
+    ) -> Option<VisibleNode> {
+        vision::poe2_tooltip_node(image, world, &self.edges, reg, surface, pointer)
+    }
+
     /// Additional ID-based evidence for clipped path/glow rendering only.
     /// Hit testing and fresh visible node observations keep the normal,
     /// conservative content-area contract above.
@@ -2018,6 +2029,94 @@ mod tests {
             vec![1, 2],
             "pre-hover allocation evidence can return before the next scan"
         );
+    }
+
+    #[test]
+    fn poe2_tooltip_reads_fresh_allocations_on_cold_and_long_hovers() {
+        let now = Instant::now();
+        let reg = Registration {
+            scale: 0.072,
+            tx: 500.,
+            ty: 340.,
+            confidence: 1.,
+        };
+        let bare = TreeSurface::default();
+        let mask = bare.with_tooltip_fractions([0.3, 0.2, 0.55, 0.44]).unwrap();
+        let world = Arc::new(vec![
+            WorldNode {
+                id: 1,
+                x: 0.,
+                y: 0.,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 50. / reg.scale,
+                y: 0.,
+                neighbors: vec![1],
+            },
+        ]);
+        let positions = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
+        let pointer = [500. / 1280., 340. / 720.];
+        let mut worker = ComparisonWorker::new(world.clone(), None);
+        for expected in [Allocation::Allocated, Allocation::Unallocated] {
+            let image = RgbImage::from_fn(1280, 720, |x, y| {
+                let radius = f64::from(x.abs_diff(500).min(x.abs_diff(550)))
+                    .hypot(f64::from(y.abs_diff(340)));
+                let rgb = if radius <= 5. {
+                    [70, 62, 50]
+                } else if y == 340 && (500..550).contains(&x) {
+                    if expected == Allocation::Allocated {
+                        [225, 184, 123]
+                    } else {
+                        [55, 47, 35]
+                    }
+                } else {
+                    [10, 12, 16]
+                };
+                image::Rgb(rgb)
+            });
+            worker.reset();
+            let read = |worker: &ComparisonWorker| {
+                worker
+                    .poe2_tooltip_node(&image, &world, &reg, mask, pointer)
+                    .map(|n| (n.id, n.allocation))
+            };
+            assert_eq!(
+                read(&worker),
+                Some((1, expected)),
+                "hover already open on acquisition"
+            );
+            worker.cache.nodes.insert(
+                1,
+                AllocationEvidence::observed(
+                    Some(AllocationEvidence::observed(None, expected, now)),
+                    expected,
+                    now + TOOLTIP_STABILITY_MIN,
+                ),
+            );
+            let opened = now + TOOLTIP_STABILITY_MIN;
+            worker
+                .cache
+                .update_tooltip(mask, &positions, &[], &reg, image.dimensions(), opened);
+            assert_eq!(
+                worker
+                    .cache
+                    .project_in(&positions, &reg, image.dimensions(), mask, opened)[0]
+                    .allocation,
+                expected
+            );
+            let expired = opened + CROPPED_EVIDENCE_TTL + Duration::from_millis(1);
+            assert!(worker
+                .cache
+                .project_in(&positions, &reg, image.dimensions(), mask, expired)
+                .is_empty());
+            assert_eq!(
+                read(&worker),
+                Some((1, expected)),
+                "held hover survives comparison expiry"
+            );
+        }
     }
 
     #[test]

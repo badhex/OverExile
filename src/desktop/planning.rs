@@ -179,49 +179,66 @@ impl GameTooltip {
         camera: Option<Camera>,
     ) -> Option<Self> {
         let [px, py] = frame.tooltip_pointer?;
-        let bounds @ [left, top, right, bottom] = frame.surface.tooltip_bounds(dims.0, dims.1)?;
         let reg = frame.registration?;
         let (x, y) = (px * dims.0, py * dims.1);
+        let bounds = frame.surface.tooltip_bounds_near(x, y, dims.0, dims.1)?;
         if graph.game != snapshot.planner_game
             || !frame.tree
             || frame.locked
-            || !frame.target.as_ref().is_some_and(|t| t.focused)
+            || !frame
+                .target
+                .as_ref()
+                .is_some_and(|t| t.focused && t.game == graph.game)
             || frame.captured_at.elapsed() > Duration::from_millis(450)
             || frame.size.0 == 0
             || frame.size.1 == 0
-            || !frame.surface.contains(x, y, dims.0, dims.1, 0.)
             || snapshot.rects.iter().any(|r| r.contains(x, y))
-            || (x - x.clamp(left, right)).hypot(y - y.clamp(top, bottom)) > dims.1 * 0.09
         {
             return None;
         }
         let sx = dims.0 / f64::from(frame.size.0);
         let sy = dims.1 / f64::from(frame.size.1);
-        let radius = (reg.scale * sx * 40.).clamp(5., 20.);
-        let mut nearest = None;
-        let mut first = f64::INFINITY;
-        let mut second = f64::INFINITY;
-        for n in &frame.nodes {
-            let distance = (n.x * sx - x).hypot(n.y * sy - y);
-            if distance > radius * 1.5 {
-                continue;
+        let n = if graph.game == Game::Poe2 {
+            let mut fresh = frame.tooltip_node?;
+            if fresh.allocation == Allocation::Unknown {
+                // The rim still identifies the node when the native card covers an
+                // incident path. Only its own accepted visible state can fill the gap.
+                if let Some(visible) = frame.nodes.iter().find(|n| n.id == fresh.id) {
+                    fresh.allocation = visible.allocation;
+                }
             }
-            let Some(node) = graph.nodes.get(&n.id) else {
-                continue;
-            };
-            if distance > radius && !(node.is_keystone || node.is_notable) {
-                continue;
+            fresh
+        } else {
+            let radius = (reg.scale * sx * 40.).clamp(5., 20.);
+            let mut nearest = None;
+            let mut first = f64::INFINITY;
+            let mut second = f64::INFINITY;
+            for n in &frame.nodes {
+                let distance = (n.x * sx - x).hypot(n.y * sy - y);
+                if distance > radius * 1.5 {
+                    continue;
+                }
+                let Some(node) = graph.nodes.get(&n.id) else {
+                    continue;
+                };
+                if distance > radius && !(node.is_keystone || node.is_notable) {
+                    continue;
+                }
+                if distance < first {
+                    second = first;
+                    first = distance;
+                    nearest = Some(n);
+                } else {
+                    second = second.min(distance);
+                }
             }
-            if distance < first {
-                second = first;
-                first = distance;
-                nearest = Some((n, node));
-            } else {
-                second = second.min(distance);
+            if second - first <= 1. {
+                return None;
             }
-        }
-        let (n, node) = nearest?;
-        if second - first <= 1. || graph.main_tree_slot(n.id) != Some(n.id) {
+            *nearest?
+        };
+        let node = graph.nodes.get(&n.id)?;
+        if graph.main_tree_slot(n.id) != Some(n.id) {
             return None;
         }
         let planned = selection
@@ -232,12 +249,17 @@ impl GameTooltip {
                     .any(|&id| graph.main_tree_slot(id) == Some(n.id))
             });
         let settings = snapshot.node_tooltips;
-        let enabled = match (n.allocation, planned) {
-            (Allocation::Allocated, true) => settings.allocated_planned,
-            (Allocation::Unallocated, false) => settings.unallocated_unplanned,
-            (Allocation::Unallocated, true) => settings.unallocated_planned,
-            (Allocation::Allocated, false) => settings.allocated_unplanned,
-            (Allocation::Unknown, _) => false,
+        let (allocated, unallocated) = if planned {
+            (settings.allocated_planned, settings.unallocated_planned)
+        } else {
+            (settings.allocated_unplanned, settings.unallocated_unplanned)
+        };
+        let enabled = match n.allocation {
+            Allocation::Allocated => allocated,
+            Allocation::Unallocated => unallocated,
+            // The native tooltip can cover the evidence of allocation. Either
+            // state gives the same answer when both categories are enabled.
+            Allocation::Unknown => allocated && unallocated,
         };
         if !enabled {
             return None;
@@ -2205,6 +2227,7 @@ mod tests {
                     tree_opening: None,
                     guide_cutouts: Vec::new(),
                     tooltip_pointer: None,
+                    tooltip_node: None,
                     game_panel: None,
                     target: None,
                     tree: true,
@@ -2347,6 +2370,7 @@ mod tests {
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -2510,6 +2534,7 @@ mod tests {
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -2582,6 +2607,7 @@ mod tests {
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3215,11 +3241,22 @@ mod tests {
             ty: 30.,
         });
         let check = |state: &mut PlanningState, frame: &FrameUpdate, snapshot: &Snapshot| {
+            let mut frame = frame.clone();
+            // Every test pointer is at an icon centre. Model the capture's
+            // independently verified result, including an ambiguous pair.
+            frame.tooltip_node = frame.tooltip_pointer.and_then(|[x, y]| {
+                let mut hits = frame.nodes.iter().filter(|n| {
+                    (n.x - x * f64::from(frame.size.0)).abs() < 0.1
+                        && (n.y - y * f64::from(frame.size.1)).abs() < 0.1
+                });
+                let node = *hits.next()?;
+                hits.next().is_none().then_some(node)
+            });
             let out = state.tick(
                 Some(snapshot),
                 Some(&build),
                 Some(&graph),
-                frame,
+                &frame,
                 (2000., 1200.),
                 true,
                 true,
@@ -3260,11 +3297,23 @@ mod tests {
         frame.known_endpoints.push(frame.nodes[0]);
         frame.nodes[0].allocation = Allocation::Unknown;
         assert!(
-            check(&mut state, &frame, &snapshot).is_none(),
-            "a cached allocation cannot identify an unknown hover"
+            check(&mut state, &frame, &snapshot).is_some_and(|s| s.contains(r#""id":11"#)),
+            "either allocation of this identified planned node uses the site card"
         );
+        snapshot.node_tooltips.allocated_planned = false;
+        assert!(
+            check(&mut state, &frame, &snapshot).is_some_and(|s| s.contains("null")),
+            "mixed preferences need current allocation evidence"
+        );
+        snapshot.node_tooltips.allocated_planned = true;
         frame.tooltip_pointer = Some([0.65, 0.5]);
         assert!(check(&mut state, &frame, &snapshot).is_none());
+        frame.nodes[1].allocation = Allocation::Unknown;
+        snapshot.node_tooltips.unallocated_unplanned = true;
+        assert!(check(&mut state, &frame, &snapshot).is_some_and(|s| s.contains(r#""id":19"#)));
+        snapshot.node_tooltips.unallocated_unplanned = false;
+        assert!(check(&mut state, &frame, &snapshot).is_some_and(|s| s.contains("null")));
+        frame.nodes[1].allocation = Allocation::Unallocated;
         frame.nodes[0].allocation = Allocation::Unallocated;
         frame.tooltip_pointer = Some([0.5, 0.5]);
         frame.nodes[1].x = 500.;
@@ -3314,6 +3363,119 @@ mod tests {
     }
 
     #[test]
+    fn poe2_native_tooltip_uses_the_visible_keystone_rim() {
+        let (mut graph, mut frame, selection, mut snapshot) = search_fixture();
+        graph.nodes.get_mut(&4).unwrap().is_keystone = true;
+        let reg = Registration {
+            scale: 0.072,
+            tx: 0.,
+            ty: 0.,
+            confidence: 0.99,
+        };
+        let (cx, cy) = (700., 300.);
+        frame.registration = Some(reg);
+        frame.target = Some(GameTarget {
+            game: Game::Poe2,
+            id: 1,
+            focused: true,
+            viewport: Viewport {
+                x: 0,
+                y: 0,
+                width: 2400,
+                height: 1600,
+            },
+        });
+        frame.surface = TreeSurface::default()
+            .with_tooltip_fractions([0.46, 0.20, 0.66, 0.35])
+            .unwrap();
+        frame.tooltip_pointer = Some([(cx + 7.) / 1200., cy / 800.]);
+        frame.tooltip_node = frame.nodes.iter().find(|n| n.id == 4).copied();
+        frame.nodes.clear();
+        snapshot.node_tooltips.allocated_unplanned = true;
+        snapshot.node_tooltips.unallocated_unplanned = true;
+        assert_eq!(
+            GameTooltip::under_pointer(
+                &frame,
+                &graph,
+                Some(&selection),
+                &snapshot,
+                (2400., 1600.),
+                None
+            )
+            .map(|tip| tip.id),
+            Some(4),
+            "the keystone rim extends seven sampled pixels from its centre"
+        );
+    }
+
+    #[test]
+    fn poe2_tooltip_prefers_fresh_allocation_then_the_same_visible_slot() {
+        let (graph, mut frame, selection, mut snapshot) = search_fixture();
+        frame.target = Some(GameTarget {
+            game: Game::Poe2,
+            id: 1,
+            focused: true,
+            viewport: Viewport {
+                x: 0,
+                y: 0,
+                width: 1200,
+                height: 800,
+            },
+        });
+        frame.surface = frame
+            .surface
+            .with_tooltip_fractions([0.35, 0.16, 0.58, 0.37])
+            .unwrap();
+        frame.tooltip_pointer = Some([400. / 1200., 300. / 800.]);
+        let current = VisibleNode {
+            id: 2,
+            x: 400.,
+            y: 300.,
+            allocation: Allocation::Allocated,
+        };
+        let unknown = VisibleNode {
+            allocation: Allocation::Unknown,
+            ..current
+        };
+        frame.tooltip_node = Some(unknown);
+        frame.nodes = vec![current];
+        snapshot.node_tooltips.allocated_planned = true;
+        snapshot.node_tooltips.unallocated_planned = false;
+        let card = |frame: &FrameUpdate| {
+            GameTooltip::under_pointer(
+                frame,
+                &graph,
+                Some(&selection),
+                &snapshot,
+                (1200., 800.),
+                None,
+            )
+            .map(|t| t.id)
+        };
+        assert_eq!(card(&frame), Some(2));
+        frame.tooltip_node = Some(VisibleNode {
+            allocation: Allocation::Unallocated,
+            ..current
+        });
+        assert_eq!(card(&frame), None, "the actually sampled state wins");
+        frame.tooltip_node = Some(unknown);
+        frame.known_endpoints.push(current);
+        frame.nodes[0].id = 1;
+        assert_eq!(
+            card(&frame),
+            None,
+            "a different node or a clipped endpoint supplies no allocation"
+        );
+        frame.tooltip_node = None;
+        frame.nodes = vec![current];
+        assert_eq!(
+            card(&frame),
+            None,
+            "the hovered ring itself must be verified"
+        );
+    }
+
+    #[test]
     fn node_tooltip_switches_apply_to_the_hovered_node_in_both_games() {
         let (mut graph, mut frame, mut build, _) = search_fixture();
         frame.tooltip_pointer = Some([400. / 1200., 300. / 800.]);
@@ -3349,12 +3511,9 @@ mod tests {
             let mut state = PlanningState::new(Arc::new(vec![]));
             state.revision = Some(1);
             for (category, allocation, planned) in cases {
-                frame
-                    .nodes
-                    .iter_mut()
-                    .find(|n| n.id == 2)
-                    .unwrap()
-                    .allocation = allocation;
+                let visible = frame.nodes.iter_mut().find(|n| n.id == 2).unwrap();
+                visible.allocation = allocation;
+                frame.tooltip_node = Some(*visible);
                 build.nodes = if planned { vec![1, 2] } else { vec![1] };
                 for (enabled, _, _) in cases {
                     let mut preferences = json!({});
@@ -3419,6 +3578,7 @@ mod tests {
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3611,6 +3771,7 @@ mod tests {
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -3718,6 +3879,7 @@ mod tests {
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -4037,6 +4199,7 @@ mod tests {
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
@@ -4215,6 +4378,7 @@ mod tests {
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
+            tooltip_node: None,
             game_panel: None,
             target: None,
             tree: true,
