@@ -703,7 +703,70 @@ fn card_span(image: &RgbImage, x: u32, gutter: u32, y: u32, gap: u32) -> Option<
     Some((start, end))
 }
 
-fn card_pair(
+// Filled and empty support sockets share a bright metal ring. Sample the
+// rim in several directions against the darker tray outside each socket.
+fn support_socket(image: &RgbImage, cx: f64, cy: f64, width: f64) -> bool {
+    let inner = (0.023 * width).round() as u32;
+    let outer = (0.038 * width).round() as u32;
+    [
+        (0., -1.),
+        (-0.8, -0.6),
+        (0.8, -0.6),
+        (-1., 0.),
+        (1., 0.),
+        (0., 1.),
+    ]
+    .into_iter()
+    .filter(|&(dx, dy)| {
+        let pixel = |radius| {
+            image
+                .get_pixel(
+                    in_bounds(cx + dx * radius, image.width()),
+                    in_bounds(cy + dy * radius, image.height()),
+                )
+                .0
+        };
+        let outside = pixel(0.049 * width)[0];
+        (inner..=outer).any(|radius| {
+            let [r, g, b] = pixel(f64::from(radius)).map(i16::from);
+            r >= 50 && r + 8 >= g && g + 8 >= b && r >= i16::from(outside) + 24
+        })
+    })
+    .take(5)
+    .count()
+        == 5
+}
+
+// With a measured header, one complete card can identify Skills when a
+// tall tooltip clips both neighboring cards. Require the native card height,
+// a transverse rule and two support sockets on the same tray.
+fn card_with_sockets(image: &RgbImage, frame: Frame, top: u32, bottom: u32) -> bool {
+    let width = f64::from(bottom - top) / 0.19;
+    if (width - frame.width).abs() > 0.040 * frame.width
+        || f64::from(top) < frame.y(0.12)
+        || f64::from(bottom) > frame.y(1.21)
+    {
+        return false;
+    }
+    let mut rails = Rails::new(image, frame);
+    rails.kind = Rail::Divider;
+    if ![0., 0.078, 0.189].into_iter().any(|dy| {
+        rails
+            .near(f64::from(top) + dy * width, (0.005 * width).max(1.), 14)
+            .is_some()
+    }) {
+        return false;
+    }
+    let cy = f64::from(top) + 0.132 * frame.width;
+    [0.32, 0.44, 0.56, 0.68, 0.80]
+        .into_iter()
+        .filter(|&cx| support_socket(image, frame.x(cx), cy, frame.width))
+        .take(2)
+        .count()
+        == 2
+}
+
+fn card_at_edge(
     image: &RgbImage,
     x: u32,
     y: u32,
@@ -719,6 +782,12 @@ fn card_pair(
     if !(0.30 * f64::from(h)..=1.05 * f64::from(h)).contains(&estimate) {
         return None;
     }
+    let side = if direction > 0. { 0.077 } else { 0.923 };
+    if let Some(frame) = known {
+        if card_with_sockets(image, frame, top, bottom) {
+            return Some(frame);
+        }
+    }
     let next_center = in_bounds(f64::from(top) + (0.223 + 0.095) * estimate, h);
     let (next, end) = card_span(image, x, gutter, next_center, gap)?;
     let width =
@@ -730,7 +799,6 @@ fn card_pair(
     {
         return None;
     }
-    let side = if direction > 0. { 0.077 } else { 0.923 };
     let left = f64::from(x) - side * width;
     if left < -0.012 * width || left + width > f64::from(w / 2) + 0.012 * width {
         return None;
@@ -780,7 +848,7 @@ fn find_skill_cards(image: &RgbImage, known: Option<Frame>) -> Option<Frame> {
         });
         for y in (h / 7..h * 80 / 100).step_by((h / 22).max(1) as usize) {
             for x in start..=end {
-                if let Some(frame) = card_pair(image, x, y, direction, known) {
+                if let Some(frame) = card_at_edge(image, x, y, direction, known) {
                     return Some(frame);
                 }
             }
@@ -1054,6 +1122,65 @@ mod tests {
     }
 
     #[test]
+    fn support_tooltip_leaves_one_skill_card_and_its_socket_tray_exposed() {
+        let mut closed = RgbImage::new(960, 540);
+        inventory_with_flasks(&mut closed, 627);
+        let mut clear = closed.clone();
+        skills_with_card_frames(&mut clear, 0, 0);
+        // The visible fourth card and the tail of the third have socket rims.
+        for top in [239_i32, 313] {
+            for cx in [107, 147] {
+                for y in -11..=11 {
+                    for x in -11..=11 {
+                        if (8 * 8..=11 * 11).contains(&(x * x + y * y)) {
+                            clear.put_pixel(
+                                (cx + x) as u32,
+                                (top + 44 + y) as u32,
+                                Rgb([176, 160, 126]),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let mut hovered = clear.clone();
+        // Vilenta's Propulsion covers the second caption line and most of
+        // the scrolling list, across its entire width and beyond the frame.
+        rect(&mut hovered, 0, 59, 337, 210, Rgb([16, 13, 18]));
+        let mut without_sockets = hovered.clone();
+        for top in [239, 313] {
+            rect(
+                &mut without_sockets,
+                133,
+                top + 31,
+                28,
+                27,
+                Rgb([17, 16, 14]),
+            );
+        }
+        for (step, dx, dy) in SAMPLING {
+            let clean = sampled(&clear, step, dx, dy);
+            let tooltip = sampled(&hovered, step, dx, dy);
+            let mut tracker = GuidePanelTracker::default();
+            let expected = tracker.detect(&clean);
+            assert!(expected.skills.is_some() && expected.inventory.is_some());
+            assert_eq!(guide_panels(&tooltip), expected, "cold {step} ({dx},{dy})");
+            for _ in 0..3 {
+                assert_eq!(
+                    tracker.detect(&tooltip),
+                    expected,
+                    "hover {step} ({dx},{dy})"
+                );
+            }
+            let shut = tracker.detect(&sampled(&closed, step, dx, dy));
+            assert!(shut.skills.is_none() && shut.inventory.is_some());
+            assert!(guide_panels(&sampled(&without_sockets, step, dx, dy))
+                .skills
+                .is_none());
+        }
+    }
+
+    #[test]
     fn skills_tooltips_leave_the_guide_at_the_measured_inner_edge() {
         let left = 19;
         let mut base = RgbImage::new(1280, 540);
@@ -1238,6 +1365,30 @@ mod tests {
         rect(&mut frame, 0, 0, 960, 43, Rgb([6, 8, 15]));
         assert_eq!(guide_panels(&frame), GuidePanels::default());
         assert_eq!(guide_panels(&RgbImage::new(0, 0)), GuidePanels::default());
+    }
+
+    #[test]
+    #[ignore = "requires OVEREXILE_GUIDE_SKILLS_CLEAR_IMAGE and OVEREXILE_GUIDE_SUPPORT_TOOLTIP_IMAGE"]
+    fn replay_real_support_tooltip() {
+        let load = |env| {
+            image::open(std::env::var_os(env).unwrap())
+                .unwrap()
+                .into_rgb8()
+        };
+        let clear = load("OVEREXILE_GUIDE_SKILLS_CLEAR_IMAGE");
+        let covered = load("OVEREXILE_GUIDE_SUPPORT_TOOLTIP_IMAGE");
+        for (step, dx, dy) in SAMPLING {
+            let mut tracker = GuidePanelTracker::default();
+            let expected = tracker.detect(&sampled(&clear, step, dx, dy));
+            assert!(expected.skills.is_some());
+            let hovered = sampled(&covered, step, dx, dy);
+            assert_eq!(guide_panels(&hovered), expected, "cold {step} ({dx},{dy})");
+            assert_eq!(
+                tracker.detect(&hovered),
+                expected,
+                "hover {step} ({dx},{dy})"
+            );
+        }
     }
 
     #[test]
