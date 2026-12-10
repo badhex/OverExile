@@ -55,7 +55,7 @@ Open **Skills** in PoE2. Select **Skills guide** at the panel’s lower-right ed
 
 ![Plant Druid level 84 skill groups showing Thunderstorm, Bone Cage, and support gems](https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-skills-guide.png)
 
-In PoE2’s mouse-and-keyboard layout, both guides open near the center. When Skills and Inventory are both open, the guide fits between them. Empty space in its translucent frame passes clicks to the game. Use the same toggle to close a guide. If several game panels are open, OverExile follows the one you opened last.
+In PoE2’s mouse-and-keyboard layout, the guide fits between Skills and Inventory. When both panels are open, both guide buttons stay visible. Click either button to show its guide, or click the active button again to close it. In-game item and skill tooltips appear through the guide, and empty space in its translucent frame passes clicks to PoE2.
 
 ## Download and setup
 

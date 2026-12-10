@@ -31,13 +31,13 @@ For build instructions and development tools, see the [development guide](develo
 3. Select a build in Solved Exile's **Builds** menu.
 4. Use the tree toggle on the toolbar to switch between **Game tree** and **Planner**. The overlay starts on **Game tree**.
 
-OverExile follows the most recently opened game screen among Passives, Inventory, and Skills. Closing that screen returns to the previous one if it is still open. Closing all three or minimizing the game hides the overlay.
+OverExile follows the order in which you open Passives, Inventory, and Skills. When both side panels are open, you can choose either guide. Closing all three screens or minimizing the game hides the overlay.
 
 ### Compare items and skills
 
 In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just below the gold total at the panel’s left edge. In **Skills**, select **Skills guide** at the same height on the panel’s right edge. The selected section opens near the middle of the game window. Browsing the guide keeps keyboard focus in PoE2. Select a text field to type into the guide.
 
-When Skills and Inventory are both open, the guide fits between their inner edges. Its square-cornered, translucent background keeps the game visible behind the guide. Select gear or gems to inspect them, click through empty space to interact with PoE2, and use the same toggle to close the guide.
+When Skills and Inventory are both open, both guide buttons stay visible. Click the other button to switch guides or the active button to close the guide. The guide fits between the panels. Select guide gear or gems to inspect them. Hover an item or gem in PoE2 to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 
 The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.
 
