@@ -66,13 +66,20 @@ function importPlannerBuilds({game,force,preserveActive,run}, incoming) {
     return {rows,serialized,packed,restore:restore?selected.id:null};
   }
 
+  function inGameNamespace(name) {
+    if (name.startsWith('solved_exile_poe2_ptr_')) return false;
+    if (name.startsWith('solved_exile_poe2_')) return game==='poe2';
+    if (name.startsWith('solved_exile_')) return game==='poe1';
+    return true; // Shared planner preferences are filtered by the native importer.
+  }
+
   function finish(plan, device) {
     if (!eligible()) return;
     if (plan && (!device || localStorage.getItem(key)!==null)) localStorage.setItem(key,plan.serialized);
     const id=plan?.restore && ((force && !preserveActive) || !activeRecords().length)?plan.restore:null;
     if (id) localStorage.setItem(activeKey,incoming[activeKey]);
     for (const [name,value] of Object.entries(incoming)) {
-      if (name!==key && name!==activeKey && (force || localStorage.getItem(name)===null))
+      if (name!==key && name!==activeKey && inGameNamespace(name) && (force || localStorage.getItem(name)===null))
         localStorage.setItem(name,value);
     }
     if (id) localStorage.setItem(pending,id);

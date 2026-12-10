@@ -2561,10 +2561,11 @@ def device_exported(state):
 
 DEVICE_IMPORT = """
 window.fixtureTransferResult=null;
-const key='solved_exile_builds_v1',activeKey='solved_exile_active_build';
+const key='solved_exile_builds_v1',activeKey='solved_exile_active_build',otherKey='solved_exile_poe2_builds_v1';
+const priorOther=localStorage.getItem(otherKey);
 const active=localStorage.getItem(activeKey), added={id:'b_added',name:'Imported build',code:'SEB1:fixture',savedAt:55};
 const conflicting={...added,id:'b_shared',name:'Conflicting active save',savedAt:100};
-const incoming={[key]:JSON.stringify([added,conflicting]),[activeKey]:JSON.stringify({
+const incoming={[key]:JSON.stringify([added,conflicting]),[otherKey]:JSON.stringify([conflicting]),[activeKey]:JSON.stringify({
   id:added.id,scope:'local',name:added.name,libraryCode:added.code,sourceValue:'code:fixture'
 })};
 window.fixtureImportBuilds({game:'poe1',force:true,preserveActive:true,run:'device-test'},incoming);
@@ -2573,13 +2574,14 @@ window.__overexileImportReady.then(async()=>{
   history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');
   const two=await window.fixtureCollectBuilds();
   window.fixtureTransferResult={one:one.bundle?.builds.map(b=>b.name),two:two.bundle?.builds.map(b=>b.name),
-    active:localStorage.getItem(activeKey)===active,pending:localStorage.getItem('overexile:poe1:initial-build-pending')};
+    active:localStorage.getItem(activeKey)===active,otherUntouched:localStorage.getItem(otherKey)===priorOther,
+    pending:localStorage.getItem('overexile:poe1:initial-build-pending')};
 });
 """
 
 def device_imported(state):
     assert state.get("transfer")=={"one":["Device PoE1","Imported build"],"two":["Device PoE2"],
-                                  "active":True,"pending":None},state.get("transfer")
+                                  "active":True,"otherUntouched":True,"pending":None},state.get("transfer")
 
 browser_transfer_checks=[
     ("the companion exports the current game's IndexedDB device library and compressed active source",
