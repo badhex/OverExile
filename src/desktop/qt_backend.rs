@@ -29,6 +29,17 @@ struct Helper {
     shortcut_lock: Option<fs::File>,
 }
 
+#[derive(Default, PartialEq)]
+struct BrowserRegions {
+    input: Vec<Rect>,
+    visual: Vec<Rect>,
+    mode: Option<Mode>,
+    guide_frame: Option<Rect>,
+    guide_cutouts: Vec<Rect>,
+    guide_editing: bool,
+    guide_buttons: Option<[Rect; 2]>,
+}
+
 fn shortcut_lock_in(directory: &Path) -> Option<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = fs::OpenOptions::new()
@@ -145,8 +156,12 @@ impl Helper {
     fn script(&mut self, script: String) -> Result<()> {
         self.send(json!({"cmd":"script","script":script}))
     }
-    fn regions(&mut self, rects: &[Rect], visual_rects: &[Rect], mode: Option<Mode>) -> Result<()> {
-        self.send(json!({"cmd":"regions","rects":rects,"visual_rects":visual_rects,"mode":mode}))
+    fn regions(&mut self, layout: &BrowserRegions) -> Result<()> {
+        self.send(json!({
+            "cmd": "regions", "rects": layout.input, "visual_rects": layout.visual,
+            "mode": layout.mode, "guide_frame": layout.guide_frame, "guide_editing": layout.guide_editing,
+            "guide_buttons": layout.guide_buttons, "guide_cutouts": layout.guide_cutouts
+        }))
     }
     fn planning_command(&mut self, command: HostCommand) -> Result<()> {
         match command {
@@ -289,7 +304,7 @@ pub(super) fn run(
     let mut search_hotkey_enabled = false;
     let mut site_layout = overlay::SiteLayoutGate::default();
     let mut guide_presentation = GuidePresentation::default();
-    let mut last_layout = None::<(Vec<Rect>, Vec<Rect>, Option<Mode>)>;
+    let mut last_layout = None;
     let mut last_snapshot = Instant::now();
     let mut status = String::new();
     let mut log = String::new();
@@ -424,7 +439,7 @@ pub(super) fn run(
                     last_layout = None;
                     dirty = true;
                     helper.clear_projection()?;
-                    helper.regions(&[], &[], None)?;
+                    helper.regions(&BrowserRegions::default())?;
                     helper.send(json!({"cmd":"ready","ready":false}))?;
                     ready = false;
                 }
@@ -632,7 +647,7 @@ pub(super) fn run(
                     helper.script(script)?;
                 }
                 helper.clear_projection()?;
-                helper.regions(&[], &[], None)?;
+                helper.regions(&BrowserRegions::default())?;
                 helper.send(
                     json!({"cmd":"configure","target_id":target.id,"x":target.viewport.x,"y":target.viewport.y,
                     "width":target.viewport.width,"height":target.viewport.height}),
@@ -722,7 +737,7 @@ pub(super) fn run(
         );
         if let Some(script) = guide_script {
             if !matching_panel {
-                helper.regions(&[], &[], None)?;
+                helper.regions(&BrowserRegions::default())?;
                 helper.send(json!({"cmd":"ready","ready":false}))?;
                 last_layout = None;
                 ready = false;
@@ -750,7 +765,7 @@ pub(super) fn run(
                     helper.script(script)?;
                 }
                 helper.clear_projection()?;
-                helper.regions(&[], &[], None)?;
+                helper.regions(&BrowserRegions::default())?;
                 focus = false;
                 native_focus = false;
             } else {
@@ -771,15 +786,27 @@ pub(super) fn run(
             .as_ref()
             .filter(|_| visible && ready && !authenticating)
             .map(|s| {
-                (
-                    s.regions(dims.0, dims.1),
-                    s.panel_regions(dims.0, dims.1),
-                    Some(s.mode),
-                )
+                let guide_frame = s
+                    .guide_frame
+                    .filter(|_| s.mode == Mode::Guide)
+                    .and_then(|r| r.clipped(dims.0, dims.1));
+                BrowserRegions {
+                    input: s.regions(dims.0, dims.1),
+                    visual: s.panel_regions(dims.0, dims.1),
+                    mode: Some(s.mode),
+                    guide_frame,
+                    guide_cutouts: if s.mode == Mode::Guide {
+                        frame.guide_cutouts_at(dims.0, dims.1)
+                    } else {
+                        Vec::new()
+                    },
+                    guide_editing: guide_frame.is_some() && s.guide_editing,
+                    guide_buttons: s.guide_buttons,
+                }
             })
             .unwrap_or_default();
         if last_layout.as_ref() != Some(&layout) {
-            helper.regions(&layout.0, &layout.1, layout.2)?;
+            helper.regions(&layout)?;
             last_layout = Some(layout);
             dirty = true;
         }
@@ -902,7 +929,7 @@ pub(super) fn run(
             status = next_status.to_owned();
         }
         let state = format!(
-            "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} power={} scoring={} build={}",
+            "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} guide={:?} power={} scoring={} build={}",
             frame.target.is_some(),
             frame.tree,
             game_focused,
@@ -911,6 +938,7 @@ pub(super) fn run(
             frame.registration.is_some(),
             snapshot.as_ref().map(|s| s.mode),
             frame.game_panel.map(|p| p.kind),
+            snapshot.as_ref().and_then(|s| s.game_panel),
             snapshot.as_ref().and_then(|s|s.node_power_key.as_deref()).filter(|s|!s.is_empty()).unwrap_or("off"),
             snapshot.as_ref().is_some_and(|s|s.node_power_loading),
             selection

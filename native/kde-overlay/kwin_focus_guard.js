@@ -5,6 +5,7 @@ function createFullscreenFocusGuard(workspace, helperPid) {
     let xid = 0, bound = null, constraints = [], deniedEpoch = null;
     let lastOwnerAt = -Infinity;
     let approvedEpoch = null, activatedEpoch = null, pointerHandover = null;
+    let editorEpoch = null, coveredDocks = [];
     let lastActive = workspace.activeWindow, activeSince = Date.now();
     const pointerHandoverMs = 450;
 
@@ -30,6 +31,8 @@ function createFullscreenFocusGuard(workspace, helperPid) {
 
     function restore() {
         lastOwnerAt = -Infinity;
+        editorEpoch = null;
+        coveredDocks = [];
         setConstraints([], workspace.windowList());
     }
 
@@ -85,6 +88,26 @@ function createFullscreenFocusGuard(workspace, helperPid) {
         if (browser) edges.push([projection || target, browser]);
         for (const dialog of owned.filter(w => w.dialog || (w.normalWindow && !isLayer(w) && !w.popupWindow)))
             edges.push([browser || projection || target, dialog]);
+        // Keyboard focus on a guide field temporarily demotes KWin's active
+        // fullscreen layer. Preserve only docks the game already covered on
+        // this output, and release them when the user switches away.
+        const active = workspace.activeWindow;
+        if (lease.interactive && lease.guide_editor && target.fullScreen && deniedEpoch !== lease.epoch) {
+            if (editorEpoch !== lease.epoch) {
+                editorEpoch = lease.epoch;
+                const order = workspace.stackingOrder || [];
+                const index = order.indexOf(target);
+                coveredDocks = active === target && index >= 0
+                    ? order.slice(0, index).filter(w => w.dock && w.output === output && !w.hidden)
+                    : [];
+            }
+            if (active && active !== target && active !== browser) coveredDocks = [];
+            coveredDocks = coveredDocks.filter(w => windows.includes(w) && !w.deleted && !w.hidden && w.output === output);
+            for (const dock of coveredDocks) edges.push([dock, target]);
+        } else {
+            editorEpoch = null;
+            coveredDocks = [];
+        }
         setConstraints(edges, windows);
 
         if (!lease.interactive) {
@@ -94,7 +117,6 @@ function createFullscreenFocusGuard(workspace, helperPid) {
             return 'idle';
         }
         if (deniedEpoch === lease.epoch) return deny(lease);
-        const active = workspace.activeWindow;
         const owner = active && (active === target || active === browser);
         const now = Date.now();
         const handover = !active && now - lastOwnerAt <= 250;
@@ -105,8 +127,10 @@ function createFullscreenFocusGuard(workspace, helperPid) {
         function ready() {
             if (active === browser) activatedEpoch = lease.epoch;
             if (browser && browser.wantsInput && lease.keyboard_ready && activatedEpoch !== lease.epoch) {
-                activatedEpoch = lease.epoch;
                 workspace.activeWindow = browser;
+                // The Wayland role change can commit a frame after its DBus
+                // acknowledgement. Count only a focus change KWin accepted.
+                if (workspace.activeWindow === browser) activatedEpoch = lease.epoch;
             }
             return 'ready';
         }

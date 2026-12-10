@@ -105,9 +105,13 @@ flush(outer)
 def intern(name): return atom(display, name.encode(), 0)
 
 
-def fixture(title, width, height, states=()):
-    window = create_window(display, desktop_root, 0, 0, width, height, 0, 0, 0x304050)
+def fixture(title, width, height, states=(), *, dock=False):
+    window = create_window(display, desktop_root, 0, 1440-height if dock else 0, width, height,
+                           0, 0, 0x201040 if dock else 0x304050)
     store_name(display, window, title.encode())
+    if dock:
+        kind = ulong(intern('_NET_WM_WINDOW_TYPE_DOCK'))
+        change_property(display, window, intern('_NET_WM_WINDOW_TYPE'), 4, 32, 0, C.byref(kind), 1)
     if states:
         values = (ulong * len(states))(*(intern(state) for state in states))
         change_property(display, window, intern('_NET_WM_STATE'), 4, 32, 0, C.cast(values, ptr), len(states))
@@ -189,6 +193,9 @@ if os.getenv('OE_TEST_PLANNER_WINDOWS') or auth_fixture:
     # A theme that supplies its own picker also exercises the native lifecycle.
     game_states.append('_NET_WM_STATE_ABOVE')
     host_env['QT_QPA_PLATFORMTHEME'] = os.getenv('OVEREXILE_TEST_DIALOG_THEME', 'gtk3')
+if os.getenv('OE_TEST_GAME_PANEL_GUIDES'):
+    dock = fixture('Private desktop panel', 2560, 40, dock=True)
+    wait_until(lambda: dock in ids('_NET_CLIENT_LIST_STACKING'), 'Desktop panel was not mapped')
 game = fixture('Path of Exile 2', 2560, 1440, game_states)
 wait_until(lambda: game in ids('_NET_CLIENT_LIST_STACKING'), 'Private fullscreen fixture is missing')
 activate(game)
@@ -201,6 +208,7 @@ events, lock = queue.Queue(), threading.Lock()
 host_actions = []
 latest, layout, loaded, native_focus, native_dialog_active = None, None, False, False, False
 navigation_count = 0
+hotkey_registered = False
 reload_accepted = threading.Event()
 
 
@@ -211,7 +219,7 @@ def send(cmd, **args):
 
 
 def reader():
-    global latest, layout, loaded, native_focus, native_dialog_active, navigation_count
+    global latest, layout, loaded, native_focus, native_dialog_active, navigation_count, hotkey_registered
     for line in host.stdout:
         event = json.loads(line)
         if event.get('kind') == 'reload-accepted': reload_accepted.set()
@@ -223,6 +231,8 @@ def reader():
             loaded = True
         elif event.get('kind') == 'focus':
             native_focus = event.get('native') is True
+        elif event.get('kind') == 'hotkey-status':
+            hotkey_registered = event.get('registered') is True
         elif event.get('kind') == 'native-dialog':
             native_dialog_active = event.get('active') is True
         elif event.get('kind') == 'website' and loaded:
@@ -233,9 +243,10 @@ def reader():
                 latest = body
                 # Forward actual measured regions, as the desktop controller
                 # does on every real website mode/dialog transition.
-                current = (body['rects'], body['panel_rects'], body['mode'])
+                current = (body['rects'], body['panel_rects'], body['mode'], body.get('guide_frame'), body.get('guide_editing', False), body.get('guide_buttons'))
                 if current != layout:
-                    try: send('regions', rects=current[0], visual_rects=current[1], mode=current[2])
+                    try: send('regions', rects=current[0], visual_rects=current[1], mode=current[2],
+                              guide_frame=current[3], guide_editing=current[4], guide_buttons=current[5])
                     except (BrokenPipeError, ValueError): return
                     layout = current
         events.put(event)
@@ -1114,8 +1125,60 @@ try:
     wait_until(lambda: loaded and layout is not None and latest.get('tree'), 'Actual planner did not load', 35)
     send('ready', ready=True)
     if os.getenv('OE_TEST_GAME_PANEL_GUIDES'):
+        info = subprocess.check_output(['xwininfo','-id',hex(dock)],text=True)
+        dock_y = int(re.search(r'Absolute upper-left Y:\s*(-?\d+)', info)[1]) + 20
+        def check_panel_covered(label):
+            def below_game():
+                order = ids('_NET_CLIENT_LIST_STACKING')
+                return order.index(dock) < order.index(game)
+            wait_until(below_game, f'{label} raised the OS panel over PoE2', 2)
+            wait_until(lambda: private_screenshot().getpixel((1900,dock_y)) != (32,16,64),
+                       f'{label} exposed the OS panel', 2)
+        def check_game_foreground(label):
+            wait_until(lambda: ids('_NET_ACTIVE_WINDOW') == [game], f'{label} took keyboard focus from fullscreen PoE2', 2)
+            check_panel_covered(label)
+        def press_launcher(bounds):
+            x,y,w,h = bounds
+            move_pointer(round(x+w/2),round(y+h/2))
+            time.sleep(.08)
+            assert button(outer, 1, 1, 0)
+            flush(outer)
+            try:
+                # Hold through KWin's asynchronous activation, before the
+                # browser click changes the mode and releases any stolen focus.
+                time.sleep(.4)
+                assert not native_focus, 'Holding a guide launcher activated the browser'
+                check_game_foreground('Holding a guide launcher')
+            finally:
+                assert button(outer, 1, 0, 0)
+                flush(outer)
+        def search_with_launchers():
+            send('hotkey-enabled', enabled=True)
+            wait_until(lambda: hotkey_registered, 'Ctrl+K was unavailable on the foreground passive tree')
+            keys('Control_L','k')
+            wait_until(lambda: native_focus and rect('[data-testid=desk-palette-input]'),
+                       'Ctrl+K did not focus the real search palette')
+            keys('x')
+            wait_until(lambda: evaluate("document.activeElement?.value") == 'x', 'Search did not receive keyboard input')
+            keys('Escape')
+            wait_until(lambda: not rect('[data-testid=desk-palette-input]'), 'Search did not close')
+            send('hotkey-enabled', enabled=False)
+        def type_in_guide():
+            wait_until(lambda: native_focus, 'The gem editor did not receive keyboard focus')
+            check_panel_covered('Typing in the gem editor')
+            keys('Control_L','a')
+            keys('2')
+        def scroll_at(px, py, steps):
+            move_pointer(px, py)
+            wheel = 5 if steps > 0 else 4
+            for _ in range(abs(steps)):
+                assert button(outer, wheel, 1, 0) and button(outer, wheel, 0, 0)
+            flush(outer)
+            time.sleep(.16)
         exercise(evaluate=evaluate, snapshot=lambda: latest, wait_until=wait_until, rect=rect, click=click,
-                 move_pointer=move_pointer, click_game=click_game, screenshot=private_screenshot, root=root)
+                 move_pointer=move_pointer, click_game=click_game, screenshot=private_screenshot, root=root,
+                 check_game_foreground=check_game_foreground, type_in_guide=type_in_guide, scroll_at=scroll_at,
+                 press_launcher=press_launcher, search_with_launchers=search_with_launchers)
         raise SystemExit(0)
     welcome_game = '[data-testid="first-run-game-poe1"]'
     if rect(welcome_game):

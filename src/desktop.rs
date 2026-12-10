@@ -155,6 +155,8 @@ struct FrameUpdate {
     target: Option<GameTarget>,
     tree: bool,
     game_panel: Option<GamePanel>,
+    // Normalized rectangles measured on this game frame, independent of the website layout.
+    guide_cutouts: Vec<Rect>,
     captured_at: Instant,
     size: (u32, u32),
     surface: TreeSurface,
@@ -175,6 +177,7 @@ impl FrameUpdate {
             target: None,
             tree: false,
             game_panel: None,
+            guide_cutouts: Vec::new(),
             captured_at: Instant::now(),
             size: (0, 0),
             surface: TreeSurface::default(),
@@ -185,6 +188,22 @@ impl FrameUpdate {
             active_links: BTreeSet::new(),
             locked,
         }
+    }
+
+    fn guide_cutouts_at(&self, width: f64, height: f64) -> Vec<Rect> {
+        self.guide_cutouts
+            .iter()
+            .map(|r| {
+                let x = (r.x * width).floor();
+                let y = (r.y * height).floor();
+                Rect {
+                    x,
+                    y,
+                    width: ((r.x + r.width) * width).ceil() - x,
+                    height: ((r.y + r.height) * height).ceil() - y,
+                }
+            })
+            .collect()
     }
 
     fn screen_open(&self) -> bool {
@@ -289,7 +308,7 @@ enum UserEvent {
     Authentication(String),
     Evaluation(u64, Value),
     FrameReady,
-    SearchHotkey,
+    SearchHotkey(u32),
 }
 
 /// Register the one requested shortcut only in the active game/overlay
@@ -786,6 +805,11 @@ fn start_capture(
                 let panels = panel_tracker.detect(&frame.image);
                 let detected = vision::passive_tree_surface_with_panels(&frame.image, panels);
                 let (tree, game_panel) = screens.observe(detected.is_some(), panels);
+                let guide_cutouts = if game_panel.is_some() {
+                    vision::guide_tooltips(&frame.image, panels)
+                } else {
+                    Vec::new()
+                };
                 let surface = detected.unwrap_or_default();
                 let fast = if tree {
                     tracker
@@ -801,6 +825,7 @@ fn start_capture(
                     target: Some(frame.target.clone()),
                     tree,
                     game_panel,
+                    guide_cutouts: guide_cutouts.clone(),
                     captured_at: now,
                     size,
                     surface,
@@ -899,6 +924,7 @@ fn start_capture(
                     target: Some(frame.target),
                     tree,
                     game_panel,
+                    guide_cutouts,
                     captured_at: now,
                     size,
                     surface,
@@ -1273,6 +1299,9 @@ fn run_session() -> Result<SessionEnd> {
         .with_visible(options.planner_only && !options.start_paused)
         .with_transparent(!options.planner_only)
         .with_focused(false)
+        // Let the controller own keyboard focus from the first frame. GTK
+        // otherwise restores accept_focus on the first draw of an unfocused window.
+        .with_focusable(options.planner_only)
         .with_resizable(options.planner_only || cfg!(target_os = "linux"));
     #[cfg(target_os = "linux")]
     {
@@ -1346,6 +1375,9 @@ fn run_session() -> Result<SessionEnd> {
     let mut configured_at = Instant::now();
     let mut visible = options.planner_only && !options.start_paused;
     let mut last_regions = Vec::<Rect>::new();
+    let mut last_guide_cutouts = Vec::<Rect>::new();
+    let mut accepts_keyboard = options.planner_only;
+    let mut search_focus_request = None::<Instant>;
     let mut guide_sync = GuideSync::new();
     let mut guide_import = GuideImport::default();
     let mut guide_presentation = GuidePresentation::default();
@@ -1421,7 +1453,7 @@ fn run_session() -> Result<SessionEnd> {
                     eprintln!("Could not open the sign-in window; the planner remains available.");
                 }
             }
-            Event::UserEvent(UserEvent::SearchHotkey) => {
+            Event::UserEvent(UserEvent::SearchHotkey(timestamp)) => {
                 if authentication.is_some() { return; }
                 let (_, game_focused, locked) = target_monitor.as_ref()
                     .map(|m| current_target(m, &frame))
@@ -1431,12 +1463,18 @@ fn run_session() -> Result<SessionEnd> {
                     visible, page_ready, snapshot.as_ref().map(|s| s.mode),
                     game_focused, overlay_focused,
                 ) {
-                    window.set_focus();
+                    if !accepts_keyboard {
+                        window.set_focusable(true);
+                        accepts_keyboard = true;
+                    }
+                    if !search_hotkey.focus(&window, frame.target.as_ref().map(|g| g.id), timestamp) { return; }
+                    search_focus_request = Some(Instant::now());
                     let _ = view.focus();
                     let _ = view.evaluate_script("window.__overexile?.openSearch()");
                 }
             }
             Event::UserEvent(UserEvent::PageReset) => {
+                last_guide_cutouts.clear();
                 search_hotkey.set_active(false);
                 guide_presentation = GuidePresentation::default();
                 updates.rotate_toolbar_offer();
@@ -1726,6 +1764,29 @@ fn run_session() -> Result<SessionEnd> {
                         page_ready = ready;
                         frame_dirty = true;
                     }
+                    // Browsing the floating guides leaves keyboard focus in fullscreen PoE2.
+                    // Only a user-selected editable control may activate their webview.
+                    let guide = snapshot.as_ref().filter(|s| s.mode == Mode::Guide);
+                    let editing = visible && ready && guide.is_some_and(|s| s.guide_editing);
+                    let folded_buttons = snapshot.as_ref().and_then(|s| s.guide_buttons.as_ref());
+                    // Keep the explicit shortcut focusable while the WM acknowledges
+                    // it, even when the pointer still rests on a folded launcher.
+                    if overlay_focus || !game_focused || !ready || !visible || guide.is_some() {
+                        search_focus_request = None;
+                    }
+                    let opening_search = search_focus_request.is_some_and(|at| at.elapsed() < Duration::from_millis(750));
+                    let planner_focus = frame.game_panel.is_none() || (ready && folded_buttons.is_some_and(|buttons| {
+                        overlay_focus || opening_search || !platform::cursor_in_regions(&window, buttons)
+                    }));
+                    let focusable = editing || (planner_focus && guide.is_none());
+                    if accepts_keyboard != focusable {
+                        window.set_focusable(focusable);
+                        accepts_keyboard = focusable;
+                        if editing && (game_focused || overlay_focus) {
+                            window.set_focus();
+                            let _ = view.focus();
+                        }
+                    }
                     search_hotkey.set_active(!locked && search_shortcut_active(
                         visible,
                         page_ready,
@@ -1734,7 +1795,16 @@ fn run_session() -> Result<SessionEnd> {
                         overlay_focus,
                     ));
                     search_hotkey.poll();
-                    let regions = if visible && ready {
+                    let cutouts = if visible && ready && guide.is_some() {
+                        frame.guide_cutouts_at(dims.0, dims.1)
+                    } else { Vec::new() };
+                    if last_guide_cutouts != cutouts {
+                        let argument = serde_json::json!(cutouts);
+                        if view.evaluate_script(&format!("window.__overexile?.setGuideCutouts({argument})")).is_ok() {
+                            last_guide_cutouts.clone_from(&cutouts);
+                        }
+                    }
+                    let mut regions = if visible && ready {
                         snapshot
                             .as_ref()
                             .map(|s| s.regions(dims.0, dims.1))
@@ -1742,6 +1812,9 @@ fn run_session() -> Result<SessionEnd> {
                     } else {
                         Vec::new()
                     };
+                    for cut in cutouts {
+                        regions = regions.into_iter().flat_map(|r| r.without(cut)).collect();
+                    }
                     // On desktop systems without native per-rectangle input
                     // masks, the adapter checks the current pointer position.
                     // GTK's mask affects input only and preserves the visible projection.
@@ -1756,7 +1829,7 @@ fn run_session() -> Result<SessionEnd> {
                         last_regions = regions;
                     }
                     let log = format!(
-                        "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} build={}",
+                        "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} guide={:?} build={}",
                         frame.target.is_some(),
                         frame.tree,
                         game_focused,
@@ -1765,6 +1838,7 @@ fn run_session() -> Result<SessionEnd> {
                         frame.registration.is_some(),
                         snapshot.as_ref().map(|s|s.mode),
                         frame.game_panel.map(|p| p.kind),
+                        snapshot.as_ref().and_then(|s| s.game_panel),
                         selection.as_ref().map(|s| s.nodes.len()).unwrap_or(0)
                     );
                     if log != last_log {

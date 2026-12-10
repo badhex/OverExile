@@ -188,7 +188,8 @@ FIXTURE = """<!doctype html><html>
   });
   const searchPalette=document.querySelector('[data-testid=desk-palette]');
   const searchInput=searchPalette.querySelector('input');
-  document.querySelector('[data-testid=desk-search]').addEventListener('click',()=>{
+  document.addEventListener('click',e=>{
+    if (!e.target.closest('[data-testid=desk-search]')) return;
     window.searchOpens++;
     // The actual site mounts its palette asynchronously. Deliberately omit
     // autofocus here so the adapter's narrow focus fallback is exercised.
@@ -2141,6 +2142,7 @@ edge_clip_checks = [
 
 GUIDE_SETUP = """
 document.querySelector('[data-testid=observatory]')?.remove();
+document.querySelector('[data-testid=desk-search]').disabled=false;
 const main=document.querySelector('main.desk-work'), items=document.querySelector('#tabpanel-items');
 const scroll=document.createElement('div');scroll.id='guide-scroll';
 scroll.style.cssText='position:absolute;top:60px;left:20px;width:200px;height:116px;overflow-y:auto';
@@ -2166,15 +2168,23 @@ const draft=document.createElement('textarea');draft.value='Unsaved planner note
 document.querySelector('#tabpanel-config').append(draft);
 document.querySelector('#tab-config').click();
 window.inspectGameGuide=()=>{
- const toggle=document.querySelector('[data-overexile-guide-toggle]'),s=window.messages.filter(m=>m.type==='snapshot').at(-1);
+ const toggles=[...document.querySelectorAll('[data-overexile-guide-toggle]')].filter(e=>e.getBoundingClientRect().width);
+ const toggle=toggles.find(e=>e.getAttribute('aria-expanded')==='true') || toggles[0],s=window.messages.filter(m=>m.type==='snapshot').at(-1);
  const box=e=>{const r=e?.getBoundingClientRect();return r&&[r.x,r.y,r.width,r.height]};
- const hit=(x,y,k)=>s[k].some(r=>r.x<=x&&x<r.x+r.width&&r.y<=y&&y<r.y+r.height);
+ const contains=(r,x,y)=>!!r && r.x<=x && x<r.x+r.width && r.y<=y && y<r.y+r.height;
+ const hit=(x,y,k)=>s[k].some(r=>contains(r,x,y));
  const sc=box(scroll),buttonHit=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
    return [hit(x,y,'rects'),e.contains(document.elementFromPoint(x,y))];};
- return {toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
+ const buttons=Object.fromEntries(toggles.map(e=>{
+   const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+   return [e.getAttribute('aria-controls'),{box:box(e),open:e.getAttribute('aria-expanded')==='true',
+     hit:e.contains(document.elementFromPoint(x,y)) && hit(x,y,'rects') && hit(x,y,'panel_rects')}];
+ }));
+ return {buttons,toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
    disabled:toggle?.disabled,gear:buttonHit('guide-item-'+(scroll.scrollTop?5:0)),skill:buttonHit('guide-skill'),
    detail:buttonHit('guide-gem-level'),back:!!document.querySelector('[data-overexile-guide-back][data-overexile-guide-part]'),
-   gap:sc&&['rects','panel_rects'].map(k=>hit(sc[0]+58,sc[1]+40,k)),tab:main.dataset.deskTab,
+   gap:sc&&[hit(sc[0]+58,sc[1]+40,'rects'),contains(s.guide_frame,sc[0]+58,sc[1]+40)],tab:main.dataset.deskTab,
+   pane:box(document.querySelector('[data-overexile-guide-pane]')),
    oldRow:buttonHit('guide-item-0'),draft:draft.value,restored:window.restorationGuard};
 };
 """
@@ -2182,41 +2192,126 @@ window.inspectGameGuide=()=>{
 def guide_launcher(state,kind):
     guide,s=state["gameGuide"],state["s"]
     assert (s["mode"],s["tree"],s["interactive"],s["game_panel"])==("guide",False,True,kind),s
-    assert len(s["rects"])==1 and s["rects"]==s["panel_rects"] and guide["open"]=="false",guide
+    assert len(s["rects"])==1 and s["rects"]==s["panel_rects"] and not s.get("guide_frame"),s
+    assert guide["open"]=="false",guide
     x,y,w,h=guide["toggle"]
+    vw,vh=s["viewport"]
+    inside_edge = x if kind == "inventory" else x+w
+    assert abs(inside_edge/vw - (.67 if kind == "inventory" else .34)) < .002, guide
+    assert abs(y/vh - .835) < .002, guide
     assert covers(s["rects"],x+w/2,y+h/2) and not covers(s["rects"],550,370),s
     return guide
+
+def check_guide_cutout(state):
+    assert state['actionResult'] and state['gameGuide']['open']=='true', state['gameGuide']
 
 def guide_items(state):
     guide=state["gameGuide"]
     assert guide["open"]=="true" and guide["tab"]=="items" and guide["gear"]==[True,True], guide
-    assert guide["gap"]==[False,False] and not covers(state["s"]["rects"],900,450),guide
+    assert guide["gap"]==[False,True] and not covers(state["s"]["rects"],900,450),guide
+    assert guide["pane"][2] <= 440, guide["pane"]
+
+def guide_between_panels(state, left, right, kind):
+    guide = state["gameGuide"]
+    pane = guide["pane"]
+    assert guide["open"] == "true" and state["s"]["game_panel"] == kind, guide
+    assert left < pane[0] < pane[0]+pane[2] < right, pane
+    assert abs(pane[0] + pane[2]/2 - (left+right)/2) < 2, pane
+    frame = state["s"]["guide_frame"]
+    assert left < frame["x"] < pane[0] and pane[0]+pane[2] < frame["x"]+frame["width"] < right, frame
+    for rect in state["s"]["panel_rects"]:
+        if covers([rect], guide["toggle"][0]+3, guide["toggle"][1]+3):
+            continue
+        assert rect["x"] >= left and rect["x"]+rect["width"] <= right, rect
+
+def guide_without_room(state):
+    guide,s=state["gameGuide"],state["s"]
+    assert guide["open"]=="true" and guide["tab"]=="items" and not s.get("guide_frame"), guide
+    assert len(s["rects"])==1 and s["rects"]==s["panel_rects"],s
+    x,y,w,h=guide["toggle"]
+    assert covers(s["rects"],x+w/2,y+h/2),s
 
 def guide_skills(state):
     guide=state["gameGuide"]
     assert guide["open"]=="true" and guide["tab"]=="skills" and guide["skill"]==[True,True], guide
     assert not covers(state["s"]["rects"],160,450),state["s"]
 
-def guide_restored(state):
+def guide_original_tab(state):
     guide=state["gameGuide"]
-    assert state["s"]["mode"]=="planner" and guide["tab"]=="config" and guide["draft"]=="Unsaved planner note",guide
-    assert guide["restored"]==["guide",0],guide
+    assert guide["tab"]=="config" and guide["draft"]=="Unsaved planner note",guide
+
+def guide_restored(state):
+    guide_original_tab(state)
+    assert state["s"]["mode"]=="planner" and state["gameGuide"]["restored"]==["guide",0],state["gameGuide"]
 
 def guide_details(state):
     guide=state["gameGuide"]
     assert guide["back"] and guide["detail"]==[True,True] and guide["skill"]!=[True,True], guide
 
+DUAL_GUIDE = "{kind:'skills',anchor:[.32,.69],edge:.35,opposite_anchor:[.67,.835],opposite_edge:.65}"
+
+def both_guides(state, expanded=None, *, moved=False, tree=False, context=17):
+    guide,s=state["gameGuide"],state["s"]
+    buttons=guide["buttons"]
+    assert set(buttons)=={"tabpanel-items","tabpanel-skills"},buttons
+    assert (s["mode"],s["tree"])==(("game",True) if tree else ("guide",False)),s
+    assert s["guide_context"]==context,s
+    vw,vh=s["viewport"]
+    for tab,(ax,ay) in {"items":(.70,.77) if moved else (.67,.835),"skills":(.32,.69)}.items():
+        button=buttons["tabpanel-"+tab]
+        x,y,w,h=button["box"]
+        assert abs((x if tab=="items" else x+w)-vw*ax)<=1 and abs(y-vh*ay)<=1,button
+        assert button["open"]==(expanded==tab) and button["hit"],button
+    assert guide["draft"]=="Unsaved planner note",guide
+    if expanded:
+        assert s["game_panel"]==("inventory" if expanded=="items" else "skills") and guide["tab"]==expanded,guide
+        assert guide["gear" if expanded=="items" else "skill"]==[True,True],guide
+        assert guide["skill" if expanded=="items" else "gear"]!=[True,True],guide
+    elif not tree:
+        assert not s.get("guide_frame") and len(s["rects"])==2 and s["rects"]==s["panel_rects"],s
+        assert guide["tab"]=="config",guide
+    else:
+        assert guide["tab"]=="tree" and state["hudVisibility"]=="visible",guide
+        assert not covers(s["rects"],vw/2,vh/2),s
+
+def dual_search(state):
+    assert state["s"]["mode"]=="planner" and state["searchOpen"] and state["searchFocused"],state["s"]
+    assert len(state["s"]["guide_buttons"])==2,state["s"]
+
 TOGGLE_GUIDE="document.querySelector('[data-overexile-guide-toggle]').click()"
 game_guide_checks=[
     ("game Inventory starts with only its anchored guide launcher",
-     GUIDE_SETUP+"window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54],edge:.65})",
+     GUIDE_SETUP+"window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.65})",
      lambda s:guide_launcher(s,"inventory")),
     ("Items controls are clickable while inter-row space and game inventory are exposed",TOGGLE_GUIDE,guide_items),
+    ("native game tooltip cuts the Items row and its opaque canvas backing", r"""
+      const row=document.getElementById('guide-item-0'),r=row.getBoundingClientRect();
+      const x=r.x+r.width/2,y=r.y+r.height/2;
+      window.__overexile.setGuideCutouts([{x:x-8,y:y-8,width:16,height:16}]);
+      const backing=document.documentElement.style.getPropertyValue('--oe-guide-background');
+      const rectangles=[...backing.matchAll(/(\d+)px (\d+)px \/ (\d+)px (\d+)px/g)].map(m=>m.slice(1).map(Number));
+      window.actionResult=rectangles.length>0 && !rectangles.some(([l,t,w,h])=>l<=x&&x<l+w&&t<=y&&y<t+h)
+        && !row.contains(document.elementFromPoint(x,y));
+    """,check_guide_cutout),
+    ("a cleared native tooltip immediately restores the open Items guide",
+     "window.__overexile.setGuideCutouts([])",guide_items),
+    ("opening and resizing the opposite pane recenters the same Items guide between measured edges",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.65,opposite_edge:.39})",
+     lambda s:guide_between_panels(s,429,715,"inventory")),
+    ("overlapping side panels leave only the launcher visible and clickable",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.65,opposite_edge:.67})",
+     guide_without_room),
+    ("closing the opposite panel restores the open Items guide at the screen center",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.66})",
+     lambda s:(guide_items(s),guide_between_panels(s,374,726,"inventory"))),
     ("scroll clips old item rows and measures the real visible row",
      "document.querySelector('#guide-scroll').scrollTop=230",guide_items),
     ("switching to game Skills discards the Inventory surfaces",
-     "window.__overexile.setGamePanel({kind:'skills',anchor:[.025,.16],edge:.35})",lambda s:guide_launcher(s,"skills")),
+     "window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35})",lambda s:guide_launcher(s,"skills")),
     ("the website's actual Skills card responds inside the clear viewport",TOGGLE_GUIDE,guide_skills),
+    ("Skills fits in the middle while the inventory stays visible",
+     "window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35,opposite_edge:.61})",
+     lambda s:guide_between_panels(s,385,671,"skills")),
     ("a selected gem opens its site Inspector inside the available width",
      "document.querySelector('#guide-skill').click()",guide_details),
     ("the Inspector Back button restores the gem list before a context change",
@@ -2232,12 +2327,52 @@ game_guide_checks=[
      """,guide_restored),
     ("an unrelated open planner dialog retains its draft and tab", """
      document.querySelector('#dialoghost').hidden=false;
-     window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54]});
+     window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835]});
      """+TOGGLE_GUIDE,
      lambda s:(guide_launcher(s,"inventory"),assert_dialog_preserved(s))),
     ("physical reopen after the dialog starts collapsed",
      "window.__overexile.setGamePanel(null);document.querySelector('#dialoghost').hidden=true;"
-     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.54]})",lambda s:guide_launcher(s,"inventory")),
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835]})",lambda s:guide_launcher(s,"inventory")),
+    ("two native panels publish separate measured and clickable folded buttons",
+     "window.__overexile.setGamePanel("+DUAL_GUIDE+",17)",both_guides),
+    ("a physical Items click opens its real tab while both buttons remain available",
+     "@items-guide-click",lambda s:both_guides(s,"items")),
+    ("the next capture moves the selected Items button without reverting to Skills",
+     "window.__overexile.setGamePanel({..."+DUAL_GUIDE+",opposite_anchor:[.70,.77]},17);document.querySelector('#guide-scroll').scrollTop=230",
+     lambda s:both_guides(s,"items",moved=True)),
+    ("resizing preserves both measured buttons and the selected guide",
+     "@resize-viewport",lambda s:both_guides(s,"items",moved=True)),
+    ("a physical Skills click switches the open guide",
+     "@skills-guide-click",lambda s:both_guides(s,"skills",moved=True)),
+    ("a physical Items click switches back from Skills",
+     "@items-guide-click",lambda s:both_guides(s,"items",moved=True)),
+    ("a second physical Items click folds both guides and restores the original draft",
+     "@items-guide-click",lambda s:both_guides(s,moved=True)),
+    ("Skills can also open first from two folded buttons",
+     "@skills-guide-click",lambda s:both_guides(s,"skills",moved=True)),
+    ("closing the other native panel keeps the open Skills guide",
+     "window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35},18)",guide_skills),
+    ("reopening both native panels keeps the selected guide",
+     "window.__overexile.setGamePanel("+DUAL_GUIDE+",19)",lambda s:both_guides(s,"skills",context=19)),
+    ("closing the active native Skills panel releases its guide and restores the original tab",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.65},20)",
+     lambda s:(guide_launcher(s,"inventory"),guide_original_tab(s))),
+    ("switching the remaining folded launcher drops the old button from the input mask",
+     "window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35},21)",
+     lambda s:guide_launcher(s,"skills")),
+    ("restore the normal viewport and keep the remaining Skills button anchored",
+     "@restore-viewport",lambda s:guide_launcher(s,"skills")),
+    ("a foreground passive tree keeps its overlay and both folded launchers",
+     "window.__overexile.setGamePanel(null,22);document.querySelector('#tab-tree').click();window.__overexile.setMode('game');"
+     "window.__overexile.setGamePanel({..."+DUAL_GUIDE+",tree:true},23)",lambda s:both_guides(s,tree=True,context=23)),
+    ("the folded passive tree buttons accept physical Skills clicks",
+     "@skills-guide-click",lambda s:both_guides(s,"skills",context=23)),
+    ("folding the guide restores the foreground passive tree and both launchers",
+     "@skills-guide-click",lambda s:both_guides(s,tree=True,context=23)),
+    ("the real Ctrl+K palette remains interactive over the folded passive tree buttons",
+     "window.__overexile.openSearch()",dual_search),
+    ("closing the search palette returns to the passive tree with both buttons",
+     ESCAPE_SEARCH,lambda s:both_guides(s,tree=True,context=23)),
 ]
 
 def assert_dialog_preserved(state):
@@ -2672,13 +2807,15 @@ def check(index):
     if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width"):
         app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":UPDATE_TEST_WIDTH}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single") or action.startswith("@guide-url:"):
+    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@update-ready-click","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click") or action.startswith("@guide-url:"):
         setup=""
         if action.startswith("@guide-url:"):
             setup="const url=document.querySelector('#overexile-guide-url');url.value="+json.dumps(action.removeprefix("@guide-url:"))+";url.dispatchEvent(new Event('input',{bubbles:true}));"
             action="@moba-load"
         selector={"@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@update-ready-click":UPDATE_SELECTOR,"@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,
-                  "@moba-load":"[data-overexile-guide-load]","@moba-full":"[data-overexile-guide-full]","@moba-single":"[data-overexile-guide-create]"}[action]
+                  "@moba-load":"[data-overexile-guide-load]","@moba-full":"[data-overexile-guide-full]","@moba-single":"[data-overexile-guide-create]",
+                  "@items-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-items]",
+                  "@skills-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-skills]"}[action]
         def located(v,result):
             try:
                 point=json.loads(v.evaluate_javascript_finish(result).to_string())

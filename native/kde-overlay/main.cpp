@@ -12,6 +12,7 @@
 #include <QBackingStore>
 #include <QBuffer>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
@@ -24,6 +25,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QPointerEvent>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickView>
@@ -787,7 +789,10 @@ private:
                 cancelKeyboardFocus();
                 regions_ = {};
                 visualRegions_ = {};
+                guideButtons_ = {};
                 mode_.clear();
+                guideEditing_ = false;
+                lastPointerPress_ = 0;
             }
             applyVisibility();
         } else if (cmd == QStringLiteral("ready") && object.value("ready").isBool()) {
@@ -796,6 +801,7 @@ private:
             ready_ = object.value("ready").toBool() && !navigationPending_;
             if (!ready_) {
                 hotkeyRequested_ = false;
+                lastPointerPress_ = 0;
                 cancelKeyboardFocus();
                 releaseHotkey(true);
             }
@@ -807,7 +813,8 @@ private:
             const auto rects = object.value("rects").toArray();
             const auto visuals = object.value("visual_rects");
             const auto visualRects = visuals.isArray() ? visuals.toArray() : rects;
-            if (rects.size() > MaxRegions || visualRects.size() > MaxRegions) {
+            const auto cutouts = object.value("guide_cutouts").toArray();
+            if (rects.size() > MaxRegions || visualRects.size() > MaxRegions || cutouts.size() > MaxRegions) {
                 fail("too many native regions");
                 return;
             }
@@ -817,9 +824,15 @@ private:
             // Keep the current raster until the controller supplies its next
             // clipped frame, rather than blinking all registered highlights.
             const bool layoutChanged = regions_ != rects || mode_ != mode;
+            const bool wasEditing = guideEditing_;
             regions_ = rects;
             visualRegions_ = visualRects;
             mode_ = mode;
+            const auto buttons = object.value("guide_buttons").toArray();
+            guideButtons_ = buttons.size() == 2 ? regionFromRects(buttons) : QRegion();
+            guideFrame_ = mode == QStringLiteral("guide") ? object.value("guide_frame") : QJsonValue();
+            guideCutouts_ = mode == QStringLiteral("guide") ? cutouts : QJsonArray();
+            guideEditing_ = guideFrame_.isObject() && object.value("guide_editing").toBool();
             if (mode_ == QStringLiteral("collapsed")) {
                 hotkeyRequested_ = false;
                 cancelKeyboardFocus();
@@ -829,6 +842,9 @@ private:
                 || mode_ == QStringLiteral("planner") || mode_ == QStringLiteral("collapsed"))
                 clearProjection();
             applyRegions();
+            const auto sincePress = QDateTime::currentMSecsSinceEpoch() - lastPointerPress_;
+            if (shell_ && guideEditing_ && !wasEditing && keyboardEligible_ && sincePress >= 0 && sincePress <= 750)
+                requestBrowserFocus(false);
         } else if (cmd == QStringLiteral("script") && object.value("script").isString()) {
             runBrowserScript(object.value("script").toString());
         } else if (cmd == QStringLiteral("site-image")) {
@@ -1097,7 +1113,10 @@ private:
             ready_ = false;
             regions_ = {};
             visualRegions_ = {};
+            guideButtons_ = {};
             mode_.clear();
+            guideEditing_ = false;
+            lastPointerPress_ = 0;
             applyVisibility();
         }
     }
@@ -1162,45 +1181,66 @@ private:
     {
         if (!window_)
             return;
-        QRegion input, visual;
+        QRegion input, visual, frameCrops;
+        QRect frame;
         if (ready_ && visible_ && !interactionBlocked() && (!shell_ || configured_)) {
             if (plannerOnly_) {
                 input = visual = QRegion(window_->rect());
             } else {
                 input = regionFromRects(regions_);
                 visual = regionFromRects(visualRegions_);
+                if (mode_ == QStringLiteral("guide") && !visual.isEmpty()) {
+                    frame = regionFromRects(QJsonArray{guideFrame_}).boundingRect();
+                    const auto cutouts = regionFromRects(guideCutouts_);
+                    input -= cutouts;
+                    visual -= cutouts;
+                    frameCrops = QRegion(frame) - cutouts;
+                }
             }
         }
         // QRegion decomposes the union into disjoint rectangles. Crops must
         // not overlap, or translucent website pixels would blend twice.
         // Fail closed if a pathological layout yields too many textures.
         constexpr int MaxCrops = 256;
-        if (visual.rectCount() > MaxCrops || (!plannerOnly_ && visual.isEmpty())) {
+        if (visual.rectCount() + frameCrops.rectCount() > MaxCrops || (!plannerOnly_ && visual.isEmpty() && frameCrops.isEmpty())) {
             visual = {};
             input = {};
+            frame = {};
+            frameCrops = {};
             clearProjection();
         }
-        if (visual != lastVisualRegion_ || !visualInitialized_) {
-            QVariantList crops;
-            for (const QRect &r : visual) {
-                crops.append(QVariantMap{{"x", r.x()}, {"y", r.y()},
-                    {"width", r.width()}, {"height", r.height()}});
-            }
-            invokeBrowser("nativeRegions", QVariant(crops));
+        if (visual != lastVisualRegion_ || frame != lastGuideFrame_ || frameCrops != lastFrameCrops_ || !visualInitialized_) {
+            auto rectangles = [](const QRegion &region) {
+                QVariantList list;
+                for (const QRect &r : region)
+                    list.append(QVariantMap{{"x", r.x()}, {"y", r.y()}, {"width", r.width()}, {"height", r.height()}});
+                return list;
+            };
+            invokeBrowser("nativeRegions", QVariantMap{{"crops", rectangles(visual)}, {"frame", frame}, {"frameCrops", rectangles(frameCrops)}});
+            lastFrameCrops_ = frameCrops;
             lastVisualRegion_ = visual;
+            lastGuideFrame_ = frame;
             visualInitialized_ = true;
         }
 
-        const bool keyboardEligible = !input.isEmpty() && mode_ != QStringLiteral("collapsed");
+        const bool keyboardEligible = !input.isEmpty() && mode_ != QStringLiteral("collapsed")
+            && (mode_ != QStringLiteral("guide") || guideEditing_);
         keyboardEligible_ = keyboardEligible;
         const bool releaseKeyboard = shell_ && !nativeDialogActive_ && !keyboardEligible
             && QGuiApplication::focusWindow() == window_->windowHandle();
         if (!keyboardEligible)
             cancelKeyboardFocus();
-        if (shell_)
-            shell_->setKeyboardInteractivity(!keyboardEligible || !keyboardRequested_ || !stacking_.ready()
+        if (shell_) {
+            const auto interactivity = !keyboardEligible || !keyboardRequested_ || !stacking_.ready()
                 ? LayerShellQt::Window::KeyboardInteractivityNone
-                : LayerShellQt::Window::KeyboardInteractivityOnDemand);
+                : LayerShellQt::Window::KeyboardInteractivityOnDemand;
+            if (shell_->keyboardInteractivity() != interactivity) {
+                shell_->setKeyboardInteractivity(interactivity);
+                // Layer-shell applies this setting on wl_surface.commit. An
+                // idle gem editor may have no pending WebEngine paint.
+                window_->update();
+            }
+        }
         // An empty QRegion resets Qt's mask to full input. A nonempty
         // off-surface region instead accepts no pointer input.
         if (input.isEmpty())
@@ -1363,7 +1403,7 @@ private:
         activationPending_ = true;
         searchPending_ = searchPending_ || search;
         focusRequest_.start();
-        if (shell_) stacking_.request(!search);
+        if (shell_) stacking_.request(search ? 0 : lastPointerPress_, guideEditing_);
         finishFocusRequest();
         publishFocus();
         QTimer::singleShot(850, this, [this, serial]() {
@@ -1494,9 +1534,14 @@ private:
                     // Pointer-only controls work without taking keyboard focus.
                     // Request it only in response to the user's own press,
                     // never while mapping or processing a background heartbeat.
-                    if (shell_ && keyboardEligible_
-                        && (type == QEvent::MouseButtonPress || type == QEvent::TouchBegin)) {
-                        requestBrowserFocus(false);
+                    if (type == QEvent::MouseButtonPress || type == QEvent::TouchBegin) {
+                        lastPointerPress_ = QDateTime::currentMSecsSinceEpoch();
+                        const auto &points = static_cast<QPointerEvent *>(event)->points();
+                        if (shell_ && keyboardEligible_ && mode_ != QStringLiteral("guide") && !points.isEmpty()) {
+                            const auto point = points.first().position();
+                            if (!guideButtons_.contains(QPoint(qFloor(point.x()), qFloor(point.y()))))
+                                requestBrowserFocus(false);
+                        }
                     }
                 }
             }
@@ -1606,6 +1651,9 @@ private:
     }
 
     QElapsedTimer lastUserInput_, focusRequest_, lastHotkey_;
+    qint64 lastPointerPress_ = 0;
+    QRegion guideButtons_;
+    bool guideEditing_ = false;
     bool keyboardRequested_ = false;
     bool keyboardEligible_ = false;
     bool activationPending_ = false, searchPending_ = false;
@@ -1627,9 +1675,11 @@ private:
     std::vector<std::pair<quint64, QImage>> siteImages_;
     overexile::ProjectionMailbox projectionMailbox_;
     LayerShellQt::Window *shell_ = nullptr;
-    QJsonArray regions_, visualRegions_;
+    QJsonArray regions_, visualRegions_, guideCutouts_;
+    QJsonValue guideFrame_;
+    QRect lastGuideFrame_;
     QString mode_;
-    QRegion lastVisualRegion_;
+    QRegion lastVisualRegion_, lastFrameCrops_;
     bool visualInitialized_ = false;
     bool initialized_ = false, configured_ = false, stopping_ = false, plannerOnly_ = false;
     bool authenticationActive_ = false, navigationPending_ = false;

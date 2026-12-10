@@ -56,6 +56,54 @@ impl Rect {
     }
 }
 
+impl From<[f64; 4]> for Rect {
+    fn from([x, y, width, height]: [f64; 4]) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+impl From<Rect> for [f64; 4] {
+    fn from(r: Rect) -> Self {
+        [r.x, r.y, r.width, r.height]
+    }
+}
+
+impl Rect {
+    /// Four disjoint bands of the original rectangle can remain around a cutout.
+    pub fn without(self, cut: Self) -> impl Iterator<Item = Self> {
+        let right = self.x + self.width;
+        let bottom = self.y + self.height;
+        let left_edge = self.x.max(cut.x);
+        let right_edge = right.min(cut.x + cut.width);
+        let top_edge = self.y.max(cut.y);
+        let bottom_edge = bottom.min(cut.y + cut.height);
+        let pieces = if left_edge >= right_edge || top_edge >= bottom_edge {
+            [self.into(), [0.; 4], [0.; 4], [0.; 4]]
+        } else {
+            [
+                [self.x, self.y, self.width, top_edge - self.y],
+                [self.x, bottom_edge, self.width, bottom - bottom_edge],
+                [self.x, top_edge, left_edge - self.x, bottom_edge - top_edge],
+                [
+                    right_edge,
+                    top_edge,
+                    right - right_edge,
+                    bottom_edge - top_edge,
+                ],
+            ]
+        };
+        pieces
+            .into_iter()
+            .filter(|r| r[2] > 0. && r[3] > 0.)
+            .map(Self::from)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -118,6 +166,18 @@ pub struct Snapshot {
     /// Native game panel whose launcher and guide own these rectangles.
     #[serde(default)]
     pub game_panel: Option<GuideKind>,
+    /// Host-supplied generation of the native panel set measured by this layout.
+    #[serde(default)]
+    pub guide_context: u64,
+    /// Pointer-only launchers accompanying the foreground passive tree or its planner.
+    #[serde(default)]
+    pub guide_buttons: Option<[Rect; 2]>,
+    /// Visual-only background beneath the guide's browser controls.
+    #[serde(default)]
+    pub guide_frame: Option<Rect>,
+    /// A user selected a visible guide field that accepts keyboard input.
+    #[serde(default)]
+    pub guide_editing: bool,
     /// A usable site-owned dialog or non-tree pane, as opposed to a
     /// loading skeleton. It can establish a fresh browser surface.
     #[serde(default)]
@@ -262,7 +322,19 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         }
     }
     if let Message::Snapshot(s) = &message {
-        if (s.mode == Mode::Guide) != s.game_panel.is_some() {
+        if let Some(buttons) = s.guide_buttons {
+            let [w, h] = s.viewport?;
+            if !matches!(s.mode, Mode::Game | Mode::Planning | Mode::Planner)
+                || buttons.iter().any(|r| {
+                    r.clipped(w, h) != Some(*r) || (r.width >= w * 0.8 && r.height >= h * 0.8)
+                })
+            {
+                return None;
+            }
+        }
+        if (s.mode == Mode::Guide) != s.game_panel.is_some()
+            || (s.guide_editing && (s.mode != Mode::Guide || s.guide_frame.is_none()))
+        {
             return None;
         }
         if s.mode == Mode::Guide {
@@ -303,6 +375,7 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         if s.rects
             .iter()
             .chain(s.panel_rects.iter())
+            .chain(s.guide_frame.iter())
             .any(|r| ![r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite()))
         {
             return None;
@@ -454,6 +527,13 @@ mod tests {
         );
         assert!(snapshot.regions(1280., 720.)[0].contains(875., 375.));
         assert!(!snapshot.regions(1280., 720.)[0].contains(780., 420.));
+        assert!(!snapshot.guide_editing);
+        message["guide_editing"] = true.into();
+        assert!(parse_message(SITE, &message.to_string()).is_none());
+        message["guide_frame"] = serde_json::json!({"x":400,"y":100,"width":480,"height":400});
+        assert!(
+            matches!(parse_message(SITE, &message.to_string()), Some(Message::Snapshot(s)) if s.guide_editing)
+        );
         message["panel_rects"] = serde_json::json!([{"x":0,"y":0,"width":1280,"height":720}]);
         assert!(parse_message(SITE, &message.to_string()).is_none());
         message["panel_rects"] = serde_json::json!([]);
@@ -687,6 +767,8 @@ mod tests {
     fn initial_loading_frame_cannot_become_an_opaque_overlay() {
         let snapshot = |mode, tree| Snapshot {
             game_panel: None,
+            guide_context: 0,
+            guide_buttons: None,
             mode,
             tree,
             interactive: false,
@@ -702,6 +784,8 @@ mod tests {
             camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
+            guide_frame: None,
+            guide_editing: false,
             build: None,
             viewport: Some([2560., 1440.]),
             revision: Some(1),

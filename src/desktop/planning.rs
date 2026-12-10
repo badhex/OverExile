@@ -185,7 +185,6 @@ impl GameTooltip {
         let (x, y) = (px * dims.0, py * dims.1);
         if graph.tree_version != build::TREE_VERSION
             || !frame.tree
-            || frame.game_panel.is_some()
             || frame.locked
             || !frame.target.as_ref().is_some_and(|t| t.focused)
             || frame.captured_at.elapsed() > Duration::from_millis(450)
@@ -2206,6 +2205,7 @@ mod tests {
                 .unwrap();
                 let snapshot: Snapshot=serde_json::from_value(json!({"mode":"game","tree":true,"revision":1,"viewport":[dims.0,dims.1],"show_allocated":kind=="completed"})).unwrap();
                 let frame = FrameUpdate {
+                    guide_cutouts: Vec::new(),
                     tooltip_pointer: None,
                     game_panel: None,
                     target: None,
@@ -2346,6 +2346,7 @@ mod tests {
             }
         };
         let mut frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -2507,6 +2508,7 @@ mod tests {
         // Repeated matching IDs are not repeated rings.
         nodes.push(*nodes.iter().find(|n| n.id == 10).unwrap());
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -2577,6 +2579,7 @@ mod tests {
         })
         .collect();
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -3278,6 +3281,18 @@ mod tests {
         assert!(check(&mut state, &frame, &snapshot)
             .expect("site can resolve its own camera")
             .contains(r#""id":11"#));
+        frame.game_panel = Some(GamePanel {
+            kind: overlay::GuideKind::Skills,
+            anchor: [0.34, 0.83],
+            edge: 0.35,
+            opposite_edge: Some(0.65),
+            opposite_anchor: Some([0.66, 0.83]),
+            tree: true,
+        });
+        assert!(
+            check(&mut state, &frame, &snapshot).is_none(),
+            "folded side-panel buttons must preserve the current passive tooltip"
+        );
     }
 
     #[test]
@@ -3308,6 +3323,7 @@ mod tests {
             confidence: 1.,
         };
         let mut frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -3498,6 +3514,7 @@ mod tests {
             .collect();
         let dims = (f64::from(raw.width()), f64::from(raw.height()));
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -3513,6 +3530,8 @@ mod tests {
         };
         let snapshot = Snapshot {
             game_panel: None,
+            guide_context: 0,
+            guide_buttons: None,
             mode: Mode::Game,
             tree: true,
             interactive: false,
@@ -3528,6 +3547,8 @@ mod tests {
             camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
+            guide_frame: None,
+            guide_editing: false,
             build: None,
             viewport: Some([dims.0, dims.1]),
             revision: Some(1),
@@ -3597,6 +3618,7 @@ mod tests {
         }))
         .unwrap();
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -3630,6 +3652,8 @@ mod tests {
         };
         let snapshot = Snapshot {
             game_panel: None,
+            guide_context: 0,
+            guide_buttons: None,
             mode: Mode::Game,
             tree: true,
             interactive: false,
@@ -3645,6 +3669,8 @@ mod tests {
             camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
+            guide_frame: None,
+            guide_editing: false,
             build: None,
             viewport: Some([800., 600.]),
             revision: Some(1),
@@ -3908,6 +3934,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
@@ -4023,6 +4050,8 @@ mod tests {
         state.rendered_signature = Some((1, 0, 1, 1, 1, 1, 0, 0));
         let snapshot = Snapshot {
             game_panel: None,
+            guide_context: 0,
+            guide_buttons: None,
             mode: Mode::Collapsed,
             tree: false,
             interactive: false,
@@ -4038,6 +4067,8 @@ mod tests {
             camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
+            guide_frame: None,
+            guide_editing: false,
             build: None,
             viewport: Some([800., 600.]),
             revision: Some(2),
@@ -4078,6 +4109,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             game_panel: None,
             target: None,
