@@ -405,11 +405,10 @@ fn refine_tooltip_edge(
     best
 }
 
-// On attribute cards the silver lower title rim is inset. The node sits just
-// below the body, where a tree link can continue either vertical edge. Require
-// the game's violet stat text and locate the bottom by its horizontal opacity
-// change before accepting this less distinctive plaque.
-fn attribute_body_bottom(
+// An inset title rim can end well inside the actual tooltip. Confirm its
+// violet stat text and the horizontal opacity change at the bottom: a tree
+// link can continue an apparent vertical edge below the card.
+fn stat_body_bottom(
     image: &RgbImage,
     left: u32,
     right: u32,
@@ -480,12 +479,19 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             } else {
                 edge_tolerance
             };
-            let inset_silver =
-                top.left + x_step <= bottom.left && bottom.right + x_step <= top.right;
-            if (!top.warm && !bottom.warm && !inset_silver)
-                || top.left.abs_diff(bottom.left) > tolerance
-                || top.right.abs_diff(bottom.right) > tolerance
-            {
+            let title_h = bottom.y - top.y;
+            let left_inset = bottom.left.saturating_sub(top.left);
+            let right_inset = top.right.saturating_sub(bottom.right);
+            let inset_silver = left_inset.min(right_inset) >= x_step;
+            let aligned = top.left.abs_diff(bottom.left) <= tolerance
+                && top.right.abs_diff(bottom.right) <= tolerance;
+            // On small-passive cards the rounded title ends can leave only
+            // the middle of the lower metal rim visible at the capture stride.
+            let inset_rim = left_inset.min(right_inset) >= 2 * x_step
+                && left_inset.abs_diff(right_inset) <= 2 * x_step
+                && left_inset.max(right_inset) <= title_h + 2 * x_step
+                && bottom.right - bottom.left >= (top.right - top.left) / 2;
+            if (!top.warm && !bottom.warm && !inset_silver) || (!aligned && !inset_rim) {
                 continue;
             }
             let left = top.left.min(bottom.left);
@@ -493,7 +499,6 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             // Expect a dark title plaque between two aligned horizontal
             // rims, and a much darker (near-black) body beneath the rim.
             // Real tree edges may be adjacent, but lack this opacity step.
-            let title_h = bottom.y - top.y;
             let inset = (f64::from(right - left) * 0.05).round() as u32;
             if fraction(
                 image,
@@ -509,29 +514,37 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             {
                 continue;
             }
-            // The lower inset can sit a few pixels above the actual
-            // body; sample beneath the outer border, not on its gold.
-            let body_top = bottom.y
+            let dark_body_below = |y: u32| {
+                fraction(
+                    image,
+                    [
+                        f64::from(left + x_step),
+                        f64::from(y) + (3.0 * unit).max(2.0),
+                        f64::from(right.saturating_sub(x_step)),
+                        f64::from(y) + (12.0 * unit).max(4.0),
+                    ],
+                    y_step,
+                    |p| max_channel(p) <= 14,
+                ) >= 0.66
+            };
+            // An inset rim can also satisfy the normal alignment tolerance.
+            // Locate the black body below it, even when the row immediately
+            // beneath still belongs to the title plaque.
+            let ordinary_top = bottom.y
                 + if near_top {
                     (3.0 * unit).round() as u32
                 } else {
                     0
                 };
-            if fraction(
-                image,
-                [
-                    f64::from(left + x_step),
-                    f64::from(body_top) + (3.0 * unit).max(2.0),
-                    f64::from(right.saturating_sub(x_step)),
-                    f64::from(body_top) + (12.0 * unit).max(4.0),
-                ],
-                y_step,
-                |p| max_channel(p) <= 14,
-            ) < 0.66
-            {
+            let inset_top = bottom.y + title_h / 5;
+            let (body_top, deep_inset) = if aligned && dark_body_below(ordinary_top) {
+                (ordinary_top, false)
+            } else if inset_rim && dark_body_below(inset_top) {
+                (inset_top, true)
+            } else {
                 continue;
-            }
-            let (seed_l, seed_r) = if near_top || !bottom.warm {
+            };
+            let (seed_l, seed_r) = if near_top || !bottom.warm || deep_inset {
                 (left, right - 1)
             } else {
                 (bottom.left, bottom.right - 1)
@@ -569,9 +582,10 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
             if b - bottom.y < (0.024 * hf) as u32 {
                 continue;
             }
-            // Do not confuse the fixed native controls or side panels
-            // with a tooltip. The rectangle must cover some tree content.
-            let overlaps_tree = [l, (l + r) / 2, r].into_iter().any(|x| {
+            // A fixed control can have an inferred side edge extending a few
+            // pixels onto the canvas. Require the card interior to overlap it.
+            let inset = (r - l) / 8;
+            let overlaps_tree = [l + inset, (l + r) / 2, r - inset].into_iter().any(|x| {
                 [top.y, (top.y + b) / 2, b.saturating_sub(1)]
                     .into_iter()
                     .any(|y| surface.contains(f64::from(x), f64::from(y), wf, hf, 0.0))
@@ -580,9 +594,9 @@ fn tooltip_bounds(image: &RgbImage, surface: TreeSurface) -> Option<[f64; 4]> {
                 continue;
             }
             let margin = (hf * 0.0042).ceil();
-            let bottom_edge = if bottom.warm {
+            let bottom_edge = if bottom.warm && !deep_inset {
                 (f64::from(b) + margin).min(hf)
-            } else if let Some(edge) = attribute_body_bottom(image, l, r, bottom.y, b) {
+            } else if let Some(edge) = stat_body_bottom(image, l, r, bottom.y, b) {
                 f64::from(edge)
             } else {
                 continue;
@@ -1053,4 +1067,67 @@ pub fn passive_tree_surface_with_panels_for(
     } else {
         surface.with_unverified_occlusion()
     })
+}
+
+#[cfg(test)]
+mod tooltip_tests {
+    use super::*;
+
+    fn plaque(
+        rect: [u32; 4],
+        lower_rim: [u32; 3],
+        body_top: u32,
+        scale: u32,
+        text: [u8; 3],
+    ) -> RgbImage {
+        let [left, top, right, bottom] = rect;
+        let [rim_left, rim_y, rim_right] = lower_rim;
+        RgbImage::from_fn(1280 * scale, 720 * scale, |x, y| {
+            let (x, y) = (x / scale, y / scale);
+            let rgb = if !(left..right).contains(&x) || !(top..bottom).contains(&y) {
+                [15, 16, 22]
+            } else if y == top || (y == rim_y && (rim_left..rim_right).contains(&x)) {
+                [96, 89, 71]
+            } else if y < body_top {
+                [27, 25, 20]
+            } else if (body_top + 9..body_top + 16).contains(&y)
+                && (left + 14..right - 14).contains(&x)
+                && x % 7 < 3
+            {
+                text
+            } else {
+                [2, 2, 3]
+            };
+            image::Rgb(rgb)
+        })
+    }
+
+    #[test]
+    fn small_passive_card_has_a_deeply_inset_lower_rim() {
+        // Different sample phases see different spans of the same thin lower rim.
+        for lower in [[342, 405, 494], [335, 405, 510], [350, 405, 485]] {
+            for scale in [1, 2] {
+                let image = plaque([311, 372, 525, 471], lower, 412, scale, [120, 116, 191]);
+                let bounds = tooltip_bounds(&image, TreeSurface::default())
+                    .unwrap_or_else(|| panic!("Attack Area lower rim {lower:?} at scale {scale}"));
+                let [left, top, right, bottom] = bounds;
+                assert!((left * 1280. - 311.).abs() <= 5.);
+                assert!((top * 720. - 372.).abs() <= 5.);
+                assert!((right * 1280. - 525.).abs() <= 5.);
+                assert!((bottom * 720. - 471.).abs() <= 1.);
+            }
+        }
+    }
+
+    #[test]
+    fn a_thin_exposed_sliver_of_the_point_controls_is_not_a_tooltip() {
+        let image = plaque(
+            [1106, 97, 1262, 152],
+            [1106, 131, 1262],
+            132,
+            1,
+            [102, 94, 78],
+        );
+        assert!(tooltip_bounds(&image, TreeSurface::default()).is_none());
+    }
 }
