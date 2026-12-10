@@ -951,7 +951,8 @@ html[data-overexile-mode="guide"] {
 html[data-overexile-mode="guide"] :is(:modal, :popover-open) {
   clip-path: var(--oe-portal-clip, none) !important;
 }
-html[data-overexile-mode="guide"] body :not([data-overexile-guide-part], [data-overexile-guide-part] *, [data-overexile-guide-toggle], [data-overexile-guide-frame]) {
+html[data-overexile-mode="guide"] body :not([data-overexile-guide-part], [data-overexile-guide-part] *,
+    [data-overexile-guide-toggle], [data-overexile-guide-toggle] *, [data-overexile-guide-frame]) {
   visibility: hidden !important; pointer-events: none !important;
 }
 [data-overexile-guide-frame] { display: none !important; }

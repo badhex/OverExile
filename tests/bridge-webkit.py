@@ -2358,7 +2358,7 @@ window.inspectGameGuide=()=>{
  };
  const buttons=Object.fromEntries(toggles.map(e=>{
    const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
-   return [e.getAttribute('aria-controls'),{box:box(e),open:e.getAttribute('aria-expanded')==='true',fits:labelFits(e),
+   return [e.getAttribute('aria-controls'),{box:box(e),label:e.innerText,open:e.getAttribute('aria-expanded')==='true',fits:labelFits(e),
      hit:e.contains(document.elementFromPoint(x,y)) && hit(x,y,'rects') && hit(x,y,'panel_rects')}];
  }));
  return {buttons,toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
@@ -2375,6 +2375,9 @@ def guide_launcher(state,kind):
     assert (s["mode"],s["tree"],s["interactive"],s["game_panel"])==("guide",False,True,kind),s
     assert len(s["rects"])==1 and s["rects"]==s["panel_rects"] and not s.get("guide_frame"),s
     assert guide["open"]=="false",guide
+    tab="items" if kind=="inventory" else "skills"
+    label=guide["buttons"]["tabpanel-"+tab]["label"]
+    assert label==(guide["name"] if guide["disabled"] else tab.title()+" guide"),guide
     x,y,w,h=guide["toggle"]
     vw,vh=s["viewport"]
     inside_edge = x if kind == "inventory" else x+w
@@ -2440,6 +2443,7 @@ def both_guides(state, expanded=None, *, moved=False, tree=False, context=17):
     vw,vh=s["viewport"]
     for tab,(ax,ay) in {"items":(.70,.77) if moved else (.67,.835),"skills":(.32,.69)}.items():
         button=buttons["tabpanel-"+tab]
+        assert button["label"]==tab.title()+" guide",button
         x,y,w,h=button["box"]
         assert abs((x if tab=="items" else x+w)-vw*ax)<=1 and abs(y-vh*ay)<=1,button
         assert button["open"]==(expanded==tab) and button["hit"],button
@@ -2468,6 +2472,7 @@ def classic_inventory_guides(state, expanded=None, character=False, tree=False):
     guide,s=state["gameGuide"],state["s"]
     assert set(guide["buttons"])=={"tabpanel-items","tabpanel-skills"},guide
     items,skills=(guide["buttons"]["tabpanel-"+tab] for tab in ("items","skills"))
+    assert items["label"].split()==["Items","guide"] and skills["label"].split()==["Skills","guide"],guide
     x,y,w,h=items["box"]
     sx,sy,sw,sh=skills["box"]
     vw,vh=s["viewport"]
