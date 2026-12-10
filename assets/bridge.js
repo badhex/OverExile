@@ -2164,16 +2164,28 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   const pickerAttempts=new WeakMap();
   const lockAttribute='data-overexile-game-lock';
+  const savedHint='data-overexile-game-hint';
+  const lockReason=game=>'OverExile is following Path of Exile '+game.slice(-1);
   const lockFields=element=>['aria-disabled','title','tabindex',...(element.tagName==='A'?['href','role']:['disabled'])];
   function matchGameControls() {
     const other=selectedGame==='poe1'?'poe2':'poe1';
+    const reason=lockReason(selectedGame);
     for (const element of doc.querySelectorAll(GAME_SWITCH[other])) {
       // Retain the site's actual href, role and tab order if it clones a
       // toolbar section while this game switch is locked.
       if (!element.hasAttribute(lockAttribute))
         element.setAttribute(lockAttribute,JSON.stringify(lockFields(element).map(name=>element.getAttribute(name))));
       setAttr(element,'aria-disabled','true');
-      setAttr(element,'title','OverExile is following Path of Exile '+selectedGame.slice(-1));
+      // The Classic header displays its own tooltip. React can refresh the
+      // native hint while the link is locked or just as it is unlocked.
+      const hint=element.getAttribute('data-hint');
+      if (hint!==null) {
+        if (hint!==reason) {
+          setAttr(element,savedHint,hint);
+          setAttr(element,'data-hint',reason);
+        }
+        if (element.hasAttribute('title')) element.removeAttribute('title');
+      } else setAttr(element,'title',reason);
       setAttr(element,'tabindex','-1');
       if (element.tagName==='A') {
         if (element.hasAttribute('href')) element.removeAttribute('href');
@@ -2183,6 +2195,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     for (const element of doc.querySelectorAll(GAME_SWITCH[selectedGame])) {
       if (element.hasAttribute(lockAttribute)) {
         const previous=parseStoredJson(element.getAttribute(lockAttribute));
+        if (element.hasAttribute(savedHint) && element.getAttribute('data-hint')===lockReason(other))
+          setAttr(element,'data-hint',element.getAttribute(savedHint));
+        element.removeAttribute(savedHint);
         lockFields(element).forEach((name,index)=>{
           const value=previous?.[index];
           if (typeof value==='string') setAttr(element,name,value);

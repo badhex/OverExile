@@ -71,8 +71,8 @@ FIXTURE = """<!doctype html><html>
    <button id="tab-config" role="tab" aria-controls="tabpanel-config" data-desk-view="config">Config</button>
    <button id="tab-compare" role="tab" data-desk-view="compare" aria-label="Compare" data-hint="Compare current builds">Compare</button>
   </nav><div class="desk-tb-r">
-   <a data-testid="header-game-poe1" href="/poe1">PoE 1</a>
-   <a data-testid="header-game-poe2" href="/poe2">PoE 2</a>
+   <a data-testid="header-game-poe1" href="/poe1" data-hint="Switch to Path of Exile 1" title="Original game 1 title">PoE 1</a>
+   <a data-testid="header-game-poe2" href="/poe2" data-hint="Path of Exile 2" title="Original game 2 title">PoE 2</a>
    <button data-testid="ptr-open-current-build">PTR</button>
    <button data-testid="desk-toggle-inspector" aria-pressed="true">Inspector</button>
   </div>
@@ -155,12 +155,13 @@ FIXTURE = """<!doctype html><html>
   // Like the site's global data-hint portal, retain delegation when the
   // toolbar is remounted in the earlier fixture regression.
   document.addEventListener('pointerover',e=>{
-    const anchor=e.target.closest('#tab-compare');if(!anchor||anchor.contains(e.relatedTarget))return;
+    const anchor=e.target.closest('#tab-compare,[data-testid^="header-game-"][data-hint]');if(!anchor||anchor.contains(e.relatedTarget))return;
     const r=anchor.getBoundingClientRect();hint.style.left=(r.x+r.width/2-115)+'px';hint.style.top=(r.bottom+5)+'px';
+    hint.textContent=anchor.dataset.hint;
     hint.hidden=false;hint.setAttribute('data-shown','');
   });
   document.addEventListener('pointerout',e=>{
-    const anchor=e.target.closest('#tab-compare');if(!anchor||anchor.contains(e.relatedTarget))return;
+    const anchor=e.target.closest('#tab-compare,[data-testid^="header-game-"][data-hint]');if(!anchor||anchor.contains(e.relatedTarget))return;
     hint.hidden=true;hint.removeAttribute('data-shown');
   });
   document.querySelector('nav.desk-seg').addEventListener('click',e=>{
@@ -515,7 +516,7 @@ def toolbar_closed(state):
     assert 0 <= x-(cx+cw) <= 12 and abs((y+h/2)-(cy+ch/2))<3,state
     assert covers(state["s"]["panel_rects"],x+w/2,y+h/2),state
     assert state["shellAnimation"]=="none" and state["shellTransform"]=="none",state
-    assert state["poe1"]=={"disabled":"true","title":"OverExile is following Path of Exile 2","tabIndex":-1,"href":None},state
+    assert state["poe1"]=={"disabled":"true","title":"","tabIndex":-1,"href":None},state
     assert state["poe2Href"]=="/poe2",state
 
 def config_section(state):
@@ -2462,6 +2463,8 @@ for url in ("https://mobalytics.gg.example.invalid/build", "http://mobalytics.gg
 GAME_SWITCH_SETUP = """
 const headerLink=document.querySelector('[data-testid=header-game-poe1]');
 headerLink.replaceWith(headerLink.cloneNode(true));
+document.querySelector('[data-testid=header-game-poe1]').dataset.hint='Path of Exile 1';
+document.querySelector('[data-testid=header-game-poe2]').dataset.hint='Switch to Path of Exile 2';
 history.replaceState(null, '', '/poe1');
 window.__overexile.setGame?.('poe1');
 window.__overexile.setGamePanel(null);
@@ -2491,9 +2494,20 @@ window.mountGamePickers = selected => {
 };
 window.inspectGameControls=()=>({
   hrefs:['poe1','poe2'].map(g=>document.querySelector('[data-testid=header-game-'+g+']').getAttribute('href')),
+  hints:window.headerHints,
+  pickerTitles:[...container.firstElementChild.children].map(b=>b.getAttribute('title')),
   pickers:[...container.children].map(p=>[...p.children].map(b=>
     [b.disabled,b.getAttribute('aria-checked')||b.getAttribute('aria-pressed')]))
 });
+window.hoverGameLinks=()=>{
+  window.headerHints=['poe1','poe2'].map(g=>{
+    const link=document.querySelector('[data-testid=header-game-'+g+']');
+    link.dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));
+    const text=document.querySelector('#se-hint[data-shown]')?.textContent;
+    link.dispatchEvent(new PointerEvent('pointerout',{bubbles:true}));
+    return [text,link.getAttribute('title')];
+  });
+};
 window.mountGamePickers('poe2');
 """
 
@@ -2503,7 +2517,16 @@ def check_game_pickers(which):
         controls=state["gameControls"]
         assert controls["hrefs"]==(["/poe1",None] if one else [None,"/poe2"]),controls
         assert controls["pickers"]==[[[not one,str(one).lower()],[one,str(not one).lower()]]]*3,controls
+        reason=f"OverExile is following Path of Exile {1 if one else 2}"
+        assert controls["pickerTitles"]==([None,reason] if one else [reason,None]),controls
         assert state["s"]["planner_game"]==which,state["s"]
+    return check
+
+def check_game_hints(which):
+    def check(state):
+        actual=state["gameControls"]["hints"]
+        assert actual==[[f"Path of Exile {n}",f"Original game {n} title"] if n==which else [f"OverExile is following Path of Exile {which}",None]
+                        for n in (1,2)],actual
     return check
 
 poe1_game_checks=[
@@ -2511,8 +2534,15 @@ poe1_game_checks=[
      GAME_SWITCH_SETUP,check_game_pickers("poe1"),1100),
     ("a remounted PoE1 Library cannot retain an opposite-game selection",
      "window.mountGamePickers('poe2')",check_game_pickers("poe1"),1100),
+    ("the Classic header tooltip explains why PoE2 is locked in a PoE1 session",
+     "window.hoverGameLinks()",check_game_hints(1)),
+    ("a late React update keeps the native PoE2 hint available for unlocking",
+     "window.headerHints=null;document.querySelector('[data-testid=header-game-poe2]').dataset.hint='Path of Exile 2';setTimeout(window.hoverGameLinks,180)",
+     check_game_hints(1),400),
     ("changing the active client restores PoE2 controls on the same document",
      "history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2')",check_game_pickers("poe2")),
+    ("switching to PoE2 restores its Classic tooltip and explains the disabled PoE1 link",
+     "window.hoverGameLinks()",check_game_hints(2)),
     ("the PoE1 Import sheet keeps the site's native input and its matching guide publishers",
      "document.querySelector('#game-pickers').remove();history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');"+MOBA_SETUP,
      moba_expect(mounted=True)),
