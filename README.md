@@ -10,7 +10,7 @@
 
 OverExile brings the live [Solved Exile planner](https://app.solvedexile.com/) into Path of Exile. See build calculations, notes, and passive-tree guidance alongside the game.
 
-OverExile 0.4.0 supports Path of Exile 1 and 2. It selects the Solved Exile planner for the active game and disables the other game’s Library filter.
+OverExile 0.4.1 supports Path of Exile 1 and 2. It selects the Solved Exile planner for the active game and disables the other game’s Library filter.
 
 **[Download](https://github.com/badhex/OverExile/releases)** · [User guide](docs/user-guide.md) · [Report a bug](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
 
