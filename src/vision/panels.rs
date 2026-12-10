@@ -18,10 +18,11 @@ pub fn guide_panels(image: &RgbImage) -> GuidePanels {
     GuidePanelTracker::default().detect(image)
 }
 
-/// Recheck exposed inventory landmarks at their last measured position on each capture.
+/// Recheck the exposed panel landmarks at their last measured positions on each capture.
 #[derive(Default)]
 pub struct GuidePanelTracker {
     inventory: Option<Frame>,
+    skills: Option<TrackedSkills>,
     size: (u32, u32),
 }
 
@@ -30,6 +31,7 @@ impl GuidePanelTracker {
         let size = image.dimensions();
         if self.size != size {
             self.inventory = None;
+            self.skills = None;
             self.size = size;
         }
         if size.0 < 160 || size.1 < 120 {
@@ -44,7 +46,8 @@ impl GuidePanelTracker {
                 })
             })
             .or_else(|| inventory_under_tooltip(image));
-        let skills = locate(image, Side::Skills, |frame| skills_frame(image, frame));
+        self.skills = TrackedSkills::detect(self.skills.take(), image);
+        let skills = self.skills.as_ref().map(|tracked| tracked.frame);
         let Some(reference) = self.inventory.or(skills) else {
             return GuidePanels::default();
         };
@@ -53,7 +56,11 @@ impl GuidePanelTracker {
         let rim = self
             .inventory
             .and_then(|f| f.footer_rim(image, Side::Inventory))
-            .or_else(|| skills.and_then(|f| f.footer_rim(image, Side::Skills)))
+            .or_else(|| {
+                self.skills
+                    .as_mut()
+                    .and_then(|tracked| tracked.footer(image))
+            })
             .map(f64::from)
             .unwrap_or_else(|| reference.y(Frame::FOOTER_OFFSET));
         let top = f64::from(in_bounds(rim + 0.010 * reference.width, size.1)) / f64::from(size.1);
@@ -73,7 +80,7 @@ enum Side {
 }
 
 /// Horizontal extent of the native frame and the height of its close button.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Frame {
     left: f64,
     width: f64,
@@ -501,13 +508,14 @@ fn inventory_under_tooltip(image: &RgbImage) -> Option<Frame> {
 
 fn skills_frame(image: &RgbImage, frame: Frame) -> Option<Frame> {
     let rails = Rails::new(image, frame);
-    // Two raised rules enclose Support Gem Capacity. Below that fixed
-    // strip, equally spaced skill cards scroll independently of the title.
-    rails.near(frame.y(0.039), 0.012 * frame.width, 14)?;
-    let list = rails.near(frame.y(0.132), 0.014 * frame.width, 14)?;
+    let list = capacity_bar(&rails, frame)?;
+    (skill_caption(image, frame) || repeated_skill_rows(&rails, frame, list)).then_some(frame)
+}
+
+fn repeated_skill_rows(rails: &Rails<'_>, frame: Frame, list: u32) -> bool {
     let pitch = 0.223 * frame.width;
-    let end = in_bounds(f64::from(list) + 2.5 * pitch, image.height());
-    let repeated = (list + rails.depth..end).any(|y| {
+    let end = in_bounds(f64::from(list) + 2.5 * pitch, rails.image.height());
+    (list + rails.depth..end).any(|y| {
         rails.hits(y) >= 13
             && rails
                 .near(f64::from(y) + pitch, 0.012 * frame.width, 13)
@@ -515,8 +523,270 @@ fn skills_frame(image: &RgbImage, frame: Frame) -> Option<Frame> {
             && rails
                 .near(f64::from(y) + 2. * pitch, 0.019 * frame.width, 13)
                 .is_some()
-    });
-    repeated.then_some(frame)
+    })
+}
+
+fn capacity_bar(rails: &Rails<'_>, frame: Frame) -> Option<u32> {
+    rails.near(frame.y(0.039), 0.012 * frame.width, 14)?;
+    rails.near(frame.y(0.132), 0.014 * frame.width, 14)
+}
+
+// The two short lines of pale lettering are bounded by dark margins.
+// Other panels put portraits or artwork through these same bands.
+fn skill_caption(image: &RgbImage, frame: Frame) -> bool {
+    let columns = Rails::across(image, frame, 0.34, 0.66).columns;
+    let rows = |start, end| {
+        in_bounds(frame.y(start), image.height())..=in_bounds(frame.y(end), image.height())
+    };
+    let text = |y| {
+        let is_letter = |&&x: &&u32| {
+            let [r, g, _] = image.get_pixel(x, y).0;
+            r >= 74 && g >= 65
+        };
+        let (left, right) = columns.split_at(columns.len() / 2);
+        let left = left.iter().filter(is_letter).count();
+        let right = right.iter().filter(is_letter).count();
+        left >= 2 && right >= 2 && left + right <= 15
+    };
+    let dark = |y, ceiling| {
+        columns
+            .iter()
+            .filter(|&&x| image.get_pixel(x, y)[0] > ceiling)
+            .take(2)
+            .count()
+            <= 1
+    };
+    let lower = rows(0.105, 0.116);
+    let height = lower.end() - lower.start() + 1;
+    rows(0.051, 0.073).any(text)
+        && rows(0.081, 0.103).any(text)
+        && rows(0.073, 0.082).any(|y| dark(y, 62))
+        && lower.filter(|&y| dark(y, 42)).count() * 2 >= height as usize
+        && rows(0.044, 0.053).any(|y| dark(y, 46))
+}
+
+struct TrackedSkills {
+    frame: Frame,
+    header: Option<[usize; 2]>,
+    rim: Option<u32>,
+}
+
+impl TrackedSkills {
+    fn detect(previous: Option<Self>, image: &RgbImage) -> Option<Self> {
+        let visible = previous.filter(|tracked| tracked.visible(image));
+        if let Some(tracked) = &visible {
+            if let Some(previous) = tracked.header {
+                let current = Self::header_landmarks(image, tracked.frame);
+                if current == previous || current[0] < previous[0] || current[1] < previous[1] {
+                    return visible;
+                }
+            }
+        }
+        // Use the measured title as soon as it appears. A partial plaque or
+        // close button also gets remeasured when more of its pixels return.
+        if let Some(frame) = locate(image, Side::Skills, |frame| {
+            skills_frame(image, frame)
+                .or_else(|| find_skill_cards(image, Some(frame)).map(|_| frame))
+        }) {
+            return Some(Self {
+                frame,
+                header: Some(Self::header_landmarks(image, frame)),
+                rim: visible
+                    .filter(|tracked| tracked.frame == frame)
+                    .and_then(|tracked| tracked.rim),
+            });
+        }
+        visible.or_else(|| {
+            find_skill_cards(image, None).map(|frame| Self {
+                frame,
+                header: None,
+                rim: None,
+            })
+        })
+    }
+
+    fn header_landmarks(image: &RgbImage, frame: Frame) -> [usize; 2] {
+        let count = |left, right, spacing: f64, color: fn([u8; 3]) -> bool| {
+            let step = (frame.width * spacing).round().max(1.) as usize;
+            let xs =
+                in_bounds(frame.x(left), image.width())..=in_bounds(frame.x(right), image.width());
+            let ys = in_bounds(frame.y(-0.04), image.height())
+                ..=in_bounds(frame.y(0.04), image.height());
+            ys.step_by(step)
+                .map(|y| {
+                    xs.clone()
+                        .step_by(step)
+                        .filter(|&x| color(image.get_pixel(x, y).0))
+                        .count()
+                })
+                .sum()
+        };
+        [
+            count(0.26, 0.74, 0.006, gold),
+            count(0.90, 0.995, 0.003, close_red),
+        ]
+    }
+
+    fn visible(&self, image: &RgbImage) -> bool {
+        (capacity_bar(&Rails::new(image, self.frame), self.frame).is_some()
+            && skill_caption(image, self.frame))
+            || find_skill_cards(image, Some(self.frame)).is_some()
+    }
+
+    fn footer(&mut self, image: &RgbImage) -> Option<u32> {
+        if let Some(row) = self.frame.footer_rim(image, Side::Skills) {
+            if self.rim.is_none() || (self.rim != Some(row) && self.footer_exposed(image, row)) {
+                self.rim = Some(row);
+            }
+        }
+        self.rim
+    }
+
+    fn footer_exposed(&self, image: &RgbImage, row: u32) -> bool {
+        let frame = self.frame;
+        // A tooltip edge can win the initial inner-half measurement. Replace
+        // it when the rule reaches the outer trim, stops at the native
+        // panel edge and the list is exposed across its width.
+        let mut outer = Rails::across(image, frame, 0.27, 0.39);
+        outer.kind = Rail::Divider;
+        let mut beyond = Rails::across(image, frame, 1.01, 1.07);
+        beyond.kind = Rail::Divider;
+        if beyond.hits(row) >= 16
+            || outer
+                .near(f64::from(row), (0.003 * frame.width).max(1.), 7)
+                .is_none()
+        {
+            return false;
+        }
+        let rails = Rails::new(image, frame);
+        capacity_bar(&rails, frame).is_some_and(|list| repeated_skill_rows(&rails, frame, list))
+    }
+}
+
+// Each skill card has a raised vertical rim beside a dark gutter. Two
+// adjacent cards provide their height and pitch, even when only one end
+// of the rows is exposed. The transverse rule of each socket tray provides
+// an independent check inside the same exposed end.
+fn card_span(image: &RgbImage, x: u32, gutter: u32, y: u32, gap: u32) -> Option<(u32, u32)> {
+    let seed = image.get_pixel(x, y).0;
+    let on_edge = |y| {
+        let [r, g, b] = image.get_pixel(x, y).0.map(i16::from);
+        r >= 14
+            && r >= b + 2
+            && r + 3 >= g
+            && r >= i16::from(image.get_pixel(gutter, y)[0]) + 5
+            && (r - i16::from(seed[0])).abs() <= 14
+    };
+    let stride = (image.height() / 60).max(1);
+    if y < stride
+        || y + stride >= image.height()
+        || ![y - stride, y, y + stride].into_iter().all(on_edge)
+    {
+        return None;
+    }
+    let mut start = y;
+    for row in (0..y).rev() {
+        if on_edge(row) {
+            start = row;
+        } else if start - row > gap {
+            break;
+        }
+    }
+    let mut end = y;
+    for row in y + 1..image.height() {
+        if on_edge(row) {
+            end = row;
+        } else if row - end > gap {
+            break;
+        }
+    }
+    Some((start, end))
+}
+
+fn card_pair(
+    image: &RgbImage,
+    x: u32,
+    y: u32,
+    direction: f64,
+    known: Option<Frame>,
+) -> Option<Frame> {
+    let (w, h) = image.dimensions();
+    let gutter = in_bounds(f64::from(x) - direction * 0.005 * f64::from(h), w);
+    let gap = (h / 450).max(1);
+    let (top, bottom) = card_span(image, x, gutter, y, gap)?;
+    let height = f64::from(bottom - top);
+    let estimate = height / 0.19;
+    if !(0.30 * f64::from(h)..=1.05 * f64::from(h)).contains(&estimate) {
+        return None;
+    }
+    let next_center = in_bounds(f64::from(top) + (0.223 + 0.095) * estimate, h);
+    let (next, end) = card_span(image, x, gutter, next_center, gap)?;
+    let width =
+        (f64::from(next) + f64::from(end) - f64::from(top) - f64::from(bottom)) / (2. * 0.223);
+    if !(0.30 * f64::from(h)..=1.05 * f64::from(h)).contains(&width)
+        || [height, f64::from(end - next)]
+            .into_iter()
+            .any(|length| (length - 0.19 * width).abs() > 0.009 * width + 1.)
+    {
+        return None;
+    }
+    let side = if direction > 0. { 0.077 } else { 0.923 };
+    let left = f64::from(x) - side * width;
+    if left < -0.012 * width || left + width > f64::from(w / 2) + 0.012 * width {
+        return None;
+    }
+    let frame = Frame {
+        left: left.max(0.),
+        width,
+        close_y: 0.102 * width,
+    };
+    if let Some(known) = known {
+        if (width - known.width).abs() > 0.030 * width || (left - known.left).abs() > 0.025 * width
+        {
+            return None;
+        }
+    }
+    let expected = known.unwrap_or(frame);
+    if f64::from(top) < expected.y(0.12) || f64::from(end) > expected.y(1.21) {
+        return None;
+    }
+    let mut rails = Rails::across(
+        image,
+        frame,
+        side + direction * 0.028,
+        side + direction * 0.18,
+    );
+    rails.kind = Rail::Divider;
+    [0., 0.078, 0.189]
+        .into_iter()
+        .any(|dy| {
+            [top, next].into_iter().all(|row| {
+                rails
+                    .near(f64::from(row) + dy * width, (0.005 * width).max(1.), 14)
+                    .is_some()
+            })
+        })
+        .then_some(frame)
+}
+
+fn find_skill_cards(image: &RgbImage, known: Option<Frame>) -> Option<Frame> {
+    let (w, h) = image.dimensions();
+    for (direction, side) in [(1., 0.077), (-1., 0.923)] {
+        let (start, end) = known.map_or((0, w / 2), |f| {
+            (
+                in_bounds(f.x(side - 0.016), w),
+                in_bounds(f.x(side + 0.016), w),
+            )
+        });
+        for y in (h / 7..h * 80 / 100).step_by((h / 22).max(1) as usize) {
+            for x in start..=end {
+                if let Some(frame) = card_pair(image, x, y, direction, known) {
+                    return Some(frame);
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -567,6 +837,25 @@ mod tests {
             for y in [top, top + 26, top + 63] {
                 if (81..425).contains(&y) {
                     rect(image, left + 25, y, 283, 2, BRASS);
+                }
+            }
+        }
+    }
+
+    fn skills_with_card_frames(image: &mut RgbImage, left: u32, scroll: u32) {
+        skills(image, left, scroll);
+        for x in (113..222).step_by(6) {
+            for y in [54, 64] {
+                rect(image, left + x, y, 3, 3, Rgb([166, 142, 95]));
+            }
+        }
+        for row in 0..5 {
+            let top = 91 + row * 74 - scroll;
+            let start = top.max(81);
+            let end = (top + 65).min(425);
+            if start < end {
+                for x in [25, 306] {
+                    rect(image, left + x, start, 2, end - start, BRASS);
                 }
             }
         }
@@ -761,6 +1050,174 @@ mod tests {
         for (step, dx, dy) in SAMPLING {
             let panels = guide_panels(&sampled(&frame, step, dx, dy));
             check_position(panels.skills, frame.dimensions(), [325., 453.], 333., 5.);
+        }
+    }
+
+    #[test]
+    fn skills_tooltips_leave_the_guide_at_the_measured_inner_edge() {
+        let left = 19;
+        let mut base = RgbImage::new(1280, 540);
+        skills_with_card_frames(&mut base, left, 31);
+        for (label, x, y, w, h) in [
+            ("capacity strip", 0, 43, 333, 77),
+            ("left side of the cards", 0, 42, 216, 400),
+            ("right side of the cards", 112, 42, 221, 400),
+            ("title and upper cards", 0, 0, 333, 225),
+            ("central skill details", 26, 112, 281, 218),
+            ("left side including the title", 0, 0, 194, 440),
+            ("right side including the close button", 137, 0, 196, 440),
+            ("entire list", 0, 82, 333, 350),
+        ] {
+            let mut covered = base.clone();
+            rect(&mut covered, left + x, y, w, h, Rgb([16, 13, 18]));
+            for (step, dx, dy) in SAMPLING {
+                let input = sampled(&covered, step, dx, dy);
+                let found = guide_panels(&input);
+                assert!(
+                    found.skills.is_some(),
+                    "lost Skills under {label}, sample {step} ({dx},{dy})"
+                );
+                check_position(found.skills, base.dimensions(), [344., 453.], 352., 5.);
+            }
+        }
+    }
+
+    #[test]
+    fn tracked_skills_checks_exposed_landmarks_on_every_hover_and_close() {
+        let left = 19;
+        let mut clear = RgbImage::new(1280, 540);
+        inventory_with_flasks(&mut clear, 900);
+        let closed = clear.clone();
+        skills_with_card_frames(&mut clear, left, 0);
+        let mut other = closed.clone();
+        inventory(&mut other, left);
+        for (step, dx, dy) in SAMPLING {
+            let mut tracker = GuidePanelTracker::default();
+            let clear_sample = sampled(&clear, step, dx, dy);
+            let start = tracker.detect(&clear_sample);
+            assert!(start.skills.is_some() && start.inventory.is_some());
+            for (x, y, w, h) in [
+                (0, 0, 194, 439),
+                (137, 0, 196, 439),
+                (0, 0, 333, 166),
+                (0, 82, 333, 351),
+            ] {
+                let mut covered = clear.clone();
+                rect(&mut covered, left + x, y, w, h, Rgb([16, 13, 18]));
+                let hovered = sampled(&covered, step, dx, dy);
+                for _ in 0..4 {
+                    assert_eq!(
+                        tracker.detect(&hovered),
+                        start,
+                        "Skills under ({x},{y},{w},{h})"
+                    );
+                }
+            }
+            for replacement in [&other, &closed] {
+                assert_eq!(tracker.detect(&clear_sample), start);
+                let after = tracker.detect(&sampled(replacement, step, dx, dy));
+                assert!(after.skills.is_none());
+                assert_eq!(after.inventory, start.inventory);
+            }
+        }
+    }
+
+    #[test]
+    fn two_lines_of_text_above_a_character_portrait_do_not_identify_skills() {
+        let mut image = RgbImage::new(960, 540);
+        skills_with_card_frames(&mut image, 0, 0);
+        rect(&mut image, 0, 81, 333, 348, Rgb([17, 16, 14]));
+        // The portrait and its trim continue below the second line, where
+        // Skills has a dark, empty margin inside the capacity bar.
+        rect(&mut image, 140, 68, 53, 7, Rgb([66, 49, 30]));
+        for (step, dx, dy) in SAMPLING {
+            assert!(
+                guide_panels(&sampled(&image, step, dx, dy))
+                    .skills
+                    .is_none(),
+                "sample {step} ({dx},{dy})"
+            );
+        }
+    }
+
+    #[test]
+    fn skills_measures_the_footer_when_an_initial_tooltip_moves_off_it() {
+        let mut clear = RgbImage::new(960, 540);
+        skills_with_card_frames(&mut clear, 0, 0);
+        rect(&mut clear, 0, 445, 333, 12, Rgb([17, 16, 14]));
+        rect(&mut clear, 7, 454, 319, 2, BRASS);
+        let mut covered = clear.clone();
+        rect(&mut covered, 0, 441, 333, 21, Rgb([16, 13, 18]));
+        let mut tracker = GuidePanelTracker::default();
+        assert!(tracker.detect(&covered).skills.is_some());
+        let measured = tracker.detect(&clear).skills.unwrap();
+        assert!(
+            (456.0..=460.0).contains(&(measured.anchor[1] * 540.)),
+            "{measured:?}"
+        );
+    }
+
+    #[test]
+    fn skills_remeasures_a_cold_tooltip_estimate_when_the_panel_is_exposed() {
+        let left = 19;
+        let mut clear = RgbImage::new(1280, 540);
+        skills_with_card_frames(&mut clear, left, 31);
+        for (label, x, top) in [
+            ("title and footer", 136, 0),
+            ("footer only", 136, 433),
+            ("full-width footer tooltip", 0, 433),
+        ] {
+            let mut covered = clear.clone();
+            rect(
+                &mut covered,
+                left + x,
+                top,
+                366 - x,
+                462 - top,
+                Rgb([16, 13, 18]),
+            );
+            // A bright line in the tooltip can lie near the native footer.
+            rect(&mut covered, left + x, 442, 366 - x, 2, BRASS);
+            for (step, dx, dy) in SAMPLING {
+                let mut tracker = GuidePanelTracker::default();
+                let hovered = sampled(&covered, step, dx, dy);
+                let clean = sampled(&clear, step, dx, dy);
+                let expected = guide_panels(&clean);
+                assert!(expected.skills.is_some() && tracker.detect(&hovered).skills.is_some());
+                assert_eq!(
+                    tracker.detect(&clean),
+                    expected,
+                    "{label}, sample {step} ({dx},{dy})"
+                );
+                assert_eq!(
+                    tracker.detect(&hovered),
+                    expected,
+                    "a later tooltip moved the measured guide"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn skills_remeasures_a_partially_visible_title_or_close_button() {
+        let mut clear = RgbImage::new(960, 540);
+        skills_with_card_frames(&mut clear, 0, 0);
+        for (x, width) in [(104, 19), (309, 4)] {
+            let mut covered = clear.clone();
+            rect(&mut covered, x, 25, width, 18, Rgb([16, 13, 18]));
+            for (step, dx, dy) in SAMPLING {
+                let mut tracker = GuidePanelTracker::default();
+                let clean = sampled(&clear, step, dx, dy);
+                let hovered = sampled(&covered, step, dx, dy);
+                let expected = guide_panels(&clean);
+                assert!(expected.skills.is_some() && tracker.detect(&hovered).skills.is_some());
+                assert_eq!(
+                    tracker.detect(&clean),
+                    expected,
+                    "header at {x}, sample {step} ({dx},{dy})"
+                );
+                assert_eq!(tracker.detect(&hovered), expected);
+            }
         }
     }
 
