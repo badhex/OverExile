@@ -67,6 +67,8 @@ enum Screen {
 pub(super) struct ScreenHistory {
     game: Game,
     open: Vec<Screen>,
+    tree_opening: u64,
+    passives_open: bool,
 }
 
 impl ScreenHistory {
@@ -74,12 +76,30 @@ impl ScreenHistory {
         Self {
             game,
             open: Vec::new(),
+            tree_opening: 0,
+            passives_open: false,
         }
+    }
+
+    pub fn reset_window(&mut self) {
+        self.open.clear();
+        self.passives_open = false;
+    }
+
+    pub fn foreground_tree_opening(&self) -> Option<u64> {
+        (self.open.last() == Some(&Screen::Passives)).then_some(self.tree_opening)
     }
 
     pub fn observe(&mut self, passives: bool, panels: GuidePanels) -> (bool, Option<GamePanel>) {
         use GuideKind::{Inventory, Skills};
         use Screen::{Guide, Passives};
+        if passives && !self.passives_open {
+            self.tree_opening += 1;
+            self.passives_open = true;
+        } else if !passives && panels.inventory.is_none() && panels.skills.is_none() {
+            // A side panel can hide the passive chrome without closing the tree.
+            self.passives_open = false;
+        }
         let visible = |screen: Screen| match screen {
             Passives => passives,
             Guide(Inventory) => panels.inventory.is_some(),
@@ -134,6 +154,7 @@ impl ScreenHistory {
 #[derive(Default)]
 pub(super) struct GuidePresentation {
     panel: Option<GamePanel>,
+    tree_opening: Option<u64>,
     context: u64,
     changed_at: Option<Instant>,
     last_sent: Option<Instant>,
@@ -143,6 +164,7 @@ impl GuidePresentation {
     pub fn synchronize(
         &mut self,
         panel: Option<GamePanel>,
+        tree_opening: Option<u64>,
         snapshot: Option<&Snapshot>,
         received_at: Instant,
         now: Instant,
@@ -155,13 +177,15 @@ impl GuidePresentation {
                 p.tree,
             )
         };
-        let changed = panel.map(layout) != self.panel.map(layout);
+        let changed =
+            panel.map(layout) != self.panel.map(layout) || tree_opening != self.tree_opening;
         let moved = self.panel.zip(panel).is_some_and(|(previous, current)| {
             let viewport = snapshot.and_then(|s| s.viewport).unwrap_or([1920., 1080.]);
             current.moved_from(previous, viewport)
         });
         if changed {
             self.changed_at = Some(now);
+            self.tree_opening = tree_opening;
             self.context += 1;
         }
         if changed || moved {
@@ -191,9 +215,10 @@ impl GuidePresentation {
         if changed || moved || retry {
             self.last_sent = Some(now);
             let argument = serde_json::json!(self.panel);
+            let opening = serde_json::json!(tree_opening);
             return (
                 Some(format!(
-                    "window.__overexile?.setGamePanel({argument},{})",
+                    "window.__overexile?.setGamePanel({argument},{},{opening})",
                     self.context
                 )),
                 matches && !changed,
@@ -206,6 +231,87 @@ impl GuidePresentation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_tree_tab_requests_identify_openings_even_across_coalesced_frames() {
+        use overexile::vision::GuidePanelPosition;
+        let inventory = GuidePanels {
+            inventory: Some(GuidePanelPosition {
+                anchor: [0.66, 0.83],
+                edge: 0.65,
+            }),
+            skills: None,
+        };
+        let now = Instant::now();
+        for game in [Game::Poe1, Game::Poe2] {
+            let mut history = ScreenHistory::new(game);
+            let mut host = GuidePresentation::default();
+            let (_, panel) = history.observe(true, GuidePanels::default());
+            let first = history
+                .foreground_tree_opening()
+                .expect("first attachment to an open tree");
+            let initial = host
+                .synchronize(panel, Some(first), None, now, now)
+                .0
+                .unwrap();
+            assert!(initial.contains(&format!("setGamePanel(null,1,{first})")));
+            history.observe(true, inventory);
+            assert_eq!(
+                history.foreground_tree_opening(),
+                None,
+                "the side panel takes precedence"
+            );
+            history.observe(false, inventory);
+            history.observe(true, GuidePanels::default());
+            assert_eq!(
+                history.foreground_tree_opening(),
+                Some(first),
+                "a side panel may have covered the tree"
+            );
+            let ack = serde_json::from_value(
+                serde_json::json!({"mode":"planner","tree":false,"guide_context":1}),
+            )
+            .unwrap();
+            assert_eq!(
+                host.synchronize(None, Some(first), Some(&ack), now, now),
+                (None, true)
+            );
+            // The UI mailbox can deliver just the last of these two captures.
+            history.observe(false, GuidePanels::default());
+            history.observe(true, GuidePanels::default());
+            let reopened = history.foreground_tree_opening().unwrap();
+            assert!(reopened > first);
+            let next = host
+                .synchronize(None, Some(reopened), Some(&ack), now, now)
+                .0
+                .unwrap();
+            assert!(next.contains(&format!("setGamePanel(null,2,{reopened})")));
+            history.reset_window();
+            history.observe(true, GuidePanels::default());
+            assert!(history.foreground_tree_opening().unwrap() > reopened);
+        }
+    }
+
+    #[test]
+    fn an_open_tree_reaches_a_planner_that_mounts_after_capture_starts() {
+        let now = Instant::now();
+        let mut host = GuidePresentation::default();
+        let (first, _) = host.synchronize(None, Some(12), None, now, now);
+        let stale: Snapshot =
+            serde_json::from_value(serde_json::json!({"mode":"planner","tree":false})).unwrap();
+        let mounted = now + Duration::from_secs(1);
+        let (replayed, ready) = host.synchronize(None, Some(12), Some(&stale), mounted, mounted);
+        assert!(first.is_some() && !ready);
+        assert_eq!(replayed, first);
+        let ack = Snapshot {
+            guide_context: 1,
+            ..stale
+        };
+        assert_eq!(
+            host.synchronize(None, Some(12), Some(&ack), mounted, mounted),
+            (None, true)
+        );
+    }
 
     #[test]
     fn classic_inventory_owns_both_guides_and_character_only_bounds_them() {
@@ -261,12 +367,12 @@ mod tests {
         let (_, panel) = ScreenHistory::new(Game::Poe1).observe(false, panels);
         let mut host = GuidePresentation::default();
         let now = Instant::now();
-        assert!(!host.synchronize(panel, None, now, now).1);
+        assert!(!host.synchronize(panel, None, None, now, now).1);
         let skills: Snapshot = serde_json::from_value(serde_json::json!({
             "mode":"guide","game_panel":"skills","guide_context":1,"tree":false
         }))
         .unwrap();
-        assert!(host.synchronize(panel, Some(&skills), now, now).1);
+        assert!(host.synchronize(panel, None, Some(&skills), now, now).1);
     }
 
     #[test]
@@ -364,24 +470,24 @@ mod tests {
             tree: false,
         };
         let mut state = GuidePresentation::default();
-        assert!(!state.synchronize(Some(first), None, now, now).1);
+        assert!(!state.synchronize(Some(first), None, None, now, now).1);
         let jitter = GamePanel {
             anchor: [0.02646875, 0.14305555555555555],
             edge: 0.34375,
             ..first
         };
         assert_eq!(
-            state.synchronize(Some(jitter), Some(&skills), later, later),
+            state.synchronize(Some(jitter), None, Some(&skills), later, later),
             (None, true)
         );
         let moved = GamePanel {
             anchor: [0.04, 0.18],
             ..first
         };
-        let (update, ready) = state.synchronize(Some(moved), Some(&skills), later, later);
+        let (update, ready) = state.synchronize(Some(moved), None, Some(&skills), later, later);
         assert!(update.is_some() && ready);
         assert_eq!(
-            state.synchronize(Some(moved), Some(&skills), later, later),
+            state.synchronize(Some(moved), None, Some(&skills), later, later),
             (None, true)
         );
         for (edge, changed) in [
@@ -394,7 +500,7 @@ mod tests {
                 opposite_edge: edge,
                 ..moved
             };
-            let (update, ready) = state.synchronize(Some(panel), Some(&skills), later, later);
+            let (update, ready) = state.synchronize(Some(panel), None, Some(&skills), later, later);
             assert!(ready);
             assert_eq!(update.is_some(), changed);
         }
@@ -421,27 +527,28 @@ mod tests {
         });
         let mut presentation = GuidePresentation::default();
         assert_eq!(
-            presentation.synchronize(None, Some(&standard), now, now),
+            presentation.synchronize(None, None, Some(&standard), now, now),
             (None, true)
         );
-        let (command, ready) = presentation.synchronize(panel, Some(&standard), now, later(10));
+        let (command, ready) =
+            presentation.synchronize(panel, None, Some(&standard), now, later(10));
         assert!(command.unwrap().contains(r#""kind":"skills""#) && !ready);
         assert_eq!(
-            presentation.synchronize(panel, Some(&standard), later(15), later(20)),
+            presentation.synchronize(panel, None, Some(&standard), later(15), later(20)),
             (None, false)
         );
         assert_eq!(
-            presentation.synchronize(panel, Some(&skills), later(25), later(30)),
+            presentation.synchronize(panel, None, Some(&skills), later(25), later(30)),
             (None, true)
         );
         assert!(
             !presentation
-                .synchronize(None, Some(&skills), later(25), later(40))
+                .synchronize(None, None, Some(&skills), later(25), later(40))
                 .1
         );
         assert!(
             !presentation
-                .synchronize(None, Some(&standard), now, later(45))
+                .synchronize(None, None, Some(&standard), now, later(45))
                 .1
         );
         let cleared = Snapshot {
@@ -450,7 +557,7 @@ mod tests {
         };
         assert!(
             presentation
-                .synchronize(None, Some(&cleared), later(50), later(55))
+                .synchronize(None, None, Some(&cleared), later(50), later(55))
                 .1
         );
     }
@@ -475,8 +582,9 @@ mod tests {
             }))
             .unwrap()
         };
-        let mut sync =
-            |panels, snapshot: Option<&Snapshot>| host.synchronize(panels, snapshot, now, now).1;
+        let mut sync = |panels, snapshot: Option<&Snapshot>| {
+            host.synchronize(panels, None, snapshot, now, now).1
+        };
         let (_, one) = history.observe(
             false,
             GuidePanels {

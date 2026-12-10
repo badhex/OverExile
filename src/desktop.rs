@@ -156,6 +156,7 @@ impl Options {
 struct FrameUpdate {
     target: Option<GameTarget>,
     tree: bool,
+    tree_opening: Option<u64>,
     game_panel: Option<GamePanel>,
     // Normalized rectangles measured on this game frame, independent of the website layout.
     guide_cutouts: Vec<Rect>,
@@ -178,6 +179,7 @@ impl FrameUpdate {
         Self {
             target: None,
             tree: false,
+            tree_opening: None,
             game_panel: None,
             guide_cutouts: Vec::new(),
             captured_at: Instant::now(),
@@ -769,7 +771,7 @@ fn start_capture(
                 let c = capture.as_ref().unwrap();
                 let key = (target.id, target.viewport);
                 if previous_target.map(|(id, _)| id) != Some(target.id) {
-                    screens = ScreenHistory::new(game);
+                    screens.reset_window();
                 }
                 if previous_target != Some(key) {
                     panel_tracker = vision::GuidePanelTracker::default();
@@ -797,6 +799,7 @@ fn start_capture(
                 let detected =
                     vision::passive_tree_surface_with_panels_for(&frame.image, panels, game);
                 let (tree, game_panel) = screens.observe(detected.is_some(), panels);
+                let tree_opening = screens.foreground_tree_opening();
                 let guide_cutouts = if game_panel.is_some() {
                     vision::guide_tooltips_for(&frame.image, panels, game)
                 } else {
@@ -816,6 +819,7 @@ fn start_capture(
                 let empty = || FrameUpdate {
                     target: Some(frame.target.clone()),
                     tree,
+                    tree_opening,
                     game_panel,
                     guide_cutouts: guide_cutouts.clone(),
                     captured_at: now,
@@ -915,6 +919,7 @@ fn start_capture(
                     tooltip_pointer,
                     target: Some(frame.target),
                     tree,
+                    tree_opening,
                     game_panel,
                     guide_cutouts,
                     captured_at: now,
@@ -1776,7 +1781,8 @@ fn run_session() -> Result<SessionEnd> {
                         frame_dirty = true;
                     }
                     let (guide_script, matching_panel) = guide_presentation.synchronize(
-                        frame.game_panel, snapshot.as_ref(), last_snapshot_at, Instant::now());
+                        frame.game_panel, frame.tree_opening.filter(|_| desired),
+                        snapshot.as_ref(), last_snapshot_at, Instant::now());
                     if let Some(script) = guide_script {
                         if !matching_panel {
                             native.apply_input(&window, &[]);

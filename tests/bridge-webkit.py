@@ -660,6 +660,79 @@ startup_checks = [
         ("native startup preference uses full planner mode", "", toolbar_planning),
         ("planner can opt into game mode", "window.__overexile.setMode('game')", game),
 ] if "--planner" in sys.argv else []
+
+def native_tree_tab(tab, clicks):
+    def check(state):
+        assert (state["activeTab"],state["treeTabClicks"])==(tab,clicks),(state["activeTab"],state["treeTabClicks"])
+        assert state["itemNameValue"]=="Uncommitted fixture edit",state["itemNameValue"]
+    return check
+
+native_tree_checks = [
+    ("opening the native passive tree selects the site's real Tree tab",
+     "document.querySelector('#tab-items').click();document.querySelector('#fixture-item-name').value='Uncommitted fixture edit';window.treeTabClicks=0;window.__overexile.setGamePanel(null,1,11)",native_tree_tab("tree",1)),
+    ("later samples of the open tree respect manual planner navigation",
+     "document.querySelector('#tab-config').click();window.__overexile.setGamePanel(null,1,11)",native_tree_tab("config",1)),
+    ("temporarily covering the same tree with a guide preserves the user's tab",
+     "window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.83],edge:.65},2,null);window.__overexile.setGamePanel(null,3,11)",native_tree_tab("config",1)),
+    ("a genuine close and reopen selects Tree again",
+     "window.__overexile.setGamePanel(null,4,null);window.__overexile.setGamePanel(null,5,12)",native_tree_tab("tree",2)),
+    ("an open dialog keeps the opening request from activating a tab",
+     "document.querySelector('#tab-items').click();document.querySelector('#dialoghost').hidden=false;window.__overexile.setGamePanel(null,6,13)",native_tree_tab("items",2)),
+    ("a pending native opening takes effect after the player's dialog closes",
+     "document.querySelector('#dialoghost').hidden=true",native_tree_tab("tree",3)),
+    ("an opening waits for a disabled or unmounted Tree tab",
+     "document.querySelector('#tab-items').click();document.querySelector('#tab-tree').disabled=true;window.__overexile.setGamePanel(null,7,14)",native_tree_tab("items",3)),
+    ("the native opening selects the Tree tab once it becomes usable",
+     "document.querySelector('#tab-tree').disabled=false",native_tree_tab("tree",4)),
+    ("closing the real tree cancels a deferred tab switch",
+     "document.querySelector('#tab-config').click();document.querySelector('#dialoghost').hidden=false;window.__overexile.setGamePanel(null,8,15);window.__overexile.setGamePanel(null,9,null);document.querySelector('#dialoghost').hidden=true",native_tree_tab("config",4)),
+    ("the PoE1 planner also selects its own Tree tab on native opening",
+     "history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');window.__overexile.setGamePanel(null,10,16)",native_tree_tab("tree",5)),
+    ("restore the fixture to the PoE2 Tree tab",
+     "history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');window.__overexile.setGamePanel(null,11,null)",game),
+    ("an opening waits while the player edits an item",
+     """document.querySelector('#tab-items').click();window.__overexile.setGamePanel(null,11,null);
+     const edit=document.querySelector('#fixture-item-name');edit.focus();
+     if(document.activeElement!==edit)throw Error('The fixture item editor did not receive focus');
+     window.__overexile.setGamePanel(null,12,17)""",native_tree_tab("items",5)),
+    ("leaving the item editor preserves the draft and lets Tree open",
+     "document.querySelector('#fixture-item-name').blur()",native_tree_tab("tree",6)),
+    ("an opening waits for the site's Tree tab to mount",
+     "document.querySelector('#tab-config').click();window.detachedTreeTab=document.querySelector('#tab-tree');window.detachedTreeTab.remove();window.__overexile.setGamePanel(null,13,18)",native_tree_tab("config",6)),
+    ("a newly mounted real Tree tab receives the pending opening",
+     "document.querySelector('nav.desk-seg').prepend(window.detachedTreeTab)",native_tree_tab("tree",7)),
+    ("opening Tree remembers a pending Passives selection while Atlas mounts",
+     """document.querySelector('#tab-items').click();
+     const modes=document.createElement('div');modes.id='native-tree-modes';
+     modes.style.cssText='position:absolute;left:200px;top:150px;z-index:40';
+     modes.innerHTML='<button data-testid=tree-mode-atlas aria-pressed=true>Atlas</button><button data-testid=atlas-strategy-picker>Strategy</button>';
+     document.querySelector('#tabpanel-tree').append(modes);window.__overexile.setGamePanel(null,14,19)""",
+     lambda s:(native_tree_tab("tree",8)(s),interactive_login(s))),
+    ("a delayed Passives control switches from Atlas to the actual passive tree",
+     """const modes=document.querySelector('#native-tree-modes'),button=document.createElement('button');
+     button.dataset.testid='tree-mode-passives';button.textContent='Passives';
+     button.onclick=()=>modes.querySelector('[data-testid=tree-mode-atlas]').setAttribute('aria-pressed','false');
+     modes.append(button)""",lambda s:(native_tree_tab("tree",8)(s),game(s))),
+    ("an opening stays pending when a temporary Tree button has no site handler",
+     """document.querySelector('#native-tree-modes').remove();document.querySelector('#tab-config').click();
+     const tab=document.querySelector('#tab-tree'),placeholder=tab.cloneNode(true);window.detachedTreeTab=tab;
+     placeholder.addEventListener('click',event=>event.stopPropagation());tab.replaceWith(placeholder);
+     window.__overexile.setGamePanel(null,15,20)""",native_tree_tab("config",8)),
+    ("the mounted site's replacement Tree tab receives the pending opening",
+     "document.querySelector('#tab-tree').replaceWith(window.detachedTreeTab)",native_tree_tab("tree",9)),
+    ("an opened Items guide takes precedence over the still-open passive tree",
+     """document.querySelector('#tab-config').click();window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.83],edge:.65},16,null);
+     document.querySelector('[data-overexile-guide-toggle=inventory]').click()""",native_tree_tab("items",9)),
+    ("closing that guide restores the manual Config tab for the same opening",
+     "window.__overexile.setGamePanel(null,17,20)",native_tree_tab("config",9)),
+    ("an Items guide can also be open before a new passive tree opens",
+     """window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.83],edge:.65},18,null);
+     document.querySelector('[data-overexile-guide-toggle=inventory]').click()""",native_tree_tab("items",9)),
+    ("a new opening selects Tree after the Items guide restores its previous tab",
+     "window.__overexile.setGamePanel(null,19,21)",native_tree_tab("tree",10)),
+    ("finish native-opening checks on the original passive tree",
+     "window.__overexile.setGamePanel(null,0,null)",game),
+]
 checks.extend(startup_checks)
 checks.extend(toolbar_checks)
 
@@ -2959,7 +3032,10 @@ elif "--camera-sync-only" in sys.argv:
     checks=camera_checks
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
+elif "--native-tree-only" in sys.argv:
+    checks=native_tree_checks
 else:
+    checks.extend(native_tree_checks)
     checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
 
 # The live server renders a loading shell before React mounts the planner.

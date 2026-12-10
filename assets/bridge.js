@@ -1048,6 +1048,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   let versionControls, versionButton, compactVersionStrip;
   let configJump = null, configSelection = null, configArrivalTimer;
   let passiveTabUntil = 0;
+  let nativeTreeOpening=null, handledTreeOpening=0, clickedTreeButton=null;
   let highlightColors = {...DEFAULT_HIGHLIGHT_COLORS};
   try { highlightColors = readHighlightColors(win.localStorage.getItem(HIGHLIGHT_PREF)); } catch (_) {}
   let toolbarFit = {header:null, width:0, overlapSince:0};
@@ -1169,6 +1170,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (selectedGame!==game) {
       selectedGame=game;
       nodeTooltips=readNodeTooltips(game);
+      nativeTreeOpening=null;handledTreeOpening=0;clickedTreeButton=null;
       win.__overexileGame=game;
       redirectingFrom=null;
       restore=null;
@@ -1606,9 +1608,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     update();
   }
 
-  function setGamePanel(value, context=0) {
+  function setGamePanel(value, context=0, opening=null) {
     const validAnchor=a=>Array.isArray(a) && a.length===2 && a.every(n=>Number.isFinite(n) && n>=0 && n<=1);
-    if (!Number.isSafeInteger(context) || context<0) return false;
+    if (!Number.isSafeInteger(context) || context<0 ||
+        (opening!==null && (!Number.isSafeInteger(opening) || opening<1))) return false;
     if (value!==null && (!value || !['inventory','skills'].includes(value.kind) ||
         !validAnchor(value.anchor) || (value.opposite_anchor!=null && !validAnchor(value.opposite_anchor)))) return false;
     const fraction=n=>Number.isFinite(n)&&n>=0&&n<=1?n:null;
@@ -1628,6 +1631,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       clearCameraSync();
     }
     guideContext=context;
+    if (nativeTreeOpening!==opening) clickedTreeButton=null;
+    nativeTreeOpening=opening;
     guideTree=guideLaunchers.length===2 && value.tree===true;
     if (!guideLaunchers.some(p=>p.kind===selectedGuide)) {
       closeGameGuide();
@@ -1666,12 +1671,17 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return true;
   }
 
-  function guideEditorAt(target) {
+  function editableField(target) {
     const field=target?.closest?.('input, textarea, select, [contenteditable]') || target?.closest?.('label')?.control;
-    if (!field?.closest('[data-overexile-guide-part]') || field.matches(':disabled, [readonly]')) return null;
+    if (!field || field.matches(':disabled, [readonly]')) return null;
     return field.isContentEditable || field.matches('textarea, select') ||
       (field.tagName==='INPUT' && ['text','number','search','email','url','tel','password','date','time'].includes(field.type))
       ? field : null;
+  }
+
+  function guideEditorAt(target) {
+    const field=editableField(target);
+    return field?.closest('[data-overexile-guide-part]') ? field : null;
   }
 
   function guideBounds(viewport,gamePanel) {
@@ -2104,15 +2114,16 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     doc.addEventListener('visibilitychange',()=>{if(doc.hidden)closeSelectMenu();});
   }
 
+  function clickVisibleControl(button,viewport) {
+    if (!button || button.disabled || button.getAttribute('aria-disabled')==='true' || !visible(button,viewport,true)) return false;
+    const r=box(button,viewport);
+    if (!button.contains(doc.elementFromPoint(r.x+r.width/2,r.y+r.height/2))) return false;
+    button.click();
+    return true;
+  }
+
   function clickSiteControl(selector, viewport) {
-    for (const button of doc.querySelectorAll(selector)) {
-      if (button.disabled || button.getAttribute('aria-disabled')==='true' || !visible(button,viewport,true)) continue;
-      const r=box(button,viewport);
-      if (!button.contains(doc.elementFromPoint(r.x+r.width/2,r.y+r.height/2))) continue;
-      button.click();
-      return true;
-    }
-    return false;
+    return [...doc.querySelectorAll(selector)].some(button=>clickVisibleControl(button,viewport));
   }
 
   function openConfig() {
@@ -3164,6 +3175,31 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return true;
   }
 
+  function followNativeTree(viewport,layout) {
+    const opening=nativeTreeOpening;
+    if (opening===null || opening<=handledTreeOpening || !liveRoute() || preferredMode==='collapsed' ||
+        restore || awaitingImport || cameraSync || guideSession || (guideLaunchers.length && !guideTree) ||
+        layout.dialog || priorGuideDialog()) return false;
+    const nav=guideNavigation('tree');
+    const alternate=layout.workstation||layout.nostalgia;
+    if (layout.tree || (alternate && sameGuideTab(nav?.current(),nav?.button))) {
+      handledTreeOpening=opening;
+      return false;
+    }
+    const editor=editableField(doc.activeElement);
+    if (editor && visible(editor,viewport)) return false;
+    // A parked tab may mount its Atlas controls after its tab click completes.
+    if (!alternate && layout.tab==='tree') {
+      if (!layout.atlasSelected || !clickSiteControl('[data-testid="tree-mode-passives"]',viewport)) return false;
+      handledTreeOpening=opening;
+      return true;
+    }
+    // Hydration can replace a visible tab before it has a click handler.
+    if (nav?.button===clickedTreeButton || !clickVisibleControl(nav?.button,viewport)) return false;
+    clickedTreeButton=nav.button;
+    return true;
+  }
+
   function clearCameraSync() {
     if (!cameraSync) return;
     win.clearTimeout(cameraSync.timer);
@@ -3893,6 +3929,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const passiveButtons=guide?.foldedOverPassives && guide.input.length===2 &&
       (layout.tree || layout.interactive) ? guide : null;
     if (passiveButtons) guide=null;
+    if (followNativeTree(viewport,layout)) {schedule();return;}
     if (passiveTabUntil) {
       if (Date.now()>passiveTabUntil || layout.dialog || layout.workstation || layout.nostalgia) passiveTabUntil=0;
       else if (layout.tab==='tree') {

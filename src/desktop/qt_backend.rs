@@ -763,6 +763,9 @@ pub(super) fn run(
         );
         let (guide_script, matching_panel) = guide_presentation.synchronize(
             frame.game_panel,
+            frame
+                .tree_opening
+                .filter(|_| desired && !authenticating && !native_dialog),
             snapshot.as_ref(),
             last_snapshot,
             Instant::now(),
