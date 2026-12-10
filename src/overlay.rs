@@ -118,6 +118,12 @@ pub struct Snapshot {
     /// Native game panel whose launcher and guide own these rectangles.
     #[serde(default)]
     pub game_panel: Option<GuideKind>,
+    /// Host-supplied generation of the native panel set measured by this layout.
+    #[serde(default)]
+    pub guide_context: u64,
+    /// Pointer-only launchers accompanying the foreground passive tree or its planner.
+    #[serde(default)]
+    pub guide_buttons: Option<[Rect; 2]>,
     /// Visual-only background beneath the guide's browser controls.
     #[serde(default)]
     pub guide_frame: Option<Rect>,
@@ -268,6 +274,16 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         }
     }
     if let Message::Snapshot(s) = &message {
+        if let Some(buttons) = s.guide_buttons {
+            let [w, h] = s.viewport?;
+            if !matches!(s.mode, Mode::Game | Mode::Planning | Mode::Planner)
+                || buttons.iter().any(|r| {
+                    r.clipped(w, h) != Some(*r) || (r.width >= w * 0.8 && r.height >= h * 0.8)
+                })
+            {
+                return None;
+            }
+        }
         if (s.mode == Mode::Guide) != s.game_panel.is_some()
             || (s.guide_editing && (s.mode != Mode::Guide || s.guide_frame.is_none()))
         {
@@ -703,6 +719,8 @@ mod tests {
     fn initial_loading_frame_cannot_become_an_opaque_overlay() {
         let snapshot = |mode, tree| Snapshot {
             game_panel: None,
+            guide_context: 0,
+            guide_buttons: None,
             mode,
             tree,
             interactive: false,

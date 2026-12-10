@@ -208,6 +208,7 @@ events, lock = queue.Queue(), threading.Lock()
 host_actions = []
 latest, layout, loaded, native_focus, native_dialog_active = None, None, False, False, False
 navigation_count = 0
+hotkey_registered = False
 reload_accepted = threading.Event()
 
 
@@ -218,7 +219,7 @@ def send(cmd, **args):
 
 
 def reader():
-    global latest, layout, loaded, native_focus, native_dialog_active, navigation_count
+    global latest, layout, loaded, native_focus, native_dialog_active, navigation_count, hotkey_registered
     for line in host.stdout:
         event = json.loads(line)
         if event.get('kind') == 'reload-accepted': reload_accepted.set()
@@ -230,6 +231,8 @@ def reader():
             loaded = True
         elif event.get('kind') == 'focus':
             native_focus = event.get('native') is True
+        elif event.get('kind') == 'hotkey-status':
+            hotkey_registered = event.get('registered') is True
         elif event.get('kind') == 'native-dialog':
             native_dialog_active = event.get('active') is True
         elif event.get('kind') == 'website' and loaded:
@@ -240,9 +243,10 @@ def reader():
                 latest = body
                 # Forward actual measured regions, as the desktop controller
                 # does on every real website mode/dialog transition.
-                current = (body['rects'], body['panel_rects'], body['mode'], body.get('guide_frame'), body.get('guide_editing', False))
+                current = (body['rects'], body['panel_rects'], body['mode'], body.get('guide_frame'), body.get('guide_editing', False), body.get('guide_buttons'))
                 if current != layout:
-                    try: send('regions', rects=current[0], visual_rects=current[1], mode=current[2], guide_frame=current[3], guide_editing=current[4])
+                    try: send('regions', rects=current[0], visual_rects=current[1], mode=current[2],
+                              guide_frame=current[3], guide_editing=current[4], guide_buttons=current[5])
                     except (BrokenPipeError, ValueError): return
                     layout = current
         events.put(event)
@@ -1133,6 +1137,32 @@ try:
         def check_game_foreground(label):
             wait_until(lambda: ids('_NET_ACTIVE_WINDOW') == [game], f'{label} took keyboard focus from fullscreen PoE2', 2)
             check_panel_covered(label)
+        def press_launcher(bounds):
+            x,y,w,h = bounds
+            move_pointer(round(x+w/2),round(y+h/2))
+            time.sleep(.08)
+            assert button(outer, 1, 1, 0)
+            flush(outer)
+            try:
+                # Hold through KWin's asynchronous activation, before the
+                # browser click changes the mode and releases any stolen focus.
+                time.sleep(.4)
+                assert not native_focus, 'Holding a guide launcher activated the browser'
+                check_game_foreground('Holding a guide launcher')
+            finally:
+                assert button(outer, 1, 0, 0)
+                flush(outer)
+        def search_with_launchers():
+            send('hotkey-enabled', enabled=True)
+            wait_until(lambda: hotkey_registered, 'Ctrl+K was unavailable on the foreground passive tree')
+            keys('Control_L','k')
+            wait_until(lambda: native_focus and rect('[data-testid=desk-palette-input]'),
+                       'Ctrl+K did not focus the real search palette')
+            keys('x')
+            wait_until(lambda: evaluate("document.activeElement?.value") == 'x', 'Search did not receive keyboard input')
+            keys('Escape')
+            wait_until(lambda: not rect('[data-testid=desk-palette-input]'), 'Search did not close')
+            send('hotkey-enabled', enabled=False)
         def type_in_guide():
             wait_until(lambda: native_focus, 'The gem editor did not receive keyboard focus')
             check_panel_covered('Typing in the gem editor')
@@ -1147,7 +1177,8 @@ try:
             time.sleep(.16)
         exercise(evaluate=evaluate, snapshot=lambda: latest, wait_until=wait_until, rect=rect, click=click,
                  move_pointer=move_pointer, click_game=click_game, screenshot=private_screenshot, root=root,
-                 check_game_foreground=check_game_foreground, type_in_guide=type_in_guide, scroll_at=scroll_at)
+                 check_game_foreground=check_game_foreground, type_in_guide=type_in_guide, scroll_at=scroll_at,
+                 press_launcher=press_launcher, search_with_launchers=search_with_launchers)
         raise SystemExit(0)
     welcome_game = '[data-testid="first-run-game-poe1"]'
     if rect(welcome_game):

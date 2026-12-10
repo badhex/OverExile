@@ -185,7 +185,6 @@ impl GameTooltip {
         let (x, y) = (px * dims.0, py * dims.1);
         if graph.tree_version != build::TREE_VERSION
             || !frame.tree
-            || frame.game_panel.is_some()
             || frame.locked
             || !frame.target.as_ref().is_some_and(|t| t.focused)
             || frame.captured_at.elapsed() > Duration::from_millis(450)
@@ -3278,6 +3277,18 @@ mod tests {
         assert!(check(&mut state, &frame, &snapshot)
             .expect("site can resolve its own camera")
             .contains(r#""id":11"#));
+        frame.game_panel = Some(GamePanel {
+            kind: overlay::GuideKind::Skills,
+            anchor: [0.34, 0.83],
+            edge: 0.35,
+            opposite_edge: Some(0.65),
+            opposite_anchor: Some([0.66, 0.83]),
+            tree: true,
+        });
+        assert!(
+            check(&mut state, &frame, &snapshot).is_none(),
+            "folded side-panel buttons must preserve the current passive tooltip"
+        );
     }
 
     #[test]
@@ -3513,6 +3524,8 @@ mod tests {
         };
         let snapshot = Snapshot {
             game_panel: None,
+            guide_context: 0,
+            guide_buttons: None,
             mode: Mode::Game,
             tree: true,
             interactive: false,
@@ -3632,6 +3645,8 @@ mod tests {
         };
         let snapshot = Snapshot {
             game_panel: None,
+            guide_context: 0,
+            guide_buttons: None,
             mode: Mode::Game,
             tree: true,
             interactive: false,
@@ -4027,6 +4042,8 @@ mod tests {
         state.rendered_signature = Some((1, 0, 1, 1, 1, 1, 0, 0));
         let snapshot = Snapshot {
             game_panel: None,
+            guide_context: 0,
+            guide_buttons: None,
             mode: Mode::Collapsed,
             tree: false,
             interactive: false,

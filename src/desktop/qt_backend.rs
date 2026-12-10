@@ -36,6 +36,7 @@ struct BrowserRegions {
     mode: Option<Mode>,
     guide_frame: Option<Rect>,
     guide_editing: bool,
+    guide_buttons: Option<[Rect; 2]>,
 }
 
 fn shortcut_lock_in(directory: &Path) -> Option<fs::File> {
@@ -157,7 +158,8 @@ impl Helper {
     fn regions(&mut self, layout: &BrowserRegions) -> Result<()> {
         self.send(json!({
             "cmd": "regions", "rects": layout.input, "visual_rects": layout.visual,
-            "mode": layout.mode, "guide_frame": layout.guide_frame, "guide_editing": layout.guide_editing
+            "mode": layout.mode, "guide_frame": layout.guide_frame, "guide_editing": layout.guide_editing,
+            "guide_buttons": layout.guide_buttons
         }))
     }
     fn planning_command(&mut self, command: HostCommand) -> Result<()> {
@@ -793,6 +795,7 @@ pub(super) fn run(
                     mode: Some(s.mode),
                     guide_frame,
                     guide_editing: guide_frame.is_some() && s.guide_editing,
+                    guide_buttons: s.guide_buttons,
                 }
             })
             .unwrap_or_default();
@@ -920,7 +923,7 @@ pub(super) fn run(
             status = next_status.to_owned();
         }
         let state = format!(
-            "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} power={} scoring={} build={}",
+            "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} guide={:?} power={} scoring={} build={}",
             frame.target.is_some(),
             frame.tree,
             game_focused,
@@ -929,6 +932,7 @@ pub(super) fn run(
             frame.registration.is_some(),
             snapshot.as_ref().map(|s| s.mode),
             frame.game_panel.map(|p| p.kind),
+            snapshot.as_ref().and_then(|s| s.game_panel),
             snapshot.as_ref().and_then(|s|s.node_power_key.as_deref()).filter(|s|!s.is_empty()).unwrap_or("off"),
             snapshot.as_ref().is_some_and(|s|s.node_power_loading),
             selection

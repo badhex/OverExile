@@ -1432,6 +1432,10 @@ fn run_session() -> Result<SessionEnd> {
                     visible, page_ready, snapshot.as_ref().map(|s| s.mode),
                     game_focused, overlay_focused,
                 ) {
+                    if !accepts_keyboard {
+                        window.set_focusable(true);
+                        accepts_keyboard = true;
+                    }
                     window.set_focus();
                     let _ = view.focus();
                     let _ = view.evaluate_script("window.__overexile?.openSearch()");
@@ -1731,7 +1735,11 @@ fn run_session() -> Result<SessionEnd> {
                     // Only a user-selected editable control may activate their webview.
                     let guide = snapshot.as_ref().filter(|s| s.mode == Mode::Guide);
                     let editing = visible && ready && guide.is_some_and(|s| s.guide_editing);
-                    let focusable = editing || (frame.game_panel.is_none() && guide.is_none());
+                    let folded_buttons = snapshot.as_ref().and_then(|s| s.guide_buttons.as_ref());
+                    let planner_focus = frame.game_panel.is_none() || (ready && folded_buttons.is_some_and(|buttons| {
+                        overlay_focus || !platform::cursor_in_regions(&window, buttons)
+                    }));
+                    let focusable = editing || (planner_focus && guide.is_none());
                     if accepts_keyboard != focusable {
                         window.set_focusable(focusable);
                         accepts_keyboard = focusable;
@@ -1770,7 +1778,7 @@ fn run_session() -> Result<SessionEnd> {
                         last_regions = regions;
                     }
                     let log = format!(
-                        "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} build={}",
+                        "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} guide={:?} build={}",
                         frame.target.is_some(),
                         frame.tree,
                         game_focused,
@@ -1779,6 +1787,7 @@ fn run_session() -> Result<SessionEnd> {
                         frame.registration.is_some(),
                         snapshot.as_ref().map(|s|s.mode),
                         frame.game_panel.map(|p| p.kind),
+                        snapshot.as_ref().and_then(|s| s.game_panel),
                         selection.as_ref().map(|s| s.nodes.len()).unwrap_or(0)
                     );
                     if log != last_log {

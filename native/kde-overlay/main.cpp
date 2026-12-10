@@ -25,6 +25,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QPointerEvent>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickView>
@@ -788,6 +789,7 @@ private:
                 cancelKeyboardFocus();
                 regions_ = {};
                 visualRegions_ = {};
+                guideButtons_ = {};
                 mode_.clear();
                 guideEditing_ = false;
                 lastPointerPress_ = 0;
@@ -825,6 +827,8 @@ private:
             regions_ = rects;
             visualRegions_ = visualRects;
             mode_ = mode;
+            const auto buttons = object.value("guide_buttons").toArray();
+            guideButtons_ = buttons.size() == 2 ? regionFromRects(buttons) : QRegion();
             guideFrame_ = mode == QStringLiteral("guide") ? object.value("guide_frame") : QJsonValue();
             guideEditing_ = guideFrame_.isObject() && object.value("guide_editing").toBool();
             if (mode_ == QStringLiteral("collapsed")) {
@@ -1107,6 +1111,7 @@ private:
             ready_ = false;
             regions_ = {};
             visualRegions_ = {};
+            guideButtons_ = {};
             mode_.clear();
             guideEditing_ = false;
             lastPointerPress_ = 0;
@@ -1521,8 +1526,12 @@ private:
                     // never while mapping or processing a background heartbeat.
                     if (type == QEvent::MouseButtonPress || type == QEvent::TouchBegin) {
                         lastPointerPress_ = QDateTime::currentMSecsSinceEpoch();
-                        if (shell_ && keyboardEligible_ && mode_ != QStringLiteral("guide"))
-                            requestBrowserFocus(false);
+                        const auto &points = static_cast<QPointerEvent *>(event)->points();
+                        if (shell_ && keyboardEligible_ && mode_ != QStringLiteral("guide") && !points.isEmpty()) {
+                            const auto point = points.first().position();
+                            if (!guideButtons_.contains(QPoint(qFloor(point.x()), qFloor(point.y()))))
+                                requestBrowserFocus(false);
+                        }
                     }
                 }
             }
@@ -1633,6 +1642,7 @@ private:
 
     QElapsedTimer lastUserInput_, focusRequest_, lastHotkey_;
     qint64 lastPointerPress_ = 0;
+    QRegion guideButtons_;
     bool guideEditing_ = false;
     bool keyboardRequested_ = false;
     bool keyboardEligible_ = false;

@@ -23,7 +23,7 @@ def local_build_script():
 
 
 def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click_game, screenshot, root,
-             check_game_foreground, type_in_guide, scroll_at):
+             check_game_foreground, type_in_guide, scroll_at, press_launcher, search_with_launchers):
     width, height = 2560, 1440
     game_color = (48, 64, 80)
     toggle = 'button[data-overexile-guide-toggle]'
@@ -39,11 +39,14 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
             return body and body['mode'] == mode and body['tree'] is tree and body.get('game_panel') == kind
         wait_until(matching, f'Expected mode={mode}, tree={tree}, game_panel={kind}')
 
-    def context(kind, opposite_edge=None):
+    def context(kind, opposite_edge=None, *, both=False, tree=False):
         edges = {'inventory': .65, 'skills': .35}
         data = {'kind': kind, 'anchor': anchors[kind], 'edge': edges[kind]} if kind else None
         if opposite_edge is not None:
             data['opposite_edge'] = opposite_edge
+        if both:
+            other = 'skills' if kind == 'inventory' else 'inventory'
+            data.update(opposite_edge=edges[other], opposite_anchor=anchors[other], tree=tree)
         evaluate('window.__overexile.setGamePanel(' + json.dumps(data) + ')')
 
     def covered(rectangles, x, y):
@@ -58,8 +61,12 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
             return (body and all(not covered(body[field], x, y) for field in ('rects', 'panel_rects'))
                     and not (body.get('guide_frame') and covered([body['guide_frame']], x, y)))
         wait_until(clear, f'{label} is covered by the guide at {(x, y)}')
-        wait_until(lambda: screenshot().getpixel((x, y)) == game_color,
-                   f'{label} hid the native game pixels at {(x,y)}')
+        try:
+            wait_until(lambda: screenshot().getpixel((x, y)) == game_color,
+                       f'{label} hid the native game pixels at {(x,y)}')
+        except AssertionError:
+            screenshot().save(root / 'qa-guide-passthrough-failure.png')
+            raise
         click_game(x, y)
 
     def tinted_gap(x, y, label):
@@ -230,6 +237,8 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     passthrough(width // 2, height // 2, 'Initial passive tree')
     assert evaluate("typeof window.__overexile.setGamePanel === 'function'"), 'Guide context API is missing'
 
+    items_button = toggle + '[aria-controls="tabpanel-items"]'
+    skills_button = toggle + '[aria-controls="tabpanel-skills"]'
     context('inventory', opposite_edge=.35)
     closed('inventory')
     open_guide('inventory')
@@ -366,4 +375,56 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
                'Closing Inventory did not restore the prior Config tab')
     whole = [{'x': 0, 'y': 0, 'width': width, 'height': height}]
     assert snapshot()['rects'] == snapshot()['panel_rects'] == whole
-    print('GUIDES real Items and Skills controls, native click-through, and passive/planner restoration passed', flush=True)
+
+    context('skills', both=True)
+    def dual_buttons(open_button=None):
+        for selector, kind in ((items_button, 'inventory'), (skills_button, 'skills')):
+            expanded = 'true' if selector == open_button else 'false'
+            x,y,w,h = wait_until(lambda: rect(selector + f'[aria-expanded={expanded}]'),
+                                 f'{kind} button is missing while both game panels are open')
+            px = x if kind == 'inventory' else x+w
+            assert abs(px-anchors[kind][0]*width) <= 2 and abs(y-anchors[kind][1]*height) <= 2
+            wait_until(lambda: visible_control(selector), f'Native regions missed the {kind} button')
+        if not open_button:
+            wait_until(lambda: len(snapshot()['rects']) == 2 and not snapshot().get('guide_frame'),
+                       'A folded guide kept input beyond the two visible buttons')
+
+    dual_buttons()
+    for button, kind, tab, control in ((items_button, 'inventory', 'items', boot),
+                                       (skills_button, 'skills', 'skills', gem),
+                                       (items_button, 'inventory', 'items', boot)):
+        checked_click(button)
+        state('guide', False, kind)
+        dual_buttons(button)
+        wait_until(lambda: evaluate(active_tab) == tab and rect(control), f'Missing switched {tab} content')
+        check_game_foreground(f'Switching to the {tab} guide')
+    checked_click(items_button)
+    dual_buttons()
+    assert evaluate(active_tab) == 'config'
+    old_skills = center(rect(skills_button))
+    context('inventory')
+    closed('inventory')
+    passthrough(*old_skills, 'Closed Skills launcher')
+    context(None)
+    state('planner', False)
+    click('[data-overexile-mode-switch][aria-checked=false]')
+    state('game', True)
+    click_game(1900, 900)
+    check_game_foreground('Returning to the passive tree before opening both panels')
+    context('skills', both=True, tree=True)
+    state('game', True)
+    wait_until(lambda: visible_control(items_button) and visible_control(skills_button),
+               'The passive overlay is missing the side panel buttons')
+    press_launcher(rect(skills_button))
+    state('guide', False, 'skills')
+    check_game_foreground('Opening Skills over the passive tree')
+    checked_click(skills_button)
+    state('game', True)
+    assert evaluate(active_tab) == 'tree'
+    search_with_launchers()
+    state('game', True)
+    passthrough(1900, 900, 'The passive tree after search')
+    check_game_foreground('Returning from search to the game')
+    context(None)
+
+    print('GUIDES real Items and Skills, both launchers, fullscreen focus, Ctrl+K, native click-through and tab restoration passed', flush=True)
