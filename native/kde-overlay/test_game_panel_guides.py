@@ -8,6 +8,10 @@ import zlib
 
 def local_build_script():
     xml = Path('tests/fixtures/game-panel-guides.xml').read_bytes()
+    # A multi-stage build keeps spare items from earlier stages in Stash.
+    spares = ''.join(f'<Item id="{n}">Rarity: RARE\nTravel Band {n}\nIron Ring\nImplicits: 0</Item>\n'
+                     for n in range(4, 55)).encode()
+    xml = xml.replace(b'<ItemSet ', spares + b'<ItemSet ', 1)
     code = base64.urlsafe_b64encode(zlib.compress(xml)).decode()
     row = {'id': 'b_guide_fixture', 'name': 'Guide fixture', 'code': code,
            'createdAt': 1, 'savedAt': 1, 'summary': {'className': 'Ranger', 'level': 2}}
@@ -19,7 +23,7 @@ def local_build_script():
 
 
 def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click_game, screenshot, root,
-             check_game_foreground, type_in_guide):
+             check_game_foreground, type_in_guide, scroll_at):
     width, height = 2560, 1440
     game_color = (48, 64, 80)
     toggle = 'button[data-overexile-guide-toggle]'
@@ -233,6 +237,35 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     wait_until(lambda: rect(boot) and evaluate('document.querySelector(' + json.dumps(boot) + ")?.innerText.includes('Quiet Tracks')"),
                'The Items guide did not show the equipped fixture boots')
     centered_frame('Inventory')
+    stash = '#tabpanel-items ' + test_id('items-section-stash')
+    wait_until(lambda: attr(stash, 'aria-expanded') == 'false', 'Stash should start collapsed')
+    checked_click(stash)
+    wait_until(lambda: attr(stash, 'aria-expanded') == 'true', 'The player could not expand Stash')
+    def item_scroll():
+        return evaluate("""(() => {
+            const column=document.querySelector('[data-overexile-guide-pane] [data-items-col=gear]');
+            const port=column?.parentElement, row=port?.querySelector('[data-testid=items-text-stash]')?.lastElementChild;
+            if (!row) return null;
+            const r=port.getBoundingClientRect(), b=row.getBoundingClientRect();
+            return {x:r.left+port.clientLeft+port.clientWidth+3,y:r.top+r.height/2,
+                    max:port.scrollHeight-port.clientHeight,top:port.scrollTop,last:[b.x+b.width/2,b.y+b.height/2]};
+        })()""")
+    wait_until(lambda: snapshot()['guide_frame']['height'] >= height-32 and item_scroll()['max'] > 0,
+               'A long Items guide did not expand to the available game height')
+    scroll = item_scroll()
+    assert all(covered(snapshot()[field],scroll['x'],scroll['y']) for field in ('rects','panel_rects')), scroll
+    for direction in (1, -1):
+        for _ in range(12):
+            scroll_at(round(scroll['x']),round(scroll['y']), 12*direction)
+            scroll = item_scroll()
+            if (direction > 0 and scroll['top'] >= scroll['max']-1) or (direction < 0 and scroll['top'] <= 1):
+                break
+        if direction > 0:
+            assert scroll['top'] >= scroll['max']-1 and covered(snapshot()['rects'], *scroll['last']), scroll
+        else:
+            assert scroll['top'] <= 1, scroll
+    checked_click(stash)
+    wait_until(lambda: attr(stash, 'aria-expanded') == 'false', 'Stash could not be folded after scrolling')
     context('inventory', opposite_edge=.44)
     wait_until(lambda: snapshot()['guide_frame']['width'] < 530, 'Items did not narrow with the side panels')
     wait_until(lambda: visible_control(test_id('library-paste-item')), 'Wrapped item toolbar clipped its Paste button')

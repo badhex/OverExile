@@ -62,6 +62,8 @@
   const GUIDE_PORTALS = '.se-floating-menu, .se-setmenu-panel, [data-overexile-select-menu], ' +
     'body > [role="listbox"], [data-modal-action-host] [role="dialog"], [data-testid="gem-picker-popover"], ' +
     '[data-testid="item-hover-tooltip"], .tt-host[role="tooltip"], ' + SITE_HINT;
+  const ITEMS_SCROLL = '[data-testid="items-orrery"] :has(> [data-items-col="gear"])';
+  const STASH_TOGGLE = 'button[data-testid="items-section-stash"][aria-expanded]';
 
   function readHighlightColors(raw) {
     const colors = {...DEFAULT_HIGHLIGHT_COLORS};
@@ -923,6 +925,21 @@ html[data-overexile-mode="guide"] [data-overexile-guide-pane] {
 [data-overexile-guide-pane] header div:has(> [data-testid="library-paste-item"]) {
   flex-wrap: wrap; max-width: 100%;
 }
+/* Keep the Items toolbar in place. Equipment and Stash share one vertical
+   scrollbar even when the desktop site would give them separate columns. */
+html[data-overexile-mode="guide"] body [data-overexile-guide-pane] ${ITEMS_SCROLL} {
+  display: flex !important; flex-direction: column !important; justify-content: flex-start !important;
+  flex: 1 1 0 !important; min-height: 0 !important; gap: 0 !important;
+  overflow: hidden auto !important; overscroll-behavior: contain; scrollbar-gutter: stable;
+  scrollbar-width: auto !important; visibility: visible !important; pointer-events: auto !important;
+  background: transparent !important;
+}
+[data-overexile-guide-pane] ${ITEMS_SCROLL} > [data-items-col] {
+  flex: none !important; height: auto !important; max-height: none !important; overflow: visible !important;
+}
+[data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar { width: 11px !important; }
+[data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar-track { background: #25272b; }
+[data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar-thumb { background: #84765b; border: 2px solid #25272b; }
 html[data-overexile-mode="guide"] :is(.ws-body,.ws-combo-slot):has([data-overexile-guide-pane]) {
   contain: none !important;
 }
@@ -1444,6 +1461,10 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     const session=guideSession;
     if (!session || session.closing) return;
     session.closing=true;
+    if (session.stashWasOpen!==undefined) {
+      const stash=doc.getElementById(session.nav.paneId)?.querySelector(STASH_TOGGLE);
+      if (stash && (stash.getAttribute('aria-expanded')==='true')!==session.stashWasOpen) stash.click();
+    }
     closeSelectMenu();
     const current=session.nav.current();
     // A normal tab click preserves the site's editing state and its own
@@ -1536,11 +1557,21 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     for (const [element,kind] of parts) setAttr(element,'data-overexile-guide-part',kind);
   }
 
-  function measureGuide(viewport,safe,parts) {
+  function measureGuide(viewport,safe,parts,itemScroll) {
     const input=[], visual=[], toggle=box(guideToggle,viewport);
     if (toggle) {input.push(toggle);visual.push(toggle);}
-    // The site scrolls its two item columns independently. Clip each row
-    // against every scrollport, including rows just outside its viewport.
+    // A native mask normally exposes only the controls. Include the actual
+    // scrollbar track while there is overflow so it also accepts the wheel
+    // and thumb drags. The gaps between item rows still belong to PoE2.
+    if (itemScroll && itemScroll.scrollHeight>itemScroll.clientHeight) {
+      const r=itemScroll.getBoundingClientRect(), style=win.getComputedStyle(itemScroll);
+      const borderLeft=parseFloat(style.borderLeftWidth)||0, borderRight=parseFloat(style.borderRightWidth)||0;
+      const width=itemScroll.offsetWidth-itemScroll.clientWidth-borderLeft-borderRight;
+      const x=style.direction==='rtl'?r.left+borderLeft:r.left+itemScroll.clientLeft+itemScroll.clientWidth;
+      const track=clipRect(intersectGuideRect({x,y:r.top+itemScroll.clientTop,width,height:itemScroll.clientHeight},safe),viewport);
+      if (track) {input.push(track);visual.push(track);}
+    }
+    // Clip each row against every scrollport, including offscreen rows.
     const clips=new Map();
     function ancestorClip(element) {
       if (!element) return safe;
@@ -1629,7 +1660,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
         Math.max(0,Math.min(h-r.height,gamePanel.anchor[1]*h)));
     }
     const safe=gamePanel?guideBounds(viewport):{x:0,y:0,width:0,height:0};
-    let frame=null;
+    let frame=null, itemScroll=null;
     if (guidePane && safe.width>48) {
       const padding=8, gutter=12;
       const center=gamePanel.oppositeEdge===null?viewport[0]/2:safe.x+safe.width/2;
@@ -1638,7 +1669,8 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
       const centeredWidth=2*(Math.min(center-safe.x,safe.x+safe.width-center)-gutter);
       const desiredWidth=Math.max(320,Math.min(Math.floor(viewport[0]/3),centeredWidth));
       const frameWidth=Math.min(816,desiredWidth,safe.width-2*gutter);
-      const width=frameWidth-2*padding, maxHeight=Math.min(860,Math.floor(viewport[1]*.82))-2*padding;
+      const width=frameWidth-2*padding;
+      const maxHeight=(kind==='inventory'?viewport[1]-2*gutter:Math.min(860,Math.floor(viewport[1]*.82)))-2*padding;
       const x=Math.round(Math.max(safe.x+gutter,Math.min(center-frameWidth/2,safe.x+safe.width-frameWidth-gutter)));
       const left=x+padding;
       // Clicking a real item or gem updates the site's Inspector. Keep its
@@ -1651,7 +1683,21 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
       setCss(root,'--oe-guide-safe-width',safe.width+'px');
       const skillList=guidePane.querySelector('[data-testid="skills-orrery"] [data-skills-list]');
       let height=maxHeight;
-      if (skillList && !guideDetail) {
+      if (kind==='inventory') {
+        const stash=guidePane.querySelector(STASH_TOGGLE);
+        if (stash && guideSession.stashWasOpen===undefined) {
+          guideSession.stashWasOpen=stash.getAttribute('aria-expanded')==='true';
+          if (guideSession.stashWasOpen) stash.click();
+        }
+        itemScroll=(!guideDetail || sideBySide)?guidePane.querySelector(ITEMS_SCROLL):null;
+      }
+      if (itemScroll?.lastElementChild && !guideDetail) {
+        // Measure the natural end of the last column, independent of the
+        // previous frame height and of the player's current scroll position.
+        const end=itemScroll.lastElementChild.getBoundingClientRect().bottom+itemScroll.scrollTop;
+        const bottomPadding=parseFloat(win.getComputedStyle(itemScroll).paddingBottom)||0;
+        height=Math.min(maxHeight,Math.max(80,Math.ceil(end-guidePane.getBoundingClientRect().top+bottomPadding)));
+      } else if (skillList && !guideDetail) {
         const toolbarHeight=skillList.parentElement.getBoundingClientRect().top-guidePane.getBoundingClientRect().top;
         height=Math.min(maxHeight,Math.max(80,Math.ceil(toolbarHeight+skillList.scrollHeight)));
       }
@@ -1686,7 +1732,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-toggle]:not([hidden]) {
     }
     guideFrame.hidden=!frame;
     setGuideParts(parts);
-    const measured=measureGuide(viewport,safe,parts);
+    const measured=measureGuide(viewport,safe,parts,itemScroll);
     // The selected site's item row is a translucent blue tint, normally
     // painted over a solid card. Replace that backing only under measured
     // content, so WebEngine never blends a row over old Inspector texels.

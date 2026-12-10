@@ -39,6 +39,8 @@ In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items gui
 
 When Skills and Inventory are both open, the guide fits between their inner edges. Its square-cornered, translucent background keeps the game visible behind the guide. Select gear or gems to inspect them, click through empty space to interact with PoE2, and use the same toggle to close the guide.
 
+The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.
+
 ### Actual allocation and Planning
 
 **Actual allocation** leaves the game tree visible and click-through. Use the game's normal controls to pan, zoom, and allocate passives.

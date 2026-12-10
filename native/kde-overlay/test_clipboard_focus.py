@@ -1138,9 +1138,16 @@ try:
             check_panel_covered('Typing in the gem editor')
             keys('Control_L','a')
             keys('2')
+        def scroll_at(px, py, steps):
+            move_pointer(px, py)
+            wheel = 5 if steps > 0 else 4
+            for _ in range(abs(steps)):
+                assert button(outer, wheel, 1, 0) and button(outer, wheel, 0, 0)
+            flush(outer)
+            time.sleep(.16)
         exercise(evaluate=evaluate, snapshot=lambda: latest, wait_until=wait_until, rect=rect, click=click,
                  move_pointer=move_pointer, click_game=click_game, screenshot=private_screenshot, root=root,
-                 check_game_foreground=check_game_foreground, type_in_guide=type_in_guide)
+                 check_game_foreground=check_game_foreground, type_in_guide=type_in_guide, scroll_at=scroll_at)
         raise SystemExit(0)
     welcome_game = '[data-testid="first-run-game-poe1"]'
     if rect(welcome_game):
