@@ -142,7 +142,7 @@ impl Options {
                         --reimport                Refresh local library from Firefox\n\
                         --import-builds FILE      Merge a local browser build export (Chrome, Chromium, Edge, Firefox, Opera)\n\
                         --build-planner PATH      Override PoE2 BuildPlanner directory\n\
-                        --no-native-guide         Do not write an optional native guide\n\
+                        --no-native-guide         Draw planned PoE2 passives on the overlay\n\
                         --tree-data PATH          Override public PoE2 tree metadata\n\
                         --poe1-tree-data PATH     Override public PoE1 tree metadata\n\
                         --data-dir PATH           Isolated WebView data directory\n\
@@ -1153,17 +1153,21 @@ fn start_capture(
 }
 
 /// Reconcile only the app-owned guide. Desired state is not treated as
-/// persisted state until the validated atomic write/delete succeeds.
+/// persisted state until the validated atomic write succeeds.
 struct GuideSync {
     applied: Option<Value>,
+    current: bool,
     initialized: bool,
     invalid_since: Option<Instant>,
     retry_after: Instant,
 }
 impl GuideSync {
+    const STATUS: &'static str = "Select OverExile in PoE2’s Build Planner for planned passives";
+
     fn new() -> Self {
         Self {
             applied: None,
+            current: false,
             initialized: false,
             invalid_since: None,
             retry_after: Instant::now(),
@@ -1175,6 +1179,7 @@ impl GuideSync {
         selection: Option<&BuildSelection>,
         graph: Option<&TreeGraph>,
     ) {
+        self.current = false;
         let Some(path) = path else {
             return;
         };
@@ -1182,6 +1187,7 @@ impl GuideSync {
         let wanted = selection
             .zip(graph)
             .and_then(|(s, g)| build::native_guide(s, g).ok());
+        self.current = wanted.is_some() && self.applied == wanted;
         if wanted.is_some() {
             self.invalid_since = None;
         } else {
@@ -1203,7 +1209,7 @@ impl GuideSync {
         let result = if let (Some(s), Some(g), Some(_)) = (selection, graph, wanted.as_ref()) {
             build::write_native_guide(path, s, g).map(|_| ())
         } else {
-            build::clear_native_guide(path)
+            build::clear_native_passives(path)
         };
         match result {
             Ok(()) => {
@@ -1213,6 +1219,7 @@ impl GuideSync {
                         selection.unwrap().nodes.len()
                     );
                 }
+                self.current = wanted.is_some();
                 self.applied = wanted;
                 self.initialized = true;
             }
@@ -2069,12 +2076,6 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                         last_log = log;
                     }
                 }
-                if visible
-                    && last_snapshot_at.elapsed() > Duration::from_secs(7)
-                    && !options.planner_only
-                {
-                    guide_sync.update(guide_dir.as_deref(), None, trees.active.graph.as_deref());
-                }
                 if snapshot.is_some() && (options.planner_only || page_ready) {
                     let offer = updates.toolbar_offer(activity);
                     if last_update_offer.as_ref() != Some(&offer) {
@@ -2083,6 +2084,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                         }
                     }
                 }
+                planning.set_native_guide_current(guide_sync.current);
                 planning.hide_for_drag(releases.as_ref().is_some_and(|r| r.hides_passives(&frame)));
                 let commands=planning.tick(snapshot.as_ref(),selection.as_ref(),trees.active.graph.as_deref(),
                     &frame,dims,visible&&page_ready&&!options.planner_only,frame_dirty);
@@ -2118,6 +2120,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Planning)&&!planning.mapped(){"Matching live planner rendering…"}
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Planning){"Planning · click game nodes"}
                     else if snapshot.as_ref().is_some_and(|s|s.node_power){"Actual allocation · Node power"}
+                    else if guide_sync.current{GuideSync::STATUS}
                     else{"Actual allocation · differences only"};
                 if last_status!=status{set_status(&view,status);last_status=status.to_owned();}
                 frame_dirty=false;
@@ -2378,7 +2381,7 @@ mod tests {
         );
     }
     #[test]
-    fn guide_sync_retries_failed_writes_and_clears_only_owned_guidance() {
+    fn native_guide_sync_retries_collisions_and_keeps_the_same_file_through_build_switches() {
         let directory = tempfile::tempdir().unwrap();
         let graph=TreeGraph::from_json(r#"{"tree":"Default","nodes":{"1":{"id":"strength1","skill":1,"name":"Strength","x":0,"y":0}}}"#).unwrap();
         let selection: BuildSelection = serde_json::from_str(
@@ -2389,15 +2392,43 @@ mod tests {
         fs::write(&path, "unowned").unwrap();
         let mut sync = GuideSync::new();
         sync.update(Some(directory.path()), Some(&selection), Some(&graph));
-        assert!(sync.applied.is_none() && !sync.initialized);
+        assert!(sync.applied.is_none() && !sync.initialized && !sync.current);
         assert_eq!(fs::read_to_string(&path).unwrap(), "unowned");
         fs::remove_file(&path).unwrap(); // disposable test collision
         sync.retry_after = Instant::now() - Duration::from_secs(1);
         sync.update(Some(directory.path()), Some(&selection), Some(&graph));
-        assert!(sync.applied.is_some() && path.is_file());
+        assert!(sync.current && path.is_file());
+        let first = fs::read(&path).unwrap();
+        sync.update(Some(directory.path()), None, Some(&graph));
+        assert!(!sync.current);
+        assert_eq!(fs::read(&path).unwrap(), first);
         sync.invalid_since = Some(Instant::now() - Duration::from_secs(2));
         sync.update(Some(directory.path()), None, Some(&graph));
-        assert!(!path.exists() && sync.applied.is_none());
+        let cleared: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(cleared["name"], "OverExile");
+        assert_eq!(cleared["passives"], serde_json::json!([]));
+        let mut next = selection.clone();
+        next.id = "next".into();
+        next.name = "Next build".into();
+        sync.update(Some(directory.path()), Some(&next), Some(&graph));
+        assert!(sync.current);
+        let replaced: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(replaced["name"], "OverExile");
+        assert_eq!(
+            replaced["passives"],
+            serde_json::json!([{"id":"strength1","weapon_set":0}])
+        );
+        assert!(replaced["description"]
+            .as_str()
+            .unwrap()
+            .contains("Next build"));
+        next.nodes.clear();
+        sync.update(Some(directory.path()), Some(&next), Some(&graph));
+        assert!(sync.current);
+        let stage: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stage["name"], replaced["name"]);
+        assert_eq!(stage["description"], replaced["description"]);
+        assert_eq!(stage["passives"], serde_json::json!([]));
     }
     #[test]
     fn explicit_import_is_applied_once_per_launch_even_after_reload() {

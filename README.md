@@ -19,7 +19,7 @@ OverExile 0.4.1 supports Path of Exile 1 and 2. It selects the Solved Exile plan
 - **Live planner:** Solved Exile's calculations, build selector, inspector, history, notes, items, and skills.
 - The **[Items overlay](#items-overlay)** shows your build’s equipped gear and stash beside your in-game inventory.
 - The **[Skills overlay](#skills-overlay)** shows the build’s skill and support gems beside your character’s skills.
-- **Actual allocation:** click-through guidance on the in-game passive tree. Cyan marks missing allocations; red marks incorrect allocations.
+- **Actual allocation** shows off-build allocations in red. In PoE2, select **OverExile** in the in-game Build Planner to see which passives to take. It follows the build and stage you choose in Solved Exile. In PoE1, OverExile draws the planned path in cyan.
 - **Planning:** edit builds in the complete Solved Exile planner. Switch back to Actual allocation without moving the game camera.
 - **Tree tracking:** automatic pan and zoom alignment, Node power for DPS, Defence, and Both, plus node search highlights.
 - The **[build importer](#build-importer)** accepts public build guides for the active game. Select **?** in the import screen to see supported sites and link types. You can also import saved builds from Firefox, Chrome, Chromium, Edge, and Opera.
@@ -33,7 +33,7 @@ OverExile uses rendered game pixels and public tree data. It does not read game 
 
 ![Live PoE2 passive tree with OverExile build paths, calculations, and DPS Node power highlights](assets/overexile-live-node-power.png)
 
-*Live PoE2 overlay with cyan planned paths and DPS Node power highlights.*
+*PoE2 with DPS Node power and OverExile’s optional cyan path overlay.*
 
 ### Build importer
 

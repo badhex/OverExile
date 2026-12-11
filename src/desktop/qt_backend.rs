@@ -912,13 +912,6 @@ pub(super) fn run(
             helper.send(json!({"cmd":"hotkey-enabled","enabled":wanted_hotkey}))?;
             search_hotkey_enabled = wanted_hotkey;
         }
-        if visible
-            && !authenticating
-            && !native_dialog
-            && last_snapshot.elapsed() > Duration::from_secs(7)
-        {
-            guide_sync.update(guide_dir.as_deref(), None, trees.active.graph.as_deref());
-        }
         if ready && !authenticating && !native_dialog && snapshot.is_some() {
             let offer = updates.toolbar_offer(activity);
             if last_update_offer.as_ref() != Some(&offer) {
@@ -926,6 +919,7 @@ pub(super) fn run(
                 last_update_offer = Some(offer);
             }
         }
+        planning.set_native_guide_current(guide_sync.current);
         planning.hide_for_drag(releases.as_ref().is_some_and(|r| r.hides_passives(&frame)));
         let commands = planning.tick(
             snapshot.as_ref(),
@@ -1009,6 +1003,8 @@ pub(super) fn run(
             "Planning · click game nodes"
         } else if snapshot.as_ref().is_some_and(|s| s.node_power) {
             "Actual allocation · Node power"
+        } else if guide_sync.current {
+            GuideSync::STATUS
         } else {
             "Actual allocation · differences only"
         };

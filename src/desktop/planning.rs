@@ -391,6 +391,7 @@ pub(super) struct PlanningState {
     // A discarded render key does not mean the native raster is gone.
     // Keep this state until sending a replacement or an explicit clear.
     projection_published: bool,
+    native_guide_current: bool,
     drag_hidden: bool,
     rendered_signature: Option<(u64, u64, i64, i64, i64, u64, i64, i64)>,
     rendered_panels: Vec<Rect>,
@@ -429,6 +430,7 @@ impl PlanningState {
             game_tooltip: None,
             last_tooltip_send: now,
             projection_published: false,
+            native_guide_current: false,
             drag_hidden: false,
             rendered_signature: None,
             rendered_panels: Vec::new(),
@@ -1055,6 +1057,13 @@ impl PlanningState {
             }
         }
     }
+    pub(super) fn set_native_guide_current(&mut self, current: bool) {
+        if self.native_guide_current != current {
+            self.native_guide_current = current;
+            self.rendered_signature = None;
+        }
+    }
+
     pub(super) fn hide_for_drag(&mut self, hidden: bool) {
         if self.drag_hidden == hidden {
             return;
@@ -1475,6 +1484,7 @@ impl PlanningState {
                 dims,
                 self.map.as_ref(),
                 &self.search.ids,
+                self.native_guide_current,
             );
             self.projection_published = !projection.is_null();
             commands.push(HostCommand::Projection {
@@ -1781,6 +1791,7 @@ fn make_difference_projection(
     dims: (f64, f64),
     reg: &Registration,
     clip_regions: &[Rect],
+    draw_missing: bool,
 ) -> Value {
     if frame.size.0 == 0 || frame.size.1 == 0 {
         return Value::Null;
@@ -1853,7 +1864,7 @@ fn make_difference_projection(
         .filter(|n| disk_exposed(clip_regions, n.x, n.y, n.r))
         .filter_map(|n| {
             let (kind, color) = match (n.planned, n.allocation) {
-                (true, Allocation::Unallocated) => missing,
+                (true, Allocation::Unallocated) if draw_missing => missing,
                 (false, Allocation::Allocated) => incorrect,
                 (true, Allocation::Allocated) if snapshot.show_allocated => completed,
                 _ => return None,
@@ -1870,7 +1881,8 @@ fn make_difference_projection(
             let active = frame
                 .active_links
                 .contains(&(edge.from.min(edge.to), edge.from.max(edge.to)));
-            let (kind, color) = if a.planned
+            let (kind, color) = if draw_missing
+                && a.planned
                 && b.planned
                 && (a.allocation == Allocation::Unallocated
                     || b.allocation == Allocation::Unallocated)
@@ -2084,6 +2096,7 @@ fn make_projection(
     dims: (f64, f64),
     site: Option<&SiteMap>,
     search: &HashSet<u32>,
+    native_guide_current: bool,
 ) -> Value {
     if !frame.surface.can_project() {
         return Value::Null;
@@ -2101,7 +2114,17 @@ fn make_projection(
     if snapshot.mode == Mode::Game {
         let clip_regions = actual_clip_regions(frame, snapshot, dims);
         let mut comparison = if let Some(selection) = selection {
-            make_difference_projection(frame, selection, graph, snapshot, dims, reg, &clip_regions)
+            let draw_missing = !(graph.game == Game::Poe2 && native_guide_current);
+            make_difference_projection(
+                frame,
+                selection,
+                graph,
+                snapshot,
+                dims,
+                reg,
+                &clip_regions,
+                draw_missing,
+            )
         } else {
             json!({"matrix":[1.,0.,0.,1.,0.,0.],
                 "source_rect":Rect{x:0.,y:0.,width:dims.0,height:dims.1},
@@ -2261,6 +2284,7 @@ mod tests {
             dims,
             site,
             &search.ids,
+            false,
         )
     }
 
@@ -2962,6 +2986,7 @@ mod tests {
                 (1200., 800.),
                 None,
                 &state.ids,
+                false,
             ))
         };
         snapshot.search_query = Some("Distinct Arcane Damage".into());
@@ -3214,6 +3239,66 @@ mod tests {
             .collect();
         positions.sort_unstable();
         positions
+    }
+
+    #[test]
+    fn synced_native_guide_handles_missing_passives_and_keeps_the_other_layers() {
+        let (graph, mut frame, selection, mut snapshot) = search_fixture();
+        frame
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == 3)
+            .unwrap()
+            .allocation = Allocation::Allocated;
+        snapshot.search_query = Some("Life".into());
+        snapshot.show_allocated = true;
+        snapshot.node_power = true;
+        snapshot.node_power_key = Some("damage:fixture".into());
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = snapshot.revision;
+        state.map = Some(captured_power_map(&frame));
+        let render = |state: &mut PlanningState| {
+            state
+                .tick(
+                    Some(&snapshot),
+                    Some(&selection),
+                    Some(&graph),
+                    &frame,
+                    (1200., 800.),
+                    true,
+                    false,
+                )
+                .into_iter()
+                .find_map(|c| match c {
+                    HostCommand::Projection { projection, .. } => Some(projection),
+                    _ => None,
+                })
+                .expect("repaint the same camera when guide availability changes")
+        };
+        let mut fallback = render(&mut state);
+        for layer in ["nodes", "paths"] {
+            let shapes = fallback[layer].as_array_mut().unwrap();
+            assert!(shapes.iter().any(|s| s["kind"] == "missing"));
+        }
+        state.set_native_guide_current(true);
+        let native = render(&mut state);
+        state.set_native_guide_current(false);
+        assert_eq!(render(&mut state), fallback);
+        for layer in ["nodes", "paths"] {
+            fallback[layer]
+                .as_array_mut()
+                .unwrap()
+                .retain(|s| s["kind"] != "missing");
+        }
+        assert_eq!(native, fallback);
+        for kind in ["search", "incorrect", "completed"] {
+            assert!(native["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["kind"] == kind));
+        }
+        assert_eq!(native["power_layer"], true);
     }
 
     #[test]
@@ -4208,6 +4293,22 @@ mod tests {
             .any(|p| p["kind"] == "missing" && p["points"] == json!([[300., 100.], [300., 200.]])));
         assert!(nodes.iter().all(|n| n["x"] != 300. || n["y"] != 200.));
         assert_eq!(paths.iter().filter(|p| p["color"] == "#ff3545").count(), 2);
+        let native = make_projection(
+            &frame,
+            Some(&selection),
+            &graph,
+            &snapshot,
+            (800., 600.),
+            None,
+            &HashSet::new(),
+            true,
+        );
+        let incorrect_paths: Vec<_> = paths
+            .iter()
+            .filter(|p| p["kind"] == "incorrect")
+            .cloned()
+            .collect();
+        assert_eq!(native["paths"], json!(incorrect_paths));
         assert!(
             paths
                 .iter()

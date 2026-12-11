@@ -51,9 +51,11 @@ The Items guide starts with **Stash** collapsed. Select **Stash** to see spare g
 
 For Actual allocation, select **Classic** in Solved Exile's appearance settings and open **Passives**. Atlas, Workstation, and Nostalgia use the full planner.
 
+In PoE2, open the in-game **Build Planner** and select **OverExile** once. PoE2 highlights the passives to take. Switching builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game guide description shows the current build name. PoE2 watches this folder for changes. [GGG’s Build Planner guide](https://www.pathofexile.com/developer/docs/game#buildplanner)
+
 | Default highlight | Meaning |
 | --- | --- |
-| Cyan | Planned node or path that needs allocation. |
+| Cyan | Planned node or path in PoE1, or in PoE2 when the native export is disabled or unavailable. |
 | Red | Verified allocation outside the selected build. |
 | Soft cyan | Correctly allocated node or path when **Show allocated** is on. |
 | No highlight | Matching or unverified allocation, by default. |
@@ -188,7 +190,7 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 | `--build-planner PATH` | Override the PoE2 BuildPlanner directory. |
 | `--poe1-tree-data PATH` | Use a local copy of the pinned PoE1 passive tree. |
 | `--tree-data PATH` | Use a local copy of either supported PoE2 tree. Other revisions are cached when needed. |
-| `--no-native-guide` | Disable the optional native guide file. |
+| `--no-native-guide` | Use OverExile’s highlights for planned PoE2 passives and skip native guide updates. |
 | `--planner-only` | Open the full planner in a regular window. |
 | `--focus-only` | Hide the overlay when neither the game nor the overlay has focus. |
 | `--safe` | The first key or mouse-button release in the game or overlay shows the current game screen. Each release refreshes the passive tree, Items or Skills guide. Dragging the passive tree hides its colored nodes, paths and Node Power while SolvedExile windows stay visible. Releasing the mouse redraws the highlights at the new position. Hovering or rolling the wheel keeps the current snapshot. |
