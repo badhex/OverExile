@@ -3,7 +3,9 @@ use super::mobalytics;
 use crate::game::Game;
 use anyhow::{bail, ensure, Context, Result};
 pub use mobalytics::{Guide, Variant};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 use url::Url;
 
@@ -13,8 +15,143 @@ mod linked;
 mod maxroll;
 mod pob;
 mod raiddex;
+mod tracking_notes;
 mod vault;
 pub(crate) use mobalytics::sets::{from_stages, Stage};
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum GuideTarget {
+    Preferred,
+    Full,
+    Variant {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackingRequest {
+    pub target: GuideTarget,
+    #[serde(default)]
+    pub include_code: bool,
+}
+
+impl GuideTarget {
+    fn for_variant(export: &Variant) -> Self {
+        Self::Variant {
+            id: export.id.clone(),
+            name: Some(export.name.clone()),
+        }
+    }
+
+    pub fn resolve<'a>(&self, guide: &'a Guide) -> Result<(Self, &'a Variant)> {
+        match (self, guide.full_guide.as_ref()) {
+            (Self::Full | Self::Preferred, Some(full)) => Ok((Self::Full, full)),
+            (Self::Full, None) => bail!(
+                "{}",
+                guide
+                    .full_guide_error
+                    .as_deref()
+                    .unwrap_or("The source did not provide the tracked full guide.")
+            ),
+            (Self::Preferred, None) => {
+                let selected = guide
+                    .variants
+                    .get(guide.selected)
+                    .context("The source did not provide an importable build.")?;
+                Self::for_variant(selected).resolve(guide)
+            }
+            (Self::Variant { id, name }, _) => {
+                ensure!(
+                    id.as_deref().is_some_and(|id| !id.is_empty())
+                        || name.as_deref().is_some_and(|name| !name.trim().is_empty()),
+                    "The tracked variant needs a publisher ID or a name."
+                );
+                let mut matches = guide.variants.iter().filter(|v| match id {
+                    Some(id) => v.id.as_ref() == Some(id),
+                    None => Some(v.name.as_str()) == name.as_deref(),
+                });
+                let found = matches.next().context("The tracked variant is no longer available. Choose a guide again in OverExile settings.")?;
+                ensure!(
+                    matches.next().is_none(),
+                    "The source has more than one matching variant."
+                );
+                Ok((Self::for_variant(found), found))
+            }
+        }
+    }
+}
+
+impl Variant {
+    /// Compare the imported document, independent of zlib encoding or XML attribute order.
+    pub fn revision(&self, game: Game, guide_title: &str) -> Result<String> {
+        Ok(self.author_content(game, guide_title)?.1)
+    }
+
+    pub fn export_with_source(
+        &self,
+        game: Game,
+        guide_title: &str,
+        url: &str,
+    ) -> Result<(String, String)> {
+        let (mut document, revision) = self.author_content(game, guide_title)?;
+        tracking_notes::prepend(game, &mut document, url)?;
+        let code = mobalytics::author::write_code(&document)?;
+        Ok((revision, code))
+    }
+
+    fn author_content(&self, game: Game, guide_title: &str) -> Result<(xmltree::Element, String)> {
+        let mut document = mobalytics::author::document_for(game, &self.code)?;
+        tracking_notes::remove(game, &mut document);
+        let mut hash = Sha256::new();
+        for name in [guide_title, self.name.as_str()] {
+            hash.update((name.len() as u64).to_be_bytes());
+            hash.update(name.as_bytes());
+        }
+        document.write_with_config(
+            &mut hash,
+            xmltree::EmitterConfig::new()
+                .write_document_declaration(false)
+                .cdata_to_characters(true),
+        )?;
+        Ok((document, format!("{:x}", hash.finalize())))
+    }
+}
+
+/// Scope a publisher's identifiers without exposing arbitrarily long source URLs or titles in IPC.
+fn variant_id(parts: &[&str]) -> String {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    format!("{:x}", hash.finalize())
+}
+
+/// Unnamed or ambiguously named source records can only be reidentified while their content matches.
+fn member_id(value: &Value, peers: &[Value], name: fn(&Value) -> Option<&str>) -> String {
+    let id = &value["id"];
+    if (id.as_str().is_some_and(|s| !s.is_empty()) || id.is_number())
+        && peers.iter().filter(|other| &other["id"] == id).count() == 1
+    {
+        return variant_id(&["id", &id.to_string()]);
+    }
+    if let Some(label) = name(value) {
+        if peers
+            .iter()
+            .filter(|other| name(other) == Some(label))
+            .count()
+            == 1
+        {
+            return variant_id(&["name", label]);
+        }
+    }
+    variant_id(&["content", &value.to_string()])
+}
 
 #[derive(Deserialize)]
 struct Source {
@@ -39,6 +176,16 @@ fn source(game: Game, url: &Url) -> Result<&'static Source> {
 }
 
 pub fn load(game: Game, input: &str) -> Result<Guide> {
+    load_source(game, input, false)
+}
+
+/// An unreachable linked build can be skipped by an interactive import. A partial download
+/// must never become the source revision offered for updating a saved build.
+pub fn load_for_tracking(game: Game, input: &str) -> Result<Guide> {
+    load_source(game, input, true)
+}
+
+fn load_source(game: Game, input: &str, require_linked: bool) -> Result<Guide> {
     let input = input.trim();
     ensure!(
         input.len() <= 4096 && !input.chars().any(|c| c.is_control() || c == '\\'),
@@ -47,13 +194,13 @@ pub fn load(game: Game, input: &str) -> Result<Guide> {
     let url = Url::parse(input).context("Enter a valid guide URL.")?;
     let s = source(game, &url)?;
     match s.id {
-        "mobalytics" => mobalytics::load(input),
+        "mobalytics" => mobalytics::load_source(input, require_linked),
         "pobb" | "ninja" => load_shared_pob(game, &url),
         "maxroll" if url.path().starts_with("/poe2/pob/") => load_shared_pob(game, &url),
         "maxroll" => maxroll::load(&url),
         "vault" => vault::load(&url),
         "raid" => raiddex::load(&url),
-        "poevault" | "poebuilds" => linked::load(game, &url),
+        "poevault" | "poebuilds" => linked::load(game, &url, require_linked),
         _ => bail!("This publisher requires an individual {game} build guide URL."),
     }
 }
@@ -63,6 +210,10 @@ pub(crate) fn load_shared_pob(game: Game, url: &Url) -> Result<Guide> {
     let (id, raw) = share_endpoint(game, s.id, url)?;
     let code = get_text(&raw, &s.hosts)?;
     pob::from_code(game, &format!("{game} build {id}"), &code, url.as_str())
+}
+
+pub(super) fn is_shared_pob(game: Game, url: &Url) -> bool {
+    source(game, url).is_ok_and(|s| share_endpoint(game, s.id, url).is_ok())
 }
 
 fn share_endpoint<'a>(game: Game, publisher: &str, url: &'a Url) -> Result<(&'a str, Url)> {
@@ -101,6 +252,111 @@ mod tests {
     use super::*;
 
     #[test]
+    fn revisions_follow_importable_content_in_both_games_across_encodings() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+
+        for (game, root) in [
+            (Game::Poe1, "PathOfBuilding"),
+            (Game::Poe2, "PathOfBuilding2"),
+        ] {
+            let export = |attributes: &str, note: &str, compression| {
+                let xml = format!("<{root}><Build {attributes}/><Notes>{note}</Notes></{root}>");
+                let mut encoder = ZlibEncoder::new(Vec::new(), compression);
+                encoder.write_all(xml.as_bytes()).unwrap();
+                Variant {
+                    id: None,
+                    name: "Acts".into(),
+                    code: URL_SAFE_NO_PAD.encode(encoder.finish().unwrap()),
+                }
+            };
+            let first = export(
+                r#"level="8" buildName="Guide""#,
+                "Take the wand",
+                Compression::none(),
+            );
+            let same = export(
+                r#"buildName="Guide" level="8""#,
+                "Take the wand",
+                Compression::best(),
+            );
+            let changed = export(
+                r#"level="8" buildName="Guide""#,
+                "Take the bow",
+                Compression::fast(),
+            );
+            let new_level = export(
+                r#"level="9" buildName="Guide""#,
+                "Take the wand",
+                Compression::fast(),
+            );
+            let hash = first.revision(game, "Guide").unwrap();
+            assert_eq!(hash.len(), 64);
+            assert_ne!(first.code, same.code);
+            assert_eq!(hash, same.revision(game, "Guide").unwrap());
+            assert_ne!(hash, changed.revision(game, "Guide").unwrap());
+            assert_ne!(hash, new_level.revision(game, "Guide").unwrap());
+            assert_ne!(hash, same.revision(game, "Renamed guide").unwrap());
+        }
+    }
+
+    #[test]
+    fn tracking_requires_the_requested_variant_or_full_export() {
+        let variant = |id: &str, name: &str| Variant {
+            id: Some(id.into()),
+            name: name.into(),
+            code: id.into(),
+        };
+        let mut guide = Guide {
+            title: "Guide".into(),
+            full_guide: None,
+            full_guide_error: Some("The complete guide exceeds the limit.".into()),
+            variants: vec![variant("early", "Leveling"), variant("late", "Endgame")],
+            selected: 1,
+        };
+        let exact: GuideTarget =
+            serde_json::from_value(serde_json::json!({"kind":"variant","id":"early"})).unwrap();
+        let by_name = GuideTarget::Variant {
+            id: None,
+            name: Some("Leveling".into()),
+        };
+        assert_eq!(exact.resolve(&guide).unwrap().1.code, "early");
+        assert_eq!(by_name.resolve(&guide).unwrap().1.code, "early");
+        assert_eq!(
+            GuideTarget::Preferred.resolve(&guide).unwrap().1.code,
+            "late"
+        );
+        assert!(GuideTarget::Full
+            .resolve(&guide)
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds the limit"));
+        guide.full_guide = Some(variant("full", "Full"));
+        assert_eq!(
+            GuideTarget::Preferred.resolve(&guide).unwrap().0,
+            GuideTarget::Full
+        );
+        guide.variants[1].name = "Leveling".into();
+        assert!(by_name.resolve(&guide).is_err());
+        guide.variants.reverse();
+        assert_eq!(exact.resolve(&guide).unwrap().1.code, "early");
+        guide.variants.pop();
+        assert!(exact.resolve(&guide).is_err());
+        let stale = GuideTarget::Variant {
+            id: Some("early".into()),
+            name: Some("Leveling".into()),
+        };
+        assert!(stale.resolve(&guide).is_err());
+        guide.variants.push(variant("late", "Another"));
+        let collision = GuideTarget::Variant {
+            id: Some("late".into()),
+            name: Some("Leveling".into()),
+        };
+        assert!(collision.resolve(&guide).is_err());
+    }
+
+    #[test]
     fn resolves_legacy_and_game_specific_share_links_to_the_correct_raw_download() {
         for (game, input, raw) in [
             (
@@ -123,6 +379,11 @@ mod tests {
                 "https://poe.ninja/poe2/pob/raw/v",
                 "https://poe.ninja/poe2/pob/raw/v",
             ),
+            (
+                Game::Poe2,
+                "https://maxroll.gg/poe2/pob/abc-d",
+                "https://maxroll.gg/poe2/api/pob/abc-d",
+            ),
         ] {
             let url = Url::parse(input).unwrap();
             let publisher = source(game, &url).unwrap();
@@ -141,8 +402,12 @@ mod tests {
             let publisher = source(game, &url).unwrap();
             assert!(share_endpoint(game, publisher.id, &url).is_err(), "{input}");
         }
-        let url = Url::parse("https://mobalytics.gg/poe-2/builds/test").unwrap();
-        assert!(source(Game::Poe1, &url).is_err());
-        assert!(source(Game::Poe2, &url).is_ok());
+        for supported in sources() {
+            for host in &supported.hosts {
+                let url = Url::parse(&format!("https://{host}/example")).unwrap();
+                assert_eq!(source(Game::Poe1, &url).is_ok(), supported.poe1.is_some());
+                assert_eq!(source(Game::Poe2, &url).unwrap().id, supported.id);
+            }
+        }
     }
 }

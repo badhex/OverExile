@@ -569,8 +569,27 @@
   // popup mapped and its inline native picker also drops option clicks.
   // Other browser hosts retain their unmodified browser controls.
   const nativeListboxes = win.__overexileNativeListboxes===true;
-  const guideImport = typeof createMobalyticsImport === 'function' ? createMobalyticsImport(win, post, ()=>liveRoute()?selectedGame:null) : null;
+  const guideGame = () => liveRoute() ? selectedGame : null;
+  const guideTracking = typeof createGuideTracking === 'function' ?
+    createGuideTracking(win, post, guideGame, realmPrefix, openConfig,
+      value => sourceHash(value) + sourceHash(value,0x050c5d1f), codeSource, savedBaselineSource) : null;
+  const guideImport = typeof createMobalyticsImport === 'function' ? createMobalyticsImport(win, post, guideGame, guideTracking) : null;
   const CSS = `
+[data-overexile-track-guide] {
+  flex: none; align-self: center; white-space: nowrap; padding: 3px 7px; border-radius: 4px;
+  border: 1px solid var(--border-card,#595662); background: transparent; color: inherit;
+  font: inherit; font-size: 12px; cursor: pointer;
+}
+[data-overexile-track-guide][data-guide-update] { color: var(--gold,#e8c477); border-color: currentColor; }
+[data-overexile-guide-settings] { display: grid; gap: 6px; margin-block: 10px; }
+[data-overexile-guide-settings] label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+[data-overexile-guide-settings] input { background: var(--se-surface-solid,#24252a); color: inherit;
+  border: 1px solid var(--border-card,#595662); padding: 3px 6px; font: inherit; }
+[data-overexile-guide-settings] input[type=number] { width: 6em; }
+[data-overexile-guide-settings] input[type=url] { flex: 1 1 16em; min-width: 0; }
+[data-overexile-guide-settings] div { display: flex; gap: 6px; flex-wrap: wrap; }
+[data-overexile-guide-settings] [hidden] { display: none !important; }
+[data-overexile-guide-settings] [role=alert] { color: var(--color-danger,#e58c83); }
 [data-overexile-guide] {
   margin: 6px 0; padding: 10px 14px; border: 1px solid var(--border-card,#494653);
   border-radius: 6px; color: var(--se-ink-2,inherit); font: inherit;
@@ -618,7 +637,7 @@
   background: transparent; color: inherit; font: inherit; cursor: pointer;
 }
 body > [data-overexile-guide-notice] {
-  position: fixed; z-index: 325; inset-block-start: 12px; inset-inline-end: 12px; margin: 0;
+  position: fixed; z-index: 325; inset-block-start: var(--oe-notice-top,12px); inset-inline-end: 12px; margin: 0;
   max-width: min(28rem, calc(100vw - 24px)); box-sizing: border-box;
 }
 /* My builds uses layer 210. Solved Exile gives focus and input to the
@@ -1505,6 +1524,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     addRect(result, versionControls, viewport);
     addRect(result, cameraProgress, viewport);
     addRect(result, selectMenu?.menu, viewport);
+    for (const notice of doc.querySelectorAll('body > [data-overexile-guide-notice]')) addRect(result,notice,viewport);
     for (const element of doc.querySelectorAll(POPUP)) {
       if (element.hasAttribute('aria-controls') && element.getAttribute('aria-expanded') === 'true') {
         const target = doc.getElementById(element.getAttribute('aria-controls'));
@@ -2443,6 +2463,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   function positionControls(layout, viewport) {
     positionVersion(layout,viewport);
+    for (const notice of doc.querySelectorAll('body > [data-overexile-guide-notice]')) {
+      setCss(notice,'--oe-notice-top',Math.max(12,(rawRect(layout.header)?.bottom || 0) + 6) + 'px');
+    }
     if (readyUpdate && reloadButton?.isConnected) {
       const r=rawRect(reloadButton);
       if (r && (r.left<0 || r.right>viewport[0]))
@@ -3769,6 +3792,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       ascendancyGuideSection.open=true;
       ascendancyGuideSection.addEventListener('toggle',schedule);
       controls.append(brand,statusNode,colorsTitle,colors,actions,tipsTitle,tips,ascendancyGuideSection);
+      if (guideTracking) controls.append(guideTracking.settings());
       renderAscendancyGuide();
       refreshStatus();
     }
@@ -3939,6 +3963,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (!ensureElements()) return;
     matchGameControls();
     showSavedOpenError();
+    guideTracking?.mount();
     guideImport?.mount(liveRoute() && preferredMode !== 'collapsed');
     const viewport = [win.innerWidth, win.innerHeight];
     if (cameraSync&&!cameraSourceMatches(cameraSync,viewport)) clearCameraSync();
@@ -4122,6 +4147,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   Object.defineProperty(win, '__overexile', {
     value: Object.freeze({setGame,setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch,
+      receiveGuideTracking:payload=>guideTracking?.receive(payload),
       receiveMobalytics:payload=>guideImport?.receive(payload)}),
     configurable: false, enumerable: false
   });

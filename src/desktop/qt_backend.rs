@@ -567,13 +567,19 @@ pub(super) fn run(
                             game: requested_game,
                             request,
                             url,
+                            tracking,
                         } => {
-                            if requested_game == game
-                                && visible
-                                && !authenticating
-                                && !native_dialog
-                            {
-                                guide_import.load(game, request, url);
+                            if GuideImport::allowed(
+                                game,
+                                requested_game,
+                                visible && !authenticating && !native_dialog,
+                                tracking.as_ref(),
+                            ) {
+                                if let Some(script) =
+                                    guide_import.load(requested_game, request, url, tracking)
+                                {
+                                    helper.script(script)?;
+                                }
                             }
                         }
                         Message::InstallUpdate { token } => {

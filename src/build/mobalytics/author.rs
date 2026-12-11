@@ -36,7 +36,15 @@ pub(crate) fn document_for(game: Game, code: &str) -> Result<Element> {
             _ => {}
         }
     }
-    let root = Element::parse(xml.as_bytes())?;
+    // Whitespace between CDATA sections is authored text in Notes. xmltree's default
+    // parser drops it along with markup indentation, which would join distinct paragraphs.
+    let mut root = Element::parse_with_config(
+        xml.as_bytes(),
+        xmltree::ParserConfig::new()
+            .ignore_comments(false)
+            .whitespace_to_characters(true),
+    )?;
+    discard_indentation(&mut root);
     let expected_root = match game {
         Game::Poe1 => "PathOfBuilding",
         Game::Poe2 => "PathOfBuilding2",
@@ -46,6 +54,19 @@ pub(crate) fn document_for(game: Game, code: &str) -> Result<Element> {
         "The selected planner requires a {game} Path of Building export."
     );
     Ok(root)
+}
+
+fn discard_indentation(element: &mut Element) {
+    if !matches!(element.name.as_str(), "Notes" | "NotesMarkdown") {
+        element.children.retain_mut(|node| match node {
+            XMLNode::Text(s) => !s.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')),
+            XMLNode::Element(e) => {
+                discard_indentation(e);
+                true
+            }
+            _ => true,
+        });
+    }
 }
 
 fn children<'a>(root: &'a Element, name: &'a str) -> impl Iterator<Item = &'a Element> {

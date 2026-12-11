@@ -1,5 +1,5 @@
 //! Resolve only the build sources attached to the requested article or video.
-use super::{get_text, share_endpoint, slug, source, Guide, Variant};
+use super::{get_text, is_shared_pob, share_endpoint, slug, source, Guide, Variant};
 use crate::build::mobalytics::author;
 use crate::game::Game;
 use anyhow::{bail, ensure, Context, Result};
@@ -114,37 +114,40 @@ fn read(game: Game, url: &Url, html: &str, publisher: &str) -> Result<Article> {
     })
 }
 
-pub(super) fn load(game: Game, url: &Url) -> Result<Guide> {
-    let publisher = source(game, url)?;
+pub(super) fn detail_url(game: Game, publisher: &str, url: &Url) -> bool {
     let path: Vec<_> = url.path().trim_matches('/').split('/').collect();
-    let valid = if publisher.id == "poebuilds" {
+    if publisher == "poebuilds" {
         matches!(path.as_slice(),[realm,"build",id] if *realm == game.as_str() && slug(id))
     } else if game == Game::Poe1 {
         matches!(path.as_slice(), ["guides", id] if slug(id))
     } else {
         path.len() >= 3 && path[0] == "poe2" && path.iter().all(|p| slug(p))
-    };
-    ensure!(valid, "Choose an individual {game} build detail page.");
-    let article = read(game, url, &get_text(url, &publisher.hosts)?, publisher.id)?;
-    resolve(game, article, publisher.id, |url| {
-        super::load(game, url.as_str())
-    })
+    }
 }
 
-fn is_share(game: Game, url: &Url) -> bool {
-    source(game, url).is_ok_and(|s| share_endpoint(game, s.id, url).is_ok())
+pub(super) fn load(game: Game, url: &Url, require_linked: bool) -> Result<Guide> {
+    let publisher = source(game, url)?;
+    ensure!(
+        detail_url(game, publisher.id, url),
+        "Choose an individual {game} build detail page."
+    );
+    let article = read(game, url, &get_text(url, &publisher.hosts)?, publisher.id)?;
+    resolve(game, article, publisher.id, require_linked, |url| {
+        super::load_source(game, url.as_str(), require_linked)
+    })
 }
 
 fn resolve(
     game: Game,
     article: Article,
     publisher: &str,
+    require_linked: bool,
     mut load: impl FnMut(&Url) -> Result<Guide>,
 ) -> Result<Guide> {
     let mut targets = article.links;
     if publisher == "poebuilds" {
         // An index card often links both an article and that article's raw PoB.
-        targets.sort_by_key(|(_, u)| is_share(game, u));
+        targets.sort_by_key(|(_, u)| is_shared_pob(game, u));
     }
     let mut cited_shares = HashSet::new();
     let mut names = HashSet::new();
@@ -154,9 +157,9 @@ fn resolve(
         if cited_shares.contains(&target) {
             continue;
         }
-        let guide = match load(&target) {
+        let mut guide = match load(&target) {
             Ok(guide) => guide,
-            Err(error) if publisher == "poebuilds" => {
+            Err(error) if publisher == "poebuilds" && !require_linked => {
                 errors.push(format!("{label} ({target}): {error}"));
                 continue;
             }
@@ -165,7 +168,7 @@ fn resolve(
                     .with_context(|| format!("Could not import the linked build {label}."))
             }
         };
-        if publisher == "poebuilds" && !is_share(game, &target) {
+        if publisher == "poebuilds" && !is_shared_pob(game, &target) {
             if let Some(full) = &guide.full_guide {
                 let document = author::document_for(game, &full.code)?;
                 if let Some(notes) = document
@@ -175,7 +178,7 @@ fn resolve(
                     for url in notes
                         .split_whitespace()
                         .filter_map(|t| Url::parse(t).ok())
-                        .filter(|u| is_share(game, u))
+                        .filter(|u| is_shared_pob(game, u))
                     {
                         cited_shares.insert(url);
                     }
@@ -196,6 +199,15 @@ fn resolve(
                 break;
             }
             label = format!("{base} ({suffix})");
+        }
+        // The same variant name or publisher ID may occur in several linked builds.
+        // Keep the identity of the source even when an article reorders its links.
+        for variant in &mut guide.variants {
+            let (kind, key) = match &variant.id {
+                Some(id) => ("id", id.as_str()),
+                None => ("name", variant.name.as_str()),
+            };
+            variant.id = Some(super::variant_id(&[target.as_str(), kind, key]));
         }
         builds.push((label, guide));
     }
@@ -249,6 +261,7 @@ fn resolve(
         guide
             .variants
             .extend(linked.variants.into_iter().map(|v| Variant {
+                id: v.id,
                 name: if one {
                     label.clone()
                 } else {
@@ -307,6 +320,38 @@ mod tests {
     }
 
     #[test]
+    fn linked_variants_follow_their_source_and_tracking_rejects_partial_downloads() {
+        let a = "https://pobb.in/first";
+        let b = "https://pobb.in/second";
+        let read = |links: &[&str], require_linked: bool, missing: Option<&str>| {
+            let article = Article {
+                title: "Campaign".into(),
+                notes: "Use axes.".into(),
+                links: links
+                    .iter()
+                    .map(|s| ("PoB".into(), Url::parse(s).unwrap()))
+                    .collect(),
+            };
+            resolve(Game::Poe1, article, "poebuilds", require_linked, |u| {
+                ensure!(Some(u.as_str()) != missing, "Link unavailable");
+                let level = if u.as_str() == a { 5 } else { 25 };
+                let xml = format!(
+                    r#"<PathOfBuilding><Build level="{level}"/><Tree><Spec nodes="{level}"/></Tree></PathOfBuilding>"#
+                );
+                let doc = xmltree::Element::parse(xml.as_bytes())?;
+                super::super::pob::from_code(Game::Poe1, "PoB", &author::write_code(&doc)?, "")
+            })
+        };
+        let before = read(&[a, b], true, None).unwrap();
+        let after = read(&[b, a], true, None).unwrap();
+        assert_ne!(before.variants[0].id, before.variants[1].id);
+        assert_eq!(before.variants[0].id, after.variants[1].id);
+        assert_eq!(before.variants[1].id, after.variants[0].id);
+        assert!(read(&[a, b], false, Some(b)).is_ok());
+        assert!(read(&[a, b], true, Some(b)).is_err());
+    }
+
+    #[test]
     fn retains_distinct_video_shares_and_skips_a_raw_mirror_already_in_the_article() {
         let mirror = "https://pobb.in/first";
         let planner = "https://maxroll.gg/poe2/planner/example";
@@ -321,7 +366,7 @@ mod tests {
             ],
         };
         let mut loaded = Vec::new();
-        let combined = resolve(Game::Poe2, page, "poebuilds", |u| {
+        let combined = resolve(Game::Poe2, page, "poebuilds", false, |u| {
             loaded.push(u.as_str().to_owned());
             let (name, id, note) = if u.as_str() == planner {
                 ("Starter", "12", mirror)

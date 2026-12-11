@@ -52,6 +52,8 @@ const PLANNER_BRIDGE: &str = concat!(
     "const guideSources = ",
     include_str!("../assets/guide-sources.json"),
     ";\n",
+    include_str!("../assets/guide-tracking.js"),
+    "\n",
     include_str!("../assets/mobalytics.js"),
     "\n",
     include_str!("../assets/bridge.js"),
@@ -1666,9 +1668,11 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     open_external(BUG_REPORT_URL);
                 }
             }
-            Event::UserEvent(UserEvent::Website(Message::MobalyticsLoad { game: requested_game, request, url })) => {
-                if visible && authentication.is_none() {
-                    if requested_game == game { guide_import.load(game, request, url); }
+            Event::UserEvent(UserEvent::Website(Message::MobalyticsLoad { game: requested_game, request, url, tracking })) => {
+                if GuideImport::allowed(game, requested_game, visible && authentication.is_none(), tracking.as_ref()) {
+                    if let Some(script) = guide_import.load(requested_game, request, url, tracking) {
+                        let _ = view.evaluate_script(&script);
+                    }
                 }
             }
             Event::UserEvent(UserEvent::Website(Message::Hide)) => {

@@ -19,13 +19,16 @@ elif [[ "${1:-}" == "--mobalytics-guide" ]]; then
     export OE_TEST_MOBALYTICS_GUIDE=1
 elif [[ "${1:-}" == "--full-guide-import" ]]; then
     export OE_TEST_MOBALYTICS_GUIDE=full
+elif [[ "${1:-}" == "--guide-updates" ]]; then
+    export OE_TEST_GUIDE_UPDATES=1
+    duration=240s
 elif [[ "${1:-}" == "--game-panel-guides" ]]; then
     export OE_TEST_GAME_PANEL_GUIDES=1
     duration=120s
 elif [[ "${1:-}" == "--authentication-return" ]]; then
     export OE_TEST_AUTH_RETURN=1
 elif [[ $# -ne 0 ]]; then
-    echo "Usage: $0 [--planner-windows|--mobalytics-guide|--full-guide-import|--game-panel-guides|--authentication-return]" >&2
+    echo "Usage: $0 [--planner-windows|--mobalytics-guide|--full-guide-import|--guide-updates|--game-panel-guides|--authentication-return]" >&2
     exit 2
 fi
 unset DISPLAY XAUTHORITY WAYLAND_SOCKET SESSION_MANAGER

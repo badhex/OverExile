@@ -14,7 +14,7 @@ fn selector(css: &str) -> Selector {
     Selector::parse(css).expect("valid built-in RaidDex selector")
 }
 
-fn detail_url(url: &Url) -> bool {
+pub(super) fn detail_url(url: &Url) -> bool {
     let parts: Vec<_> = url.path().trim_matches('/').split('/').collect();
     super::transport::allowed(url, HOSTS)
         && matches!(parts.as_slice(),["en"|"de","path-of-exile-2","builds",slug] | ["path-of-exile-2","builds",slug] if super::slug(slug))
@@ -48,6 +48,11 @@ fn string(value: &Value) -> Option<&str> {
         .or_else(|| value.get("en").and_then(Value::as_str))
         .map(str::trim)
         .filter(|v| !v.is_empty())
+}
+fn setup_name(setup: &Value) -> Option<&str> {
+    string(&setup["name"])
+        .or_else(|| string(&setup["title"]))
+        .or_else(|| string(&setup["label"]))
 }
 fn array(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -220,17 +225,13 @@ fn parse_guide(html: &str, url: &Url, network: bool) -> Result<Guide> {
     let mut stages = Vec::new();
     let mut used = BTreeSet::new();
     for (index, setup) in variants.iter().enumerate() {
-        let label = string(&setup["name"])
-            .or_else(|| string(&setup["title"]))
-            .or_else(|| string(&setup["label"]))
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                if variants.len() == 1 {
-                    title.to_owned()
-                } else {
-                    format!("Setup {}", index + 1)
-                }
-            });
+        let label = setup_name(setup).map(str::to_owned).unwrap_or_else(|| {
+            if variants.len() == 1 {
+                title.to_owned()
+            } else {
+                format!("Setup {}", index + 1)
+            }
+        });
         let mut name = label.clone();
         for n in 2.. {
             if used.insert(name.to_lowercase()) {
@@ -243,7 +244,12 @@ fn parse_guide(html: &str, url: &Url, network: bool) -> Result<Guide> {
         } else {
             &Value::Null
         };
-        let mut stage = stage(setup, sheet, name, &names)?;
+        let id = if supplied.is_empty() {
+            "main".to_owned()
+        } else {
+            super::member_id(setup, variants, setup_name)
+        };
+        let mut stage = stage(setup, sheet, id, name, &names)?;
         if index == selected {
             let timeline = doc
                 .select(&selector("#sec-plan .p2bv-tl__row"))
@@ -278,7 +284,7 @@ fn ids(set: &BTreeSet<u32>) -> String {
     set.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
 }
 
-fn stage(setup: &Value, sheet: &Value, name: String, names: &Names) -> Result<Stage> {
+fn stage(setup: &Value, sheet: &Value, id: String, name: String, names: &Names) -> Result<Stage> {
     let tree = &setup["tree"];
     let class =
         string(&tree["class"]).context("RaidDex did not publish a class for this setup.")?;
@@ -353,7 +359,7 @@ fn stage(setup: &Value, sheet: &Value, name: String, names: &Names) -> Result<St
     }
     spec.push_str("</Spec>");
     let mut out = Stage {
-        id: name.clone(),
+        id,
         name,
         build_attributes,
         spec,
@@ -626,6 +632,31 @@ mod tests {
         "skills":[{"gem":"spark","level":8,"quality":12,"supports":["amanamus-tithe"],"note":"Link these."}],
         "gear":{"weapon1":{"baseName":"Oak Wand","mods":[{"en":"20% increased Spell Damage"}],"runes":["greater-iron-rune"]}},
         "leveling":[{"level":12,"note":"Use your early wand."}]})
+    }
+
+    #[test]
+    fn repeated_setup_names_keep_their_publisher_identity_after_a_reorder() {
+        let url = Url::parse("https://raiddex.com/en/path-of-exile-2/builds/example").unwrap();
+        let mut first = early();
+        first["id"] = json!("first");
+        let mut second = early();
+        second["id"] = json!("second");
+        let read = |variants| {
+            parse(
+                &page(
+                    json!({"title":"Guide","setups":{"variants":variants}}),
+                    Value::Null,
+                ),
+                &url,
+            )
+            .unwrap()
+        };
+        let before = read(vec![first.clone(), second.clone()]);
+        second["level"] = json!(75);
+        let after = read(vec![second, first]);
+        assert_ne!(before.variants[0].id, before.variants[1].id);
+        assert_eq!(before.variants[0].id, after.variants[1].id);
+        assert_eq!(before.variants[1].id, after.variants[0].id);
     }
     #[test]
     fn retains_real_setup_names_selected_stage_level_gems_and_resolved_flasks() {

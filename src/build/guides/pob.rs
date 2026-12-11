@@ -2,6 +2,7 @@ use super::{Guide, Variant};
 use crate::build::mobalytics::author;
 use crate::game::Game;
 use anyhow::Result;
+use sha2::{Digest, Sha256};
 use xmltree::XMLNode;
 
 pub(super) fn from_code(
@@ -17,8 +18,15 @@ pub(super) fn from_code(
         .filter(|n| !n.trim().is_empty())
         .map_or(fallback_title, String::as_str)
         .to_owned();
-    author::add_notes(&mut root, notes);
+    if super::tracking_notes::bare_guide(game, notes) {
+        // Keep a raw share's source with the live guide when constructing a linked export.
+        super::tracking_notes::remove(game, &mut root);
+        super::tracking_notes::prepend(game, &mut root, notes)?;
+    } else {
+        author::add_notes(&mut root, notes);
+    }
     let full = Variant {
+        id: None,
         name: title.clone(),
         code: author::write_code(&root)?,
     };
@@ -77,7 +85,21 @@ pub(super) fn from_code(
             if i + 1 == active {
                 selected = variants.len();
             }
+            // A repeated title cannot distinguish author loadouts after a reorder.
+            let id = if specs
+                .iter()
+                .filter(|s| s.attributes.get("title") == Some(name))
+                .count()
+                > 1
+            {
+                let mut hash = Sha256::new();
+                spec.write(&mut hash)?;
+                Some(format!("{:x}", hash.finalize()))
+            } else {
+                None
+            };
             variants.push(Variant {
+                id,
                 name: name.clone(),
                 code: author::write_code(&one)?,
             });
@@ -92,6 +114,7 @@ pub(super) fn from_code(
     }
     if variants.is_empty() {
         variants.push(Variant {
+            id: Some("pob:main".into()),
             name: title.clone(),
             code: full.code.clone(),
         });
@@ -108,6 +131,43 @@ pub(super) fn from_code(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identically_named_specs_keep_their_own_identity_after_a_reorder() {
+        use super::super::GuideTarget;
+        let read = |nodes: &[u32], notes: &str| {
+            let specs = nodes
+                .iter()
+                .map(|n| format!(r#"<Spec title="Acts" nodes="{n}"/>"#))
+                .collect::<String>();
+            let xml = format!("<PathOfBuilding><Build/><Tree>{specs}</Tree></PathOfBuilding>");
+            let doc = xmltree::Element::parse(xml.as_bytes()).unwrap();
+            from_code(
+                Game::Poe1,
+                "Guide",
+                &author::write_code(&doc).unwrap(),
+                notes,
+            )
+            .unwrap()
+        };
+        let first = read(&[11, 22], "");
+        let target = GuideTarget::Variant {
+            id: first.variants[1].id.clone(),
+            name: Some("Acts".into()),
+        };
+        let reordered = read(&[22, 11], "");
+        assert_ne!(first.variants[0].id, first.variants[1].id);
+        assert_eq!(
+            target.resolve(&reordered).unwrap().1.code,
+            first.variants[1].code
+        );
+        let edited = read(&[22, 11], "New guide notes.");
+        assert_ne!(
+            target.resolve(&edited).unwrap().1.code,
+            first.variants[1].code
+        );
+        assert!(target.resolve(&read(&[11], "")).is_err());
+    }
 
     #[test]
     fn imports_the_original_games_tree_gems_and_author_notes() {

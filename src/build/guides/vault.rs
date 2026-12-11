@@ -17,10 +17,14 @@ fn text(e: ElementRef<'_>) -> String {
         .join(" ")
 }
 
-pub(super) fn load(url: &Url) -> Result<Guide> {
+pub(super) fn detail_url(url: &Url) -> bool {
     let path: Vec<_> = url.path().trim_matches('/').split('/').collect();
+    matches!(path.as_slice(),["builds",id]|["poe2","builds",id] if slug(id))
+}
+
+pub(super) fn load(url: &Url) -> Result<Guide> {
     ensure!(
-        matches!(path.as_slice(),["builds",id]|["poe2","builds",id] if slug(id)),
+        detail_url(url),
         "Choose an individual PoE2 Vault build page."
     );
     parse(

@@ -92,6 +92,8 @@ pub struct Guide {
 
 #[derive(Debug, Serialize)]
 pub struct Variant {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     pub code: String,
 }
@@ -219,20 +221,39 @@ fn decode_base64(code: &str) -> Result<Vec<u8>> {
 }
 
 pub fn load(url: &str) -> Result<Guide> {
+    load_source(url, false)
+}
+
+pub(super) fn is_guide_url(value: &str) -> bool {
+    Link::parse(value).is_ok()
+}
+
+pub(super) fn load_source(url: &str, require_linked: bool) -> Result<Guide> {
     let link = Link::parse(url)?;
     let request = serde_json::to_vec(&link.request())?;
     let response = public_json(ENDPOINT, Some(&request), "25")?;
     let doc = &response["data"]["poe2"]["documents"]["guide"]["data"];
     let bases = catalogue::resolve(doc);
-    let linked_code = text(&doc["data"]["pobCode"])
+    let linked_url = text(&doc["data"]["pobCode"])
         .and_then(|s| Url::parse(s).ok())
         .filter(|u| {
             doc["status"] == "PUBLISHED"
                 && doc["type"] == "builds"
-                && matches!(u.host_str(), Some("pobb.in" | "poe.ninja" | "maxroll.gg"))
-        })
-        .and_then(|url| super::guides::load_shared_pob(crate::game::Game::Poe2, &url).ok())
-        .and_then(|guide| guide.full_guide.map(|variant| variant.code));
+                && super::guides::is_shared_pob(crate::game::Game::Poe2, u)
+        });
+    let linked_code = if let Some(url) = linked_url {
+        let fetched = super::guides::load_shared_pob(crate::game::Game::Poe2, &url);
+        match fetched {
+            Ok(guide) => guide.full_guide.map(|variant| variant.code),
+            Err(error) if require_linked => {
+                return Err(error)
+                    .context("Could not load the author’s linked Path of Building export.")
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     convert_with_author(&link, &response, Some(&bases), linked_code)
 }
 
@@ -377,6 +398,7 @@ fn convert_with_author(
             name,
             full,
             vec![Variant {
+                id: Some("pob:main".into()),
                 name: name.to_owned(),
                 code,
             }],
@@ -442,6 +464,7 @@ fn make_guide(name: &str, full: Result<String>, variants: Vec<Variant>, selected
     let (full_guide, full_guide_error) = match full {
         Ok(code) => (
             Some(Variant {
+                id: None,
                 name: name.to_owned(),
                 code,
             }),
@@ -920,6 +943,41 @@ mod tests {
             .read_to_string(&mut body)
             .unwrap();
         body
+    }
+
+    #[test]
+    fn tracked_published_variant_survives_reordering_and_detects_its_own_author_edits() {
+        use crate::{build::guides::GuideTarget, game::Game};
+        let link = Link::parse(GUIDE).unwrap();
+        let target = GuideTarget::Variant {
+            id: Some("default-variant".into()),
+            name: Some("Act 1".into()),
+        };
+        let revision = |response: &Value| {
+            let guide = convert(&link, response, None).unwrap();
+            target
+                .resolve(&guide)
+                .unwrap()
+                .1
+                .revision(Game::Poe2, &guide.title)
+                .unwrap()
+        };
+        let mut response = published();
+        let original = revision(&response);
+        let doc = document(&mut response);
+        doc["data"]["buildVariants"]["values"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        let rows = doc["content"][0]["data"]["childrenVariants"]
+            .as_array_mut()
+            .unwrap();
+        rows.reverse();
+        rows[1]["description"] = json!({"value":"Changed advice for the other variant."});
+        assert_eq!(revision(&response), original);
+        document(&mut response)["content"][0]["data"]["childrenVariants"][0]["description"] =
+            json!({"value":"Change to these support gems."});
+        assert_ne!(revision(&response), original);
     }
 
     #[test]

@@ -2864,8 +2864,8 @@ poe1_game_checks=[
     ("a reply carrying the opposite game's export cannot populate the PoE1 importer",
      "window.mobaReply({game:'poe2',fullGuide:{name:'Wrong game',code:'WRONG'}})",
      moba_expect(full=False,status="Loading guide…")),
-    ("the matching game's reply can open the planner's native PoE1 file input",
-     "window.mobaReply({game:'poe1',fullGuide:{name:'Campaign',code:'POE1'}})",moba_expect(full=True)),
+    ("a complete guide remains importable when no individual variant fits",
+     "window.mobaReply({game:'poe1',variants:[],fullGuide:{name:'Campaign',code:'POE1'}})",moba_expect(full=True,choice=-1)),
     ("PoE1 import uses the site's native file action exactly once",
      "@moba-full",moba_expect(files=[["Campaign.txt","POE1"]])),
     ("a PoE2-only publisher stays in the PoE1 Import sheet","@guide-url:https://poe2vault.com/fixture",
@@ -2931,6 +2931,8 @@ browser_transfer_checks=[
 ]
 
 SAVED_FAILURE_SETUP = """
+// Start this saved-build scenario with only its own pre-existing error.
+document.querySelectorAll('[data-testid="toast"]').forEach(toast=>toast.remove());
 window.__overexile.setGamePanel(null);
 document.querySelector('[data-testid=observatory]')?.remove();
 const sheet=document.createElement('div');sheet.dataset.testid='observatory';sheet.setAttribute('role','dialog');
@@ -3219,7 +3221,7 @@ manager.add_script(WebKit2.UserScript.new(
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))
 manager.add_script(WebKit2.UserScript.new(
-    "(()=>{const guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+BRIDGE.with_name("mobalytics.js").read_text()+"\n"+
+    "(()=>{const guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+BRIDGE.with_name("guide-tracking.js").read_text()+"\n"+BRIDGE.with_name("mobalytics.js").read_text()+"\n"+
     BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))

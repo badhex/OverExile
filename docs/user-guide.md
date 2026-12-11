@@ -108,6 +108,16 @@ The companion reads only the local saved-build library and matching active selec
 
 OverExile merges builds by ID and saved timestamp. It keeps more recent saved copies and the current selection. The live planner recalculates the imported builds.
 
+### Track a guide for updates
+
+OverExile reads the first line of the build’s **Notes**. A supported guide URL alone on that line turns on tracking. Importing a guide puts its URL there automatically. Save the build in Solved Exile to keep the link with its device copy, cloud save, or exported build. Full-guide imports follow all loadouts. Single-variant imports follow the selected variant in the profile that imported it.
+
+To link an existing build, select **Track guide** beside **+ New** on the planner bar. In **Config → OverExile → Build guide updates**, enter a supported guide URL and select **Track guide**. The link is saved above your existing Notes. Select **Apply guide** to load the source into that build for the first time. These settings also let you replace the link, stop tracking, or check immediately. You can also paste the URL on the first line of Notes and save. When a profile sees a link for the first time this way, it checks the current source and watches for changes from that version, using the full guide when available.
+
+While OverExile is running, it checks linked guides every **15 minutes** by default. Change **Check every (minutes)** in the same settings. When the importable build data or notes change at the tracked URL, **Update guide** appears beside **+ New** for that build. The settings show when OverExile found the change and when it last checked. If the author publishes a new URL, use **Replace guide**.
+
+Select **Update guide** to replace the contents of the open build and save it under its existing library entry. The updated guide supplies the new Notes, and OverExile restores the guide URL on the first line so checks continue. Solved Exile handles any unsaved-changes prompt. If a check fails or the selected variant disappears, the settings show the reason.
+
 ### Paste a build or sign in
 
 In Solved Exile, open Import and select **Paste a build**. Use Ctrl+V or Command+V in the focused input field. OverExile does not read the clipboard.
