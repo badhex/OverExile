@@ -1,0 +1,280 @@
+use super::*;
+use build::{TreeExport, TREE_EXPORTS};
+
+#[derive(Clone, Default)]
+pub(super) struct TreeGeometry {
+    pub(super) graph: Option<Arc<TreeGraph>>,
+    pub(super) world: Arc<Vec<WorldNode>>,
+}
+
+impl TreeGeometry {
+    fn new(graph: TreeGraph) -> Self {
+        let world = graph
+            .nodes
+            .values()
+            .filter(|n| n.ascendancy.is_none() && n.is_playable())
+            .map(|n| WorldNode {
+                id: n.id,
+                x: n.x,
+                y: n.y,
+                neighbors: n.neighbors.clone(),
+            })
+            .collect();
+        Self {
+            graph: Some(Arc::new(graph)),
+            world: Arc::new(world),
+        }
+    }
+}
+
+fn read_tree(path: &Path, game: Game) -> Result<TreeGraph> {
+    anyhow::ensure!(
+        fs::metadata(path)?.len() <= 12_000_000,
+        "Public tree file too large"
+    );
+    TreeGraph::from_pinned_json_for(game, &fs::read_to_string(path)?)
+}
+
+fn cached_tree(cache: &Path, export: &TreeExport) -> Result<TreeGraph> {
+    fs::create_dir_all(cache)?;
+    let filename = export.filename;
+    let path = cache.join(filename);
+    if !path.is_file() {
+        let temp = tempfile::NamedTempFile::new_in(cache)?;
+        eprintln!("Downloading public {filename} tree metadata …");
+        let status = std::process::Command::new(if cfg!(target_os = "windows") {
+            "curl.exe"
+        } else {
+            "curl"
+        })
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-time",
+            "40",
+            "--max-filesize",
+            "12000000",
+            "--output",
+        ])
+        .arg(temp.path())
+        .arg(export.url)
+        .status()
+        .context("curl is required for first-run public tree download")?;
+        if !status.success() {
+            bail!("failed to download official tree metadata");
+        }
+        // Validate before promoting the cache.
+        let graph = read_tree(temp.path(), export.game)?;
+        anyhow::ensure!(
+            graph.tree_version == export.revision,
+            "Downloaded tree revision mismatch"
+        );
+        temp.persist(&path)?;
+        return Ok(graph);
+    }
+
+    let graph = read_tree(&path, export.game)?;
+    anyhow::ensure!(
+        graph.tree_version == export.revision,
+        "Cached tree revision mismatch"
+    );
+    Ok(graph)
+}
+
+pub(super) struct PlannerTrees {
+    game: Game,
+    cache: PathBuf,
+    loaded: BTreeMap<u32, TreeGeometry>,
+    pending: Option<(u32, mpsc::Receiver<Result<TreeGraph>>)>,
+    retry: BTreeMap<u32, Instant>,
+    fetch: bool,
+    pub(super) active: TreeGeometry,
+}
+
+impl PlannerTrees {
+    pub(super) fn open(options: &Options, dir: &Path, game: Game, ptr: bool) -> Self {
+        let cache = dir.join("tree");
+        let (path, revision) = match game {
+            Game::Poe1 => (&options.poe1_tree_data, build::POE1_TREE_VERSION),
+            Game::Poe2 if ptr => (&options.tree_data, build::POE2_1_0_TREE_VERSION),
+            Game::Poe2 => (&options.tree_data, build::TREE_VERSION),
+        };
+        let export = TREE_EXPORTS
+            .iter()
+            .find(|e| e.game == game && e.revision == revision)
+            .expect("each planner has a pinned default tree");
+        let initial = match path {
+            Some(path) => read_tree(path, game),
+            None => cached_tree(&cache, export),
+        };
+        // An invalid explicit override should continue to disable native highlighting.
+        let fetch = path.is_none() || initial.is_ok();
+        let mut trees = Self {
+            game,
+            cache,
+            loaded: BTreeMap::new(),
+            pending: None,
+            retry: BTreeMap::new(),
+            fetch,
+            active: TreeGeometry::default(),
+        };
+        match initial {
+            Ok(graph) => {
+                eprintln!(
+                    "Loaded public tree: {} nodes, version {}.",
+                    graph.nodes.len(),
+                    graph.tree_version
+                );
+                let version = graph.tree_version;
+                trees.active = TreeGeometry::new(graph);
+                trees.loaded.insert(version, trees.active.clone());
+            }
+            Err(error) => {
+                eprintln!("Tree highlighting unavailable: {error:#}");
+                trees
+                    .retry
+                    .insert(revision, Instant::now() + Duration::from_secs(60));
+            }
+        }
+        trees
+    }
+
+    /// Follow the current calculation, including an unsaved draft. A fetch for
+    /// a build the user has since left can warm the cache but cannot activate it.
+    pub(super) fn follow(
+        &mut self,
+        selection: Option<&BuildSelection>,
+        frames: &FrameMailbox,
+        frame: &mut FrameUpdate,
+        planning: &mut PlanningState,
+    ) -> bool {
+        if let Some((version, pending)) = &self.pending {
+            let version = *version;
+            match pending.try_recv() {
+                Ok(Ok(graph)) => {
+                    self.loaded.insert(version, TreeGeometry::new(graph));
+                    self.pending = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                result => {
+                    if let Ok(Err(error)) = result {
+                        eprintln!("Tree revision {version} unavailable: {error:#}");
+                    }
+                    self.retry
+                        .insert(version, Instant::now() + Duration::from_secs(60));
+                    self.pending = None;
+                }
+            }
+        }
+        let Some(build) = selection.filter(|s| s.game == self.game) else {
+            return false;
+        };
+        let version = build.tree_version;
+        if self
+            .active
+            .graph
+            .as_ref()
+            .is_some_and(|g| g.tree_version == version)
+        {
+            return false;
+        }
+        if let Some(tree) = self.loaded.get(&version) {
+            self.active = tree.clone();
+            frames.set_tree(tree.clone());
+            planning.change_world(tree.world.clone());
+            frame.clear_tree_geometry();
+            eprintln!(
+                "Using planner tree revision {version} ({} planned nodes).",
+                build.nodes.len()
+            );
+            return true;
+        }
+        if self.fetch
+            && self.pending.is_none()
+            && self
+                .retry
+                .get(&version)
+                .is_none_or(|at| Instant::now() >= *at)
+        {
+            if let Some(export) = TREE_EXPORTS
+                .iter()
+                .find(|e| e.game == self.game && e.revision == version)
+            {
+                let (send, receive) = mpsc::channel();
+                let cache = self.cache.clone();
+                thread::spawn(move || {
+                    let _ = send.send(cached_tree(&cache, export));
+                });
+                self.pending = Some((version, receive));
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn graph(version: u32, id: u32) -> TreeGraph {
+        let data = json!({"tree":"Default","nodes":{id.to_string():{"id":"test","skill":id,"name":"Test","x":0,"y":0}}});
+        let mut graph = TreeGraph::from_json(&data.to_string()).unwrap();
+        graph.tree_version = version;
+        graph
+    }
+
+    #[test]
+    fn converted_draft_switches_capture_and_discards_late_frames() {
+        let legacy = TreeGeometry::new(graph(5, 10));
+        let (send, receive) = mpsc::channel();
+        let mut trees = PlannerTrees {
+            game: Game::Poe2,
+            cache: PathBuf::new(),
+            loaded: BTreeMap::from([(5, legacy.clone())]),
+            active: legacy.clone(),
+            fetch: false,
+            pending: Some((100, receive)),
+            retry: BTreeMap::new(),
+        };
+        let frames = new_frames(legacy.clone());
+        let mut frame = FrameUpdate::absent(false);
+        frame.tree = true;
+        frame.release_generation = Some(2);
+        frame.active_links.insert((10, 20));
+        let mut planning = PlanningState::new(legacy.world);
+        let mut build: BuildSelection = serde_json::from_value(json!({
+            "id":"overexile-current-draft","name":"Converted","nodes":[20],"tree_version":5
+        }))
+        .unwrap();
+        let old = frames.tree().0;
+        assert!(publish_frame(&frames, old, frame.clone()));
+        send.send(Ok(graph(100, 20))).unwrap();
+        // The fetch completing on a different build cannot change the active graph.
+        assert!(!trees.follow(Some(&build), &frames, &mut frame, &mut planning));
+        build.tree_version = 100;
+        assert!(trees.follow(Some(&build), &frames, &mut frame, &mut planning));
+        assert!(trees
+            .active
+            .graph
+            .as_ref()
+            .unwrap()
+            .can_project_selection(&build));
+        let (new, geometry) = frames.tree();
+        assert!(geometry.world.iter().any(|n| n.id == 20));
+        assert!(frame.tree);
+        assert_eq!(frame.release_generation, Some(2));
+        assert!(frame.active_links.is_empty());
+        assert!(take_frame(&frames).is_none());
+        assert!(!publish_frame(&frames, old, frame.clone()));
+        assert!(publish_frame(&frames, new, frame.clone()));
+        assert!(!trees.follow(None, &frames, &mut frame, &mut planning));
+        build.tree_version = 5;
+        assert!(trees.follow(Some(&build), &frames, &mut frame, &mut planning));
+        assert!(!publish_frame(&frames, old, frame.clone()));
+        assert!(!publish_frame(&frames, new, frame.clone()));
+        assert!(take_frame(&frames).is_none());
+    }
+}

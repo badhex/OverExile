@@ -827,6 +827,9 @@ pub fn passive_tree_surface_with_panels_for(
     if game == Game::Poe1 {
         return poe1::surface(image, panels);
     }
+    if panels.gemcutting.is_some() {
+        return None;
+    }
     let (w, h) = image.dimensions();
     if w < 320 || h < 220 || w < h / 2 {
         return None;

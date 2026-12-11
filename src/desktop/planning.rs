@@ -20,8 +20,7 @@ struct SearchMatches {
 }
 
 struct SearchKey {
-    // Both desktop hosts hold the immutable pinned graph for their entire
-    // session. A different graph instance requires a fresh lookup.
+    // A build conversion can select another pinned graph during one session.
     graph: usize,
     query: String,
     explicit_ids: Vec<u32>,
@@ -441,6 +440,12 @@ impl PlanningState {
             awaiting: None,
             outbox: Vec::new(),
         }
+    }
+    pub(super) fn change_world(&mut self, world: Arc<Vec<WorldNode>>) {
+        self.reset();
+        self.world = world;
+        self.rendered_release = None;
+        self.search = SearchMatches::default();
     }
     pub(super) fn reset(&mut self) {
         self.reset_state(false);
@@ -3579,6 +3584,7 @@ mod tests {
             opposite_edge: Some(0.65),
             opposite_anchor: Some([0.66, 0.83]),
             inventory_skills: false,
+            gemcutting_space: None,
             tree: true,
         });
         assert!(

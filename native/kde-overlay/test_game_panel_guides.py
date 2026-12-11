@@ -325,6 +325,29 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     wait_until(lambda: rect(gem) and evaluate('document.querySelector(' + json.dumps(gem) + ")?.innerText.includes('Lightning Arrow')"),
                'The Skills guide did not show the fixture gem')
     centered_frame('Skills')
+    def stacked_skills():
+        return evaluate("""(() => {
+            const lists = [...document.querySelectorAll('#tabpanel-skills [data-skills-cols]')];
+            const names = lists.flatMap(list => [...list.querySelectorAll('[data-head-skill]')].map(el => el.textContent));
+            const expected = ['Lightning Arrow', 'Entangle', 'Volcano', 'Frost Bomb', 'Ravenous Swarm', 'Bonestorm'];
+            return expected.every((name, i) => names[i] === name) && lists.every(list => {
+                const cards = [...list.querySelectorAll(':scope > [data-group-row]')].map(el => el.getBoundingClientRect());
+                const bounds = list.getBoundingClientRect();
+                return cards.every((r, i) => Math.abs(r.left - bounds.left) <= 1 &&
+                    r.width >= bounds.width - 2 && (!i || (r.top >= cards[i - 1].bottom - 1 &&
+                    r.top - cards[i - 1].bottom <= 16)));
+            });
+        })()""")
+
+    wait_until(stacked_skills, 'Skill groups must stack vertically at the width of the guide')
+    # With just Skills open, the wider popup crosses the site's two-column
+    # breakpoint. Check the actual cards and native regions at that width.
+    evaluate("window.__overexile.setGamePanel({kind:'skills',anchor:[.341,.836],edge:.345})")
+    wait_until(lambda: snapshot()['guide_frame']['width'] >= 768, 'Skills guide did not widen')
+    wait_until(stacked_skills, 'Every skill must remain full-width when the site lays out two columns')
+    entangle = '#tabpanel-skills ' + test_id('skills-group-open-1')
+    wait_until(lambda: visible_control(entangle), 'Entangle has no native hit or paint region')
+    context('skills', opposite_edge=.65)
     wait_until(lambda: evaluate("""(() => {
         const list = document.querySelector('[data-testid=skills-orrery] [data-skills-list]')?.parentElement;
         return list && list.scrollHeight <= list.clientHeight + 1;
@@ -354,6 +377,49 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     passthrough(260, 540, 'Native skills panel')
     screenshot().save(root / 'qa-guide-skills.png')
 
+    for left, right, edge in ((.72, 1., .72), (0., .19, .19)):
+        anchor = [.58, .86]
+        picker = {'kind': 'skills', 'anchor': anchor, 'edge': edge,
+                  'gemcutting_space': [left, right]}
+        evaluate('window.__overexile.setGamePanel(' + json.dumps(picker) + ')')
+        launcher = 'button[data-overexile-guide-toggle="skills"]'
+        def footer_button():
+            bounds = rect(launcher)
+            return (bounds and abs(bounds[0] - anchor[0] * width) <= 2 and
+                    abs(bounds[1] - anchor[1] * height) <= 2 and visible_control(launcher))
+        wait_until(footer_button, 'Skills button does not sit beside the gem search box')
+        checked_click(launcher)
+        wait_until(lambda: attr(launcher, 'aria-expanded') == 'false' and not snapshot().get('guide_frame'),
+                   'Gemcutting button did not close the Skills guide')
+        passthrough(width // 2, round(.88 * height), 'Native gem search field')
+        checked_click(launcher)
+        def beside_picker():
+            frame = snapshot().get('guide_frame')
+            return (frame and frame['y'] < height / 2 and frame['x'] >= left * width - 1 and
+                    frame['x'] + frame['width'] <= right * width + 1)
+        wait_until(beside_picker, 'Skills guide overlaps the native Gemcutting window')
+        wait_until(stacked_skills, 'Gemcutting must show every skill group in planner order')
+        wait_until(lambda: visible_control(entangle), 'Gemcutting clipped the Entangle row')
+        assert evaluate("""(() => {
+            const list = document.querySelector('#tabpanel-skills [data-skills-list]');
+            const label = list.querySelector('[data-testid="skills-group-label-0"]');
+            const names = [...list.querySelectorAll('[data-head-skill], [data-gem-name]'), label];
+            return label.textContent.includes('clearing large packs') &&
+                names.every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 &&
+                                  el.scrollHeight <= el.clientHeight + 1) &&
+                list.parentElement.scrollWidth <= list.parentElement.clientWidth + 1;
+        })()"""), 'Gem names and group labels must fit without horizontal scrolling'
+        x, y, w, h = rect(launcher)
+        for field in ('rects', 'panel_rects'):
+            for r in snapshot()[field]:
+                beside = r['x'] >= left * width - 1 and r['x'] + r['width'] <= right * width + 1
+                on_button = (x-1 <= r['x'] and r['x']+r['width'] <= x+w+1 and
+                             y-1 <= r['y'] and r['y']+r['height'] <= y+h+1)
+                assert beside or on_button, 'Guide captures clicks or paints over Gemcutting'
+        passthrough(width // 2, height // 2, 'Gemcutting grid')
+        inspector(gem, 'Lightning Arrow', 'inspector-gem-level')
+
+    context('skills', opposite_edge=.65)
     click(toggle + '[aria-expanded=true]')
     closed('skills')
     context(None)

@@ -1,7 +1,8 @@
 use crate::game::Game;
 mod panels;
 pub use panels::{
-    guide_panels, guide_panels_for, GuidePanelPosition, GuidePanelTracker, GuidePanels,
+    guide_panels, guide_panels_for, GemcuttingPanel, GuidePanelPosition, GuidePanelTracker,
+    GuidePanels,
 };
 mod guide_tooltips;
 pub use guide_tooltips::{guide_tooltips, guide_tooltips_for};
@@ -4679,6 +4680,7 @@ mod tests {
             }
         }
         let panels = GuidePanels {
+            gemcutting: None,
             inventory: Some(GuidePanelPosition {
                 anchor: [0.67, 0.54],
                 edge: f64::from(edge) / 1280.,

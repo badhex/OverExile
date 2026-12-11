@@ -1,6 +1,9 @@
 use crate::game::Game;
 use image::RgbImage;
 
+#[path = "gemcutting.rs"]
+mod gemcutting;
+pub use gemcutting::GemcuttingPanel;
 #[path = "poe1_panels.rs"]
 mod poe1;
 
@@ -15,6 +18,7 @@ pub struct GuidePanelPosition {
 pub struct GuidePanels {
     pub inventory: Option<GuidePanelPosition>,
     pub skills: Option<GuidePanelPosition>,
+    pub gemcutting: Option<GemcuttingPanel>,
 }
 
 /// Locate the Inventory and Skills side windows in the mouse-and-keyboard game UI.
@@ -31,6 +35,7 @@ pub fn guide_panels_for(image: &RgbImage, game: Game) -> GuidePanels {
 pub struct GuidePanelTracker {
     inventory: Option<Frame>,
     skills: Option<TrackedSkills>,
+    gemcutting: Option<gemcutting::Frame>,
     poe1_character: Option<Frame>,
     game: Option<Game>,
     size: (u32, u32),
@@ -67,8 +72,13 @@ impl GuidePanelTracker {
             .or_else(|| inventory_under_tooltip(image));
         self.skills = TrackedSkills::detect(self.skills.take(), image);
         let skills = self.skills.as_ref().map(|tracked| tracked.frame);
+        self.gemcutting = gemcutting::detect(image, self.gemcutting);
+        let gemcutting = self.gemcutting.map(|frame| frame.panel(size));
         let Some(reference) = self.inventory.or(skills) else {
-            return GuidePanels::default();
+            return GuidePanels {
+                gemcutting,
+                ..Default::default()
+            };
         };
         // The gold strip and the corresponding Skills trim share a baseline.
         // A tooltip may cover either rail, or both.
@@ -88,6 +98,7 @@ impl GuidePanelTracker {
                 .inventory
                 .map(|frame| frame.launcher(size.0, Side::Inventory, top)),
             skills: skills.map(|frame| frame.launcher(size.0, Side::Skills, top)),
+            gemcutting,
         }
     }
 }

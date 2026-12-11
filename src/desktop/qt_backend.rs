@@ -238,7 +238,7 @@ pub(super) fn run(
     dir: &Path,
     helper_path: PathBuf,
     imported: &BTreeMap<String, String>,
-    graph: Option<Arc<TreeGraph>>,
+    mut trees: PlannerTrees,
     guide_dir: Option<PathBuf>,
     updates: &mut UpdateManager,
     startup_ack: &mut Option<StartupAck>,
@@ -265,34 +265,15 @@ pub(super) fn run(
     );
     helper.send(json!({"cmd":"init","data_dir":profile,"script":script,
         "url":realm.url_for(game),"planner_only":false}))?;
-    let world: Arc<Vec<WorldNode>> = Arc::new(
-        graph
-            .as_ref()
-            .map(|g| {
-                g.nodes
-                    .values()
-                    .filter(|n| n.ascendancy.is_none() && n.is_playable())
-                    .map(|n| WorldNode {
-                        id: n.id,
-                        x: n.x,
-                        y: n.y,
-                        neighbors: n.neighbors.clone(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-    );
-    let frames = new_frames();
+    let frames = new_frames(trees.active.clone());
     let target_monitor = start_target_monitor(previous);
     let releases = options
         .safe
         .then(|| ReleaseCapture::start(game, target_monitor.clone()));
     let mut game_switch = GameSwitch::default();
-    let mut planning = PlanningState::new(world.clone());
+    let mut planning = PlanningState::new(trees.active.world.clone());
     start_capture(
         game,
-        world,
-        graph.clone(),
         frames.clone(),
         target_monitor.clone(),
         releases.clone(),
@@ -659,7 +640,7 @@ pub(super) fn run(
                                 &frame,
                                 dimensions,
                                 selection.as_ref(),
-                                graph.as_deref(),
+                                trees.active.graph.as_deref(),
                             );
                             dirty = true;
                         }
@@ -694,7 +675,7 @@ pub(super) fn run(
                             guide_sync.update(
                                 guide_dir.as_deref(),
                                 selection.as_ref(),
-                                graph.as_deref(),
+                                trees.active.graph.as_deref(),
                             );
                             if selection.is_some()
                                 && !dom_diagnosed
@@ -703,7 +684,7 @@ pub(super) fn run(
                                 dom_diagnosed = true;
                                 if let (Some(sel), Some(g)) = (
                                     selection.as_ref(),
-                                    graph.as_ref().filter(|g| g.game == Game::Poe2),
+                                    trees.active.graph.as_ref().filter(|g| g.game == Game::Poe2),
                                 ) {
                                     if let Err(e) = build::native_guide(sel, g) {
                                         eprintln!("Guide validation: {e:#}");
@@ -728,6 +709,14 @@ pub(super) fn run(
         }
         if game_switch.should_request(&target_monitor, game, authenticating || native_dialog) {
             helper.send(json!({"cmd":"request-reload"}))?;
+        }
+        if trees.follow(selection.as_ref(), &frames, &mut frame, &mut planning) {
+            guide_sync.update(
+                guide_dir.as_deref(),
+                selection.as_ref(),
+                trees.active.graph.as_deref(),
+            );
+            dirty = true;
         }
         if let Some(update) = take_frame(&frames) {
             frame = update;
@@ -928,7 +917,7 @@ pub(super) fn run(
             && !native_dialog
             && last_snapshot.elapsed() > Duration::from_secs(7)
         {
-            guide_sync.update(guide_dir.as_deref(), None, graph.as_deref());
+            guide_sync.update(guide_dir.as_deref(), None, trees.active.graph.as_deref());
         }
         if ready && !authenticating && !native_dialog && snapshot.is_some() {
             let offer = updates.toolbar_offer(activity);
@@ -941,7 +930,7 @@ pub(super) fn run(
         let commands = planning.tick(
             snapshot.as_ref(),
             selection.as_ref(),
-            graph.as_deref(),
+            trees.active.graph.as_deref(),
             &frame,
             dims,
             visible && ready && !authenticating && !native_dialog,
@@ -992,7 +981,7 @@ pub(super) fn run(
             "Waiting for the current planner build"
         } else if snapshot.as_ref().is_some_and(|s| s.mode == Mode::Planner) {
             "Full website planner"
-        } else if graph.as_ref().is_none_or(|g| {
+        } else if trees.active.graph.as_ref().is_none_or(|g| {
             selection
                 .as_ref()
                 .is_some_and(|s| s.tree_version != g.tree_version)

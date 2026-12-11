@@ -1084,6 +1084,31 @@ html[data-overexile-mode="guide"] body [data-overexile-guide-pane] ${ITEMS_SCROL
 [data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar { width: 11px !important; }
 [data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar-track { background: #25272b; }
 [data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar-thumb { background: #84765b; border: 2px solid #25272b; }
+[data-overexile-guide-pane]:has([data-testid="skills-orrery"]) { container: skills-guide / inline-size; }
+/* The planner assigns each card an inline grid column and row span. A flex
+   column keeps every group in source order as the popup crosses that breakpoint. */
+[data-overexile-guide-pane] [data-skills-cols] {
+  display: flex !important; flex-direction: column; align-items: stretch; row-gap: 12px;
+}
+[data-overexile-guide-pane] [data-skills-cols] > [data-group-row] { flex: none; }
+[data-overexile-guide-pane] [data-group-row] :is([data-head-skill], [data-gem-name], [data-gem-name] > span, [data-testid^="skills-group-label-"]) {
+  min-width: 0 !important; max-width: 100%; white-space: normal !important; overflow-wrap: anywhere;
+  text-overflow: clip !important;
+}
+[data-overexile-guide-pane] [data-group-row] > :has(> [data-testid^="skills-group-open-"]),
+[data-overexile-guide-pane] [data-group-row] > [data-testid^="skills-text-gem-"],
+[data-overexile-guide-pane] [data-group-row] button[data-row-select] {
+  height: auto !important; min-height: 30px;
+}
+@container skills-guide (max-width: 480px) {
+  [data-group-row] > :has(> [data-testid^="skills-group-open-"]) { flex-wrap: wrap; }
+  [data-group-row] button[data-testid^="skills-group-open-"] { flex: 1 1 100% !important; flex-wrap: wrap; }
+  [data-group-row] > [data-testid^="skills-text-gem-"] > button[data-row-select] { grid-column: 1 / -1; }
+}
+html[data-overexile-mode="guide"] body [data-overexile-guide-pane] :has(> [data-skills-list]) {
+  overflow: hidden auto !important; scrollbar-gutter: stable; overscroll-behavior: contain;
+  visibility: visible !important; pointer-events: auto !important; background: transparent !important;
+}
 html[data-overexile-mode="guide"] :is(.ws-body,.ws-combo-slot):has([data-overexile-guide-pane]) {
   contain: none !important;
 }
@@ -1719,18 +1744,21 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         (opening!==null && (!Number.isSafeInteger(opening) || opening<1))) return false;
     if (value!==null && (!value || !['inventory','skills'].includes(value.kind) ||
         !validAnchor(value.anchor) || (value.opposite_anchor!=null && !validAnchor(value.opposite_anchor)))) return false;
+    const space=value?.gemcutting_space;
+    if (space!=null && (selectedGame!=='poe2' || value.kind!=='skills' || !validAnchor(space) ||
+        space[0]>=space[1] || !space.includes(value.edge))) return false;
     const fraction=n=>Number.isFinite(n)&&n>=0&&n<=1?n:null;
     guideLaunchers=[];
     if (value) {
       const edge=fraction(value.edge),oppositeEdge=fraction(value.opposite_edge);
-      const primary={kind:value.kind,side:value.kind,anchor:[...value.anchor],edge,oppositeEdge};
+      const primary={kind:value.kind,side:value.kind,anchor:[...value.anchor],edge,oppositeEdge,space};
       if (selectedGame==='poe1' && value.inventory_skills===true && value.kind==='inventory') {
         guideLaunchers.push({...primary,stack:0},{...primary,kind:'skills',stack:1});
       } else {
         guideLaunchers.push(primary);
         if (value.opposite_anchor) {
           const side=value.kind==='inventory'?'skills':'inventory';
-          guideLaunchers.push({kind:side,side,anchor:[...value.opposite_anchor],edge:oppositeEdge,oppositeEdge:edge});
+          guideLaunchers.push({kind:side,side,anchor:[...value.opposite_anchor],edge:oppositeEdge,oppositeEdge:edge,space});
         }
       }
       clearCameraSync();
@@ -1791,6 +1819,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   function guideBounds(viewport,gamePanel) {
     const [width,height]=viewport, inventory=gamePanel.side==='inventory';
+    if (gamePanel.space) {
+      const left=Math.ceil(gamePanel.space[0]*width),right=Math.floor(gamePanel.space[1]*width);
+      return {x:left,y:0,width:Math.max(0,right-left),height};
+    }
     const edge=gamePanel.edge!==null?gamePanel.edge*width:
       gamePanel.anchor[0]*width + (inventory?-.015:.015)*height;
     const opposite=(gamePanel.oppositeEdge ?? (inventory?0:1))*width;
@@ -1834,7 +1866,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     for (const [element,kind] of parts) setAttr(element,'data-overexile-guide-part',kind);
   }
 
-  function measureGuide(viewport,safe,parts,itemScroll) {
+  function measureGuide(viewport,safe,parts,scroll) {
     const input=[], visual=[];
     for (const button of guideToggles.values()) {
       const toggle=box(button,viewport);
@@ -1843,12 +1875,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // A native mask normally exposes only the controls. Include the actual
     // scrollbar track while there is overflow so it also accepts the wheel
     // and thumb drags. The gaps between item rows still belong to PoE2.
-    if (itemScroll && itemScroll.scrollHeight>itemScroll.clientHeight) {
-      const r=itemScroll.getBoundingClientRect(), style=win.getComputedStyle(itemScroll);
+    if (scroll && scroll.scrollHeight>scroll.clientHeight) {
+      const r=scroll.getBoundingClientRect(), style=win.getComputedStyle(scroll);
       const borderLeft=parseFloat(style.borderLeftWidth)||0, borderRight=parseFloat(style.borderRightWidth)||0;
-      const width=itemScroll.offsetWidth-itemScroll.clientWidth-borderLeft-borderRight;
-      const x=style.direction==='rtl'?r.left+borderLeft:r.left+itemScroll.clientLeft+itemScroll.clientWidth;
-      const track=clipRect(intersectGuideRect({x,y:r.top+itemScroll.clientTop,width,height:itemScroll.clientHeight},safe),viewport);
+      const width=scroll.offsetWidth-scroll.clientWidth-borderLeft-borderRight;
+      const x=style.direction==='rtl'?r.left+borderLeft:r.left+scroll.clientLeft+scroll.clientWidth;
+      const track=clipRect(intersectGuideRect({x,y:r.top+scroll.clientTop,width,height:scroll.clientHeight},safe),viewport);
       if (track) {input.push(track);visual.push(track);}
     }
     // Clip each row against every scrollport, including offscreen rows.
@@ -1895,7 +1927,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       guideToggles.delete(kind);
     }
     for (const panel of guideLaunchers) {
-      const {kind,anchor}=panel, leftPanel=panel.side==='skills';
+      const {kind,anchor}=panel;
+      const alignEnd=panel.side==='skills' && !panel.space;
       let button=guideToggles.get(kind);
       if (!button) {
         button=doc.createElement('button');
@@ -1927,11 +1960,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       if (caption.textContent!==label) caption.textContent=label;
       const [w,h]=viewport, x=anchor[0]*w;
       // The native shop and hotbar start just to the right of this strip.
-      setCss(button,'max-width',(stacked?Math.min(w-x,.11*h):leftPanel?x:w-x)+'px');
+      const available=alignEnd?x:w-x;
+      setCss(button,'max-width',(stacked?Math.min(w-x,.11*h):available)+'px');
       const r=button.getBoundingClientRect();
       const spacing=stacked?r.height+4:0;
       const top=Math.max(0,Math.min(h-r.height-spacing,anchor[1]*h));
-      setPosition(button,Math.max(0,Math.min(w-r.width,leftPanel?x-r.width:x)),
+      setPosition(button,Math.max(0,Math.min(w-r.width,alignEnd?x-r.width:x)),
         top+(panel.stack===1?spacing:0));
     }
   }
@@ -1975,17 +2009,17 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const parts=new Map();
     const name=kind==='inventory'?'Items':'Skills';
     const safe=gamePanel?guideBounds(viewport,gamePanel):{x:0,y:0,width:0,height:0};
-    let frame=null, itemScroll=null;
+    let frame=null, guideScroll=null;
     if (guidePane && safe.width>48) {
       const padding=8, gutter=12;
-      const center=gamePanel.oppositeEdge===null?viewport[0]/2:safe.x+safe.width/2;
+      const center=gamePanel.space || gamePanel.oppositeEdge!==null?safe.x+safe.width/2:viewport[0]/2;
       // With one measured edge, leave matching space for an opposite pane
       // when a readable guide can still fit at the center of the screen.
       const centeredWidth=2*(Math.min(center-safe.x,safe.x+safe.width-center)-gutter);
       const desiredWidth=Math.max(320,Math.min(Math.floor(viewport[0]/3),centeredWidth));
       const frameWidth=Math.min(816,desiredWidth,safe.width-2*gutter);
       const width=frameWidth-2*padding;
-      const maxHeight=(kind==='inventory'?viewport[1]-2*gutter:Math.min(860,Math.floor(viewport[1]*.82)))-2*padding;
+      const maxHeight=Math.min(safe.height-2*gutter,kind==='inventory'?viewport[1]:Math.min(860,Math.floor(viewport[1]*.82)))-2*padding;
       const x=Math.round(Math.max(safe.x+gutter,Math.min(center-frameWidth/2,safe.x+safe.width-frameWidth-gutter)));
       const left=x+padding;
       // Clicking a real item or gem updates the site's Inspector. Keep its
@@ -2004,19 +2038,21 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
           guideSession.stashWasOpen=stash.getAttribute('aria-expanded')==='true';
           if (guideSession.stashWasOpen) stash.click();
         }
-        itemScroll=(!guideDetail || sideBySide)?guidePane.querySelector(ITEMS_SCROLL):null;
+        guideScroll=(!guideDetail || sideBySide)?guidePane.querySelector(ITEMS_SCROLL):null;
+      } else if (!guideDetail || sideBySide) {
+        guideScroll=skillList?.parentElement;
       }
-      if (itemScroll?.lastElementChild && !guideDetail) {
+      if (kind==='inventory' && guideScroll?.lastElementChild && !guideDetail) {
         // Measure the natural end of the last column, independent of the
         // previous frame height and of the player's current scroll position.
-        const end=itemScroll.lastElementChild.getBoundingClientRect().bottom+itemScroll.scrollTop;
-        const bottomPadding=parseFloat(win.getComputedStyle(itemScroll).paddingBottom)||0;
+        const end=guideScroll.lastElementChild.getBoundingClientRect().bottom+guideScroll.scrollTop;
+        const bottomPadding=parseFloat(win.getComputedStyle(guideScroll).paddingBottom)||0;
         height=Math.min(maxHeight,Math.max(80,Math.ceil(end-guidePane.getBoundingClientRect().top+bottomPadding)));
       } else if (skillList && !guideDetail) {
         const toolbarHeight=skillList.parentElement.getBoundingClientRect().top-guidePane.getBoundingClientRect().top;
         height=Math.min(maxHeight,Math.max(80,Math.ceil(toolbarHeight+skillList.scrollHeight)));
       }
-      const top=Math.round((viewport[1]-height)/2);
+      const top=Math.round(safe.y+(safe.height-height)/2);
       setCss(root,'--oe-guide-height',height+'px');
       setCss(root,'--oe-guide-top',top+'px');
       frame={x,y:top-padding,width:frameWidth,height:height+2*padding};
@@ -2048,7 +2084,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     guideFrame.hidden=!frame;
     if (gameCutouts.length) updateGuideClip(viewport);
     setGuideParts(parts);
-    const measured=measureGuide(viewport,safe,parts,itemScroll);
+    const measured=measureGuide(viewport,safe,parts,guideScroll);
     // The selected site's item row is a translucent blue tint, normally
     // painted over a solid card. Replace that backing only under measured
     // content, so WebEngine never blends a row over old Inspector texels.

@@ -138,6 +138,7 @@ pub(super) fn detect(
     let position =
         |f: Frame, side, offset| f.launcher(w, side, (f.y(offset) / f64::from(h)).clamp(0., 1.));
     GuidePanels {
+        gemcutting: None,
         inventory: inventory.map(|f| position(f, Side::Inventory, 1.33)),
         skills: skills.map(|f| position(f, Side::Skills, 1.30)),
     }

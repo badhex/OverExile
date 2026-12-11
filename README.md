@@ -53,6 +53,8 @@ Open **Inventory** and select **Items guide** at the panel’s lower-left edge. 
 
 In PoE1, open **Inventory** (default **I**) and select **Skills guide** directly below **Items guide**. In PoE2, open **Skills** and select **Skills guide** at the panel’s lower-right edge. Select a guide skill to inspect its gems and supports.
 
+In PoE2’s **Gemcutting** window, select **Skills guide** to the right of the gem search box. The guide opens on the side with more room so you can compare skills while choosing a gem. Skill groups stack vertically in both views.
+
 ![Full-screen Path of Exile 2 with the character’s Skills panel on the left and the Act 4 Skills guide in the center.](docs/screenshots/overexile-skills-guide.png)
 
 In the mouse-and-keyboard layout, the guide fits between the two game panels. When both panels are open, both guide buttons stay visible. Click either button to show its guide, or click the active button again to close it. In-game item and skill tooltips appear through the guide, and empty space in its translucent frame passes clicks to the game.

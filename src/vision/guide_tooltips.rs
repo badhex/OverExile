@@ -604,6 +604,7 @@ mod tests {
             }
         }
         let panels = GuidePanels {
+            gemcutting: None,
             inventory: Some(super::super::GuidePanelPosition {
                 edge: 1. - 332. / width,
                 anchor: [0.67, 0.83],
