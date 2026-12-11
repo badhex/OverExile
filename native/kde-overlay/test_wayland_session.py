@@ -53,6 +53,56 @@ with (tmp / "host.log").open("w") as log:
         host.stdin.write(json.dumps({"cmd": cmd, **args}) + "\n")
         host.stdin.flush()
 
+    def wait_event(start, kind, **fields):
+        deadline = time.monotonic() + 5
+        while host.poll() is None and time.monotonic() < deadline:
+            for event in received[start:]:
+                if event["kind"] == kind and all(event.get(k) == v for k, v in fields.items()):
+                    return event
+            time.sleep(.025)
+        raise AssertionError(f"Missing {kind} {fields} after event {start} (exit {host.poll()})")
+
+    def check_output_reconnect():
+        # Only change outputs on the disposable virtual compositor created by the wrapper.
+        runtime = tmp / "runtime"
+        assert tmp.name.startswith("overexile-kwin-test.") and Path(os.environ["XDG_RUNTIME_DIR"]) == runtime
+        assert os.environ["WAYLAND_DISPLAY"] == "overexile-test" and (runtime / "overexile-test").is_socket()
+        outputs = json.loads(subprocess.check_output(["kscreen-doctor", "-j"]))["outputs"]
+        assert len(outputs) == 2 and all(o["enabled"] and o["name"].startswith("Virtual-") for o in outputs)
+        target = next(o["name"] for o in outputs if o["pos"]["x"] == 1000)
+        path = tmp / "host.log"
+
+        def change_output(action):
+            start = len(received)
+            subprocess.run(["kscreen-doctor", f"output.{target}.{action}"], check=True, timeout=5)
+            wait_event(start, "outputs-changed")
+
+        def evaluate(id, script):
+            start = len(received)
+            send("evaluate", id=id, script=script)
+            return wait_event(start, "evaluation", id=id)["value"]
+
+        assert evaluate(1, "window.testUnsavedNote = 'unfinished note'") == "unfinished note"
+        start = path.stat().st_size
+        change_output("disable")
+        # A stale game frame may still refer to the disconnected output.
+        send("configure", x=1050, y=20, width=900, height=600)
+        send("unconfigure")
+        change_output("enable")
+        assert evaluate(2, "window.testUnsavedNote") == "unfinished note"
+        idle = path.read_bytes()[start:].decode(errors="replace")
+        assert len(re.findall(r"zwlr_layer_surface_v1#\d+\.destroy\(\)", idle)) == 2
+        assert "get_layer_surface(" not in idle, "Mapped without a game on a usable output"
+
+        start = len(received)
+        trace_start = path.stat().st_size
+        send("configure", x=1050, y=20, width=900, height=600)
+        wait_event(start, "geometry", width=900, height=600)
+        assert evaluate(3, "window.testUnsavedNote") == "unfinished note"
+        resumed = path.read_bytes()[trace_start:].decode(errors="replace")
+        for role in ("utility", "overexile"):
+            assert len(re.findall(rf'get_layer_surface\([^\n]+1, "{role}"\)', resumed)) == 1
+
     try:
         script = ("window.__overexileStartMode='game';"
                   "window.__overexileChannel='" + "a" * 64 + "';\n"
@@ -141,9 +191,9 @@ with (tmp / "host.log").open("w") as log:
         send("show", visible=True)
         send("regions", rects=[{"x":1,"y":2,"width":150,"height":150}])
         time.sleep(1)
+        trace = (tmp / "host.log").read_text()
+        check_output_reconnect()
         send("quit")
-    except BrokenPipeError:
-        pass
     finally:
         host.stdin.close()
         try:
@@ -155,7 +205,6 @@ with (tmp / "host.log").open("w") as log:
     assert host.returncode == 0, "The layer-shell host crashed or failed"
     assert any(e.get("kind") == "geometry" and e.get("width") == 900
                and e.get("height") == 600 for e in received)
-trace = (tmp / "host.log").read_text()
 assert "get_layer_surface" in trace, "The host did not create a layer surface"
 native = re.search(r'get_layer_surface\(new id (zwlr_layer_surface_v1#\d+), (wl_surface#\d+), .*?, 1, "utility"\)', trace)
 assert native, "The separate native projection surface was never created"
@@ -173,3 +222,4 @@ input_region = re.search(re.escape(surface) + r"\.set_input_region\((wl_region#\
 assert input_region, "Projection did not set a native input region"
 assert f"{input_region.group(1)}.add(" not in trace[:input_region.end()], "Projection accepts pointer input"
 print("Virtual KWin configure-first map-once, independent raster commits and logical visibility passed", flush=True)
+print("Virtual KWin output loss, tray-only wait and planner document recovery passed", flush=True)

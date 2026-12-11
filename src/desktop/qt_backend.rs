@@ -336,9 +336,11 @@ pub(super) fn run(
     );
     loop {
         let mut dirty = false;
+        let mut outputs_changed = false;
         while let Ok(event) = events.try_recv() {
             match event.get("kind").and_then(Value::as_str).unwrap_or("") {
                 "initialized" => updates.native_ready(startup_ack),
+                "outputs-changed" => outputs_changed = true,
                 "reload-accepted" => {
                     let action = event
                         .get("update_token")
@@ -697,7 +699,7 @@ pub(super) fn run(
         }
         if let Some(target) = frame.target.as_ref() {
             let key = (target.id, target.viewport);
-            if configured != Some(key) {
+            if configured != Some(key) || outputs_changed {
                 if let Some(script) =
                     planning.invalidate(snapshot.as_ref().and_then(|s| s.camera_sync))
                 {
@@ -715,8 +717,8 @@ pub(super) fn run(
                 last_layout = None;
                 dirty = true;
             }
-        } else {
-            configured = None;
+        } else if configured.take().is_some() {
+            helper.send(json!({"cmd":"unconfigure"}))?;
             geometry_ack = false;
         }
         let (present, target_focus, locked) = current_target(&target_monitor, &frame);
