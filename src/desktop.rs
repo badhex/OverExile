@@ -1,5 +1,5 @@
 use crate::platform::{self, Capture, GameTarget, GameWindow, NativeSurface};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use overexile::{
     build::{self, BuildSelection, TreeGraph},
     game::{Game, RELOAD_TARGET},
@@ -73,6 +73,7 @@ struct Options {
     profile: Option<PathBuf>,
     browser_bundle: Option<PathBuf>,
     planner_dir: Option<PathBuf>,
+    guide_character: Option<String>,
     tree_data: Option<PathBuf>,
     poe1_tree_data: Option<PathBuf>,
     data_dir: Option<PathBuf>,
@@ -112,6 +113,16 @@ impl Options {
                     o.reimport = true;
                 }
                 "--build-planner" => o.planner_dir = Some(value(&mut args)?),
+                "--guide-character" => {
+                    let name = args
+                        .next()
+                        .context("--guide-character needs a PoE2 character name")?;
+                    ensure!(
+                        !name.trim().is_empty() && !name.chars().any(char::is_control),
+                        "Invalid PoE2 character name"
+                    );
+                    o.guide_character = Some(name.trim().to_owned());
+                }
                 "--poe1-tree-data" => o.poe1_tree_data = Some(value(&mut args)?),
                 "--tree-data" => o.tree_data = Some(value(&mut args)?),
                 "--data-dir" => o.data_dir = Some(value(&mut args)?),
@@ -142,6 +153,7 @@ impl Options {
                         --reimport                Refresh local library from Firefox\n\
                         --import-builds FILE      Merge a local browser build export (Chrome, Chromium, Edge, Firefox, Opera)\n\
                         --build-planner PATH      Override PoE2 BuildPlanner directory\n\
+                        --guide-character NAME    Set the saved PoE2 guide for this character\n\
                         --no-native-guide         Draw planned PoE2 passives on the overlay\n\
                         --tree-data PATH          Override public PoE2 tree metadata\n\
                         --poe1-tree-data PATH     Override public PoE1 tree metadata\n\
@@ -320,7 +332,10 @@ struct TargetObservation {
     observed_at: Instant,
 }
 type TargetMonitor = Arc<Mutex<TargetObservation>>;
-fn start_target_monitor(previous: Option<GameWindow>) -> TargetMonitor {
+fn start_target_monitor(
+    previous: Option<GameWindow>,
+    mut guide: Option<build::native_selection::GuidePreference>,
+) -> TargetMonitor {
     let monitor = Arc::new(Mutex::new(TargetObservation {
         target: None,
         locked: false,
@@ -340,7 +355,14 @@ fn start_target_monitor(previous: Option<GameWindow>) -> TargetMonitor {
                 capture = Capture::following(previous).ok();
             }
             let target = match capture.as_ref().map(|c| c.target()) {
-                Some(Ok(target)) => target,
+                Some(Ok(target)) => {
+                    if !locked {
+                        if let Some(preference) = guide.as_mut() {
+                            preference.poll(target.is_some(), Instant::now());
+                        }
+                    }
+                    target
+                }
                 _ => {
                     capture = None;
                     None
@@ -1545,7 +1567,15 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     )?;
     let frames = new_frames(trees.active.clone());
     let mut planning = PlanningState::new(trees.active.world.clone());
-    let target_monitor = (!options.planner_only).then(|| start_target_monitor(detected_window));
+    let target_monitor = (!options.planner_only).then(|| {
+        start_target_monitor(
+            detected_window,
+            build::native_selection::GuidePreference::new(
+                guide_dir.as_deref(),
+                options.guide_character.as_deref(),
+            ),
+        )
+    });
     let releases = target_monitor
         .as_ref()
         .filter(|_| options.safe)

@@ -266,7 +266,13 @@ pub(super) fn run(
     helper.send(json!({"cmd":"init","data_dir":profile,"script":script,
         "url":realm.url_for(game),"planner_only":false}))?;
     let frames = new_frames(trees.active.clone());
-    let target_monitor = start_target_monitor(previous);
+    let target_monitor = start_target_monitor(
+        previous,
+        build::native_selection::GuidePreference::new(
+            guide_dir.as_deref(),
+            options.guide_character.as_deref(),
+        ),
+    );
     let releases = options
         .safe
         .then(|| ReleaseCapture::start(game, target_monitor.clone()));

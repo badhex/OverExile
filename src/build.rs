@@ -18,6 +18,7 @@ use tempfile::{NamedTempFile, TempDir};
 mod browser_bundle;
 pub mod guides;
 pub mod mobalytics;
+pub mod native_selection;
 mod poe1_tree;
 pub use browser_bundle::import_browser_bundle;
 

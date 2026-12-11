@@ -54,6 +54,8 @@ For Actual allocation, select **Classic** in Solved Exile's appearance settings 
 
 In PoE2, open **Passive Skills** and use the **Build Planner** button at the upper left. If **Active Build** shows a different guide or **None**, choose **OverExile**. PoE2 highlights the passives to take. Switching builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game guide description shows the current build name. PoE2 watches this folder for changes. [GGG’s Build Planner guide](https://www.pathofexile.com/developer/docs/game#buildplanner)
 
+PoE2 saves each character’s guide choice on exit. Leave OverExile running in the tray, or start it before the game. Once its guide exists, OverExile sets **Active Build** for the next launch if exactly one character has a saved guide entry. For a new character or a profile with several entries, launch OverExile with `--guide-character "CharacterName"`. This targets that character and preserves the others. The in-game picker applies a choice immediately during a session.
+
 | Default highlight | Meaning |
 | --- | --- |
 | PoE2 Build Planner highlight | The active build or stage calls for this passive. PoE2 chooses its color. |
@@ -190,6 +192,7 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 | `--import-builds FILE` | Merge a browser-companion export once. |
 | `--firefox-profile PATH` | Select a Firefox profile. |
 | `--build-planner PATH` | Override the PoE2 BuildPlanner directory. |
+| `--guide-character NAME` | Select OverExile as this character’s saved native guide. Useful for a new character or multiple saved characters. |
 | `--poe1-tree-data PATH` | Use a local copy of the pinned PoE1 passive tree. |
 | `--tree-data PATH` | Use a local copy of either supported PoE2 tree. Other revisions are cached when needed. |
 | `--no-native-guide` | Use OverExile’s highlights for planned PoE2 passives and skip native guide updates. |

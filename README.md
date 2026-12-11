@@ -35,7 +35,9 @@ OverExile uses rendered game pixels and public tree data. It does not read game 
 
 *PoE2 with DPS Node power and OverExile’s optional cyan path overlay.*
 
-In PoE2, open **Passive Skills → Build Planner**. If **Active Build** already shows **OverExile**, you’re ready. Otherwise, choose **OverExile** once. When you change builds or stages in Solved Exile, OverExile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
+OverExile can select its guide for your next PoE2 launch. It uses the sole character in the game’s saved guide settings, or the character you name with `--guide-character "CharacterName"`. If PoE2 is already open, choose **Passive Skills → Build Planner → OverExile** to use it immediately.
+
+Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
 
 For release-triggered capture, launch OverExile with `--safe`. Dragging the tree hides OverExile’s colored marks until you release the mouse. Its planner windows stay visible.
 

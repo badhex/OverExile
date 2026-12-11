@@ -42,6 +42,8 @@ OverExile is a Rust desktop companion. Its WebView hosts the actual Solved Exile
 5. **Rendering:** project registered comparison paths, site pixels, and the real Node power effect over the game. The KDE host separates measured website regions from its native drawing window. Replace each transparent frame and discard superseded camera frames. The renderer retains full-resolution effect pixels and clears regions from the previous frame.
 6. **Native guide.** Synchronize the selected PoE2 build and stage to `OverExile.build` in the game’s watched BuildPlanner directory. Keep its in-game name stable across atomic updates. After a successful export the game handles planned passives, and OverExile draws off-build allocations, search results, and Node power. An unavailable or disabled export uses the overlay for planned passives.
 
+While the window monitor waits for the game, it checks the sibling `poe2_production_Config.ini` for a completed save. The `[UI] active_builds` value is a JSON array of character names and game-visible guide paths. OverExile targets the single saved entry or the named `--guide-character`. It verifies its guide and the original config contents before replacing the settings file.
+
 The public passive graph downloads on first run and must match its pinned SHA-256 digest. OverExile does not bundle extracted game assets or a copy of the Solved Exile website.
 
 ## Tests
