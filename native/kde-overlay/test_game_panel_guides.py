@@ -327,15 +327,27 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     centered_frame('Skills')
     def stacked_skills():
         return evaluate("""(() => {
-            const columns = [...document.querySelectorAll('#tabpanel-skills [data-skills-cols]')];
-            const groups = columns.find(el => el.querySelectorAll(':scope > [data-group-row]').length > 1);
-            if (!groups) return false;
-            const cards = [...groups.children].map(el => el.getBoundingClientRect());
-            return cards.every((r, i) => r.width >= groups.clientWidth - 2 &&
-                (!i || r.top >= cards[i - 1].bottom));
+            const lists = [...document.querySelectorAll('#tabpanel-skills [data-skills-cols]')];
+            const names = lists.flatMap(list => [...list.querySelectorAll('[data-head-skill]')].map(el => el.textContent));
+            const expected = ['Lightning Arrow', 'Entangle', 'Volcano', 'Frost Bomb', 'Ravenous Swarm', 'Bonestorm'];
+            return expected.every((name, i) => names[i] === name) && lists.every(list => {
+                const cards = [...list.querySelectorAll(':scope > [data-group-row]')].map(el => el.getBoundingClientRect());
+                const bounds = list.getBoundingClientRect();
+                return cards.every((r, i) => Math.abs(r.left - bounds.left) <= 1 &&
+                    r.width >= bounds.width - 2 && (!i || (r.top >= cards[i - 1].bottom - 1 &&
+                    r.top - cards[i - 1].bottom <= 16)));
+            });
         })()""")
 
-    assert stacked_skills(), 'Skill groups must stack vertically at the width of the guide'
+    wait_until(stacked_skills, 'Skill groups must stack vertically at the width of the guide')
+    # With just Skills open, the wider popup crosses the site's two-column
+    # breakpoint. Check the actual cards and native regions at that width.
+    evaluate("window.__overexile.setGamePanel({kind:'skills',anchor:[.341,.836],edge:.345})")
+    wait_until(lambda: snapshot()['guide_frame']['width'] >= 768, 'Skills guide did not widen')
+    wait_until(stacked_skills, 'Every skill must remain full-width when the site lays out two columns')
+    entangle = '#tabpanel-skills ' + test_id('skills-group-open-1')
+    wait_until(lambda: visible_control(entangle), 'Entangle has no native hit or paint region')
+    context('skills', opposite_edge=.65)
     wait_until(lambda: evaluate("""(() => {
         const list = document.querySelector('[data-testid=skills-orrery] [data-skills-list]')?.parentElement;
         return list && list.scrollHeight <= list.clientHeight + 1;
@@ -373,7 +385,8 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
             frame = snapshot().get('guide_frame')
             return frame and frame['x'] >= left * width - 1 and frame['x'] + frame['width'] <= right * width + 1
         wait_until(beside_picker, 'Skills guide overlaps the native Gemcutting window')
-        assert stacked_skills()
+        wait_until(stacked_skills, 'Gemcutting must show every skill group in planner order')
+        wait_until(lambda: visible_control(entangle), 'Gemcutting clipped the Entangle row')
         assert evaluate("""(() => {
             const list = document.querySelector('#tabpanel-skills [data-skills-list]');
             const label = list.querySelector('[data-testid="skills-group-label-0"]');

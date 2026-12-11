@@ -1085,9 +1085,12 @@ html[data-overexile-mode="guide"] body [data-overexile-guide-pane] ${ITEMS_SCROL
 [data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar-track { background: #25272b; }
 [data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar-thumb { background: #84765b; border: 2px solid #25272b; }
 [data-overexile-guide-pane]:has([data-testid="skills-orrery"]) { container: skills-guide / inline-size; }
+/* The planner assigns each card an inline grid column and row span. A flex
+   column keeps every group in source order as the popup crosses that breakpoint. */
 [data-overexile-guide-pane] [data-skills-cols] {
-  grid-template-columns: minmax(0, 1fr) !important; grid-auto-flow: row !important;
+  display: flex !important; flex-direction: column; align-items: stretch; row-gap: 12px;
 }
+[data-overexile-guide-pane] [data-skills-cols] > [data-group-row] { flex: none; }
 [data-overexile-guide-pane] [data-group-row] :is([data-head-skill], [data-gem-name], [data-gem-name] > span, [data-testid^="skills-group-label-"]) {
   min-width: 0 !important; max-width: 100%; white-space: normal !important; overflow-wrap: anywhere;
   text-overflow: clip !important;

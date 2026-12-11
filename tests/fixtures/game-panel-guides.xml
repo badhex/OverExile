@@ -27,6 +27,22 @@ Implicits: 0</Item>
         <Gem nameSpec="Lightning Arrow" enabled="true" level="2"/>
         <Gem nameSpec="Scattershot" enabled="true" level="1"/>
       </Skill>
+      <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">
+        <Gem nameSpec="Entangle" enabled="true" level="1"/>
+        <Gem nameSpec="Rapid Casting I" enabled="true" level="1"/>
+      </Skill>
+      <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">
+        <Gem nameSpec="Volcano" enabled="true" level="1"/>
+      </Skill>
+      <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">
+        <Gem nameSpec="Frost Bomb" enabled="true" level="1"/>
+      </Skill>
+      <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">
+        <Gem nameSpec="Ravenous Swarm" enabled="true" level="1"/>
+      </Skill>
+      <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">
+        <Gem nameSpec="Bonestorm" enabled="true" level="1"/>
+      </Skill>
     </SkillSet>
   </Skills>
 </PathOfBuilding2>
