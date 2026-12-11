@@ -1,6 +1,6 @@
 //! Identify the visible passive canvas, including native game side windows.
 //! All measurements use rendered colors and geometry, not game state.
-use super::hud::Hud;
+use super::hud::{Hud, PointLayout};
 use crate::game::Game;
 
 #[path = "poe1_screen.rs"]
@@ -725,10 +725,10 @@ fn experience_bar_top(image: &RgbImage) -> Option<f64> {
 fn mask_game_hud(
     image: &RgbImage,
     mut surface: TreeSurface,
-    compact_scale: Option<f64>,
+    short_layout: Option<(f64, PointLayout)>,
 ) -> TreeSurface {
     surface.experience_bar_top = experience_bar_top(image).unwrap_or(FALLBACK_HUD_TOP);
-    surface.hud = NativeHud::Poe2(Hud::measure(image, compact_scale));
+    surface.hud = NativeHud::Poe2(Hud::measure(image, short_layout));
     tooltip_bounds(image, surface)
         .and_then(|rect| surface.with_tooltip_fractions(rect))
         .unwrap_or(surface)
@@ -1044,37 +1044,48 @@ pub fn passive_tree_surface_with_panels_for(
             .into_iter()
             .any(|scale| point_bars(scale, tooltip))
     };
-    let compact_points = |scale, tooltip| {
-        evidence(point_bar_rects(scale)[0], bronze, tooltip).is_some_and(|f| f > 0.25)
-            && native_search(scale, 84. / 720., tooltip)
+    let short_points = |scale, tooltip| {
+        if evidence(point_bar_rects(scale)[0], bronze, tooltip).is_none_or(|f| f <= 0.25) {
+            return None;
+        }
+        // Search sits directly below the last unlocked control. Both colored
+        // weapon-set labels distinguish the three-row layout before Ascendancy.
+        if weapon_set_badges(scale, tooltip) && native_search(scale, 32. / 720., tooltip) {
+            Some(PointLayout::WeaponSets)
+        } else if native_search(scale, 84. / 720., tooltip)
             && (planner_badge(scale, tooltip) || heading_close(tooltip))
+        {
+            Some(PointLayout::Compact)
+        } else {
+            None
+        }
     };
     let point_panel = right_panel.is_none() && (heading || planner_shortcut(None));
     let expanded = point_panel && expanded_points(None);
     // Prefer the complete stack when it is visible. Its weapon labels can
     // occupy the compact search field's location at a different UI scale.
-    let compact_surface = if point_panel && !expanded {
+    let short_surface = if point_panel && !expanded {
         UI_SCALES
             .into_iter()
-            .find(|&scale| compact_points(scale, None))
-            .and_then(|scale| {
-                let masked = mask_game_hud(image, surface, Some(scale));
+            .find_map(|scale| short_points(scale, None).map(|layout| (scale, layout)))
+            .and_then(|(scale, layout)| {
+                let masked = mask_game_hud(image, surface, Some((scale, layout)));
                 // A tooltip over the Weapon Set rows can resemble the raised
                 // search field. Only exposed controls establish the layout.
                 masked
                     .tooltip_bounds(wf, hf)
-                    .is_none_or(|tip| compact_points(scale, Some(tip)))
+                    .is_none_or(|tip| short_points(scale, Some(tip)) == Some(layout))
                     .then_some(masked)
             })
     } else {
         None
     };
-    let masked_surface = || compact_surface.unwrap_or_else(|| mask_game_hud(image, surface, None));
+    let masked_surface = || short_surface.unwrap_or_else(|| mask_game_hud(image, surface, None));
     let side_controls = |tooltip: Option<[f64; 4]>| {
         // Side evidence is a separate positive identification of the
         // current passive screen. It does not depend on the title or
         // on finding any particular tooltip shape.
-        if compact_surface.is_some() {
+        if short_surface.is_some() {
             return true;
         }
         let mut panel_support = false;
@@ -1126,7 +1137,7 @@ pub fn passive_tree_surface_with_panels_for(
             // evidence before it can draw any nodes.
             return left_panel.is_some() || planner_shortcut(tooltip);
         }
-        compact_surface.is_some()
+        short_surface.is_some()
             || if tooltip.is_none() {
                 expanded
             } else {

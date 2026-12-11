@@ -18,6 +18,7 @@ use tempfile::{NamedTempFile, TempDir};
 mod browser_bundle;
 pub mod guides;
 pub mod mobalytics;
+pub mod native_selection;
 mod poe1_tree;
 pub use browser_bundle::import_browser_bundle;
 
@@ -70,6 +71,7 @@ pub const TREE_EXPORTS: &[TreeExport] = &[
 ];
 
 const GUIDE_FILENAME: &str = "OverExile.build";
+const GUIDE_NAME: &str = "OverExile";
 const GUIDE_AUTHOR: &str = "OverExile";
 const GUIDE_DESCRIPTION: &str =
     "OverExile managed guide — regenerated from the current Solved Exile build.";
@@ -1592,16 +1594,19 @@ pub fn native_guide(selection: &BuildSelection, graph: &TreeGraph) -> Result<Val
             .unwrap_or_else(|| node.passive_id.as_ref().unwrap());
         passives.push(json!({"id":passive_id, "weapon_set":set}));
     }
-    let mut guide = json!({
-        "name": selection.name,
-        "author": GUIDE_AUTHOR,
-        "description": GUIDE_DESCRIPTION,
-        "passives": passives
-    });
+    let mut guide = guide_document(Some(&selection.name), passives);
     if let Some(ascendancy) = context.ascendancy {
         guide["ascendancy"] = Value::String(ascendancy);
     }
     Ok(guide)
+}
+
+fn guide_document(build_name: Option<&str>, passives: Vec<Value>) -> Value {
+    let description = match build_name {
+        Some(name) => format!("{GUIDE_DESCRIPTION}\n{name}"),
+        None => GUIDE_DESCRIPTION.to_owned(),
+    };
+    json!({"name": GUIDE_NAME, "author": GUIDE_AUTHOR, "description": description, "passives": passives})
 }
 
 /// A standalone reference of the planner's intended ascendancy. Its
@@ -1803,9 +1808,12 @@ fn existing_guide(path: &Path) -> Result<Option<Vec<u8>>> {
             let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
                 anyhow::anyhow!("Refusing to overwrite an unrecognized OverExile.build file")
             })?;
+            let description = value["description"].as_str().unwrap_or_default();
+            let managed = description == GUIDE_DESCRIPTION
+                || (value["name"].as_str() == Some(GUIDE_NAME)
+                    && description.lines().next() == Some(GUIDE_DESCRIPTION));
             ensure!(
-                value["author"].as_str() == Some(GUIDE_AUTHOR)
-                    && value["description"].as_str() == Some(GUIDE_DESCRIPTION),
+                value["author"].as_str() == Some(GUIDE_AUTHOR) && managed,
                 "Refusing to overwrite an existing guide not owned by OverExile"
             );
             Ok(Some(bytes))
@@ -1822,12 +1830,26 @@ pub fn write_native_guide(
     selection: &BuildSelection,
     graph: &TreeGraph,
 ) -> Result<PathBuf> {
-    let guide = native_guide(selection, graph)?;
-    let mut bytes = serde_json::to_vec_pretty(&guide)?;
-    bytes.push(b'\n');
-    fs::create_dir_all(directory).context("Cannot create the BuildPlanner directory")?;
+    persist_guide(directory, Some(native_guide(selection, graph)?))
+}
+
+/// Clear stale recommendations in place so PoE2 can keep this guide selected.
+pub fn clear_native_passives(directory: &Path) -> Result<()> {
+    persist_guide(directory, None).map(|_| ())
+}
+
+fn persist_guide(directory: &Path, guide: Option<Value>) -> Result<PathBuf> {
+    if guide.is_some() {
+        fs::create_dir_all(directory).context("Cannot create the BuildPlanner directory")?;
+    }
     let path = directory.join(GUIDE_FILENAME);
     let previous = existing_guide(&path)?;
+    if guide.is_none() && previous.is_none() {
+        return Ok(path);
+    }
+    let guide = guide.unwrap_or_else(|| guide_document(None, Vec::new()));
+    let mut bytes = serde_json::to_vec_pretty(&guide)?;
+    bytes.push(b'\n');
     if previous.as_ref() == Some(&bytes) {
         return Ok(path);
     }
@@ -2476,7 +2498,11 @@ mod tests {
     fn guide_uses_documented_passive_ids_and_weapon_sets_not_graph_ids() {
         let graph = TreeGraph::from_json(&graph_json()).unwrap();
         let guide = native_guide(&selection(), &graph).unwrap();
-        assert_eq!(guide["name"], "Fixture Build");
+        assert_eq!(guide["name"], "OverExile");
+        assert!(guide["description"]
+            .as_str()
+            .unwrap()
+            .contains("Fixture Build"));
         assert_eq!(guide["ascendancy"], "Warrior1");
         assert_eq!(
             guide["passives"],
@@ -2822,19 +2848,28 @@ mod tests {
         fs::write(&owned, unrelated).unwrap();
         assert!(write_native_guide(&dir, &selection(), &graph).is_err());
         assert_eq!(fs::read(&owned).unwrap(), unrelated);
-        fs::remove_file(&owned).unwrap();
+        // Existing installations used the selected build as the game's display name.
+        let legacy = json!({"name":"Old stage","author":GUIDE_AUTHOR,
+            "description":GUIDE_DESCRIPTION,"passives":["old_node"]});
+        fs::write(&owned, legacy.to_string()).unwrap();
         let path = write_native_guide(&dir, &selection(), &graph).unwrap();
         assert_eq!(path, owned);
         let first = fs::read(&path).unwrap();
         let mut changed = selection();
-        changed.name = "changed".into();
+        changed.id = "another-build".into();
+        changed.name = "Second build".into();
+        changed.nodes = vec![11];
+        changed.weapon_sets.clear();
         write_native_guide(&dir, &changed, &graph).unwrap();
         let second = fs::read(&path).unwrap();
         assert_ne!(first, second);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&second).unwrap()["name"],
-            "changed"
-        );
+        let second: Value = serde_json::from_slice(&second).unwrap();
+        assert_eq!(second["name"], "OverExile");
+        assert!(second["description"]
+            .as_str()
+            .unwrap()
+            .contains("Second build"));
+        assert_eq!(second["passives"], json!([{"id":"melee17","weapon_set":0}]));
         assert_eq!(fs::read(other).unwrap(), unrelated);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         assert_eq!(find_build_planner(Some(&dir)).unwrap(), dir);

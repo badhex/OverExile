@@ -4146,6 +4146,31 @@ mod tests {
     }
 
     #[test]
+    fn skill_points_with_weapon_sets_and_no_ascendancy_counter_expose_the_tree() {
+        let mut im = scene(1280, 720);
+        for y in 89..125 {
+            for x in 1110..1280 {
+                im.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        paint_side_control_stack(&mut im);
+        paint_native_search(&mut im, 95);
+        let surface = passive_tree_surface(&im).expect("skill points, weapon sets and search");
+        assert!(surface.can_project());
+        assert!(!surface.contains(1230., 113., 1280., 720., 0.));
+        assert!(surface.contains(1230., 152., 1280., 720., 0.));
+
+        // A search field at this height is insufficient if the rows above
+        // it are obscured by an unrecognized popup.
+        for y in 36..86 {
+            for x in 1110..1280 {
+                im.put_pixel(x, y, Rgb([2, 2, 2]));
+            }
+        }
+        assert!(passive_tree_surface(&im).is_none_or(|s| !s.can_project()));
+    }
+
+    #[test]
     fn compact_skill_points_and_search_open_the_starter_passive_tree() {
         let mut im = scene(1280, 720);
         // This layout has one Skill Points counter, followed directly by Search.

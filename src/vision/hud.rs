@@ -83,12 +83,21 @@ const UPPER: &[(f64, f64)] = &[
     (179., 165.),
 ];
 const COMPACT_UPPER: &[(f64, f64)] = &[UPPER[0], UPPER[1], UPPER[2], UPPER[3], (96., 165.)];
+const WEAPON_SETS_UPPER: &[(f64, f64)] = &[
+    UPPER[0],
+    UPPER[1],
+    UPPER[2],
+    UPPER[3],
+    UPPER[4],
+    (148., 165.),
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum PointLayout {
+pub(super) enum PointLayout {
     #[default]
     Full,
     SearchHidden,
+    WeaponSets,
     Compact,
 }
 
@@ -130,15 +139,15 @@ fn strips(profile: &[(f64, f64)]) -> impl Iterator<Item = (f64, f64, f64)> + '_ 
 }
 
 impl Hud {
-    pub(super) fn measure(image: &RgbImage, compact_scale: Option<f64>) -> Self {
+    pub(super) fn measure(image: &RgbImage, short_layout: Option<(f64, PointLayout)>) -> Self {
         let left = action_bar(image, false);
         let right = action_bar(image, true);
         let lower = [
             left.or(right).unwrap_or_default(),
             right.or(left).unwrap_or_default(),
         ];
-        let (upper, points) = match compact_scale {
-            Some(scale) => (Anchor { scale, inset: 0. }, PointLayout::Compact),
+        let (upper, points) = match short_layout {
+            Some((scale, layout)) => (Anchor { scale, inset: 0. }, layout),
             None => point_controls(image, lower[1]),
         };
         Self {
@@ -165,6 +174,7 @@ impl Hud {
         let profile = match self.points {
             PointLayout::Full => UPPER,
             PointLayout::SearchHidden => &UPPER[..UPPER.len() - 1],
+            PointLayout::WeaponSets => WEAPON_SETS_UPPER,
             PointLayout::Compact => COMPACT_UPPER,
         };
         strips(profile).map(move |(top, bottom, width)| {

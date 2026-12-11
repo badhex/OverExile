@@ -3637,7 +3637,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const grid=doc.createElement('div');
     grid.setAttribute('data-overexile-colors','');
     for (const [key,name] of Object.entries({
-      missing:'Needs allocation',incorrect:'Incorrect allocation',completed:'Allocated',search:'Search matches'
+      missing:'Needs allocation (PoE1\u00a0only)',incorrect:'Incorrect allocation',completed:'Allocated',search:'Search matches'
     })) {
       const row=doc.createElement('div'),label=doc.createElement('label'),field=doc.createElement('input');
       row.setAttribute('data-overexile-color-row','');

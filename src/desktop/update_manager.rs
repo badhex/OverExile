@@ -84,8 +84,8 @@ pub(super) fn relaunch_args(args: &[String]) -> Vec<String> {
             "--reimport" | "--inspect" | "--help" | "-h" | "--version" | "-V"
             | "--start-paused" => {}
             // Keep path values intact, even if a filename looks like a flag.
-            "--firefox-profile" | "--build-planner" | "--tree-data" | "--poe1-tree-data"
-            | "--data-dir" | "--backend" => {
+            "--firefox-profile" | "--build-planner" | "--guide-character" | "--tree-data"
+            | "--poe1-tree-data" | "--data-dir" | "--backend" => {
                 result.push(arg.clone());
                 if let Some(value) = args.next() {
                     result.push(value.clone());

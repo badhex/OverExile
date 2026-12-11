@@ -331,6 +331,7 @@ capture = """(() => {
    pending:localStorage.getItem('overexile:initial-build-pending'),
    hasColorKey:!!options.querySelector('[data-overexile-legend]'),
    colorFields:Object.fromEntries([...options.querySelectorAll('[data-overexile-color]')].map(e=>[e.dataset.overexileColor,e.value])),
+   colorLabels:Object.fromEntries([...options.querySelectorAll('[data-overexile-color]')].map(e=>[e.dataset.overexileColor,e.labels[0]?.textContent.replace(/\\s+/g,' ')])),
    nodeTooltipSwitches:[...options.querySelectorAll('[role=switch][data-overexile-node-tooltip]')].map(e=>[
      e.dataset.overexileNodeTooltip,e.getAttribute('aria-checked')==='true',realHit(e)]),
    allocatedToggleVisible:!!allocatedToggle&&getComputedStyle(allocatedToggle).display!=='none'&&getComputedStyle(allocatedToggle).visibility!=='hidden',
@@ -532,6 +533,8 @@ def config_section(state):
     assert state["settingsIndexPosition"]==["config-index-notes","config-index-party"],state["settingsIndexPosition"]
     assert state["actions"]==["Show allocated","Reset colors","Report bug"],state["actions"]
     assert not state["hasColorKey"], "Config contains a duplicate highlight color key"
+    assert state["colorLabels"] == {"missing":"Needs allocation (PoE1 only)", "incorrect":"Incorrect allocation",
+                                    "completed":"Allocated", "search":"Search matches"}, state["colorLabels"]
 
 def report_bug_open(state,requests=0):
     config_section(state)

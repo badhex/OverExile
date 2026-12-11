@@ -64,6 +64,8 @@ settings. Use smaller exports or the site's individual build import.
 Repeat this procedure for another browser profile to merge its library.
 Ordinary subsequent launches do not reapply the export.
 
+For a PoE2 build, the desktop app sets the saved guide for a single configured character or the one named by `--guide-character`. Check **Passive Skills → Build Planner → Active Build** if the game is already running. The app keeps `OverExile.build` in sync with the imported build and stage. In PoE1, OverExile draws the planned path on the game tree. [Passive-tree guidance](../docs/user-guide.md#actual-allocation-and-planning)
+
 ## What transfers
 
 The companion reads the selected game's device library and local active-build record after

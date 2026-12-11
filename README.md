@@ -10,7 +10,7 @@
 
 OverExile brings the live [Solved Exile planner](https://app.solvedexile.com/) into Path of Exile. See build calculations, notes, and passive-tree guidance alongside the game.
 
-OverExile 0.4.1 supports Path of Exile 1 and 2. It selects the Solved Exile planner for the active game and disables the other game’s Library filter.
+OverExile 0.4.5 selects the Solved Exile planner and build Library for the active game. PoE1 uses OverExile’s planned-path highlights. PoE2 uses its in-game Build Planner.
 
 **[Download](https://github.com/badhex/OverExile/releases)** · [User guide](docs/user-guide.md) · [Report a bug](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
 
@@ -19,7 +19,7 @@ OverExile 0.4.1 supports Path of Exile 1 and 2. It selects the Solved Exile plan
 - **Live planner:** Solved Exile's calculations, build selector, inspector, history, notes, items, and skills.
 - The **[Items overlay](#items-overlay)** shows your build’s equipped gear and stash beside your in-game inventory.
 - The **[Skills overlay](#skills-overlay)** shows the build’s skill and support gems beside your character’s skills.
-- **Actual allocation:** click-through guidance on the in-game passive tree. Cyan marks missing allocations; red marks incorrect allocations.
+- **Actual allocation** shows verified off-build allocations in red in either game. In PoE1, change the planned-path color under **Config → OverExile → Highlight colors → Needs allocation (PoE1 only)**. PoE2 supplies its own planned-passive colors.
 - **Planning:** edit builds in the complete Solved Exile planner. Switch back to Actual allocation without moving the game camera.
 - **Tree tracking:** automatic pan and zoom alignment, Node power for DPS, Defence, and Both, plus node search highlights.
 - The **[build importer](#build-importer)** accepts public build guides for the active game. Select **?** in the import screen to see supported sites and link types. You can also import saved builds from Firefox, Chrome, Chromium, Edge, and Opera.
@@ -33,13 +33,21 @@ OverExile uses rendered game pixels and public tree data. It does not read game 
 
 ![Live PoE2 passive tree with OverExile build paths, calculations, and DPS Node power highlights](assets/overexile-live-node-power.png)
 
-*Live PoE2 overlay with cyan planned paths and DPS Node power highlights.*
+*PoE2 with DPS Node power and OverExile’s optional cyan path overlay.*
+
+OverExile can select its guide for your next PoE2 launch. It uses the sole character in the game’s saved guide settings, or the character you name with `--guide-character "CharacterName"`. If PoE2 is already open, choose **Passive Skills → Build Planner → OverExile** to use it immediately.
+
+Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
+
+For release-triggered capture, launch OverExile with `--safe`. Dragging the tree hides OverExile’s colored marks until you release the mouse. Its planner windows stay visible.
 
 ### Build importer
 
 Open **Builds → Import → Import a guide**. Paste a public guide URL and select **Load guide**. [Supported sites and link types](https://github.com/badhex/OverExile/wiki/Builds-and-imports#guide-import-support-by-site)
 
 Choose **Import full guide as one build** to keep the stages together. Use the build’s loadout selector to switch stages. For one stage, choose a **Build variant** and select **Import selected variant**. Select **Save** to keep the new build.
+
+A supported guide URL on the first line of a saved build’s **Notes** links the build to its source. OverExile checks every 15 minutes by default. When the source changes, select **Update guide** beside **+ New**.
 
 <img src="https://raw.githubusercontent.com/badhex/OverExile/8b674d9c1535abe776b91e0a7af0e4806e596cdb9b4607f3edf0c386b0e430ce/docs/screenshots/overexile-build-importer.png" alt="Plant Druid Perfected in the importer, with options to import the full guide or its Act 1 variant" width="520">
 
@@ -75,14 +83,15 @@ Linux is the primary tested platform. Windows and macOS support is experimental.
 2. Extract the complete archive into its own writable folder. Keep the bundled files together.
 3. Follow `RUNTIME.md` to install the required runtime packages.
 4. Start the game in windowed or borderless mode. Launch OverExile.
-5. Open the passive tree and select your build in Solved Exile.
-6. Use **Planner** or **Game tree** beside **OverExile** to switch views. Select **OverExile** to open its section in **Config**.
+5. Open the passive tree and select your build in Solved Exile. In PoE2, check that **Build Planner → Active Build** shows **OverExile**.
+6. Use the **Game tree** switch beside **Compare** to switch views. The **OverExile** version button in the upper-right opens its section in **Config**.
 
 The tray menu can pause or resume the overlay and install verified updates. Save your build before you request a manual restart.
 
 ## Documentation
 
 - [User guide](docs/user-guide.md) — installation, controls, updates, and troubleshooting.
+- [Project wiki](https://github.com/badhex/OverExile/wiki) — illustrated setup, highlight colors, and in-game guides.
 - [Browser build import](browser-import/README.md) — import your saved builds from any supported browser.
 - [Development guide](docs/development.md) — build from source, architecture, tests, and release maintenance.
 
