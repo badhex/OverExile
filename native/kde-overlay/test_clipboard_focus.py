@@ -1189,7 +1189,8 @@ try:
         from test_guide_updates import exercise
         exercise(evaluate=evaluate, wait_until=wait_until, click=click, rect=rect, keys=keys,
                  copy=copy_from_external_source, requests=host_actions,
-                 send=send, screenshot=private_screenshot, root=root)
+                 send=send, navigation_state=lambda: (navigation_count, bool(loaded and latest)),
+                 screenshot=private_screenshot, root=root)
         raise SystemExit(0)
     welcome_game = '[data-testid="first-run-game-poe1"]'
     if rect(welcome_game):

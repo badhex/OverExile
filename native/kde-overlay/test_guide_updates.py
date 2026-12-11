@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 import zlib
 
 
-def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, screenshot, root):
+def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, navigation_state, screenshot, root):
     url = 'https://mobalytics.gg/poe-2/profile/p4wnyhof/builds/plant-druid-perfected'
     personal_name = 'Private named campaign'
     title = 'Private campaign guide'
@@ -176,7 +176,7 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, s
     assert result['tracked']['id'] == first['tracked']['id']
     screenshot().save(root / 'qa-guide-update.png')
 
-    previous_page = evaluate('performance.timeOrigin')
+    previous_navigation, _ = navigation_state()
     before_reload = len(requests)
     # Simulate a build arriving on a profile without its cached subscription.
     # A successful reload has only the planner's actual saved Notes to restore it.
@@ -185,8 +185,12 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, s
         if (key.startsWith('overexile:tracked-guide:v1:')) localStorage.removeItem(key);
       location.reload();
     })()""")
-    wait_until(lambda: evaluate('performance.timeOrigin') != previous_page and evaluate('!!window.__overexile'),
-               'The private planner did not reload', 35)
+    def reloaded():
+        navigation, ready = navigation_state()
+        return navigation > previous_navigation and ready
+
+    # The native host only accepts ready after loading the new document.
+    wait_until(reloaded, 'The reloaded private planner did not produce a native layout', 35)
     send('ready', ready=True)
 
     def recovered(s):
