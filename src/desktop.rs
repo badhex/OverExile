@@ -769,6 +769,15 @@ fn webview(
     Ok(built)
 }
 
+fn overlay_focusable(window: &Window, focusable: bool) {
+    #[cfg(target_os = "windows")]
+    if let Err(error) = platform::windows_overlay::focusable(window, focusable) {
+        eprintln!("Could not change overlay keyboard focus: {error}");
+    }
+    #[cfg(not(target_os = "windows"))]
+    window.set_focusable(focusable);
+}
+
 fn remaining_frame_time(interval: Duration, elapsed: Duration) -> Duration {
     interval.saturating_sub(elapsed)
 }
@@ -1495,6 +1504,13 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             .with_skip_taskbar(!options.planner_only)
             .with_rgba_visual(!options.planner_only);
     }
+    #[cfg(target_os = "windows")]
+    let window = if options.planner_only {
+        builder.build(&event_loop)?
+    } else {
+        platform::windows_overlay::build(builder, &event_loop)?
+    };
+    #[cfg(not(target_os = "windows"))]
     let window = builder.build(&event_loop)?;
     let surface = if options.planner_only {
         None
@@ -1637,7 +1653,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     game_focused, overlay_focused,
                 ) {
                     if !accepts_keyboard {
-                        window.set_focusable(true);
+                        overlay_focusable(&window, true);
                         accepts_keyboard = true;
                     }
                     if !search_hotkey.focus(&window, frame.target.as_ref().map(|g| g.id), timestamp) { return; }
@@ -1937,6 +1953,12 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                             native.set_ready(&window, false);
                             page_ready = false;
                         }
+                        // Wake WebView2 before waiting for its layout heartbeat. Its
+                        // child controller has a visibility lifecycle separate from the HWND.
+                        #[cfg(target_os = "windows")]
+                        if let Err(error) = platform::windows_overlay::browser_visible(&view, desired) {
+                            eprintln!("Could not change planner browser visibility: {error}");
+                        }
                         native.show(&window, desired);
                         visible = desired;
                         last_regions.clear();
@@ -1981,7 +2003,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     }));
                     let focusable = editing || (planner_focus && guide.is_none());
                     if accepts_keyboard != focusable {
-                        window.set_focusable(focusable);
+                        overlay_focusable(&window, focusable);
                         accepts_keyboard = focusable;
                         if editing && (game_focused || overlay_focus) {
                             window.set_focus();

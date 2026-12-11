@@ -22,6 +22,9 @@ mod release;
 #[cfg(target_os = "windows")]
 #[path = "release_windows.rs"]
 mod release;
+#[cfg(target_os = "windows")]
+#[path = "windows_overlay.rs"]
+pub(crate) mod windows_overlay;
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Clone, Copy, Default)]
@@ -210,8 +213,6 @@ impl Capture {
 pub struct NativeSurface {
     visibility: Cell<VisibilityGate>,
     game: Cell<Option<u64>>,
-    #[cfg(target_os = "windows")]
-    added_layer_style: Cell<bool>,
     #[cfg(target_os = "macos")]
     game_focused: Cell<bool>,
 }
@@ -221,8 +222,6 @@ impl NativeSurface {
         let surface = Self {
             visibility: Cell::new(VisibilityGate::default()),
             game: Cell::new(None),
-            #[cfg(target_os = "windows")]
-            added_layer_style: Cell::new(false),
             #[cfg(target_os = "macos")]
             game_focused: Cell::new(false),
         };
@@ -232,48 +231,7 @@ impl NativeSurface {
 
     #[cfg(target_os = "windows")]
     fn ignore_cursor(&self, window: &Window, ignore: bool) -> Result<()> {
-        use tao::platform::windows::WindowExtWindows;
-        use windows_sys::Win32::{
-            Foundation::{GetLastError, SetLastError, HWND},
-            UI::WindowsAndMessaging::*,
-        };
-        let hwnd = window.hwnd() as HWND;
-        // Change only hit-testing flags. A Tao window style update also
-        // shows or hides the window and interferes with nonactivating reveal.
-        unsafe {
-            let original = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            let mut style = original;
-            if ignore {
-                style |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
-            } else {
-                style &= !WS_EX_TRANSPARENT;
-                if self.added_layer_style.get() {
-                    style &= !WS_EX_LAYERED;
-                }
-            }
-            if style != original {
-                SetLastError(0);
-                if SetWindowLongW(hwnd, GWL_EXSTYLE, style as i32) == 0 && GetLastError() != 0 {
-                    return Err(std::io::Error::last_os_error().into());
-                }
-                if ignore && original & WS_EX_LAYERED == 0 {
-                    self.added_layer_style.set(true);
-                }
-                if !ignore {
-                    self.added_layer_style.set(false);
-                }
-                SetWindowPos(
-                    hwnd,
-                    HWND_TOP,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
-        }
-        Ok(())
+        windows_overlay::ignore_cursor(window, ignore)
     }
 
     #[cfg(target_os = "macos")]

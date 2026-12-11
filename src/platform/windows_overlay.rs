@@ -1,0 +1,279 @@
+//! Keep the WebView2 compositor attached to the same native surface as the
+//! cursor crosses planner controls or the passive screen is hidden and shown.
+use anyhow::{Context, Result};
+use tao::{
+    event_loop::EventLoopWindowTarget,
+    platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
+    window::{Window, WindowBuilder},
+};
+use windows_sys::Win32::{
+    Foundation::{GetLastError, SetLastError, HWND},
+    UI::WindowsAndMessaging::*,
+};
+
+pub(crate) fn build<T: 'static>(
+    builder: WindowBuilder,
+    target: &EventLoopWindowTarget<T>,
+) -> Result<Window> {
+    // Tao normally registers its HWND class with CS_OWNDC. Win32 forbids
+    // layered windows on that class. Configure a class exclusive to our
+    // overlay before creating the window that will actually host WebView2.
+    let builder = builder
+        .with_window_classname("OverExileWebOverlay")
+        .with_no_redirection_bitmap(true);
+    let template = builder
+        .clone()
+        .with_visible(false)
+        .with_focused(false)
+        .build(target)?;
+    let hwnd = template.hwnd() as HWND;
+    let style = unsafe { GetClassLongW(hwnd, GCL_STYLE) };
+    if style & (CS_OWNDC | CS_CLASSDC) != 0 {
+        unsafe {
+            SetLastError(0);
+            if SetClassLongW(hwnd, GCL_STYLE, (style & !(CS_OWNDC | CS_CLASSDC)) as i32) == 0
+                && GetLastError() != 0
+            {
+                return Err(std::io::Error::last_os_error())
+                    .context("configure the overlay window class");
+            }
+        }
+    }
+    drop(template);
+    let window = builder.build(target)?;
+    let hwnd = window.hwnd() as HWND;
+    set_flag(hwnd, WS_EX_LAYERED | WS_EX_TRANSPARENT, true)?;
+    Ok(window)
+}
+
+fn set_flag(hwnd: HWND, flag: u32, enabled: bool) -> Result<()> {
+    unsafe {
+        let original = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let desired = if enabled {
+            original | flag
+        } else {
+            original & !flag
+        };
+        if desired != original {
+            SetLastError(0);
+            if SetWindowLongW(hwnd, GWL_EXSTYLE, desired as i32) == 0 && GetLastError() != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn ignore_cursor(window: &Window, ignore: bool) -> Result<()> {
+    set_flag(window.hwnd() as HWND, WS_EX_TRANSPARENT, ignore)
+}
+
+pub(crate) fn focusable(window: &Window, focusable: bool) -> Result<()> {
+    // Tao's general style setter also replaces the layering, visibility and
+    // z-order flags. Only touch activation on this manually positioned host.
+    set_flag(window.hwnd() as HWND, WS_EX_NOACTIVATE, !focusable)
+}
+
+pub(crate) fn browser_visible(view: &wry::WebView, visible: bool) -> wry::Result<()> {
+    if visible {
+        view.set_background_color((0, 0, 0, 0))?;
+    }
+    view.set_visible(visible)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{GameTarget, NativeSurface};
+    use overexile::{game::Game, overlay::Viewport};
+    use std::{
+        cell::Cell,
+        ptr,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+    use tao::{
+        dpi::{PhysicalPosition, PhysicalSize},
+        event_loop::{EventLoop, EventLoopBuilder},
+        platform::windows::EventLoopBuilderExtWindows,
+    };
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{GetDC, GetPixel, ReleaseDC},
+    };
+    use wry::{WebContext, WebViewBuilder};
+
+    fn event_loop() -> EventLoop<()> {
+        EventLoopBuilder::new().with_any_thread(true).build()
+    }
+
+    #[test]
+    fn pointer_and_keyboard_transitions_preserve_the_windows_compositor() {
+        let events = event_loop();
+        let window = build(
+            WindowBuilder::new()
+                .with_visible(false)
+                .with_focused(false)
+                .with_transparent(true)
+                .with_focusable(false),
+            &events,
+        )
+        .unwrap();
+        let hwnd = window.hwnd() as HWND;
+        let style = || unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 };
+        assert_eq!(
+            unsafe { GetClassLongW(hwnd, GCL_STYLE) } & (CS_CLASSDC | CS_OWNDC),
+            0
+        );
+        let fixed = style() & !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+        assert_ne!(fixed & WS_EX_LAYERED, 0);
+        for ignore in [true, false, true, false] {
+            ignore_cursor(&window, ignore).unwrap();
+            focusable(&window, !ignore).unwrap();
+            assert_eq!(style() & WS_EX_TRANSPARENT != 0, ignore);
+            assert_eq!(style() & WS_EX_NOACTIVATE != 0, ignore);
+            assert_eq!(style() & !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE), fixed);
+            assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
+        }
+    }
+
+    fn until(label: &str, mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            if condition() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{label}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn pixel(x: i32, y: i32) -> u32 {
+        unsafe {
+            let dc = GetDC(ptr::null_mut());
+            let color = GetPixel(dc, x, y);
+            ReleaseDC(ptr::null_mut(), dc);
+            color
+        }
+    }
+
+    #[test]
+    fn windows_tree_reopen_keeps_game_pixels_and_planner_controls_visible() {
+        // The pixel test presents windows. Only run it on a hosted test desktop
+        // or a Windows seat explicitly set aside for this test.
+        let hosted = std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+            && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
+        if !hosted && std::env::var("OVEREXILE_TEST_WINDOWS_DESKTOP").as_deref() != Ok("1") {
+            eprintln!("Set OVEREXILE_TEST_WINDOWS_DESKTOP=1 on an isolated WebView2 desktop for the pixel test.");
+            return;
+        }
+        let events = event_loop();
+        let viewport = Viewport {
+            x: 45,
+            y: 50,
+            width: 480,
+            height: 330,
+        };
+        let base = WindowBuilder::new()
+            .with_decorations(false)
+            .with_focused(false)
+            .with_position(PhysicalPosition::new(viewport.x, viewport.y))
+            .with_inner_size(PhysicalSize::new(viewport.width, viewport.height));
+        let game = base
+            .clone()
+            .with_title("Game fixture")
+            .with_background_color((35, 112, 163, 255))
+            .build(&events)
+            .unwrap();
+        let game_hwnd = game.hwnd() as HWND;
+        unsafe {
+            SetWindowPos(
+                game_hwnd,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        let x = viewport.x + 200;
+        let y = viewport.y + 100;
+        let background = 0x00a37023;
+        until("game fixture is present on the Windows desktop", || {
+            pixel(x, y) == background
+        });
+        let overlay = build(
+            base.with_title("Overlay fixture")
+                .with_transparent(true)
+                .with_visible(false),
+            &events,
+        )
+        .unwrap();
+        let hwnd = overlay.hwnd() as HWND;
+        let native = NativeSurface::new(&overlay).unwrap();
+        let target = GameTarget {
+            id: game_hwnd as usize as u64,
+            game: Game::Poe2,
+            viewport,
+            focused: true,
+        };
+        native.follow_game(&overlay, Some(&target));
+        native.configure(&overlay, viewport);
+        let profile = tempfile::tempdir().unwrap();
+        let mut context = WebContext::new(Some(profile.path().to_owned()));
+        let loaded = Rc::new(Cell::new(false));
+        let flag = loaded.clone();
+        let view=WebViewBuilder::new_with_web_context(&mut context)
+            .with_transparent(true).with_background_color((0,0,0,0)).with_focused(false)
+            .with_html(r#"<style>html,body{background:transparent;margin:0}header{height:45px;background:#37b44d}aside{position:absolute;left:70px;top:75px;width:80px;height:60px;background:#f04040}</style><header id="bar"></header><aside id="tip" hidden></aside>"#)
+            .with_on_page_load_handler(move|event,_|{if matches!(event,wry::PageLoadEvent::Finished){flag.set(true)}})
+            .build(&overlay).unwrap();
+        until("fixture page loaded", || loaded.get());
+        for attempt in 0..3 {
+            browser_visible(&view, true).unwrap();
+            native.show(&overlay, true);
+            native.set_ready(&overlay, true);
+            until(
+                "planner controls and underlying game should both be visible",
+                || pixel(x, viewport.y + 15) == 0x004db437 && pixel(x, y) == background,
+            );
+            let point = POINT { x, y };
+            ignore_cursor(&overlay, true).unwrap();
+            until(
+                "game receives passive hover",
+                || unsafe { WindowFromPoint(point) } == game_hwnd,
+            );
+            ignore_cursor(&overlay, false).unwrap();
+            until(
+                "planner accepts interactive selection",
+                || unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) } == hwnd,
+            );
+            view.evaluate_script("document.getElementById('tip').hidden=false")
+                .unwrap();
+            until(
+                "hover card displays while the open tree stays transparent",
+                || pixel(viewport.x + 90, y) == 0x004040f0 && pixel(x, y) == background,
+            );
+            view.evaluate_script("document.getElementById('tip').hidden=true")
+                .unwrap();
+            until("moving off the passive reveals the game", || {
+                pixel(viewport.x + 90, y) == background
+            });
+            native.set_ready(&overlay, false);
+            native.show(&overlay, false);
+            browser_visible(&view, false).unwrap();
+            until("closing the tree reveals the game", || {
+                pixel(x, viewport.y + 15) == background
+            });
+            eprintln!("Verified Windows passive hide/show cycle {}", attempt + 1);
+        }
+    }
+}
