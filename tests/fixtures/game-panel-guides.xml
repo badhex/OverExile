@@ -23,7 +23,7 @@ Implicits: 0</Item>
   </Items>
   <Skills activeSkillSet="1">
     <SkillSet id="1" title="Guide gems">
-      <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true" label="Lightning Arrow">
+      <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true" label="Lightning Arrow with Scattershot for clearing large packs">
         <Gem nameSpec="Lightning Arrow" enabled="true" level="2"/>
         <Gem nameSpec="Scattershot" enabled="true" level="1"/>
       </Skill>

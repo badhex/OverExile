@@ -39,6 +39,8 @@ In PoE1, open **Inventory** (default **I**). The lower-left edge has **Items gui
 
 In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just below the gold total at the panel’s left edge. In **Skills**, select **Skills guide** at the same height on the panel’s right edge. The selected section opens near the middle of the game window. Browsing the guide keeps keyboard focus in PoE2. Select a text field to type into the guide.
 
+Open an uncut gem to bring up **Gemcutting**, then select **Skills guide** beside its title. The guide uses the side with more room and keeps the category tabs and gem grid accessible. In both Skills and Gemcutting, scroll down through the skill groups. Long skill names and group labels wrap within each card.
+
 Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 
 The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.

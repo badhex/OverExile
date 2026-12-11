@@ -1333,9 +1333,10 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
         );
 
         println!(
-            "Inventory: {} · Skills: {}",
+            "Inventory: {} · Skills: {} · Gemcutting: {}",
             panels.inventory.is_some(),
-            panels.skills.is_some()
+            panels.skills.is_some(),
+            panels.gemcutting.is_some()
         );
         return Ok(SessionEnd::Quit);
     }

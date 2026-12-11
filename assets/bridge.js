@@ -1741,18 +1741,21 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         (opening!==null && (!Number.isSafeInteger(opening) || opening<1))) return false;
     if (value!==null && (!value || !['inventory','skills'].includes(value.kind) ||
         !validAnchor(value.anchor) || (value.opposite_anchor!=null && !validAnchor(value.opposite_anchor)))) return false;
+    const space=value?.gemcutting_space;
+    if (space!=null && (selectedGame!=='poe2' || value.kind!=='skills' || !validAnchor(space) ||
+        space[0]>=space[1] || !space.includes(value.edge))) return false;
     const fraction=n=>Number.isFinite(n)&&n>=0&&n<=1?n:null;
     guideLaunchers=[];
     if (value) {
       const edge=fraction(value.edge),oppositeEdge=fraction(value.opposite_edge);
-      const primary={kind:value.kind,side:value.kind,anchor:[...value.anchor],edge,oppositeEdge};
+      const primary={kind:value.kind,side:value.kind,anchor:[...value.anchor],edge,oppositeEdge,space};
       if (selectedGame==='poe1' && value.inventory_skills===true && value.kind==='inventory') {
         guideLaunchers.push({...primary,stack:0},{...primary,kind:'skills',stack:1});
       } else {
         guideLaunchers.push(primary);
         if (value.opposite_anchor) {
           const side=value.kind==='inventory'?'skills':'inventory';
-          guideLaunchers.push({kind:side,side,anchor:[...value.opposite_anchor],edge:oppositeEdge,oppositeEdge:edge});
+          guideLaunchers.push({kind:side,side,anchor:[...value.opposite_anchor],edge:oppositeEdge,oppositeEdge:edge,space});
         }
       }
       clearCameraSync();
@@ -1813,6 +1816,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   function guideBounds(viewport,gamePanel) {
     const [width,height]=viewport, inventory=gamePanel.side==='inventory';
+    if (gamePanel.space) {
+      const left=Math.ceil(gamePanel.space[0]*width),right=Math.floor(gamePanel.space[1]*width);
+      const toggle=guideToggles.get('skills')?.getBoundingClientRect();
+      const top=Math.min(height,Math.ceil(toggle?.bottom || 0)+6);
+      return {x:left,y:top,width:Math.max(0,right-left),height:height-top};
+    }
     const edge=gamePanel.edge!==null?gamePanel.edge*width:
       gamePanel.anchor[0]*width + (inventory?-.015:.015)*height;
     const opposite=(gamePanel.oppositeEdge ?? (inventory?0:1))*width;
@@ -1917,7 +1926,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       guideToggles.delete(kind);
     }
     for (const panel of guideLaunchers) {
-      const {kind,anchor}=panel, leftPanel=panel.side==='skills';
+      const {kind,anchor}=panel;
+      const alignEnd=panel.space && kind==='skills'?panel.edge===panel.space[1]:panel.side==='skills';
       let button=guideToggles.get(kind);
       if (!button) {
         button=doc.createElement('button');
@@ -1949,11 +1959,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       if (caption.textContent!==label) caption.textContent=label;
       const [w,h]=viewport, x=anchor[0]*w;
       // The native shop and hotbar start just to the right of this strip.
-      setCss(button,'max-width',(stacked?Math.min(w-x,.11*h):leftPanel?x:w-x)+'px');
+      const available=panel.space && kind==='skills'?(panel.space[1]-panel.space[0])*w:alignEnd?x:w-x;
+      setCss(button,'max-width',(stacked?Math.min(w-x,.11*h):available)+'px');
       const r=button.getBoundingClientRect();
       const spacing=stacked?r.height+4:0;
       const top=Math.max(0,Math.min(h-r.height-spacing,anchor[1]*h));
-      setPosition(button,Math.max(0,Math.min(w-r.width,leftPanel?x-r.width:x)),
+      setPosition(button,Math.max(0,Math.min(w-r.width,alignEnd?x-r.width:x)),
         top+(panel.stack===1?spacing:0));
     }
   }
@@ -2000,14 +2011,14 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     let frame=null, guideScroll=null;
     if (guidePane && safe.width>48) {
       const padding=8, gutter=12;
-      const center=gamePanel.oppositeEdge===null?viewport[0]/2:safe.x+safe.width/2;
+      const center=gamePanel.space || gamePanel.oppositeEdge!==null?safe.x+safe.width/2:viewport[0]/2;
       // With one measured edge, leave matching space for an opposite pane
       // when a readable guide can still fit at the center of the screen.
       const centeredWidth=2*(Math.min(center-safe.x,safe.x+safe.width-center)-gutter);
       const desiredWidth=Math.max(320,Math.min(Math.floor(viewport[0]/3),centeredWidth));
       const frameWidth=Math.min(816,desiredWidth,safe.width-2*gutter);
       const width=frameWidth-2*padding;
-      const maxHeight=(kind==='inventory'?viewport[1]-2*gutter:Math.min(860,Math.floor(viewport[1]*.82)))-2*padding;
+      const maxHeight=Math.min(safe.height-2*gutter,kind==='inventory'?viewport[1]:Math.min(860,Math.floor(viewport[1]*.82)))-2*padding;
       const x=Math.round(Math.max(safe.x+gutter,Math.min(center-frameWidth/2,safe.x+safe.width-frameWidth-gutter)));
       const left=x+padding;
       // Clicking a real item or gem updates the site's Inspector. Keep its
@@ -2040,7 +2051,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         const toolbarHeight=skillList.parentElement.getBoundingClientRect().top-guidePane.getBoundingClientRect().top;
         height=Math.min(maxHeight,Math.max(80,Math.ceil(toolbarHeight+skillList.scrollHeight)));
       }
-      const top=Math.round((viewport[1]-height)/2);
+      const top=Math.round(safe.y+(safe.height-height)/2);
       setCss(root,'--oe-guide-height',height+'px');
       setCss(root,'--oe-guide-top',top+'px');
       frame={x,y:top-padding,width:frameWidth,height:height+2*padding};

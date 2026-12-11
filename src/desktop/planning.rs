@@ -3579,6 +3579,7 @@ mod tests {
             opposite_edge: Some(0.65),
             opposite_anchor: Some([0.66, 0.83]),
             inventory_skills: false,
+            gemcutting_space: None,
             tree: true,
         });
         assert!(

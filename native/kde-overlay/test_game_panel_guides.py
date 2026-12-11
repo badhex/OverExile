@@ -365,6 +365,31 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     passthrough(260, 540, 'Native skills panel')
     screenshot().save(root / 'qa-guide-skills.png')
 
+    for left, right, edge in ((.72, 1., .72), (0., .19, .19)):
+        picker = {'kind': 'skills', 'anchor': [edge, .05], 'edge': edge,
+                  'gemcutting_space': [left, right]}
+        evaluate('window.__overexile.setGamePanel(' + json.dumps(picker) + ')')
+        def beside_picker():
+            frame = snapshot().get('guide_frame')
+            return frame and frame['x'] >= left * width - 1 and frame['x'] + frame['width'] <= right * width + 1
+        wait_until(beside_picker, 'Skills guide overlaps the native Gemcutting window')
+        assert stacked_skills()
+        assert evaluate("""(() => {
+            const list = document.querySelector('#tabpanel-skills [data-skills-list]');
+            const label = list.querySelector('[data-testid="skills-group-label-0"]');
+            const names = [...list.querySelectorAll('[data-head-skill], [data-gem-name]'), label];
+            return label.textContent.includes('clearing large packs') &&
+                names.every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 &&
+                                  el.scrollHeight <= el.clientHeight + 1) &&
+                list.parentElement.scrollWidth <= list.parentElement.clientWidth + 1;
+        })()"""), 'Gem names and group labels must fit without horizontal scrolling'
+        for field in ('rects', 'panel_rects'):
+            assert all(r['x'] >= left * width - 1 and r['x'] + r['width'] <= right * width + 1
+                       for r in snapshot()[field]), 'Guide captures clicks or paints over Gemcutting'
+        passthrough(width // 2, height // 2, 'Gemcutting grid')
+        inspector(gem, 'Lightning Arrow', 'inspector-gem-level')
+
+    context('skills', opposite_edge=.65)
     click(toggle + '[aria-expanded=true]')
     closed('skills')
     context(None)
