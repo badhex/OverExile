@@ -1406,6 +1406,7 @@ struct IconRadii {
 enum FrameEvidence {
     Allocated,
     Unallocated(f64),
+    Available(f64),
     Unknown,
 }
 
@@ -1618,6 +1619,15 @@ fn gold_rim_pixel(rgb: [u8; 3]) -> bool {
     warm_rim_pixel(rgb) && g - b >= r - g
 }
 
+fn copper_rim_pixel(rgb: [u8; 3]) -> bool {
+    let [r, g, b] = rgb.map(i32::from);
+    let green_to_blue = g - b;
+    r >= 50
+        && r - b >= 24
+        && green_to_blue >= 8
+        && (green_to_blue + 3..=3 * green_to_blue).contains(&(r - g))
+}
+
 /// A bright annular glyph can sit inside an inactive bronze border.
 /// Require actual enclosing-rim evidence for this veto: an unrelated
 /// blue jewel radius or the dark exterior of an ornate active frame
@@ -1771,10 +1781,8 @@ fn allocated_icon_frame(
             .any(|(dx, dy)| centered(dx, dy))
 }
 
-/// A rendered inactive passive has a desaturated metal rim enclosing
-/// its (sometimes quite bright) inset emblem. This is independent proof
-/// of non-allocation when a short incident link has no readable corridor
-/// or a class-start endpoint is not a playable node.
+/// An unspent PoE2 passive has a muted metal rim, or a pulsing copper
+/// rim when a point is available. Both enclose a distinct inset emblem.
 fn inactive_icon_frame(
     image: &RgbImage,
     p: Point,
@@ -1783,7 +1791,8 @@ fn inactive_icon_frame(
     scale: f64,
     separation: f64,
     surface: TreeSurface,
-) -> Option<f64> {
+    has_neighbor: bool,
+) -> Option<FrameEvidence> {
     let (w, h) = (f64::from(image.width()), f64::from(image.height()));
     let minimum = (radii.outer - 0.75 * unit)
         .max(2.25 * unit)
@@ -1798,7 +1807,7 @@ fn inactive_icon_frame(
         if !surface.contains(center.x, center.y, w, h, reach)
             || surface.tooltip_occludes(center.x, center.y, w, h, radii.outer * 1.5)
         {
-            return false;
+            return None;
         }
         // Require a real inset emblem, not a dim blob in the background.
         // Inspect the entire core, not only the brightest/least saturated
@@ -1806,6 +1815,7 @@ fn inactive_icon_frame(
         // remain unknown without their own positive allocation evidence.
         let core = radius * 0.78;
         let mut glyph = false;
+        let mut distinct_glyph = false;
         for y in (center.y - core).ceil() as u32..=(center.y + core).floor() as u32 {
             for x in (center.x - core).ceil() as u32..=(center.x + core).floor() as u32 {
                 if (f64::from(x) - center.x).powi(2) + (f64::from(y) - center.y).powi(2)
@@ -1817,18 +1827,20 @@ fn inactive_icon_frame(
                 let high = rgb[0].max(rgb[1]).max(rgb[2]);
                 let low = rgb[0].min(rgb[1]).min(rgb[2]);
                 if high > 215 || high - low > 120 {
-                    return false;
+                    return None;
                 }
                 glyph |= high >= 105;
+                distinct_glyph |= high >= 105 && !copper_rim_pixel(rgb);
             }
         }
         if !glyph {
-            return false;
+            return None;
         }
-        let mut dim = 0;
+        let allow_copper = has_neighbor && distinct_glyph;
+        let mut dim = 0u16;
+        let mut copper = 0u16;
         let mut gold = 0;
         let mut bright = 0;
-        let mut quadrants = [0; 4];
         let low = (radius * 0.62).max(radius - 1.1 * unit);
         let high = radius + 0.55 * unit;
         for (i, (ux, uy)) in RING_DIRECTIONS.into_iter().enumerate() {
@@ -1837,11 +1849,18 @@ fn inactive_icon_frame(
             let mut supported = false;
             let mut hot = false;
             let mut vivid = false;
+            let mut copper_rim = false;
+            let mut gold_rim = false;
             for j in 0..=6 {
                 let rgb = sample(low + (high - low) * f64::from(j) / 6.);
                 let [r, g, b] = rgb.map(i32::from);
                 let hi = r.max(g).max(b);
                 let spread = hi - r.min(g).min(b);
+                let contrast = luminance(rgb) - outside;
+                if allow_copper {
+                    copper_rim |= copper_rim_pixel(rgb) && contrast >= 5;
+                    gold_rim |= gold_rim_pixel(rgb);
+                }
                 hot |= warm_rim_pixel(rgb);
                 vivid |= hi >= 120 && (spread >= 50 || luminance(rgb) > 115);
                 // At far zoom the thin bronze rim antialiases to grey,
@@ -1853,7 +1872,7 @@ fn inactive_icon_frame(
                     && g >= b - 7
                     && r >= b - 9
                     && !warm_rim_pixel(rgb)
-                    && luminance(rgb) - outside >= 5;
+                    && contrast >= 5;
             }
             // A darker band inside an active gold frame is not
             // independent dim proof. Check the adjacent outer pixels too.
@@ -1861,24 +1880,44 @@ fn inactive_icon_frame(
                 let rgb = sample(r);
                 hot |= warm_rim_pixel(rgb);
                 vivid |= possible_active_pixel(rgb);
+                gold_rim |= allow_copper && gold_rim_pixel(rgb);
             }
-            dim += usize::from(supported);
-            quadrants[i / 4] += usize::from(supported);
+            if supported {
+                dim |= 1 << i;
+            }
+            if copper_rim && !gold_rim {
+                copper |= 1 << i;
+            }
             gold += usize::from(hot);
             bright += usize::from(vivid);
-            if gold > 2 || bright > 3 || dim + 15 - i < 12 {
-                return false;
+            let remaining = (15 - i) as u32;
+            if (gold > 2 || bright > 3 || dim.count_ones() + remaining < 12)
+                && (!allow_copper || copper.count_ones() + remaining < 12)
+            {
+                return None;
             }
         }
-        dim >= 12 && quadrants.iter().all(|&n| n >= 2)
+        let encloses_glyph = |sectors: u16| {
+            sectors.count_ones() >= 12
+                && [0, 4, 8, 12]
+                    .into_iter()
+                    .all(|shift| (sectors & (0xf << shift)).count_ones() >= 2)
+        };
+        if encloses_glyph(copper) {
+            Some(FrameEvidence::Available(radius))
+        } else if gold <= 2 && bright <= 3 && encloses_glyph(dim) {
+            Some(FrameEvidence::Unallocated(radius))
+        } else {
+            None
+        }
     };
     // Search close to the independently measured outer rim. A few
     // subpixel variants account for direct 2x capture of a thin frame.
     let fit = |center: Point| {
         let mut radius = minimum;
         while radius <= maximum + 0.001 {
-            if candidate(center, radius) {
-                return Some(radius);
+            if let Some(frame) = candidate(center, radius) {
+                return Some(frame);
             }
             radius += step;
         }
@@ -1886,11 +1925,11 @@ fn inactive_icon_frame(
     };
     fit(p).or_else(|| {
         for (dx, dy) in [(-0.4, 0.), (0.4, 0.), (0., -0.4), (0., 0.4)] {
-            if let Some(radius) = fit(Point {
+            if let Some(frame) = fit(Point {
                 x: p.x + dx * unit,
                 y: p.y + dy * unit,
             }) {
-                return Some(radius);
+                return Some(frame);
             }
         }
         None
@@ -3206,17 +3245,27 @@ fn scan_allocations(
         } else if observed_edge && all_dim && muted {
             FrameEvidence::Unknown
         } else {
-            inactive_icon_frame(image, p, r, unit, registration.scale, separation, surface)
-                .map_or(FrameEvidence::Unknown, FrameEvidence::Unallocated)
+            inactive_icon_frame(
+                image,
+                p,
+                r,
+                unit,
+                registration.scale,
+                separation,
+                surface,
+                observed_edge,
+            )
+            .unwrap_or(FrameEvidence::Unknown)
         };
         let inactive_frame = match frame {
-            FrameEvidence::Unallocated(radius) => {
+            FrameEvidence::Unallocated(radius) | FrameEvidence::Available(radius) => {
                 node.neighbors.iter().all(|&id| {
                     if mastery(&id) {
                         return true;
                     }
                     let k = key(node.id, id);
-                    if classic_surface && links.get(&k) == Some(&LinkEvidence::Dim) {
+                    let dim_link = links.get(&k) == Some(&LinkEvidence::Dim);
+                    if classic_surface && dim_link {
                         return true;
                     }
                     if id == node.id || ambiguous.contains(&id) || ambiguous_edges.contains(&k) {
@@ -3254,11 +3303,18 @@ fn scan_allocations(
                         }
                         if (-offsets..=offsets).any(|offset| {
                             let offset = band * f64::from(offset) / f64::from(offsets.max(1));
-                            possible_active_pixel(sample_rgb(
+                            let rgb = sample_rgb(
                                 image,
                                 point.x + normal.x * offset,
                                 point.y + normal.y * offset,
-                            ))
+                            );
+                            // At far zoom the copper pulse can spill one sampled
+                            // pixel past its measured rim onto a verified dim path.
+                            let rim_pixel = matches!(frame, FrameEvidence::Available(_))
+                                && dim_link
+                                && d <= start + unit
+                                && copper_rim_pixel(rgb);
+                            possible_active_pixel(rgb) && !rim_pixel
                         }) {
                             return false;
                         }
@@ -6295,6 +6351,82 @@ mod tests {
                     "rim {rim:?} at scale {scale}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn poe2_available_passive_stays_unallocated_through_its_copper_pulse() {
+        let nodes = [
+            WorldNode {
+                id: 1,
+                x: 0.,
+                y: 0.,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 300.,
+                y: 0.,
+                neighbors: vec![1],
+            },
+        ];
+        for scale in [0.072, 0.162] {
+            let reg = Registration {
+                scale,
+                tx: 450.3,
+                ty: 240.2,
+                confidence: 1.,
+            };
+            let p = reg.position(0., 0.);
+            let q = reg.position(300., 0.);
+            let passive = |rim, glyph, link| {
+                let mut image = scene(1280, 720);
+                paint_link(&mut image, p, q, link);
+                paint_passive_frame(&mut image, p, 53. * scale, rim, glyph);
+                paint_passive_frame(&mut image, q, 53. * scale, [144, 124, 81], [85, 72, 62]);
+                image
+            };
+            let state = |image: &RgbImage| {
+                let scan =
+                    scan_nodes_with_edges_in(image, &nodes, &[], &reg, TreeSurface::default());
+                scan.observations
+                    .iter()
+                    .find(|o| o.node.id == 1)
+                    .unwrap()
+                    .node
+                    .allocation
+            };
+            let dim = [60, 48, 34];
+            let spell = [120, 148, 165];
+            for copper in [[85, 55, 35], [132, 77, 39], [152, 91, 49]] {
+                assert_eq!(
+                    state(&passive(copper, spell, dim)),
+                    Allocation::Unallocated,
+                    "scale {scale}, rim {copper:?}"
+                );
+            }
+            assert_eq!(
+                state(&passive([144, 124, 81], spell, dim)),
+                Allocation::Allocated
+            );
+            let copper = [152, 91, 49];
+            assert_ne!(
+                state(&passive(copper, [30, 120, 249], dim)),
+                Allocation::Unallocated
+            );
+            assert_ne!(
+                state(&passive(copper, spell, [185, 40, 30])),
+                Allocation::Unallocated
+            );
+            let mut weapon_set = passive(copper, spell, dim);
+            let mid = (p.0 + q.0) * 0.5;
+            let y = p.1 + (23. * scale).clamp(2.2, 5.5);
+            paint_link(&mut weapon_set, (mid - 1., y), (mid + 1., y), [185, 40, 30]);
+            assert_ne!(
+                state(&weapon_set),
+                Allocation::Unallocated,
+                "offset weapon-set stroke at scale {scale}"
+            );
         }
     }
 
