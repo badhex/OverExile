@@ -4127,6 +4127,96 @@ mod tests {
             .into_luma8()
     }
 
+    fn paint_native_search(im: &mut RgbImage, top: u32) {
+        // Dark input inside a bronze frame, with a magnifier and clear button.
+        for y in 0..35 {
+            for x in 1127..1270 {
+                let frame = !(1130..1267).contains(&x) || !(4..30).contains(&y);
+                im.put_pixel(
+                    x,
+                    top + y,
+                    Rgb(if frame { [85, 69, 46] } else { [8, 8, 7] }),
+                );
+            }
+        }
+        for x in [1139., 1258.] {
+            paint_circle(im, x, f64::from(top) + 18., 5., [135, 119, 89]);
+        }
+    }
+
+    #[test]
+    fn compact_skill_points_and_search_open_the_starter_passive_tree() {
+        let mut im = scene(1280, 720);
+        // This layout has one Skill Points counter, followed directly by Search.
+        for y in 89..125 {
+            for x in 1110..1280 {
+                im.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        paint_native_search(&mut im, 42);
+        paint_side_control_badge(&mut im);
+        let surface = passive_tree_surface(&im).expect("starter tree without weapon-set rows");
+        assert!(surface.can_project());
+        assert!(
+            !surface.contains(1230., 61., 1280., 720., 0.),
+            "search input"
+        );
+        assert!(
+            surface.contains(1230., 111., 1280., 720., 0.),
+            "tree below compact search"
+        );
+
+        paint_native_tooltip(&mut im, 475, 0, 370, 126);
+        let surface =
+            passive_tree_surface(&im).expect("compact controls with title behind a tooltip");
+        assert!(surface.can_project());
+        assert!(surface.tooltip_occludes(640., 26., 1280., 720., 0.));
+
+        hide_passive_title(&mut im);
+        for y in 0..60 {
+            for x in 0..55 {
+                im.put_pixel(x, y, Rgb([10, 12, 16]));
+            }
+        }
+        assert!(
+            passive_tree_surface(&im).is_none(),
+            "a counter and search alone are ambiguous"
+        );
+    }
+
+    #[test]
+    fn wider_passive_skills_lettering_keeps_the_planner_when_controls_are_covered() {
+        let ink = image::load_from_memory(include_bytes!(
+            "../tests/fixtures/passive-title-wide-ink.png"
+        ))
+        .unwrap()
+        .into_luma8();
+        let im = RgbImage::from_fn(2560, 1440, |x, y| {
+            let letter = (1185..1375).contains(&x)
+                && (30..54).contains(&y)
+                && ink.get_pixel(x - 1185, y - 30)[0] != 0;
+            if letter {
+                Rgb([22, 18, 12])
+            } else if (1110..1450).contains(&x) && (14..58).contains(&y) {
+                Rgb([224, 190, 128])
+            } else {
+                Rgb([10, 12, 16])
+            }
+        });
+        for dy in 0..2 {
+            for dx in 0..2 {
+                let half =
+                    RgbImage::from_fn(1280, 720, |x, y| *im.get_pixel(2 * x + dx, 2 * y + dy));
+                let surface = passive_tree_surface(&half)
+                    .expect("the visible heading identifies Passive Skills");
+                assert!(
+                    !surface.can_project(),
+                    "unknown obstruction still hides native marks"
+                );
+            }
+        }
+    }
+
     #[test]
     fn passive_title_keeps_the_exposed_tree_when_a_card_covers_the_weapon_sets() {
         let mut im = scene(1280, 720);
@@ -4186,17 +4276,7 @@ mod tests {
         let mut im = scene(1280, 720);
         paint_side_control_stack(&mut im);
         hide_passive_title(&mut im);
-        // Add the dark native search field in its bronze frame, with the
-        // magnifier and the clear button on opposite ends.
-        for y in 126..161 {
-            for x in 1127..1270 {
-                let frame = !(1130..1267).contains(&x) || !(130..156).contains(&y);
-                im.put_pixel(x, y, Rgb(if frame { [85, 69, 46] } else { [8, 8, 7] }));
-            }
-        }
-        for x in [1139., 1258.] {
-            paint_circle(&mut im, x, 144., 5., [135, 119, 89]);
-        }
+        paint_native_search(&mut im, 126);
         let surface =
             passive_tree_surface(&im).expect("both Weapon Set labels, point bars and search");
         assert!(

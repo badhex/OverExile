@@ -279,6 +279,12 @@ fn passive_title_scale(image: &RgbImage, tooltip: Option<[f64; 4]>) -> Option<f6
         7335503415235062306410272472016160160162\
         7124610541645036206310027574016160170027\
         6051452332456017107520205544428294394335";
+    // The game also renders the same heading with wider letter spacing.
+    const PASSIVE_SKILLS_WIDE: &[u8; 160] = b"\
+        6250520433435354052730260282407271171154\
+        7321550441625326222730055283007171071162\
+        7102471163275306512610017586107171071028\
+        7005144233347403502930113572518295395335";
     let h = f64::from(image.height());
     let middle = f64::from(image.width()) / 2.;
     UI_SCALES.into_iter().find_map(|scale| {
@@ -328,7 +334,10 @@ fn passive_title_scale(image: &RgbImage, tooltip: Option<[f64; 4]>) -> Option<f6
         let ink = image::GrayImage::from_fn(right - left, end - top, |x, y| {
             image::Luma([183u8.saturating_sub(image.get_pixel(left + x, top + y)[0])])
         });
-        super::panels::matches_title_ink(&ink, PASSIVE_SKILLS, 0.65).then_some(width / (0.126 * h))
+        [PASSIVE_SKILLS, PASSIVE_SKILLS_WIDE]
+            .into_iter()
+            .any(|glyphs| super::panels::matches_title_ink(&ink, glyphs, 0.65))
+            .then_some(width / (0.126 * h))
     })
 }
 
@@ -713,9 +722,13 @@ fn experience_bar_top(image: &RgbImage) -> Option<f64> {
     None
 }
 
-fn mask_game_hud(image: &RgbImage, mut surface: TreeSurface) -> TreeSurface {
+fn mask_game_hud(
+    image: &RgbImage,
+    mut surface: TreeSurface,
+    compact_scale: Option<f64>,
+) -> TreeSurface {
     surface.experience_bar_top = experience_bar_top(image).unwrap_or(FALLBACK_HUD_TOP);
-    surface.hud = NativeHud::Poe2(Hud::measure(image));
+    surface.hud = NativeHud::Poe2(Hud::measure(image, compact_scale));
     tooltip_bounds(image, surface)
         .and_then(|rect| surface.with_tooltip_fractions(rect))
         .unwrap_or(surface)
@@ -1001,11 +1014,13 @@ pub fn passive_tree_surface_with_panels_for(
                 g >= 55 && g > r + 5 && g > b + 28
             }).is_some_and(|f| f >= 0.05))
     };
-    let native_search = |scale: f64, tooltip| {
-        // Alternate right-side landmark if a weapon-set label is dim:
-        // a dark search field between its two small warm metal controls.
+    let native_search = |scale: f64, lift: f64, tooltip| {
+        // The same framed search field and its two metal controls move up
+        // when the game omits the Weapon Set and Ascendancy Points rows.
         let u = hf * scale;
-        let rect = |l: f64, t: f64, r: f64, b: f64| [wf - l * u, t * u, wf - r * u, b * u];
+        let rect = |l: f64, t: f64, r: f64, b: f64| {
+            [wf - l * u, (t - lift) * u, wf - r * u, (b - lift) * u]
+        };
         let pale = |p: &[u8; 3]| {
             let [r, g, b] = p.map(i32::from);
             r >= 70 && g >= 60 && r >= g - 4 && g >= b + 8
@@ -1021,10 +1036,44 @@ pub fn passive_tree_surface_with_panels_for(
             && evidence(rect(0.208, 0.185, 0.185, 0.214), pale, tooltip).is_some_and(|f| f >= 0.045)
             && evidence(rect(0.043, 0.185, 0.020, 0.214), pale, tooltip).is_some_and(|f| f >= 0.07)
     };
+    let expanded_points = |tooltip| {
+        UI_SCALES
+            .into_iter()
+            .any(|scale| point_bars(scale, tooltip))
+    };
+    let compact_points = |scale, tooltip| {
+        evidence(point_bar_rects(scale)[0], bronze, tooltip).is_some_and(|f| f > 0.25)
+            && native_search(scale, 84. / 720., tooltip)
+            && (planner_badge(scale, tooltip) || heading_close(tooltip))
+    };
+    let point_panel = right_panel.is_none() && (heading || planner_shortcut(None));
+    let expanded = point_panel && expanded_points(None);
+    // Prefer the complete stack when it is visible. Its weapon labels can
+    // occupy the compact search field's location at a different UI scale.
+    let compact_surface = if point_panel && !expanded {
+        UI_SCALES
+            .into_iter()
+            .find(|&scale| compact_points(scale, None))
+            .and_then(|scale| {
+                let masked = mask_game_hud(image, surface, Some(scale));
+                // A tooltip over the Weapon Set rows can resemble the raised
+                // search field. Only exposed controls establish the layout.
+                masked
+                    .tooltip_bounds(wf, hf)
+                    .is_none_or(|tip| compact_points(scale, Some(tip)))
+                    .then_some(masked)
+            })
+    } else {
+        None
+    };
+    let masked_surface = || compact_surface.unwrap_or_else(|| mask_game_hud(image, surface, None));
     let side_controls = |tooltip: Option<[f64; 4]>| {
         // Side evidence is a separate positive identification of the
         // current passive screen. It does not depend on the title or
         // on finding any particular tooltip shape.
+        if compact_surface.is_some() {
+            return true;
+        }
         let mut panel_support = false;
         for scale in UI_SCALES {
             let badge = planner_badge(scale, tooltip);
@@ -1037,7 +1086,7 @@ pub fn passive_tree_surface_with_panels_for(
                 if !(badge || labels || left_panel.is_some()) || !point_bars(scale, tooltip) {
                     continue;
                 }
-                let search = native_search(scale, tooltip);
+                let search = native_search(scale, 0., tooltip);
                 // The complete right-side stack is distinctive on its own:
                 // both point bars, the two colored labels, and the framed
                 // search field. A visible planner badge can corroborate
@@ -1074,15 +1123,16 @@ pub fn passive_tree_surface_with_panels_for(
             // evidence before it can draw any nodes.
             return left_panel.is_some() || planner_shortcut(tooltip);
         }
-        // With no right-side occlusion, keep requiring both point bars and the
-        // darker weapon-set rows. This rejects unrelated dark game menus.
-        UI_SCALES
-            .into_iter()
-            .any(|scale| point_bars(scale, tooltip))
+        compact_surface.is_some()
+            || if tooltip.is_none() {
+                expanded
+            } else {
+                expanded_points(tooltip)
+            }
     };
     if heading && independent_controls(None) {
         // The original fast, strict passive-screen gate.
-        return Some(mask_game_hud(image, surface));
+        return Some(masked_surface());
     }
 
     // Retain a fast negative path when neither the gold plaque nor an
@@ -1093,7 +1143,7 @@ pub fn passive_tree_surface_with_panels_for(
     if !visible_side_controls && gold < 0.15 * 0.40 && !additional_landmark(None) {
         return None;
     }
-    let surface = mask_game_hud(image, surface);
+    let surface = masked_surface();
     let tooltip = surface.tooltip_bounds(wf, hf);
     let title_scale = passive_title_scale(image, tooltip);
     let Some(tooltip) = tooltip else {
