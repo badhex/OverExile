@@ -176,7 +176,7 @@ struct FrameUpdate {
     // Normalized rectangles measured on this game frame, independent of the website layout.
     guide_cutouts: Vec<Rect>,
     captured_at: Instant,
-    release_snapshot: bool,
+    release_generation: Option<u64>,
     size: (u32, u32),
     surface: TreeSurface,
     // Fraction of the game window, sampled only while a native tree tooltip is visible.
@@ -201,7 +201,7 @@ impl FrameUpdate {
             game_panel: None,
             guide_cutouts: Vec::new(),
             captured_at: Instant::now(),
-            release_snapshot: false,
+            release_generation: None,
             size: (0, 0),
             surface: TreeSurface::default(),
             tooltip_pointer: None,
@@ -235,7 +235,9 @@ impl FrameUpdate {
     }
 
     fn live_timestamp(&self) -> Option<Instant> {
-        (!self.release_snapshot).then_some(self.captured_at)
+        self.release_generation
+            .is_none()
+            .then_some(self.captured_at)
     }
 
     fn fresh_for(&self, ttl: Duration) -> bool {
@@ -844,8 +846,11 @@ fn start_capture(
                 let Some(target) = target.filter(|target| target.game == game) else {
                     return Ok(FrameUpdate::absent(false));
                 };
-                if let Some(CaptureStep::Sample(id, viewport)) = step {
-                    if (target.id, target.viewport) != (id, viewport) {
+                if let Some(CaptureStep::Sample {
+                    target: expected, ..
+                }) = step
+                {
+                    if (target.id, target.viewport) != expected {
                         return Ok(FrameUpdate::absent(false));
                     }
                 }
@@ -920,7 +925,7 @@ fn start_capture(
                     game_panel,
                     guide_cutouts: guide_cutouts.clone(),
                     captured_at: now,
-                    release_snapshot: releases.is_some(),
+                    release_generation: None,
                     size,
                     surface,
                     tooltip_pointer: None,
@@ -1054,7 +1059,7 @@ fn start_capture(
                     game_panel,
                     guide_cutouts,
                     captured_at: now,
-                    release_snapshot: releases.is_some(),
+                    release_generation: None,
                     size,
                     surface,
                     registration,
@@ -1064,7 +1069,7 @@ fn start_capture(
                     locked: false,
                 })
             })();
-            let frame = match result {
+            let mut frame = match result {
                 Ok(f) => f,
                 Err(error) => {
                     previous = None;
@@ -1081,7 +1086,17 @@ fn start_capture(
                     FrameUpdate::absent(locked)
                 }
             };
-            if releases.as_ref().is_some_and(|r| !r.current(release_epoch)) {
+            // A failed sample can also finish after a new drag began. Retire it
+            // with the old geometry so it cannot take the website off screen.
+            if let Some(CaptureStep::Sample { drag_epoch, .. }) = step {
+                if !frame.locked {
+                    frame.release_generation = Some(drag_epoch);
+                }
+            }
+            if releases
+                .as_ref()
+                .is_some_and(|r| !r.accept(release_epoch, &frame))
+            {
                 continue;
             }
             if frame.target.is_none() || !frame.tree {
@@ -1673,6 +1688,9 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 }
             }
             Event::UserEvent(UserEvent::PageReset) => {
+                if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
+                    gate.planner_drag(target, false);
+                }
                 last_guide_cutouts.clear();
                 search_hotkey.set_active(false);
                 guide_presentation = GuidePresentation::default();
@@ -1707,6 +1725,13 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 if visible && authentication.is_none() {
                     if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
                         gate.request(target);
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::Website(Message::TreeDrag { active })) => {
+                if !active || (visible && authentication.is_none()) {
+                    if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
+                        gate.planner_drag(target, active);
                     }
                 }
             }
@@ -2073,6 +2098,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                         }
                     }
                 }
+                planning.hide_for_drag(releases.as_ref().is_some_and(|r| r.hides_passives(&frame)));
                 let commands=planning.tick(snapshot.as_ref(),selection.as_ref(),graph.as_deref(),
                     &frame,dims,visible&&page_ready&&!options.planner_only,frame_dirty);
                 for command in commands {

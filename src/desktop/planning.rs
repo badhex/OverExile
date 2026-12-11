@@ -392,6 +392,7 @@ pub(super) struct PlanningState {
     // A discarded render key does not mean the native raster is gone.
     // Keep this state until sending a replacement or an explicit clear.
     projection_published: bool,
+    drag_hidden: bool,
     rendered_signature: Option<(u64, u64, i64, i64, i64, u64, i64, i64)>,
     rendered_panels: Vec<Rect>,
     rendered_colors: overlay::HighlightColors,
@@ -429,6 +430,7 @@ impl PlanningState {
             game_tooltip: None,
             last_tooltip_send: now,
             projection_published: false,
+            drag_hidden: false,
             rendered_signature: None,
             rendered_panels: Vec::new(),
             rendered_colors: overlay::HighlightColors::default(),
@@ -748,7 +750,8 @@ impl PlanningState {
         let Some(s) = snapshot else {
             return;
         };
-        if s.mode != Mode::Planning
+        if self.drag_hidden
+            || s.mode != Mode::Planning
             || s.revision != Some(revision)
             || self.revision != Some(revision)
             || frame.registration.is_none()
@@ -779,7 +782,7 @@ impl PlanningState {
             id,
             revision,
             requested: Instant::now(),
-            release_point: frame.release_snapshot.then_some(point),
+            release_point: frame.release_generation.is_some().then_some(point),
             pans: 0,
             was_allocated: build
                 .nodes
@@ -1047,6 +1050,36 @@ impl PlanningState {
             }
         }
     }
+    pub(super) fn hide_for_drag(&mut self, hidden: bool) {
+        if self.drag_hidden == hidden {
+            return;
+        }
+        self.drag_hidden = hidden;
+        if hidden {
+            // Only retire marks tied to a game camera. The website, its crops,
+            // focus, guide windows and source bitmap keep their existing state.
+            self.generation = self.generation.wrapping_add(1).max(1);
+            self.outbox.push(HostCommand::Projection {
+                projection: Value::Null,
+                revision: self.revision.unwrap_or(0),
+                generation: self.generation,
+            });
+            self.outbox.push(HostCommand::Script(
+                "window.__overexile?.setPlanTargets([]);window.__overexile?.setGameTooltip(null)"
+                    .into(),
+            ));
+            self.pending = None;
+            self.last_targets.clear();
+            self.game_tooltip = None;
+            self.projection_published = false;
+            self.rendered_signature = None;
+            self.rendered_release = None;
+            if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
+                eprintln!("Safe mode hid passive projections for drag");
+            }
+        }
+    }
+
     pub(super) fn tick(
         &mut self,
         snapshot: Option<&Snapshot>,
@@ -1062,6 +1095,9 @@ impl PlanningState {
         // This separate planned-branch reference needs neither a live
         // game camera nor a registered ascendancy wheel.
         self.update_ascendancy_guide(snapshot, selection, graph, ready, &mut commands);
+        if self.drag_hidden {
+            return commands;
+        }
         let hover = snapshot
             .filter(|s| {
                 ready
@@ -1077,7 +1113,10 @@ impl PlanningState {
         self.update_game_tooltip(
             hover,
             snapshot.and_then(|s| s.revision).unwrap_or(0),
-            frame.release_snapshot.then_some(frame.captured_at),
+            frame
+                .release_generation
+                .is_some()
+                .then_some(frame.captured_at),
             &mut commands,
         );
         if !ready || !frame.tree || frame.locked {
@@ -1265,7 +1304,8 @@ impl PlanningState {
             } else if now >= self.next_capture
                 && (self.map.is_none()
                     || (self.last_capture.elapsed() > Duration::from_secs(3)
-                        && (!frame.release_snapshot || self.last_capture < frame.captured_at))
+                        && (frame.release_generation.is_none()
+                            || self.last_capture < frame.captured_at))
                     || (s.mode == Mode::Game
                         && s.node_power
                         && self.map.as_ref().is_some_and(|m| !m.power_layer)))
@@ -1408,7 +1448,7 @@ impl PlanningState {
             || self.rendered_panels != panels
             || self.rendered_colors != s.highlight_colors
             || search_changed;
-        let publish = if frame.release_snapshot {
+        let publish = if frame.release_generation.is_some() {
             // A web layout heartbeat or a color slider can change while a
             // button is held. Paint those changes with the next game sample.
             // The site's asynchronous bitmap may finish the current release.
@@ -1439,8 +1479,8 @@ impl PlanningState {
             });
             self.last_render = now;
             self.rendered_release = frame
-                .release_snapshot
-                .then_some((frame.captured_at, frame_id));
+                .release_generation
+                .map(|_| (frame.captured_at, frame_id));
             self.rendered_signature = Some(signature);
             self.rendered_panels = panels;
             self.rendered_colors.clone_from(&s.highlight_colors);
@@ -2263,7 +2303,7 @@ mod tests {
                 .unwrap();
                 let snapshot: Snapshot=serde_json::from_value(json!({"mode":"game","tree":true,"revision":1,"viewport":[dims.0,dims.1],"show_allocated":kind=="completed"})).unwrap();
                 let frame = FrameUpdate {
-                    release_snapshot: false,
+                    release_generation: None,
                     tree_opening: None,
                     guide_cutouts: Vec::new(),
                     tooltip_pointer: None,
@@ -2407,7 +2447,7 @@ mod tests {
             }
         };
         let mut frame = FrameUpdate {
-            release_snapshot: false,
+            release_generation: None,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -2572,7 +2612,7 @@ mod tests {
         // Repeated matching IDs are not repeated rings.
         nodes.push(*nodes.iter().find(|n| n.id == 10).unwrap());
         let frame = FrameUpdate {
-            release_snapshot: false,
+            release_generation: None,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -2646,7 +2686,7 @@ mod tests {
         })
         .collect();
         let frame = FrameUpdate {
-            release_snapshot: false,
+            release_generation: None,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -2675,10 +2715,78 @@ mod tests {
         (graph, frame, selection, snapshot)
     }
 
+    fn captured_power_map(frame: &FrameUpdate) -> SiteMap {
+        let (width, height) = frame.size;
+        let area = Rect {
+            x: 0.,
+            y: 0.,
+            width: width.into(),
+            height: height.into(),
+        };
+        SiteMap {
+            revision: 1,
+            frame_id: 88,
+            rect: area,
+            stage: area,
+            blocked: vec![],
+            image: Arc::new(image::RgbImage::new(width, height)),
+            registration: frame.registration.unwrap(),
+            power_layer: true,
+        }
+    }
+
+    #[test]
+    fn safe_drag_clears_only_camera_overlays_and_redraws_from_the_next_capture() {
+        let (graph, mut frame, selection, mut snapshot) = search_fixture();
+        snapshot.node_power = true;
+        frame.release_generation = Some(1);
+        let mut state = PlanningState::new(Arc::new(Vec::new()));
+        state.revision = snapshot.revision;
+        state.map = Some(captured_power_map(&frame));
+        let tick = |state: &mut PlanningState, frame: &FrameUpdate| {
+            state.tick(
+                Some(&snapshot),
+                Some(&selection),
+                Some(&graph),
+                frame,
+                (1200., 800.),
+                true,
+                true,
+            )
+        };
+        let projection = |commands: Vec<HostCommand>| {
+            commands.into_iter().find_map(|c| match c {
+                HostCommand::Projection { projection, .. } => Some(projection),
+                _ => None,
+            })
+        };
+        let before = projection(tick(&mut state, &frame)).unwrap();
+        assert_eq!(before["power_layer"], true);
+        assert!(!before["nodes"].as_array().unwrap().is_empty());
+        assert!(!before["paths"].as_array().unwrap().is_empty());
+        state.hide_for_drag(true);
+        assert_eq!(projection(tick(&mut state, &frame)), Some(Value::Null));
+        assert_eq!(state.revision, snapshot.revision);
+        assert!(tick(&mut state, &frame).is_empty());
+        state.hide_for_drag(false);
+        frame.release_generation = Some(2);
+        frame.captured_at = Instant::now();
+        frame.registration.as_mut().unwrap().tx += 30.;
+        for node in &mut frame.nodes {
+            node.x += 30.;
+        }
+        let after = projection(tick(&mut state, &frame)).unwrap();
+        assert_eq!(after["power_layer"], true);
+        assert_eq!(after["frame_id"], before["frame_id"]);
+        assert_ne!(after["matrix"], before["matrix"]);
+        assert_ne!(after["nodes"], before["nodes"]);
+        assert_ne!(after["paths"], before["paths"]);
+    }
+
     #[test]
     fn released_projection_survives_idle_without_timer_redraws() {
         let (graph, mut frame, selection, mut snapshot) = override_projection_fixture();
-        frame.release_snapshot = true;
+        frame.release_generation = Some(1);
         frame.captured_at = Instant::now() - Duration::from_secs(10);
         let mut state = PlanningState::new(Arc::new(Vec::new()));
         let tick = |state: &mut PlanningState, frame: &FrameUpdate, snapshot: &Snapshot| {
@@ -2704,7 +2812,7 @@ mod tests {
         assert!(tick(&mut state, &frame, &snapshot).iter().any(
             |cmd| matches!(cmd, HostCommand::Projection { projection, .. } if !projection.is_null())
         ));
-        frame.release_snapshot = false;
+        frame.release_generation = None;
         frame.captured_at = Instant::now() - Duration::from_secs(10);
         assert!(tick(&mut state, &frame, &snapshot).iter().any(
             |cmd| matches!(cmd, HostCommand::Projection { projection, .. } if projection.is_null())
@@ -2875,7 +2983,7 @@ mod tests {
     #[test]
     fn safe_planning_click_waits_for_new_pixels_and_rejects_a_moved_node() {
         let (graph, mut frame, selection, mut snapshot) = override_projection_fixture();
-        frame.release_snapshot = true;
+        frame.release_generation = Some(1);
         frame.captured_at = Instant::now() - Duration::from_secs(30);
         snapshot.mode = Mode::Planning;
         let dims = (1200., 800.);
@@ -3111,22 +3219,7 @@ mod tests {
         snapshot.node_power_key = Some("damage:fixture".into());
         state.revision = snapshot.revision;
         state.last_capture = Instant::now();
-        let area = Rect {
-            x: 0.,
-            y: 0.,
-            width: 1200.,
-            height: 800.,
-        };
-        state.map = Some(SiteMap {
-            revision: 1,
-            frame_id: 88,
-            rect: area,
-            stage: area,
-            blocked: vec![],
-            image: Arc::new(image::RgbImage::new(1200, 800)),
-            registration: frame.registration.unwrap(),
-            power_layer: true,
-        });
+        state.map = Some(captured_power_map(&frame));
         let mut render = |selection: &BuildSelection, snapshot: &Snapshot| {
             let commands = state.tick(
                 Some(snapshot),
@@ -3707,7 +3800,7 @@ mod tests {
             confidence: 1.,
         };
         let mut frame = FrameUpdate {
-            release_snapshot: false,
+            release_generation: None,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -3903,7 +3996,7 @@ mod tests {
             .collect();
         let dims = (f64::from(raw.width()), f64::from(raw.height()));
         let frame = FrameUpdate {
-            release_snapshot: false,
+            release_generation: None,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -4018,7 +4111,7 @@ mod tests {
         }))
         .unwrap();
         let frame = FrameUpdate {
-            release_snapshot: false,
+            release_generation: None,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -4343,7 +4436,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
-            release_snapshot: false,
+            release_generation: None,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -4523,7 +4616,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
-            release_snapshot: false,
+            release_generation: None,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,

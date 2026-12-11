@@ -466,6 +466,9 @@ pub(super) fn run(
                     }
                 }
                 "navigation" => {
+                    if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
+                        gate.planner_drag(target, false);
+                    }
                     guide_presentation = GuidePresentation::default();
                     updates.rotate_toolbar_offer();
                     last_update_offer = None;
@@ -570,6 +573,15 @@ pub(super) fn run(
                                     releases.as_ref().zip(frame.target.as_ref())
                                 {
                                     gate.request(target);
+                                }
+                            }
+                        }
+                        Message::TreeDrag { active } => {
+                            if !active || (visible && !authenticating && !native_dialog) {
+                                if let Some((gate, target)) =
+                                    releases.as_ref().zip(frame.target.as_ref())
+                                {
+                                    gate.planner_drag(target, active);
                                 }
                             }
                         }
@@ -925,6 +937,7 @@ pub(super) fn run(
                 last_update_offer = Some(offer);
             }
         }
+        planning.hide_for_drag(releases.as_ref().is_some_and(|r| r.hides_passives(&frame)));
         let commands = planning.tick(
             snapshot.as_ref(),
             selection.as_ref(),

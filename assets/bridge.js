@@ -567,8 +567,45 @@
       win.addEventListener(type,released,{capture:true,passive:true});
   }
 
+  function listenForTreeDrags(win, notify) {
+    let pointer = null;
+    const options = {capture:true, passive:true};
+    const finish = () => {
+      const dragged = pointer?.dragged;
+      pointer = null;
+      if (dragged) notify(false);
+    };
+    win.addEventListener('pointerdown', event => {
+      if (!event.isTrusted || event.pointerType !== 'mouse' || !event.buttons) return;
+      finish();
+      if (event.target?.closest?.('[data-overexile-plan-hit], #tabpanel-tree [data-testid="tree-input-surface"]')) {
+        pointer = {id:event.pointerId, x:event.clientX, y:event.clientY, dragged:false};
+      }
+    }, options);
+    win.addEventListener('pointermove', event => {
+      if (!pointer || !event.isTrusted || event.pointerId !== pointer.id) return;
+      if (!event.buttons) { finish(); return; }
+      if (!pointer.dragged && (event.clientX !== pointer.x || event.clientY !== pointer.y)) {
+        pointer.dragged = true;
+        notify(true);
+      }
+    }, options);
+    for (const type of ['pointerup','pointercancel']) {
+      win.addEventListener(type, event => {
+        if (pointer && event.isTrusted && event.pointerId === pointer.id &&
+            (type === 'pointercancel' || !event.buttons)) finish();
+      }, options);
+    }
+    win.addEventListener('mouseup', event => {
+      if (pointer && event.isTrusted && !event.buttons) finish();
+    }, options);
+    const leave = event => { if (event.isTrusted) finish(); };
+    win.addEventListener('blur', leave);
+    win.addEventListener('pagehide', leave);
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = {readSelection,readHighlightColors,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases};
+    module.exports = {readSelection,readHighlightColors,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags};
   }
 
   // This script is installed at document-start, including before app
@@ -4201,6 +4238,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   if (releaseCapture) {
+    // End the drag before reporting the mouse-up that authorizes the new frame.
+    listenForTreeDrags(win, active => post({type:'tree-drag',active}));
     listenForReleases(win, () => { if (liveRoute()) post({type:'input-release'}); });
   }
 

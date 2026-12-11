@@ -16,6 +16,14 @@ pub struct GameTarget {
     pub focused: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReleaseActivity {
+    pub released: bool,
+    /// Includes a drag that started and ended between polls.
+    pub drag_started: bool,
+    pub dragging: bool,
+}
+
 impl GameTarget {
     pub fn window(&self) -> GameWindow {
         GameWindow {

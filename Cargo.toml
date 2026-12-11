@@ -46,7 +46,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Secu
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = { version = "0.25", optional = true }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow"], optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSRunningApplication", "libc"], optional = true }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDate", "CFMachPort", "CFRunLoop"], optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "libc"], optional = true }
 

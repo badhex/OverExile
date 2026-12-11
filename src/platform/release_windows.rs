@@ -1,13 +1,11 @@
+use super::{GameInput, ReleaseActivity};
 use anyhow::{ensure, Context, Result};
 use std::{
     cell::OnceCell,
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
+    sync::{mpsc, Arc, Mutex},
     thread::{self, JoinHandle},
 };
 use windows_sys::Win32::{
@@ -21,60 +19,103 @@ use windows_sys::Win32::{
 
 // Both low-level callbacks execute on the thread that installed them.
 thread_local! {
-    static WATCH: OnceCell<(HWND, Arc<AtomicBool>)> = const { OnceCell::new() };
+    static WATCH: OnceCell<(HWND, Arc<Mutex<GameInput>>)> = const { OnceCell::new() };
 }
 
-fn note_release(point: Option<POINT>) {
+fn with_input(note: impl FnOnce(HWND, &mut GameInput)) {
     WATCH.with(|watch| {
-        let Some((game, released)) = watch.get() else {
-            return;
-        };
-        if unsafe { GetForegroundWindow() } != *game {
-            return;
-        }
-        if let Some(point) = point {
-            // A captured drag belongs to the capturing window, even off its edge.
-            // For ordinary clicks, exclude other windows that don't take focus.
-            let mut info = GUITHREADINFO {
-                cbSize: size_of::<GUITHREADINFO>() as u32,
-                ..Default::default()
-            };
-            if unsafe { GetGUIThreadInfo(0, &mut info) } == 0 {
-                return;
-            }
-            let recipient = if info.hwndCapture.is_null() {
-                unsafe { WindowFromPoint(point) }
-            } else {
-                info.hwndCapture
-            };
-            if unsafe { GetAncestor(recipient, GA_ROOT) } != *game {
-                return;
+        if let Some((game, input)) = watch.get() {
+            if let Ok(mut input) = input.lock() {
+                note(*game, &mut input);
             }
         }
-        released.store(true, Ordering::Relaxed);
     });
+}
+
+fn mouse_targets_game(game: HWND, point: POINT) -> bool {
+    // A captured drag belongs to the capturing window, even off its edge.
+    // For ordinary clicks, exclude other windows that don't take focus.
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetGUIThreadInfo(0, &mut info) } == 0 {
+        return false;
+    }
+    let recipient = if info.hwndCapture.is_null() {
+        unsafe { WindowFromPoint(point) }
+    } else {
+        info.hwndCapture
+    };
+    unsafe { GetAncestor(recipient, GA_ROOT) == game }
 }
 
 unsafe extern "system" fn keyboard(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && matches!(message as u32, WM_KEYUP | WM_SYSKEYUP) {
         // For HC_ACTION, lParam points to the documented low-level hook structure.
         if (*(data as *const KBDLLHOOKSTRUCT)).flags & LLKHF_INJECTED == 0 {
-            note_release(None);
+            with_input(|game, input| {
+                if GetForegroundWindow() == game {
+                    input.activity.released = true;
+                } else {
+                    *input = GameInput::default();
+                }
+            });
         }
     }
     CallNextHookEx(null_mut(), code, message, data)
 }
 
+enum MouseAction {
+    Move,
+    Down(u32),
+    Up(u32),
+}
+
+impl MouseAction {
+    fn from_message(message: u32, mouse_data: u32) -> Option<Self> {
+        let extra = ((mouse_data >> 16) & u32::from(XBUTTON1 | XBUTTON2)) << 3;
+        Some(match message {
+            WM_MOUSEMOVE => Self::Move,
+            WM_LBUTTONDOWN => Self::Down(1),
+            WM_LBUTTONUP => Self::Up(1),
+            WM_RBUTTONDOWN => Self::Down(2),
+            WM_RBUTTONUP => Self::Up(2),
+            WM_MBUTTONDOWN => Self::Down(4),
+            WM_MBUTTONUP => Self::Up(4),
+            WM_XBUTTONDOWN if extra != 0 => Self::Down(extra),
+            WM_XBUTTONUP if extra != 0 => Self::Up(extra),
+            _ => return None,
+        })
+    }
+
+    fn note(self, game: HWND, input: &mut GameInput, point: POINT) {
+        if matches!(self, Self::Move) && input.buttons == 0 {
+            return;
+        }
+        if unsafe { GetForegroundWindow() } != game {
+            *input = GameInput::default();
+            return;
+        }
+        let position = [f64::from(point.x), f64::from(point.y)];
+        match self {
+            Self::Move => input.moved(position, false),
+            Self::Down(buttons) if mouse_targets_game(game, point) => {
+                input.press(buttons, position)
+            }
+            Self::Down(buttons) => input.clear_buttons(buttons),
+            Self::Up(buttons) => input.release_buttons(buttons, mouse_targets_game(game, point)),
+        }
+    }
+}
+
 unsafe extern "system" fn mouse(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32
-        && matches!(
-            message as u32,
-            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP
-        )
-    {
+    if code == HC_ACTION as i32 {
         let event = &*(data as *const MSLLHOOKSTRUCT);
         if event.flags & LLMHF_INJECTED == 0 {
-            note_release(Some(event.pt));
+            if let Some(action) = MouseAction::from_message(message as u32, event.mouseData) {
+                with_input(|game, input| action.note(game, input, event.pt));
+            }
         }
     }
     CallNextHookEx(null_mut(), code, message, data)
@@ -101,7 +142,7 @@ impl Drop for Hook {
 
 pub(super) struct Monitor {
     game: u64,
-    released: Arc<AtomicBool>,
+    input: Arc<Mutex<GameInput>>,
     stop: Arc<OwnedHandle>,
     worker: Option<JoinHandle<()>>,
 }
@@ -114,8 +155,8 @@ impl Monitor {
         }
         let stop = Arc::new(unsafe { OwnedHandle::from_raw_handle(stop) });
         let worker_stop = Arc::clone(&stop);
-        let released = Arc::new(AtomicBool::new(false));
-        let output = Arc::clone(&released);
+        let input = Arc::new(Mutex::new(GameInput::default()));
+        let output = Arc::clone(&input);
         let (ready, started) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("game-releases".into())
@@ -158,21 +199,30 @@ impl Monitor {
             .context("install Windows game release observer")?;
         Ok(Self {
             game,
-            released,
+            input,
             stop,
             worker: Some(worker),
         })
     }
 
-    pub(super) fn take_release(&self) -> Result<bool> {
+    pub(super) fn take_activity(&self) -> Result<ReleaseActivity> {
         ensure!(
             self.worker
                 .as_ref()
                 .is_some_and(|worker| !worker.is_finished()),
             "Windows input observer stopped"
         );
-        Ok(self.released.swap(false, Ordering::Relaxed)
-            && unsafe { GetForegroundWindow() } == self.game as usize as HWND)
+        let mut input = self
+            .input
+            .lock()
+            .ok()
+            .context("Windows input observer stopped")?;
+        if (input.buttons != 0 || input.activity.released || input.activity.drag_started)
+            && unsafe { GetForegroundWindow() } != self.game as usize as HWND
+        {
+            *input = GameInput::default();
+        }
+        Ok(input.take_activity())
     }
 }
 

@@ -306,6 +306,10 @@ pub enum Message {
     Reload,
     #[serde(rename = "input-release")]
     InputRelease,
+    #[serde(rename = "tree-drag")]
+    TreeDrag {
+        active: bool,
+    },
     #[serde(rename = "report-bug")]
     ReportBug,
     #[serde(rename = "mobalytics-load")]
