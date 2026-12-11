@@ -378,12 +378,25 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     screenshot().save(root / 'qa-guide-skills.png')
 
     for left, right, edge in ((.72, 1., .72), (0., .19, .19)):
-        picker = {'kind': 'skills', 'anchor': [edge, .05], 'edge': edge,
+        anchor = [.58, .86]
+        picker = {'kind': 'skills', 'anchor': anchor, 'edge': edge,
                   'gemcutting_space': [left, right]}
         evaluate('window.__overexile.setGamePanel(' + json.dumps(picker) + ')')
+        launcher = 'button[data-overexile-guide-toggle="skills"]'
+        def footer_button():
+            bounds = rect(launcher)
+            return (bounds and abs(bounds[0] - anchor[0] * width) <= 2 and
+                    abs(bounds[1] - anchor[1] * height) <= 2 and visible_control(launcher))
+        wait_until(footer_button, 'Skills button does not sit beside the gem search box')
+        checked_click(launcher)
+        wait_until(lambda: attr(launcher, 'aria-expanded') == 'false' and not snapshot().get('guide_frame'),
+                   'Gemcutting button did not close the Skills guide')
+        passthrough(width // 2, round(.88 * height), 'Native gem search field')
+        checked_click(launcher)
         def beside_picker():
             frame = snapshot().get('guide_frame')
-            return frame and frame['x'] >= left * width - 1 and frame['x'] + frame['width'] <= right * width + 1
+            return (frame and frame['y'] < height / 2 and frame['x'] >= left * width - 1 and
+                    frame['x'] + frame['width'] <= right * width + 1)
         wait_until(beside_picker, 'Skills guide overlaps the native Gemcutting window')
         wait_until(stacked_skills, 'Gemcutting must show every skill group in planner order')
         wait_until(lambda: visible_control(entangle), 'Gemcutting clipped the Entangle row')
@@ -396,9 +409,13 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
                                   el.scrollHeight <= el.clientHeight + 1) &&
                 list.parentElement.scrollWidth <= list.parentElement.clientWidth + 1;
         })()"""), 'Gem names and group labels must fit without horizontal scrolling'
+        x, y, w, h = rect(launcher)
         for field in ('rects', 'panel_rects'):
-            assert all(r['x'] >= left * width - 1 and r['x'] + r['width'] <= right * width + 1
-                       for r in snapshot()[field]), 'Guide captures clicks or paints over Gemcutting'
+            for r in snapshot()[field]:
+                beside = r['x'] >= left * width - 1 and r['x'] + r['width'] <= right * width + 1
+                on_button = (x-1 <= r['x'] and r['x']+r['width'] <= x+w+1 and
+                             y-1 <= r['y'] and r['y']+r['height'] <= y+h+1)
+                assert beside or on_button, 'Guide captures clicks or paints over Gemcutting'
         passthrough(width // 2, height // 2, 'Gemcutting grid')
         inspector(gem, 'Lightning Arrow', 'inspector-gem-level')
 

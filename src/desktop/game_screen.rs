@@ -45,7 +45,7 @@ impl GamePanel {
         };
         Self {
             kind: GuideKind::Skills,
-            anchor: [edge, gems.top],
+            anchor: gems.launcher,
             edge,
             opposite_edge: panels.inventory.map(|p| p.edge),
             opposite_anchor: panels
@@ -283,6 +283,7 @@ mod tests {
             left: 0.19,
             right: 0.72,
             top: 0.055,
+            launcher: [0.58, 0.86],
         });
         let mut history = ScreenHistory::new(Game::Poe2);
         let panels = GuidePanels {
@@ -294,7 +295,7 @@ mod tests {
         assert!(!tree);
         assert_eq!(guide.kind, GuideKind::Skills);
         assert_eq!(guide.gemcutting_space, Some([0.72, 1.]));
-        assert_eq!(guide.anchor, [0.72, 0.055]);
+        assert_eq!(guide.anchor, [0.58, 0.86]);
 
         let inventory = Some(GuidePanelPosition {
             anchor: [0.66, 0.84],
@@ -307,7 +308,7 @@ mod tests {
         };
         let guide = history.observe(false, panels).1.unwrap();
         assert_eq!(guide.gemcutting_space, Some([0., 0.19]));
-        assert_eq!(guide.anchor, [0.19, 0.055]);
+        assert_eq!(guide.anchor, [0.58, 0.86]);
         assert_eq!(guide.opposite_anchor, Some([0.72, 0.84]));
 
         let inventory_only = GuidePanels {

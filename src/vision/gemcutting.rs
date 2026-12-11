@@ -1,13 +1,14 @@
 use super::{close_red, gold};
 use image::RgbImage;
 
-/// Outer edges of the category tabs and gem grid, and the height of the title.
-/// All three coordinates are fractions of the game window.
+/// Native Gemcutting landmarks in fractions of the game window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GemcuttingPanel {
     pub left: f64,
     pub right: f64,
     pub top: f64,
+    /// Top-left of the Skills guide button, to the right of the gem search field.
+    pub launcher: [f64; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -23,6 +24,10 @@ impl Frame {
             left: ((self.center - 394. * self.unit) / f64::from(width)).clamp(0., 1.),
             right: ((self.center + 284. * self.unit) / f64::from(width)).clamp(0., 1.),
             top: (self.title_y / f64::from(height)).clamp(0., 1.),
+            launcher: [
+                ((self.center + 100. * self.unit) / f64::from(width)).clamp(0., 1.),
+                ((self.title_y + 583. * self.unit) / f64::from(height)).clamp(0., 1.),
+            ],
         }
     }
 
@@ -62,6 +67,27 @@ impl Frame {
             .filter(|(dx, dy)| close_red(self.pixel(image, 225. + dx, 14. + dy)))
             .count()
             >= 3
+    }
+
+    fn search_field(self, image: &RgbImage) -> bool {
+        // The footer keeps its brass magnifier and clear icons even with a
+        // query entered. Sample above and below the text for the dark field.
+        let dark = [586., 588., 600., 602.].into_iter().any(|y| {
+            [-64., -32., 0., 32., 64.]
+                .into_iter()
+                .filter(|&x| self.pixel(image, x, y).into_iter().all(|v| v < 35))
+                .count()
+                >= 4
+        });
+        dark && [-80., 80.].into_iter().all(|x| {
+            (586..=604)
+                .step_by(2)
+                .flat_map(|y| [-4., -2., 0., 2., 4.].map(|dx| (x + dx, f64::from(y))))
+                .filter(|&(x, y)| gold(self.pixel(image, x, y)))
+                .take(4)
+                .count()
+                == 4
+        })
     }
 }
 
@@ -121,7 +147,8 @@ pub(super) fn detect(image: &RgbImage, previous: Option<Frame>) -> Option<Frame>
             at_rail(-1.),
             at_rail(1.),
         ];
-        if landmarks.into_iter().filter(|visible| *visible).count() >= 3 {
+        let visible = landmarks.into_iter().filter(|visible| *visible).count();
+        if visible >= 3 || (visible == 2 && frame.search_field(image)) {
             return Some(frame);
         }
     }
@@ -141,19 +168,29 @@ pub(super) fn detect(image: &RgbImage, previous: Option<Frame>) -> Option<Frame>
         if candidates.peek().is_none() {
             continue;
         }
-        let Some(left) = rail(image, center - 237. * unit, 13. * unit, unit) else {
+        // A tall gem tooltip can hide either rail from the very first frame.
+        // The exposed rail gives the scale. The footer confirms the picker
+        // independently when the opposite edge or close button is covered.
+        let Some((x, side)) = [-1., 1.].into_iter().find_map(|side| {
+            rail(image, center + side * 237. * unit, 13. * unit, unit).map(|x| (x, side))
+        }) else {
             continue;
         };
-        let measured = (center - f64::from(left)) / 237.;
-        if rail(image, center + 237. * measured, 6. * measured, measured).is_none() {
-            continue;
-        }
+        let measured = (center - f64::from(x)).abs() / 237.;
+        let opposite = rail(
+            image,
+            center - side * 237. * measured,
+            6. * measured,
+            measured,
+        );
         for candidate in candidates {
             let frame = Frame {
                 unit: measured,
                 ..candidate
             };
-            if frame.title(image) && frame.close_button(image) {
+            if frame.title(image)
+                && ((opposite.is_some() && frame.close_button(image)) || frame.search_field(image))
+            {
                 return Some(frame);
             }
         }
@@ -183,6 +220,8 @@ mod tests {
                 [115, 37, 26]
             } else if (235..=238).contains(&x.abs()) && (26..580).contains(&y) {
                 [114, 94, 68]
+            } else if (77..=82).contains(&x.abs()) && (589..=599).contains(&y) {
+                [143, 135, 109]
             } else {
                 [15, 17, 19]
             };
@@ -201,8 +240,50 @@ mod tests {
             let center = f64::from(w) / 2.;
             assert!((panel.left * f64::from(w) - (center - 394. * unit)).abs() < 12. * unit);
             assert!((panel.right * f64::from(w) - (center + 284. * unit)).abs() < 10. * unit);
+            let [x, y] = panel.launcher;
+            assert!((x * f64::from(w) - (center + 100. * unit)).abs() < 4. * unit);
+            let title = f64::from(h) / 2. - 320. * unit;
+            assert!((y * f64::from(h) - (title + 583. * unit)).abs() < 12. * unit);
             assert!(detect(&RgbImage::new(w, h), None).is_none());
         }
+    }
+
+    #[test]
+    fn gemcutting_opens_with_a_support_tooltip_over_the_close_button() {
+        let mut image = screen(1280, 720, 1.);
+        for y in 0..265 {
+            for x in 799..1280 {
+                image.put_pixel(x, y, Rgb([12, 15, 16]));
+            }
+        }
+        let frame =
+            detect(&image, None).expect("Gemcutting title, rails and gem search are visible");
+        assert!(detect(&image, Some(frame)).is_some());
+        for y in 265..530 {
+            for x in 799..1280 {
+                image.put_pixel(x, y, Rgb([12, 15, 16]));
+            }
+        }
+        assert!(
+            detect(&image, None).is_some(),
+            "a tall tooltip can cover the right rail"
+        );
+        let mut left_tooltip = screen(1280, 720, 1.);
+        for y in 0..530 {
+            for x in 0..535 {
+                left_tooltip.put_pixel(x, y, Rgb([12, 15, 16]));
+            }
+        }
+        assert!(
+            detect(&left_tooltip, None).is_some(),
+            "the right rail also locates the picker"
+        );
+        for y in 605..660 {
+            for x in 544..736 {
+                image.put_pixel(x, y, Rgb([15, 17, 19]));
+            }
+        }
+        assert!(detect(&image, None).is_none());
     }
 
     #[test]

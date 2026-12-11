@@ -1821,9 +1821,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const [width,height]=viewport, inventory=gamePanel.side==='inventory';
     if (gamePanel.space) {
       const left=Math.ceil(gamePanel.space[0]*width),right=Math.floor(gamePanel.space[1]*width);
-      const toggle=guideToggles.get('skills')?.getBoundingClientRect();
-      const top=Math.min(height,Math.ceil(toggle?.bottom || 0)+6);
-      return {x:left,y:top,width:Math.max(0,right-left),height:height-top};
+      return {x:left,y:0,width:Math.max(0,right-left),height};
     }
     const edge=gamePanel.edge!==null?gamePanel.edge*width:
       gamePanel.anchor[0]*width + (inventory?-.015:.015)*height;
@@ -1930,7 +1928,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     }
     for (const panel of guideLaunchers) {
       const {kind,anchor}=panel;
-      const alignEnd=panel.space && kind==='skills'?panel.edge===panel.space[1]:panel.side==='skills';
+      const alignEnd=panel.side==='skills' && !panel.space;
       let button=guideToggles.get(kind);
       if (!button) {
         button=doc.createElement('button');
@@ -1962,7 +1960,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       if (caption.textContent!==label) caption.textContent=label;
       const [w,h]=viewport, x=anchor[0]*w;
       // The native shop and hotbar start just to the right of this strip.
-      const available=panel.space && kind==='skills'?(panel.space[1]-panel.space[0])*w:alignEnd?x:w-x;
+      const available=alignEnd?x:w-x;
       setCss(button,'max-width',(stacked?Math.min(w-x,.11*h):available)+'px');
       const r=button.getBoundingClientRect();
       const spacing=stacked?r.height+4:0;
