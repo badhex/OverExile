@@ -325,6 +325,17 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     wait_until(lambda: rect(gem) and evaluate('document.querySelector(' + json.dumps(gem) + ")?.innerText.includes('Lightning Arrow')"),
                'The Skills guide did not show the fixture gem')
     centered_frame('Skills')
+    def stacked_skills():
+        return evaluate("""(() => {
+            const columns = [...document.querySelectorAll('#tabpanel-skills [data-skills-cols]')];
+            const groups = columns.find(el => el.querySelectorAll(':scope > [data-group-row]').length > 1);
+            if (!groups) return false;
+            const cards = [...groups.children].map(el => el.getBoundingClientRect());
+            return cards.every((r, i) => r.width >= groups.clientWidth - 2 &&
+                (!i || r.top >= cards[i - 1].bottom));
+        })()""")
+
+    assert stacked_skills(), 'Skill groups must stack vertically at the width of the guide'
     wait_until(lambda: evaluate("""(() => {
         const list = document.querySelector('[data-testid=skills-orrery] [data-skills-list]')?.parentElement;
         return list && list.scrollHeight <= list.clientHeight + 1;
