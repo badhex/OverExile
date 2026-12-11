@@ -184,6 +184,10 @@ def keys(*names):
 game_states = ['_NET_WM_STATE_FULLSCREEN']
 host_env = dict(os.environ, WAYLAND_DEBUG='client')
 auth_fixture = None
+if os.getenv('OE_TEST_GUIDE_UPDATES'):
+    # The live planner provides a disposable device-save workflow for automated browsers.
+    host_env['QTWEBENGINE_CHROMIUM_FLAGS'] = (
+        host_env.get('QTWEBENGINE_CHROMIUM_FLAGS', '') + ' --enable-automation').strip()
 if os.getenv('OE_TEST_AUTH_RETURN'):
     from test_auth_return import exercise as exercise_auth, kwin_windows, local_provider
     auth_fixture, private_env = local_provider(root)
@@ -1116,7 +1120,7 @@ try:
     else:
         copy_from_external_source(tokens[0])
     script += 'window.__overexileVersion=' + json.dumps(package_version) + ';\n'
-    script += '(() => {\nconst guideSources=' + Path('assets/guide-sources.json').read_text() + ';\n' + Path('assets/mobalytics.js').read_text() + '\n' + Path('assets/bridge.js').read_text() + '\n})();'
+    script += '(() => {\nconst guideSources=' + Path('assets/guide-sources.json').read_text() + ';\n' + Path('assets/guide-tracking.js').read_text() + '\n' + Path('assets/mobalytics.js').read_text() + '\n' + Path('assets/bridge.js').read_text() + '\n})();'
     script += '\nwindow.__privatePastes=[];document.addEventListener("paste",e=>{' \
               'if(e.target.matches(' + json.dumps(field) + '))window.__privatePastes.push({' \
               'trusted:e.isTrusted,fixture:' + json.dumps(tokens) + '.includes(e.clipboardData?.getData("text/plain"))});},true);'
@@ -1180,6 +1184,13 @@ try:
                  move_pointer=move_pointer, click_game=click_game, screenshot=private_screenshot, root=root,
                  check_game_foreground=check_game_foreground, type_in_guide=type_in_guide, scroll_at=scroll_at,
                  press_launcher=press_launcher, search_with_launchers=search_with_launchers)
+        raise SystemExit(0)
+    if os.getenv('OE_TEST_GUIDE_UPDATES'):
+        from test_guide_updates import exercise
+        exercise(evaluate=evaluate, wait_until=wait_until, click=click, rect=rect, keys=keys,
+                 copy=copy_from_external_source, requests=host_actions,
+                 send=send, navigation_state=lambda: (navigation_count, bool(loaded and latest)),
+                 screenshot=private_screenshot, root=root)
         raise SystemExit(0)
     welcome_game = '[data-testid="first-run-game-poe1"]'
     if rect(welcome_game):

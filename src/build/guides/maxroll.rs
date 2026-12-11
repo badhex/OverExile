@@ -252,7 +252,10 @@ pub(super) fn load(url: &Url) -> Result<Guide> {
                 }
                 notes::paragraph(&mut shared, planner_url.as_str());
                 notes::paragraph(&mut shared, &part.notes);
-                stages.extend(part.stages);
+                stages.extend(part.stages.into_iter().map(|mut stage| {
+                    stage.id = super::variant_id(&[&id, &stage.id]);
+                    stage
+                }));
                 ensure!(
                     stages.len() <= MAX_STAGES,
                     "This Maxroll guide has too many named loadouts."

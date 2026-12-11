@@ -179,6 +179,7 @@ pub(super) fn from_stages_with_author(
             single_selected = variants.len();
         }
         variants.push(Variant {
+            id: Some(stage.id.clone()),
             name: stage.name.clone(),
             code,
         });

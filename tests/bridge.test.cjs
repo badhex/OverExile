@@ -877,3 +877,162 @@ test('node power extraction preserves actual colored pixels and labeled rings bu
   for(let y=5;y<58;y++)for(let x=5;x<75;x++)put(x,y,[120,70,200,255]);
   assert.equal(extractNodePowerPixels(pixels,width,height,1,1),null);
 });
+
+function guideCheckFixture() {
+  const {createGuideChecks,guideKey} = require('../assets/guide-tracking.js');
+  const values = new Map(), messages = [];
+  const clock = {now:1600000000000};
+  const win = {
+    localStorage: {get length(){return values.size;}, key:i=>[...values.keys()][i],
+      getItem:k=>values.get(k)??null, setItem:(k,v)=>values.set(k,v), removeItem:k=>values.delete(k)},
+    crypto:require('node:crypto').webcrypto, Date:{now:()=>clock.now}, addEventListener(){},
+    setTimeout:(fn,ms)=>{if(ms!==90000) clock.next={fn,ms}; return 1;}, clearTimeout(){}
+  };
+  const checks=createGuideChecks(win, msg=>{messages.push(msg);return true;},()=>{});
+  return {checks,guideKey,messages,clock};
+}
+
+test('only a supported guide URL alone on the first Notes line controls tracking', () => {
+  const {guideNoteUrl, readGuideNotes, writeGuideNotes} = require('../assets/guide-tracking.js');
+  const sources = require('../assets/guide-sources.json');
+  const url = 'https://mobalytics.gg/poe-2/builds/druid?variant=early';
+  const next = 'https://pobb.in/Campaign';
+  const allowed = value => guideNoteUrl({URL}, sources, 'poe2', value);
+  const body = '**Progress**\r\n\r\nKeep the ring.\r\n' + next + '\r\n';
+  for (const original of [body, '\n' + body, url + ' see notes\n' + body, 'https://mobalytics.gg/\n' + body,
+                          'https://outside.test/build\n' + body, 'My source\n' + url]) {
+    assert.deepEqual(readGuideNotes(original, allowed), {url:null, body:original});
+    const linked = writeGuideNotes(original, url, allowed);
+    assert.equal(linked, url + '\n\n' + original);
+    assert.equal(writeGuideNotes(linked, null, allowed), original);
+  }
+  assert.equal(guideNoteUrl({URL}, sources, 'poe1', url), false);
+  assert.equal(guideNoteUrl({URL}, sources, 'poe1', next), true);
+  assert.equal(writeGuideNotes('', next, allowed), next);
+  assert.deepEqual(readGuideNotes(url + '\r\n\r\n' + body, allowed), {url, body});
+  assert.equal(writeGuideNotes(url + '\n' + body, next, allowed), next + '\n\n' + body);
+  assert.equal(writeGuideNotes(url + '\n\n' + body, url, allowed), url + '\n\n' + body);
+});
+
+test('a URL recovered from Notes establishes a fresh baseline and leaves newer checks intact', async () => {
+  const {checks,guideKey,messages,clock} = guideCheckFixture();
+  const key=guideKey('realm','local','saved'), url='https://pobb.in/Campaign', target={kind:'full'};
+  const base='a'.repeat(64), newer='b'.repeat(64);
+  checks.start();
+  checks.restore(key,'poe2',url);
+  assert.equal(clock.next.ms,0);
+  const first=clock.next.fn();
+  await new Promise(setImmediate);
+  assert.deepEqual(messages[0].tracking,{target:{kind:'preferred'}, includeCode:false});
+  checks.receive({game:'poe2',request:messages[0].request,revision:base,target,title:'Campaign'});
+  await first;
+  const baseline=checks.read(key);
+  assert.equal(baseline.latest,base);
+  assert.equal(baseline.applied,base);
+  clock.now+=clock.next.ms;
+  const poll=clock.next.fn();
+  await new Promise(setImmediate);
+  checks.receive({game:'poe2',request:messages[1].request,revision:newer,target,title:'Campaign'});
+  await poll;
+  checks.restore(key,'poe2',url);
+  assert.equal(checks.read(key).id,baseline.id);
+  assert.equal(checks.read(key).applied,base);
+  assert.equal(checks.read(key).latest,newer);
+});
+
+test('Notes recovery matches the planner’s cloud bundle or saved local identity before linking', () => {
+  const {matchesGuideBuild} = require('../assets/guide-tracking.js');
+  const ctx={game:'poe1',scope:'cloud',sourceValue:'SEB1:abc'};
+  const codeSource=s=>'code:'+s.slice(5), baseline=m=>m.baseline;
+  const model={game:'poe1',savedSource:'code:abc'};
+  const matches=(active,state)=>matchesGuideBuild(active,state,codeSource,baseline);
+  assert.equal(matches(ctx,model),true);
+  assert.equal(matches({...ctx,sourceValue:'SEB1:other'},model),false);
+  assert.equal(matches({...ctx,scope:'local'},model),false);
+  assert.equal(matches({...ctx,scope:'local',libraryCode:'SEB1:abc'},model),true);
+  assert.equal(matches(ctx,{...model,game:'poe2'}),false);
+  assert.equal(matches({...ctx,sourceValue:'build:saved'},{game:'poe1',baseline:'build:saved'}),true);
+});
+
+test('a title-only PoE1 guide update can leave an exact saved baseline object', () => {
+  const {guideSaveConfirmed}=require('../assets/guide-tracking.js');
+  const snapshot={token:'same build',inactive:'other tree',item_view:'inventory',jewels:[1,2],
+    meta:{prefix:'PathOfBuilding',meta:{display:{notes:'https://pobb.in/Example\n\nLatest notes'}}}};
+  const state={...snapshot,savedClean:true,saved:structuredClone(snapshot)};
+  assert.equal(guideSaveConfirmed(state),true);
+  for (const key of Object.keys(snapshot)) {
+    const edited={...state,[key]:{edited:true}};
+    assert.equal(guideSaveConfirmed(edited),false,key);
+  }
+  assert.equal(guideSaveConfirmed({...state,savedClean:false}),false);
+  assert.equal(guideSaveConfirmed({...snapshot,saved:true}),true);
+  assert.equal(guideSaveConfirmed({savedClean:true,saved:{}}),false);
+});
+
+test('tracked guides detect a change at 15 minutes and only apply to the original library entry', async () => {
+  const {checks,guideKey,messages,clock}=guideCheckFixture();
+  const base='a'.repeat(64), newer='b'.repeat(64), target={kind:'variant',id:'a1',name:'Act I'};
+  const url='https://mobalytics.gg/poe-2/builds/example', key=guideKey('live','local','one');
+  checks.track(key,'poe2',url,{target,revision:base,title:'Campaign'},true);
+  checks.start();
+  assert.equal(checks.minutes(),15);
+  assert.equal(clock.next.ms,15*60000);
+  clock.now+=clock.next.ms;
+  const poll=clock.next.fn();
+  await new Promise(setImmediate);
+  assert.equal(messages.length,1);
+  assert.deepEqual(messages[0].tracking,{target,includeCode:false});
+  checks.receive({game:'poe2',request:messages[0].request,revision:newer,target,title:'Campaign'});
+  await poll;
+  const changed=checks.read(key);
+  assert.equal(changed.applied,base);
+  assert.equal(changed.latest,newer);
+  assert.equal(changed.foundAt,clock.now);
+  checks.setMinutes(60);
+  assert.equal(clock.next.ms,60*60000);
+  checks.setMinutes(30*24*60);
+  assert.equal(clock.next.ms,2147483647);
+  clock.now+=clock.next.ms;
+  clock.next.fn();
+  assert.equal(clock.next.ms,30*24*60*60000-2147483647);
+  checks.track(key,'poe2',url,{target,revision:base,title:'New link'},true);
+  assert.equal(checks.applied(key,changed.id,{revision:newer,target,title:'Campaign'}),false);
+  assert.equal(checks.read(key).latest,base);
+  assert.notEqual(guideKey('live','cloud','one'),key);
+  checks.remove(key);
+  assert.equal(checks.read(key),null);
+});
+
+test('failed and late source replies preserve pending updates and leave replacement links intact', async () => {
+  const {checks,guideKey,messages,clock}=guideCheckFixture();
+  const key=guideKey('realm','cloud','saved'), target={kind:'full'};
+  const first='a'.repeat(64), next='b'.repeat(64);
+  const oldUrl='https://pobb.in/first', newUrl='https://pobb.in/second';
+  checks.track(key,'poe1',oldUrl,{target,revision:first,title:'Guide'},true);
+  async function begin() {
+    const done=checks.check(key);
+    await new Promise(setImmediate);
+    return {done,request:messages.at(-1).request};
+  }
+  const changed=await begin();
+  checks.receive({game:'poe2',request:changed.request,target,revision:first});
+  checks.receive({game:'poe1',request:changed.request,target,revision:next,title:'New version'});
+  await changed.done;
+  clock.now+=60000;
+  const offline=await begin();
+  checks.receive({game:'poe1',request:offline.request,error:'Source unavailable'});
+  await offline.done;
+  assert.equal(checks.read(key).error,'Source unavailable');
+  assert.equal(checks.read(key).latest,next);
+  assert.equal(checks.read(key).applied,first);
+  const late=await begin();
+  checks.track(key,'poe1',newUrl,{target,revision:first,title:'Second guide'},false);
+  checks.receive({game:'poe1',request:late.request,target,revision:next,title:'Stale'});
+  await late.done;
+  assert.equal(checks.read(key).url,newUrl);
+  assert.equal(checks.read(key).title,'Second guide');
+  assert.equal(checks.read(key).applied,null);
+  assert.throws(()=>checks.setMinutes(0));
+  assert.throws(()=>checks.setMinutes(1.5));
+  assert.equal(checks.minutes(),15);
+});

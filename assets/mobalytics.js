@@ -1,6 +1,34 @@
 // Extend the site's existing Import sheet. Let Solved Exile parse the
 // guide or individual variant through its normal local PoB build importer.
-function createMobalyticsImport(win, post, getGame) {
+function supportedGuideUrl(win, value, sources) {
+  try {
+    const url = new win.URL(value);
+    return value.length <= 4096 && url.protocol === 'https:' && !url.username && !url.password &&
+      !url.port && sources.some(source => source.hosts.includes(url.hostname));
+  } catch (_) { return false; }
+}
+
+function deliverGuideFile(win, input, code, title) {
+  if (!input || input.disabled) throw new Error('The planner’s file importer is unavailable.');
+  const files = new win.DataTransfer();
+  const name = title.replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 150);
+  files.items.add(new win.File([code], (name || 'Build guide') + '.txt', {type:'text/plain'}));
+  input.files = files.files;
+  input.dispatchEvent(new win.Event('change', {bubbles:true}));
+}
+
+function guidePlannerErrors(doc, sheet) {
+  const errors = new Map();
+  const inline = sheet?.querySelector('[data-testid="import-error"], [data-testid="import-refusal"]');
+  if (inline) errors.set(inline, (inline.querySelector('p') || inline).textContent.trim());
+  for (const toast of doc.querySelectorAll('[data-testid="toast"][data-toast-type="error"]')) {
+    const text = toast.textContent.trim();
+    if (/import|build code|Path of Building/i.test(text)) errors.set(toast, text);
+  }
+  return errors;
+}
+
+function createMobalyticsImport(win, post, getGame, tracking) {
   const doc = win.document;
   const sources = typeof guideSources === 'undefined' ? [] : guideSources;
   const pasteSection = '[data-testid="import-paste-section"]';
@@ -38,17 +66,6 @@ function createMobalyticsImport(win, post, getGame) {
     if (notice.root.parentElement !== host) host.append(notice.root);
   }
 
-  function plannerErrors(sheet) {
-    const errors = new Map();
-    const inline = sheet.querySelector('[data-testid="import-error"]');
-    if (inline) errors.set(inline, (inline.querySelector('p') || inline).textContent.trim());
-    for (const toast of doc.querySelectorAll('[data-testid="toast"][data-toast-type="error"]')) {
-      const text = toast.textContent.trim();
-      if (/import|build code|Path of Building/i.test(text)) errors.set(toast, text);
-    }
-    return errors;
-  }
-
   function startNotice(state, title) {
     dismissNotice();
     const root = doc.createElement('div');
@@ -81,7 +98,7 @@ function createMobalyticsImport(win, post, getGame) {
     placeNotice();
     if (!pending?.seen) return;
     const {title, sheet, seen} = pending;
-    for (const [node, text] of plannerErrors(sheet)) {
+    for (const [node, text] of guidePlannerErrors(doc, sheet)) {
       if (!text || seen.get(node) === text) continue;
       const treeCode = text.match(/\bpoe[12]:invalid_tree_version\b/i);
       finishNotice(treeCode ? 'Solved Exile couldn’t open “' + title +
@@ -107,6 +124,7 @@ function createMobalyticsImport(win, post, getGame) {
     if (pending.applied && !sheet.getClientRects().length) {
       const name = doc.querySelector('.desk-tb-name, [data-testid="build-name-button"]')?.textContent.trim();
       if (name) {
+        if (pending.receipt) tracking?.imported(pending.receipt);
         finishNotice('Opened “' + name + '” from “' + title + '”. Save it to keep this build.', false);
         return;
       }
@@ -149,10 +167,7 @@ function createMobalyticsImport(win, post, getGame) {
     if (notice && !notice.close.hidden) dismissNotice();
     reset(state);
     const value = state.url.value.trim();
-    let parsed;
-    try { parsed = new win.URL(value); } catch (_) { /* Show the URL guidance below. */ }
-    if (!parsed || parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port ||
-        !state.sources.some(source => source.hosts.includes(parsed.hostname))) {
+    if (!supportedGuideUrl(win, value, state.sources)) {
       message(state.status, 'Enter an HTTPS guide URL from a supported site.', true);
       state.url.setAttribute('aria-invalid', 'true');
       state.url.focus();
@@ -183,10 +198,13 @@ function createMobalyticsImport(win, post, getGame) {
     const title = full ? build.name || state.title :
       build.name === state.title ? state.title : state.title + ' - ' + build.name;
     const attempt = startNotice(state, title);
-    const request = state.request;
+    attempt.receipt = tracking?.importReceipt(state.url.value.trim(), build, full, state.title);
+    const toggle = state.anchor.querySelector('button[data-testid="import-paste-toggle"]');
     const fileSelector = 'input[type=file][data-testid="build-import-file-input"]';
-    if (!state.sheet.querySelector(fileSelector))
-      state.anchor.querySelector('button[data-testid="import-paste-toggle"]')?.click();
+    if (toggle?.getAttribute('aria-expanded') === 'false' || !state.sheet.querySelector(fileSelector)) toggle?.click();
+    const newBuild = state.sheet.querySelector('[data-testid="import-dest-new"]');
+    if (newBuild && newBuild.getAttribute('aria-checked') !== 'true') newBuild.click();
+    const request = state.request;
     const deadline = Date.now() + 1500;
     function deliver() {
       if (pending !== attempt) return;
@@ -195,18 +213,16 @@ function createMobalyticsImport(win, post, getGame) {
         return;
       }
       const input = state.sheet.querySelector(fileSelector);
-      if (!input && Date.now() < deadline) {
+      const destination = state.sheet.querySelector('[data-testid="import-destination"]');
+      const wrongDestination = destination && destination.dataset.value !== 'new';
+      if ((!input || wrongDestination) && Date.now() < deadline) {
         win.setTimeout(deliver, 30);
         return;
       }
       try {
-        if (!input || input.disabled) throw new Error();
-        const files = new win.DataTransfer();
-        const name = title.replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 150);
-        files.items.add(new win.File([build.code], (name || 'Build guide') + '.txt', {type:'text/plain'}));
-        input.files = files.files;
-        attempt.seen = plannerErrors(state.sheet);
-        input.dispatchEvent(new win.Event('change', {bubbles:true}));
+        if (wrongDestination) throw new Error();
+        attempt.seen = guidePlannerErrors(doc, state.sheet);
+        deliverGuideFile(win, input, build.code, title);
       } catch (_) {
         finishNotice('The planner could not open its build importer. Reopen Import and try again.', true);
       }
@@ -296,7 +312,7 @@ function createMobalyticsImport(win, post, getGame) {
     status.setAttribute('role','status');
     url.setAttribute('aria-describedby', status.id);
     const state = {root, anchor, game, sources:supported, sheet:anchor.closest('[data-testid="observatory"]'), path:win.location.pathname,
-      url, load:loadButton, result, heading, variant, create, importFull, status,
+      url, load:loadButton, result, heading, variant, label, choiceRow, create, importFull, status,
       variants:[], fullGuide:null, request:null, timeout:0};
     current = state;
     url.addEventListener('input', () => reset(state));
@@ -319,18 +335,19 @@ function createMobalyticsImport(win, post, getGame) {
         (payload.game ?? 'poe2') !== state.game) return;
     win.clearTimeout(state.timeout);
     state.load.disabled = false;
-    if (!Array.isArray(payload.variants) || !payload.variants.length) {
+    state.fullGuide = typeof payload.fullGuide?.code === 'string' && payload.fullGuide.code ? payload.fullGuide : null;
+    if (!Array.isArray(payload.variants) || (!payload.variants.length && !state.fullGuide)) {
       message(state.status, payload.error || 'This guide has no importable build variants.', true);
       return;
     }
     state.title = payload.title || 'Build guide';
-    state.fullGuide = typeof payload.fullGuide?.code === 'string' && payload.fullGuide.code ? payload.fullGuide : null;
     state.variants = payload.variants;
     state.heading.textContent = state.title;
     state.variant.replaceChildren();
     for (const item of state.variants) element('option', item.name, state.variant);
     state.variant.selectedIndex = Number.isInteger(payload.selected) && state.variants[payload.selected] ? payload.selected : 0;
     state.result.hidden = false;
+    state.label.hidden = state.choiceRow.hidden = !state.variants.length;
     state.importFull.hidden = !state.fullGuide;
     state.create.textContent = state.fullGuide ? 'Import selected variant' : 'Import as new build';
     state.create.disabled = state.importFull.disabled = !!pending && notice.close.hidden;

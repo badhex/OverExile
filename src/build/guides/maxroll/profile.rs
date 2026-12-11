@@ -113,10 +113,23 @@ pub(super) fn stages(
             "This Maxroll guide has too many named loadouts."
         );
         let profile_notes = notes::for_profile(profile, game);
-        for (index, (title, indices)) in sets.into_iter().enumerate() {
+        let profile_id = super::super::member_id(profile, profiles, |p| label(&p["name"]));
+        for (title, indices) in sets {
             let [eq, skill, tree] =
                 std::array::from_fn(|k| widgets[k].get(indices[k]).unwrap_or(&Value::Null));
-            let id = format!("{}-{index}", label(&profile["id"]).unwrap_or("planner"));
+            // The profile's main loadout follows its active selections. Other loadouts
+            // follow their named or published widget choices, independent of their order.
+            let choices: [String; 3] = std::array::from_fn(|k| {
+                if indices[k] == active[k] {
+                    String::new()
+                } else {
+                    super::super::member_id(&widgets[k][indices[k]], widgets[k], |c| {
+                        label(&c["name"])
+                    })
+                }
+            });
+            let id =
+                super::super::variant_id(&[&profile_id, &choices[0], &choices[1], &choices[2]]);
             let stage = stage(
                 &id,
                 title,
@@ -480,4 +493,44 @@ fn raw_item(item: &Value, game: &Catalogue, notes: &mut String) -> Option<String
         lines.push("Corrupted".into());
     }
     Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn named_widget_steps_keep_their_identity_when_reordered_or_edited() {
+        let catalog = Catalogue::new(
+            &json!({"characters":{"Caster":{"name":"Witch"}},"items":{"staff":{"name":"Staff"}},
+            "translations":[{"name":"global","data":[{"ids":["mana"]}]}]})
+            .to_string(),
+        )
+        .unwrap();
+        let read = |choices| {
+            let data = json!({"profiles":[{"id":"profile-A","name":"Campaign","class":"Caster","passives":{"active":0,"variants":choices}}]});
+            stages(
+                &Planner {
+                    name: "Guide".into(),
+                    data: data.to_string(),
+                },
+                &catalog,
+                None,
+                None,
+            )
+            .unwrap()
+            .stages
+        };
+        let main = json!({"name":"Start","history":[1]});
+        let acts = json!({"name":"Acts","history":[2]});
+        let maps = json!({"name":"Maps","history":[3]});
+        let before = read(vec![main.clone(), acts, maps.clone()]);
+        let after = read(vec![main, maps, json!({"name":"Acts","history":[2,4]})]);
+        assert_eq!(before[0].id, after[0].id);
+        assert_eq!(before[1].id, after[2].id);
+        assert_eq!(before[2].id, after[1].id);
+        assert_ne!(before[1].id, before[2].id);
+        assert_ne!(before[1].spec, after[2].spec);
+    }
 }

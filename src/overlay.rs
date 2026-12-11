@@ -310,6 +310,7 @@ pub enum Message {
     MobalyticsLoad {
         request: String,
         url: String,
+        tracking: Option<crate::build::guides::TrackingRequest>,
         #[serde(default = "crate::build::legacy_planner_game")]
         game: crate::game::Game,
     },
@@ -593,6 +594,7 @@ mod tests {
             parse_message(SITE, &message.to_string()),
             Some(Message::MobalyticsLoad {
                 game: crate::game::Game::Poe2,
+                tracking: None,
                 ..
             })
         ));
@@ -606,6 +608,23 @@ mod tests {
         ));
         message["game"] = "poe3".into();
         assert!(parse_message(SITE, &message.to_string()).is_none());
+    }
+
+    #[test]
+    fn metadata_requests_default_to_no_code_and_apply_requires_an_explicit_boolean() {
+        let mut body = serde_json::json!({"type":"mobalytics-load","request":"01234567abcd456789ab0123456789ab",
+            "game":"poe1","url":"https://pobb.in/example","tracking":{"target":{"kind":"variant","id":"early"}}});
+        let parse = |v: &serde_json::Value| match parse_message(SITE, &v.to_string()) {
+            Some(Message::MobalyticsLoad { tracking, .. }) => tracking,
+            _ => None,
+        };
+        assert!(!parse(&body).unwrap().include_code);
+        body["tracking"]["includeCode"] = true.into();
+        assert!(parse(&body).unwrap().include_code);
+        body["tracking"]["includeCode"] = "true".into();
+        assert!(parse(&body).is_none());
+        body["tracking"] = serde_json::json!({"target":{"kind":"unknown"}});
+        assert!(parse(&body).is_none());
     }
 
     #[test]
