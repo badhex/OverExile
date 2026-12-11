@@ -954,6 +954,21 @@ test('Notes recovery matches the planner’s cloud bundle or saved local identit
   assert.equal(matches({...ctx,sourceValue:'build:saved'},{game:'poe1',baseline:'build:saved'}),true);
 });
 
+test('a title-only PoE1 guide update can leave an exact saved baseline object', () => {
+  const {guideSaveConfirmed}=require('../assets/guide-tracking.js');
+  const snapshot={token:'same build',inactive:'other tree',item_view:'inventory',jewels:[1,2],
+    meta:{prefix:'PathOfBuilding',meta:{display:{notes:'https://pobb.in/Example\n\nLatest notes'}}}};
+  const state={...snapshot,savedClean:true,saved:structuredClone(snapshot)};
+  assert.equal(guideSaveConfirmed(state),true);
+  for (const key of Object.keys(snapshot)) {
+    const edited={...state,[key]:{edited:true}};
+    assert.equal(guideSaveConfirmed(edited),false,key);
+  }
+  assert.equal(guideSaveConfirmed({...state,savedClean:false}),false);
+  assert.equal(guideSaveConfirmed({...snapshot,saved:true}),true);
+  assert.equal(guideSaveConfirmed({savedClean:true,saved:{}}),false);
+});
+
 test('tracked guides detect a change at 15 minutes and only apply to the original library entry', async () => {
   const {checks,guideKey,messages,clock}=guideCheckFixture();
   const base='a'.repeat(64), newer='b'.repeat(64), target={kind:'variant',id:'a1',name:'Act I'};

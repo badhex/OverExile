@@ -53,6 +53,17 @@ function matchesGuideBuild(ctx, model, codeSource, savedBaselineSource) {
   return (ctx.libraryCode === source || cloudBundle) && codeSource(source) === model.savedSource;
 }
 
+function guideSaveConfirmed(model) {
+  if (model?.saved === true) return true;
+  // PoE1 can keep a full clean save snapshot after an identical-content import.
+  // The clean flag belongs to that snapshot and can outlast new, unsaved edits.
+  const saved = model?.saved;
+  if (model?.savedClean !== true || typeof saved?.token !== 'string' || !saved.token ||
+      saved.token !== model.token || !saved.meta) return false;
+  return ['inactive','item_view','jewels','meta'].every(key => saved[key] === model[key] ||
+    JSON.stringify(saved[key]) === JSON.stringify(model[key]));
+}
+
 function createGuideChecks(win, post, notify) {
   const requests = new Map();
   let timer, started = false, polling = false, serial = Promise.resolve();
@@ -211,7 +222,7 @@ function createGuideChecks(win, post, notify) {
 }
 
 if (typeof module === 'object' && module.exports)
-  module.exports = {createGuideChecks, guideKey, guideNoteUrl, readGuideNotes, writeGuideNotes, matchesGuideBuild};
+  module.exports = {createGuideChecks, guideKey, guideNoteUrl, readGuideNotes, writeGuideNotes, matchesGuideBuild, guideSaveConfirmed};
 
 function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, codeSource, savedBaselineSource) {
   const doc = win.document;
@@ -503,16 +514,22 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
     guard();
     const epoch = liveModel(ctx.game)?.docEpoch;
     const selector = '[data-testid="desk-save"],[data-testid="header-save-button"]';
-    const save = visible(selector);
-    if (save && !save.disabled && save.getAttribute('aria-disabled') !== 'true') save.click();
+    let sent = false;
     await waitFor(guard,() => {
       const live = liveModel(ctx.game), control = visible(selector);
       if (epoch != null && live?.docEpoch !== epoch) throw new Error('The planner changed builds before saving.');
-      if (control?.querySelector('.desk-tb-save-dot') || control?.dataset.tone === 'live') return false;
+      const tone = control?.dataset.tone;
+      if (tone === 'fail') throw new Error('Solved Exile could not save this build. Check its sync status.');
+      if (!sent && control && tone !== 'busy' && !control.disabled && control.getAttribute('aria-disabled') !== 'true') {
+        sent = true;
+        control.click();
+        return false;
+      }
+      if (control?.querySelector('.desk-tb-save-dot') || ['busy','live','ready'].includes(tone)) return false;
       if (live && (live.dirty || live.pending || live.error)) return false;
       const state = storedModel(ctx);
       const notes = storedNotes(state);
-      return state?.saved === true && typeof notes === 'string' && readGuideNotes(notes,acceptsUrl(ctx.game)).url === url;
+      return guideSaveConfirmed(state) && typeof notes === 'string' && readGuideNotes(notes,acceptsUrl(ctx.game)).url === url;
     }, 'Solved Exile has not confirmed the save. Check the build’s Save or sync status.',20000);
   }
 
