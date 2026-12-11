@@ -40,6 +40,7 @@ mod realm;
 mod release_capture;
 mod search_hotkey;
 mod tray;
+mod tree_data;
 mod update_manager;
 use game_screen::{GamePanel, GuidePresentation, ScreenHistory};
 use guide_import::GuideImport;
@@ -47,6 +48,7 @@ use planning::{HostCommand, PlanningState};
 use realm::{Realm, RealmPreference};
 use release_capture::{CaptureStep, ReleaseCapture};
 use tray::{Tray, TrayAction, TrayState};
+use tree_data::{PlannerTrees, TreeGeometry};
 use update_manager::{update_button_script, Activity, UpdateManager, UpdateOffer, RELEASES_URL};
 
 const PLANNER_BRIDGE: &str = concat!(
@@ -214,6 +216,15 @@ impl FrameUpdate {
         }
     }
 
+    fn clear_tree_geometry(&mut self) {
+        self.registration = None;
+        self.nodes.clear();
+        self.known_endpoints.clear();
+        self.active_links.clear();
+        self.tooltip_pointer = None;
+        self.tooltip_node = None;
+    }
+
     fn guide_cutouts_at(&self, width: f64, height: f64) -> Vec<Rect> {
         self.guide_cutouts
             .iter()
@@ -245,32 +256,60 @@ impl FrameUpdate {
     }
 }
 #[derive(Default)]
+struct FrameSlot {
+    current: Option<FrameUpdate>,
+    tree: TreeGeometry,
+    generation: u64,
+}
+#[derive(Default)]
 struct LatestFrame {
-    current: Mutex<Option<FrameUpdate>>,
+    slot: Mutex<FrameSlot>,
     ready: Condvar,
 }
 type FrameMailbox = Arc<LatestFrame>;
-fn new_frames() -> FrameMailbox {
-    Arc::new(LatestFrame::default())
+impl LatestFrame {
+    fn set_tree(&self, tree: TreeGeometry) {
+        let mut slot = self.slot.lock().unwrap();
+        slot.tree = tree;
+        slot.generation += 1;
+        slot.current = None;
+    }
+
+    fn tree(&self) -> (u64, TreeGeometry) {
+        let slot = self.slot.lock().unwrap();
+        (slot.generation, slot.tree.clone())
+    }
 }
-fn publish_frame(mailbox: &FrameMailbox, frame: FrameUpdate) -> bool {
-    if let Ok(mut current) = mailbox.current.lock() {
-        let was_empty = current.is_none();
-        *current = Some(frame);
+fn new_frames(tree: TreeGeometry) -> FrameMailbox {
+    Arc::new(LatestFrame {
+        slot: Mutex::new(FrameSlot {
+            tree,
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+fn publish_frame(mailbox: &FrameMailbox, generation: u64, frame: FrameUpdate) -> bool {
+    if let Ok(mut slot) = mailbox.slot.lock() {
+        if slot.generation != generation {
+            return false;
+        }
+        let was_empty = slot.current.is_none();
+        slot.current = Some(frame);
         mailbox.ready.notify_one();
         return was_empty;
     }
     false
 }
 fn take_frame(mailbox: &FrameMailbox) -> Option<FrameUpdate> {
-    mailbox.current.lock().ok()?.take()
+    mailbox.slot.lock().ok()?.current.take()
 }
 #[cfg(any(target_os = "linux", test))]
 fn wait_for_frame(mailbox: &FrameMailbox, timeout: Duration) {
-    if let Ok(current) = mailbox.current.lock() {
+    if let Ok(slot) = mailbox.slot.lock() {
         let _ = mailbox
             .ready
-            .wait_timeout_while(current, timeout, |f| f.is_none());
+            .wait_timeout_while(slot, timeout, |s| s.current.is_none());
     }
 }
 
@@ -405,63 +444,6 @@ fn data_dir(options: &Options) -> Result<PathBuf> {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(dir)
-}
-
-fn load_graph(options: &Options, dir: &Path, game: Game) -> Result<TreeGraph> {
-    let (input, filename, url) = match game {
-        Game::Poe1 => (
-            &options.poe1_tree_data,
-            "poe1-3.30.0.json",
-            build::POE1_TREE_EXPORT_URL,
-        ),
-        Game::Poe2 => (
-            &options.tree_data,
-            "poe2-0.5.5.json",
-            build::TREE_EXPORT_URL,
-        ),
-    };
-    let path = if let Some(path) = input {
-        path.clone()
-    } else {
-        let cache = dir.join("tree");
-        fs::create_dir_all(&cache)?;
-        let path = cache.join(filename);
-        if !path.is_file() {
-            let temp = tempfile::NamedTempFile::new_in(&cache)?;
-            eprintln!("Downloading public {filename} tree metadata …");
-            let status = std::process::Command::new(if cfg!(target_os = "windows") {
-                "curl.exe"
-            } else {
-                "curl"
-            })
-            .args([
-                "--fail",
-                "--silent",
-                "--show-error",
-                "--location",
-                "--max-time",
-                "40",
-                "--max-filesize",
-                "12000000",
-                "--output",
-            ])
-            .arg(temp.path())
-            .arg(url)
-            .status()
-            .context("curl is required for first-run public tree download")?;
-            if !status.success() {
-                bail!("failed to download official tree metadata");
-            }
-            // Validate before promoting the cache.
-            TreeGraph::from_pinned_json_for(game, &fs::read_to_string(temp.path())?)?;
-            temp.persist(&path)?;
-        }
-        path
-    };
-    if fs::metadata(&path)?.len() > 12_000_000 {
-        bail!("public tree file too large");
-    }
-    TreeGraph::from_pinned_json_for(game, &fs::read_to_string(path)?)
 }
 
 /// Seed only the explicitly imported build data into a newly isolated
@@ -793,8 +775,6 @@ fn remaining_frame_time(interval: Duration, elapsed: Duration) -> Duration {
 
 fn start_capture(
     game: Game,
-    world: Arc<Vec<WorldNode>>,
-    graph: Option<Arc<TreeGraph>>,
     mailbox: FrameMailbox,
     monitor: TargetMonitor,
     releases: Option<Arc<ReleaseCapture>>,
@@ -807,9 +787,16 @@ fn start_capture(
         let mut previous_target = None::<(u64, Viewport)>;
         let mut screens = ScreenHistory::new(game);
         let mut panel_tracker = vision::GuidePanelTracker::default();
-        let positions: HashMap<_, _> = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
-        let mut acquisition = motion::RegistrationWorker::new(world.clone(), game);
-        let mut comparison = motion::ComparisonWorker::new(world.clone(), graph);
+        let workers = |tree: &TreeGeometry| {
+            let positions: HashMap<_, _> = tree.world.iter().map(|n| (n.id, (n.x, n.y))).collect();
+            (
+                positions,
+                motion::RegistrationWorker::new(tree.world.clone(), game),
+                motion::ComparisonWorker::new(tree.world.clone(), tree.graph.clone()),
+            )
+        };
+        let (mut generation, initial) = mailbox.tree();
+        let (mut positions, mut acquisition, mut comparison) = workers(&initial);
         let mut projection_paused = false;
         let mut locked = false;
         let mut last_error = Instant::now() - Duration::from_secs(10);
@@ -825,6 +812,15 @@ fn start_capture(
             if step == Some(CaptureStep::Wait) {
                 continue;
             }
+            let (requested, tree_geometry) = mailbox.tree();
+            if requested != generation {
+                generation = requested;
+                (positions, acquisition, comparison) = workers(&tree_geometry);
+                previous = None;
+                tracker = None;
+                projection_paused = false;
+            }
+            let world = &tree_geometry.world;
             let started = Instant::now();
             let mut capture_cost = Duration::ZERO;
             let mut tracking_cost = Duration::ZERO;
@@ -970,7 +966,7 @@ fn start_capture(
                 let ready = acquisition.take_ready();
                 if releases.is_some() && registration.is_none() {
                     (registration, tracker) =
-                        motion::register_snapshot(&frame.image, &world, previous, game);
+                        motion::register_snapshot(&frame.image, world, previous, game);
                     acquired = registration.is_some();
                 } else if releases.is_none() && registration.is_none() {
                     if let Some(candidate) = ready {
@@ -1042,13 +1038,7 @@ fn start_capture(
                     tooltip_pointer
                         .zip(registration.as_ref())
                         .and_then(|(pointer, reg)| {
-                            comparison.poe2_tooltip_node(
-                                &frame.image,
-                                &world,
-                                reg,
-                                surface,
-                                pointer,
-                            )
+                            comparison.poe2_tooltip_node(&frame.image, world, reg, surface, pointer)
                         });
                 Ok(FrameUpdate {
                     tooltip_pointer,
@@ -1125,7 +1115,7 @@ fn start_capture(
                 tracking_total += tracking_cost;
                 publish_total += frame.captured_at.elapsed();
             }
-            if publish_frame(&mailbox, frame) {
+            if publish_frame(&mailbox, generation, frame) {
                 if let Some(proxy) = &wake {
                     let _ = proxy.send_event(UserEvent::FrameReady);
                 }
@@ -1400,20 +1390,14 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
         bail!("This export belongs to {imported_game}; the active game is {game}");
     }
     eprintln!("Planner game: {game}");
-    let graph = match load_graph(&options, &dir, game) {
-        Ok(g) => {
-            eprintln!(
-                "Loaded public tree: {} nodes, version {}.",
-                g.nodes.len(),
-                g.tree_version
-            );
-            Some(Arc::new(g))
-        }
-        Err(error) => {
-            eprintln!("Tree highlighting unavailable: {error:#}");
-            None
-        }
-    };
+    let mut realm = RealmPreference::new(
+        &dir,
+        options.planner_realm.or_else(|| {
+            (options.browser_bundle.is_some() || options.reimport).then_some(Realm::Live)
+        }),
+    );
+
+    let mut trees = PlannerTrees::open(&options, &dir, game, realm.is_ptr());
     let guide_dir = if game == Game::Poe1 || options.no_native_guide || options.planner_only {
         None
     } else {
@@ -1434,20 +1418,13 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
         println!(
             "Local storage imported: {} keys; public graph: {}; native guide: {}.",
             import.len(),
-            graph.is_some(),
+            trees.active.graph.is_some(),
             guide_dir.is_some()
         );
         return Ok(SessionEnd::Quit);
     }
 
     let (instance_lock, mut updates) = runtime.context("missing desktop session")?;
-    let mut realm = RealmPreference::new(
-        &dir,
-        options.planner_realm.or_else(|| {
-            (options.browser_bundle.is_some() || options.reimport).then_some(Realm::Live)
-        }),
-    );
-
     #[cfg(target_os = "linux")]
     if !options.planner_only
         && (options.backend.as_deref() == Some("qt")
@@ -1465,7 +1442,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 &dir,
                 helper,
                 &import,
-                graph,
+                trees,
                 guide_dir,
                 &mut updates,
                 &mut startup_ack,
@@ -1543,25 +1520,8 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
         realm.url_for(game),
         Rc::clone(&reload),
     )?;
-    let world: Arc<Vec<WorldNode>> = Arc::new(
-        graph
-            .as_ref()
-            .map(|g| {
-                g.nodes
-                    .values()
-                    .filter(|n| n.ascendancy.is_none() && n.is_playable())
-                    .map(|n| WorldNode {
-                        id: n.id,
-                        x: n.x,
-                        y: n.y,
-                        neighbors: n.neighbors.clone(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-    );
-    let frames = new_frames();
-    let mut planning = PlanningState::new(world.clone());
+    let frames = new_frames(trees.active.clone());
+    let mut planning = PlanningState::new(trees.active.world.clone());
     let target_monitor = (!options.planner_only).then(|| start_target_monitor(detected_window));
     let releases = target_monitor
         .as_ref()
@@ -1571,8 +1531,6 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     if !options.planner_only {
         start_capture(
             game,
-            world,
-            graph.clone(),
             frames.clone(),
             target_monitor.as_ref().unwrap().clone(),
             releases.clone(),
@@ -1719,7 +1677,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     gate.request(target);
                 }
                 let dims=platform::logical_size(&window);
-                planning.queue_click(id,x,y,revision,frame_generation,snapshot.as_ref(),&frame,dims,selection.as_ref(),graph.as_deref());
+                planning.queue_click(id,x,y,revision,frame_generation,snapshot.as_ref(),&frame,dims,selection.as_ref(),trees.active.graph.as_deref());
                 frame_dirty=true;
             }
             Event::UserEvent(UserEvent::Website(Message::InputRelease)) => {
@@ -1810,7 +1768,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     || snapshot.as_ref().map(|s| s.rects.as_slice())
                         != Some(message.rects.as_slice());
                 selection = new;
-                guide_sync.update(guide_dir.as_deref(), selection.as_ref(), graph.as_deref());
+                guide_sync.update(guide_dir.as_deref(), selection.as_ref(), trees.active.graph.as_deref());
                 snapshot = Some(message);
                 if changed {
                     frame_dirty = true;
@@ -1853,6 +1811,10 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 if target_monitor.as_ref().is_some_and(|monitor|
                     game_switch.should_request(monitor, game, authentication.is_some())) {
                     request_browser_reload(&view, &reload, ReloadAction::Reopen);
+                }
+                if trees.follow(selection.as_ref(), &frames, &mut frame, &mut planning) {
+                    guide_sync.update(guide_dir.as_deref(), selection.as_ref(), trees.active.graph.as_deref());
+                    frame_dirty = true;
                 }
                 if let Some(update) = take_frame(&frames) {
                     if let Some(native) = &surface {
@@ -2089,7 +2051,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     && last_snapshot_at.elapsed() > Duration::from_secs(7)
                     && !options.planner_only
                 {
-                    guide_sync.update(guide_dir.as_deref(), None, graph.as_deref());
+                    guide_sync.update(guide_dir.as_deref(), None, trees.active.graph.as_deref());
                 }
                 if snapshot.is_some() && (options.planner_only || page_ready) {
                     let offer = updates.toolbar_offer(activity);
@@ -2100,7 +2062,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     }
                 }
                 planning.hide_for_drag(releases.as_ref().is_some_and(|r| r.hides_passives(&frame)));
-                let commands=planning.tick(snapshot.as_ref(),selection.as_ref(),graph.as_deref(),
+                let commands=planning.tick(snapshot.as_ref(),selection.as_ref(),trees.active.graph.as_deref(),
                     &frame,dims,visible&&page_ready&&!options.planner_only,frame_dirty);
                 for command in commands {
                     match command {
@@ -2126,7 +2088,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Collapsed){"Overlay hidden · Show OverExile to restore"}
                     else if selection.is_none(){"Waiting for the current planner build"}
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Planner){"Full website planner"}
-                    else if graph.as_ref().is_none_or(|g|selection.as_ref().is_some_and(|s|s.tree_version!=g.tree_version)){"Tree version not supported"}
+                    else if trees.active.graph.as_ref().is_none_or(|g|selection.as_ref().is_some_and(|s|s.tree_version!=g.tree_version)){"Tree version not supported"}
                     else if !frame.surface.can_project(){"Passive tree open · highlights paused by occlusion"}
                     else if frame.registration.is_none(){"Aligning visible tree…"}
                     else if snapshot.as_ref().is_some_and(|s|s.mode==Mode::Game&&s.node_power_loading){"Node power · calculating…"}
@@ -2365,15 +2327,15 @@ mod tests {
     }
     #[test]
     fn frame_mailbox_notifies_once_and_keeps_only_the_latest_frame() {
-        let frames = new_frames();
-        assert!(publish_frame(&frames, FrameUpdate::absent(false)));
-        assert!(!publish_frame(&frames, FrameUpdate::absent(true)));
+        let frames = new_frames(TreeGeometry::default());
+        assert!(publish_frame(&frames, 0, FrameUpdate::absent(false)));
+        assert!(!publish_frame(&frames, 0, FrameUpdate::absent(true)));
         assert!(take_frame(&frames).unwrap().locked);
         assert!(take_frame(&frames).is_none());
         let producer = Arc::clone(&frames);
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(15));
-            publish_frame(&producer, FrameUpdate::absent(false));
+            publish_frame(&producer, 0, FrameUpdate::absent(false));
         });
         let started = Instant::now();
         wait_for_frame(&frames, Duration::from_secs(1));

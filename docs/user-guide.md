@@ -166,7 +166,7 @@ Checksum checks verify release integrity, not publisher signing or notarization.
 
 ## Troubleshooting and current limits
 
-- **No passive highlights:** the overlay uses the public PoE1 3.30 tree (revision 330) or PoE2 0.5.5 tree (revision 5). Choose a build with the matching revision. PoE1 passives created by equipped cluster jewels have no fixed position in the public base tree.
+- **No passive highlights:** OverExile follows the tree revision in the current Solved Exile calculation, including unsaved conversions. It supports PoE2 1.0 (revision 100), PoE2 0.5.5 (revision 5), and PoE1 3.30 (revision 330). The first time you switch revisions, OverExile downloads the matching public tree. PoE1 passives created by equipped cluster jewels have no fixed position in the public base tree.
 - **Missing or uncertain allocations:** comparison covers playable main-tree nodes and official replacement positions. Obscured or ambiguous nodes remain unknown unless recent verified evidence is available. Independent jewel allocations can use visible node-frame evidence. A matching position across ascendancies does not prove equal bonuses.
 - **Alignment after pan or zoom:** large camera changes can require a new registration. OverExile clears marks when it cannot verify their position. If it starts at an extreme zoom, zoom out once to establish alignment.
 - **Tooltips and side windows:** the detector excludes native tooltips from allocation evidence. The overlay clips paths and highlights at tooltip and HUD boundaries. If tooltip bounds are uncertain, only the native highlights pause. The planner stays visible.
@@ -187,7 +187,7 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 | `--firefox-profile PATH` | Select a Firefox profile. |
 | `--build-planner PATH` | Override the PoE2 BuildPlanner directory. |
 | `--poe1-tree-data PATH` | Use a local copy of the pinned PoE1 passive tree. |
-| `--tree-data PATH` | Use a local copy of the pinned PoE2 passive tree. |
+| `--tree-data PATH` | Use a local copy of either supported PoE2 tree. Other revisions are cached when needed. |
 | `--no-native-guide` | Disable the optional native guide file. |
 | `--planner-only` | Open the full planner in a regular window. |
 | `--focus-only` | Hide the overlay when neither the game nor the overlay has focus. |

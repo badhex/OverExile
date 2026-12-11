@@ -54,6 +54,10 @@ impl RealmPreference {
         }
     }
 
+    pub(super) fn is_ptr(&self) -> bool {
+        self.current == Realm::Ptr
+    }
+
     pub(super) fn url_for(&self, game: Game) -> &'static str {
         match game {
             Game::Poe1 => "https://app.solvedexile.com/poe1",

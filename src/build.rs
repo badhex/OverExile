@@ -36,10 +36,9 @@ const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const MAX_TREE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TREE_NODES: usize = 100_000;
 
-/// This graph revision matches Solved Exile's tree_version = 5. The official
-/// export does not include a revision field, so its caller must use the pinned
-/// data at TREE_EXPORT_URL, not a moving branch or another patch's export.
+/// PoE2 0.5.5, retained for planners that have not converted to 1.0.
 pub const TREE_VERSION: u32 = 5;
+pub const POE2_1_0_TREE_VERSION: u32 = 100;
 pub const POE1_TREE_VERSION: u32 = 330;
 pub const POE1_TREE_EXPORT_URL: &str = "https://raw.githubusercontent.com/grindinggear/skilltree-export/550fb34ae7fca9ec4d760a2ac845bb2ba1032ec3/data.json";
 const POE1_TREE_EXPORT_SHA256: &str =
@@ -49,6 +48,26 @@ pub const TREE_EXPORT_SHA256: &str =
     "b52be9c4f17e4114064255ef1b8c58292e9db0e395d95af235a8d3fef0d44642";
 pub const TREE_EXPORT_URL: &str =
     "https://raw.githubusercontent.com/grindinggear/poe2-skilltree-export/bd87e6512c92b868542eddfb1ba4ea8b6dc2da36/data.json";
+
+/// Official exports omit the planner revision. Identify their geometry by
+/// digest, including for manually supplied files with arbitrary names.
+pub struct TreeExport {
+    pub game: Game,
+    pub revision: u32,
+    pub filename: &'static str,
+    pub url: &'static str,
+    sha256: &'static str,
+}
+
+pub const TREE_EXPORTS: &[TreeExport] = &[
+    TreeExport { game: Game::Poe1, revision: POE1_TREE_VERSION, filename: "poe1-3.30.0.json",
+        url: POE1_TREE_EXPORT_URL, sha256: POE1_TREE_EXPORT_SHA256 },
+    TreeExport { game: Game::Poe2, revision: TREE_VERSION, filename: "poe2-0.5.5.json",
+        url: TREE_EXPORT_URL, sha256: TREE_EXPORT_SHA256 },
+    TreeExport { game: Game::Poe2, revision: POE2_1_0_TREE_VERSION, filename: "poe2-1.0.0.json",
+        url: "https://raw.githubusercontent.com/grindinggear/poe2-skilltree-export/73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18/data.json",
+        sha256: "765bcfa6f95d7361d8f0dbd820a38b32fe0a02ecf616bfbac75eba4b8e0f5966" },
+];
 
 const GUIDE_FILENAME: &str = "OverExile.build";
 const GUIDE_AUTHOR: &str = "OverExile";
@@ -342,13 +361,17 @@ impl TreeGraph {
 
     /// The PoE2 export includes positions and separate native-guide string IDs.
     pub fn from_json(input: &str) -> Result<Self> {
+        Self::from_poe2_json(input, TREE_VERSION)
+    }
+
+    fn from_poe2_json(input: &str, revision: u32) -> Result<Self> {
         ensure!(
             input.len() <= MAX_TREE_BYTES,
             "Passive tree export is too large"
         );
         let raw: ExportGraph =
             serde_json::from_str(input).context("Invalid passive tree export")?;
-        Self::assemble(raw, Game::Poe2, TREE_VERSION)
+        Self::assemble(raw, Game::Poe2, revision)
     }
 
     fn assemble(raw: ExportGraph, game: Game, tree_version: u32) -> Result<Self> {
@@ -642,19 +665,19 @@ impl TreeGraph {
             input.len() <= MAX_TREE_BYTES,
             "Passive tree export is too large"
         );
-        let checksum = Sha256::digest(input.as_bytes());
-        let expected = match game {
-            Game::Poe1 => POE1_TREE_EXPORT_SHA256,
-            Game::Poe2 => TREE_EXPORT_SHA256,
-        };
-        ensure!(
-            format!("{checksum:x}") == expected,
-            "Passive tree export does not match the pinned {} data",
-            game.as_str()
-        );
+        let checksum = format!("{:x}", Sha256::digest(input.as_bytes()));
+        let export = TREE_EXPORTS
+            .iter()
+            .find(|e| e.game == game && e.sha256 == checksum)
+            .with_context(|| {
+                format!(
+                    "Passive tree export does not match the pinned {} data",
+                    game.as_str()
+                )
+            })?;
         match game {
             Game::Poe1 => Self::from_poe1_json(input),
-            Game::Poe2 => Self::from_json(input),
+            Game::Poe2 => Self::from_poe2_json(input, export.revision),
         }
     }
 
@@ -2673,6 +2696,25 @@ mod tests {
             native_guide(&plan, &graph).is_ok(),
             "a shared anchor may include the replacement's class"
         );
+    }
+
+    #[test]
+    #[ignore = "requires OVEREXILE_POE2_100_GRAPH pointing at the official 1.0 export"]
+    fn converted_draft_projects_against_the_1_0_export() {
+        let data = fs::read_to_string(std::env::var("OVEREXILE_POE2_100_GRAPH").unwrap()).unwrap();
+        let graph = TreeGraph::from_pinned_json(&data).unwrap();
+        let mut draft: BuildSelection = serde_json::from_value(json!({
+            "id":"overexile-current-draft","name":"Converted draft","tree_version":100,
+            "nodes":[10048]
+        }))
+        .unwrap();
+        assert_eq!(graph.tree_version, 100);
+        assert_eq!(
+            native_guide(&draft, &graph).unwrap()["passives"],
+            json!([{"id":"duelist52","weapon_set":0}])
+        );
+        draft.tree_version = 5;
+        assert!(!graph.can_project_selection(&draft));
     }
 
     #[test]
