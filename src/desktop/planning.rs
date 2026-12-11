@@ -189,7 +189,7 @@ impl GameTooltip {
                 .target
                 .as_ref()
                 .is_some_and(|t| t.focused && t.game == graph.game)
-            || frame.captured_at.elapsed() > Duration::from_millis(450)
+            || !frame.fresh_for(Duration::from_millis(450))
             || frame.size.0 == 0
             || frame.size.1 == 0
             || snapshot.rects.iter().any(|r| r.contains(x, y))
@@ -287,6 +287,22 @@ struct PendingEdit {
     requested: Instant,
     pans: u8,
     was_allocated: bool,
+    // In safe mode confirm this displayed target against the click's new game snapshot.
+    release_point: Option<[f64; 3]>,
+}
+
+fn hit_game_node(frame: &FrameUpdate, id: u32, [x, y, radius]: [f64; 3], dims: (f64, f64)) -> bool {
+    if frame.size.0 == 0 || frame.size.1 == 0 {
+        return false;
+    }
+    frame.nodes.iter().find(|n| n.id == id).is_some_and(|node| {
+        let px = node.x * dims.0 / f64::from(frame.size.0);
+        let py = node.y * dims.1 / f64::from(frame.size.1);
+        (x - px).hypot(y - py) <= radius + 4.
+            && !frame
+                .surface
+                .tooltip_occludes(px, py, dims.0, dims.1, radius + 4.)
+    })
 }
 enum Request {
     Capture {
@@ -370,6 +386,7 @@ pub(super) struct PlanningState {
     last_capture: Instant,
     next_capture: Instant,
     last_render: Instant,
+    rendered_release: Option<(Instant, u64)>,
     game_tooltip: Option<GameTooltip>,
     last_tooltip_send: Instant,
     // A discarded render key does not mean the native raster is gone.
@@ -408,6 +425,7 @@ impl PlanningState {
             last_capture: now - Duration::from_secs(5),
             next_capture: now,
             last_render: now - Duration::from_secs(5),
+            rendered_release: None,
             game_tooltip: None,
             last_tooltip_send: now,
             projection_published: false,
@@ -529,11 +547,14 @@ impl PlanningState {
         &mut self,
         desired: Option<GameTooltip>,
         revision: u64,
+        released_at: Option<Instant>,
         commands: &mut Vec<HostCommand>,
     ) {
-        if desired == self.game_tooltip
-            && (desired.is_none() || self.last_tooltip_send.elapsed() < Duration::from_millis(350))
-        {
+        let refresh = released_at.map_or_else(
+            || self.last_tooltip_send.elapsed() >= Duration::from_millis(350),
+            |at| at > self.last_tooltip_send,
+        );
+        if desired == self.game_tooltip && (desired.is_none() || !refresh) {
             return;
         }
         commands.push(HostCommand::Script(format!(
@@ -638,11 +659,7 @@ impl PlanningState {
         }
         let target = frame
             .registration
-            .filter(|_| {
-                frame.tree
-                    && !frame.locked
-                    && frame.captured_at.elapsed() <= Duration::from_millis(500)
-            })
+            .filter(|_| frame.tree && !frame.locked && frame.fresh_for(Duration::from_millis(500)))
             .and_then(|r| {
                 Camera::from_registration(
                     r,
@@ -735,7 +752,7 @@ impl PlanningState {
             || s.revision != Some(revision)
             || self.revision != Some(revision)
             || frame.registration.is_none()
-            || frame.captured_at.elapsed() > Duration::from_millis(250)
+            || !frame.fresh_for(Duration::from_millis(250))
             || self.pending.is_some()
             || self.awaiting.is_some()
             || (frame_generation > self.last_target_generation
@@ -751,18 +768,8 @@ impl PlanningState {
         if (x - t.x).hypot(y - t.y) > t.r + 2. {
             return;
         }
-        let Some(current) = frame.nodes.iter().find(|n| n.id == id) else {
-            return;
-        };
-        let p = (
-            current.x * dims.0 / f64::from(frame.size.0),
-            current.y * dims.1 / f64::from(frame.size.1),
-        );
-        if (x - p.0).hypot(y - p.1) > t.r + 4.
-            || frame
-                .surface
-                .tooltip_occludes(p.0, p.1, dims.0, dims.1, t.r + 4.)
-        {
+        let point = [x, y, t.r];
+        if !hit_game_node(frame, id, point, dims) {
             return;
         }
         let (Some(build), Some(graph)) = (selection, graph) else {
@@ -772,6 +779,7 @@ impl PlanningState {
             id,
             revision,
             requested: Instant::now(),
+            release_point: frame.release_snapshot.then_some(point),
             pans: 0,
             was_allocated: build
                 .nodes
@@ -1069,6 +1077,7 @@ impl PlanningState {
         self.update_game_tooltip(
             hover,
             snapshot.and_then(|s| s.revision).unwrap_or(0),
+            frame.release_snapshot.then_some(frame.captured_at),
             &mut commands,
         );
         if !ready || !frame.tree || frame.locked {
@@ -1196,6 +1205,19 @@ impl PlanningState {
         // site's real Node power visualization and Planning need a mapped
         // canvas. Do not use an in-progress scoring frame.
         let selection = selection.filter(|sel| graph.is_some_and(|g| g.can_project_selection(sel)));
+        if let Some(edit) = self.pending.as_mut() {
+            if let Some(point) = edit
+                .release_point
+                .filter(|_| frame.captured_at >= edit.requested)
+            {
+                if hit_game_node(frame, edit.id, point, dims) {
+                    edit.release_point = None;
+                } else {
+                    self.pending = None;
+                    self.inform("The game node is no longer under the click");
+                }
+            }
+        }
         let capture_needed = !s.node_power_loading
             && (s.mode == Mode::Planning || (s.mode == Mode::Game && s.node_power));
         if s.camera_sync.is_some() {
@@ -1211,7 +1233,10 @@ impl PlanningState {
                     Request::Zoom,
                     format!("window.__overexile?.zoomTree(-180,{revision},{frame_id}) ?? false"),
                 ));
-            } else if let (Some(p), Some(m)) = (self.pending.as_ref(), self.map.as_ref()) {
+            } else if let (Some(p), Some(m)) = (
+                self.pending.as_ref().filter(|p| p.release_point.is_none()),
+                self.map.as_ref(),
+            ) {
                 if let Some(node) = self.world.iter().find(|n| n.id == p.id) {
                     let (x, y) = m.site_point(node);
                     if m.can_click(node) {
@@ -1239,7 +1264,8 @@ impl PlanningState {
                 }
             } else if now >= self.next_capture
                 && (self.map.is_none()
-                    || self.last_capture.elapsed() > Duration::from_secs(3)
+                    || (self.last_capture.elapsed() > Duration::from_secs(3)
+                        && (!frame.release_snapshot || self.last_capture < frame.captured_at))
                     || (s.mode == Mode::Game
                         && s.node_power
                         && self.map.as_ref().is_some_and(|m| !m.power_layer)))
@@ -1299,7 +1325,7 @@ impl PlanningState {
         };
         let search_changed = self.search.update(s, selection, graph);
         if !frame.tree
-            || frame.captured_at.elapsed() > overlay::FRAME_TTL
+            || !frame.fresh_for(overlay::FRAME_TTL)
             || frame.size.0 == 0
             || frame.size.1 == 0
             || graph.game != s.planner_game
@@ -1382,9 +1408,19 @@ impl PlanningState {
             || self.rendered_panels != panels
             || self.rendered_colors != s.highlight_colors
             || search_changed;
-        if (frame_dirty || changed || self.last_render.elapsed() > Duration::from_millis(350))
-            && (changed || self.last_render.elapsed() > Duration::from_millis(350))
-        {
+        let publish = if frame.release_snapshot {
+            // A web layout heartbeat or a color slider can change while a
+            // button is held. Paint those changes with the next game sample.
+            // The site's asynchronous bitmap may finish the current release.
+            let finished_bitmap =
+                frame_id != 0 && self.rendered_release == Some((frame.captured_at, 0));
+            (self.rendered_release.map(|(at, _)| at) != Some(frame.captured_at)
+                && (frame_dirty || changed))
+                || finished_bitmap
+        } else {
+            changed || self.last_render.elapsed() > Duration::from_millis(350)
+        };
+        if publish {
             self.generation = generation;
             let projection = make_projection(
                 frame,
@@ -1402,6 +1438,9 @@ impl PlanningState {
                 generation,
             });
             self.last_render = now;
+            self.rendered_release = frame
+                .release_snapshot
+                .then_some((frame.captured_at, frame_id));
             self.rendered_signature = Some(signature);
             self.rendered_panels = panels;
             self.rendered_colors.clone_from(&s.highlight_colors);
@@ -2224,6 +2263,7 @@ mod tests {
                 .unwrap();
                 let snapshot: Snapshot=serde_json::from_value(json!({"mode":"game","tree":true,"revision":1,"viewport":[dims.0,dims.1],"show_allocated":kind=="completed"})).unwrap();
                 let frame = FrameUpdate {
+                    release_snapshot: false,
                     tree_opening: None,
                     guide_cutouts: Vec::new(),
                     tooltip_pointer: None,
@@ -2367,6 +2407,7 @@ mod tests {
             }
         };
         let mut frame = FrameUpdate {
+            release_snapshot: false,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -2531,6 +2572,7 @@ mod tests {
         // Repeated matching IDs are not repeated rings.
         nodes.push(*nodes.iter().find(|n| n.id == 10).unwrap());
         let frame = FrameUpdate {
+            release_snapshot: false,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -2604,6 +2646,7 @@ mod tests {
         })
         .collect();
         let frame = FrameUpdate {
+            release_snapshot: false,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -2630,6 +2673,42 @@ mod tests {
         }))
         .unwrap();
         (graph, frame, selection, snapshot)
+    }
+
+    #[test]
+    fn released_projection_survives_idle_without_timer_redraws() {
+        let (graph, mut frame, selection, mut snapshot) = override_projection_fixture();
+        frame.release_snapshot = true;
+        frame.captured_at = Instant::now() - Duration::from_secs(10);
+        let mut state = PlanningState::new(Arc::new(Vec::new()));
+        let tick = |state: &mut PlanningState, frame: &FrameUpdate, snapshot: &Snapshot| {
+            state.tick(
+                Some(snapshot),
+                Some(&selection),
+                Some(&graph),
+                frame,
+                (1200., 800.),
+                true,
+                true,
+            )
+        };
+        assert!(tick(&mut state, &frame, &snapshot).iter().any(
+            |cmd| matches!(cmd, HostCommand::Projection { projection, .. } if !projection.is_null())
+        ));
+        state.last_render = Instant::now() - Duration::from_secs(5);
+        snapshot.highlight_colors.missing = "#abcdef".into();
+        assert!(!tick(&mut state, &frame, &snapshot)
+            .iter()
+            .any(|cmd| matches!(cmd, HostCommand::Projection { .. })));
+        frame.captured_at = Instant::now();
+        assert!(tick(&mut state, &frame, &snapshot).iter().any(
+            |cmd| matches!(cmd, HostCommand::Projection { projection, .. } if !projection.is_null())
+        ));
+        frame.release_snapshot = false;
+        frame.captured_at = Instant::now() - Duration::from_secs(10);
+        assert!(tick(&mut state, &frame, &snapshot).iter().any(
+            |cmd| matches!(cmd, HostCommand::Projection { projection, .. } if projection.is_null())
+        ));
     }
 
     #[test]
@@ -2791,6 +2870,59 @@ mod tests {
         // Explicit site result IDs still represent their exact positions.
         snapshot.search_ids = vec![102];
         assert_eq!(render(Some(&beta), &snapshot), vec![(400, 300)]);
+    }
+
+    #[test]
+    fn safe_planning_click_waits_for_new_pixels_and_rejects_a_moved_node() {
+        let (graph, mut frame, selection, mut snapshot) = override_projection_fixture();
+        frame.release_snapshot = true;
+        frame.captured_at = Instant::now() - Duration::from_secs(30);
+        snapshot.mode = Mode::Planning;
+        let dims = (1200., 800.);
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = snapshot.revision;
+        state.last_target_generation = 1;
+        state.last_targets = make_targets(&frame, &graph, &snapshot, dims);
+        state.queue_click(
+            2,
+            400.,
+            300.,
+            1,
+            1,
+            Some(&snapshot),
+            &frame,
+            dims,
+            Some(&selection),
+            Some(&graph),
+        );
+        let pending = state
+            .pending
+            .as_ref()
+            .expect("a held target can still be clicked");
+        assert!(pending.release_point.is_some());
+        let clicked_at = pending.requested;
+        state.tick(
+            Some(&snapshot),
+            Some(&selection),
+            Some(&graph),
+            &frame,
+            dims,
+            true,
+            true,
+        );
+        assert!(state.pending.as_ref().unwrap().release_point.is_some());
+        frame.captured_at = clicked_at + Duration::from_millis(1);
+        frame.nodes.iter_mut().find(|n| n.id == 2).unwrap().x += 128.;
+        state.tick(
+            Some(&snapshot),
+            Some(&selection),
+            Some(&graph),
+            &frame,
+            dims,
+            true,
+            true,
+        );
+        assert!(state.pending.is_none());
     }
 
     #[test]
@@ -3575,6 +3707,7 @@ mod tests {
             confidence: 1.,
         };
         let mut frame = FrameUpdate {
+            release_snapshot: false,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -3770,6 +3903,7 @@ mod tests {
             .collect();
         let dims = (f64::from(raw.width()), f64::from(raw.height()));
         let frame = FrameUpdate {
+            release_snapshot: false,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -3884,6 +4018,7 @@ mod tests {
         }))
         .unwrap();
         let frame = FrameUpdate {
+            release_snapshot: false,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -4208,6 +4343,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            release_snapshot: false,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
@@ -4387,6 +4523,7 @@ mod tests {
             confidence: 1.,
         };
         let frame = FrameUpdate {
+            release_snapshot: false,
             tree_opening: None,
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,

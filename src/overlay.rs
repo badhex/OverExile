@@ -304,6 +304,8 @@ pub enum Message {
     Hide,
     Close,
     Reload,
+    #[serde(rename = "input-release")]
+    InputRelease,
     #[serde(rename = "report-bug")]
     ReportBug,
     #[serde(rename = "mobalytics-load")]
@@ -499,7 +501,7 @@ impl Visibility {
     }
     pub fn update(
         &mut self,
-        captured_at: Instant,
+        captured_at: impl Into<Option<Instant>>,
         target_present: bool,
         screen_visible: bool,
         target_focused: bool,
@@ -509,7 +511,10 @@ impl Visibility {
         if !screen_visible || !target_present {
             self.hidden_for_tree = false;
         }
-        captured_at.elapsed() < VISIBILITY_TTL
+        // A release-driven snapshot remains current until the next gesture or a target change.
+        captured_at
+            .into()
+            .is_none_or(|at| at.elapsed() < VISIBILITY_TTL)
             && target_present
             && screen_visible
             && (target_focused || overlay_focused)

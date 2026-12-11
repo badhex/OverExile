@@ -16,6 +16,38 @@ use tao::dpi::{PhysicalPosition, PhysicalSize};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use tao::window::Window;
 
+#[cfg(target_os = "macos")]
+#[path = "release_macos.rs"]
+mod release;
+#[cfg(target_os = "windows")]
+#[path = "release_windows.rs"]
+mod release;
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub struct ReleaseInput {
+    armed: Option<(u64, release::Monitor)>,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl ReleaseInput {
+    pub fn new() -> Result<Self> {
+        Ok(Self { armed: None })
+    }
+
+    pub fn poll(&mut self, game_window: Option<u64>) -> Result<bool> {
+        if self.armed.as_ref().map(|(id, _)| *id) != game_window {
+            self.armed = None;
+            if let Some(id) = game_window {
+                self.armed = Some((id, release::Monitor::new(id)?));
+            }
+        }
+        match &self.armed {
+            Some((_, monitor)) => monitor.take_release(),
+            None => Ok(false),
+        }
+    }
+}
+
 fn sampled_image(image: RgbImage, sample: u32) -> RgbImage {
     let sample = sample.clamp(1, 4);
     if sample == 1 {

@@ -649,6 +649,7 @@ mod tests {
             "--no-auto-update",
             "--planner-only",
             "--focus-only",
+            "--safe",
         ]
         .map(str::to_owned);
         assert_eq!(
@@ -662,7 +663,8 @@ mod tests {
                 "/tmp/tree.json",
                 "--no-auto-update",
                 "--planner-only",
-                "--focus-only"
+                "--focus-only",
+                "--safe"
             ]
             .map(str::to_owned)
         );

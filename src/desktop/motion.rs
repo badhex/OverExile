@@ -73,6 +73,29 @@ impl RegistrationCandidate {
     }
 }
 
+/// Verify the remembered camera or acquire a new one from these pixels.
+pub(super) fn register_snapshot(
+    image: &RgbImage,
+    world: &[WorldNode],
+    prior: Option<Registration>,
+    game: Game,
+) -> (Option<Registration>, Option<vision::QuickTracker>) {
+    if let Some(mut tracker) =
+        prior.and_then(|reg| vision::QuickTracker::new_for_game(image, world, reg, game))
+    {
+        if let Some(reg) = tracker.track(image) {
+            return (Some(reg), Some(tracker));
+        }
+    }
+    let registration = prior
+        .as_ref()
+        .and_then(|reg| vision::recover_tree_registration_for_game(image, world, reg, game))
+        .or_else(|| vision::register_for_game(image, world, prior.as_ref(), game));
+    let tracker =
+        registration.and_then(|reg| vision::QuickTracker::new_for_game(image, world, reg, game));
+    (registration, tracker)
+}
+
 /// Global registration may take a second or longer. Keep capturing and
 /// clearing unverified projections while it runs. A bounded snapshot
 /// history allows its solution to catch up to a moving camera on the
@@ -95,34 +118,8 @@ impl RegistrationWorker {
         thread::spawn(move || {
             while let Ok(job) = jobs.recv() {
                 let start = Instant::now();
-                // Closing/reopening the same passive screen often keeps
-                // its camera exactly unchanged, including extreme zoom.
-                // Re-seed from prior geometry only if the new rendered
-                // frame independently verifies it, then use the broader
-                // local/global acquisition when that quick proof fails.
-                let mut tracker = job.prior.and_then(|prior| {
-                    let mut seeded =
-                        vision::QuickTracker::new_for_game(&job.image, &world, prior, game)?;
-                    seeded.track(&job.image)?;
-                    Some(seeded)
-                });
-                let mut baseline = tracker.as_ref().and_then(|t| t.current());
-                if baseline.is_none() {
-                    baseline = job
-                        .prior
-                        .as_ref()
-                        .and_then(|prior| {
-                            vision::recover_tree_registration_for_game(
-                                &job.image, &world, prior, game,
-                            )
-                        })
-                        .or_else(|| {
-                            vision::register_for_game(&job.image, &world, job.prior.as_ref(), game)
-                        });
-                    tracker = baseline.and_then(|reg| {
-                        vision::QuickTracker::new_for_game(&job.image, &world, reg, game)
-                    });
-                }
+                let (mut baseline, mut tracker) =
+                    register_snapshot(&job.image, &world, job.prior, game);
                 let frames = snapshots
                     .lock()
                     .ok()
@@ -294,6 +291,50 @@ struct ComparisonResult {
     partial_dim: HashSet<u32>,
     links: HashMap<(u32, u32), vision::LinkEvidence>,
     elapsed: Duration,
+}
+
+struct AllocationScanner {
+    world: Arc<Vec<WorldNode>>,
+    graph: Option<Arc<TreeGraph>>,
+    edges: Vec<WorldEdge>,
+}
+
+impl AllocationScanner {
+    fn scan(
+        &self,
+        image: &RgbImage,
+        registration: &Registration,
+        surface: TreeSurface,
+        captured_at: Instant,
+        epoch: u64,
+    ) -> ComparisonResult {
+        let start = Instant::now();
+        let scan = vision::scan_tree_allocations(
+            image,
+            &self.world,
+            &self.edges,
+            registration,
+            surface,
+            self.graph.as_deref(),
+        );
+        let partial_dim = scan
+            .observations
+            .iter()
+            .filter(|n| n.partial_dim)
+            .map(|n| n.node.id)
+            .collect();
+        ComparisonResult {
+            epoch,
+            captured_at,
+            size: image.dimensions(),
+            surface,
+            registration: *registration,
+            nodes: scan.observations.into_iter().map(|n| n.node).collect(),
+            partial_dim,
+            links: scan.links,
+            elapsed: start.elapsed(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -824,14 +865,13 @@ impl AllocationCache {
     }
 }
 
-/// At most one allocation scan is in flight. The capture thread only
-/// copies the current sampled bitmap and polls completed evidence; it never
-/// waits for the graph/link analysis. Obsolete scene epochs are rejected.
+/// Continuous tracking queues at most one scan and polls its evidence.
+/// A single capture runs the same scanner before publishing its projection.
 pub(super) struct ComparisonWorker {
     sender: mpsc::SyncSender<ComparisonJob>,
     receiver: mpsc::Receiver<ComparisonResult>,
     cache: AllocationCache,
-    edges: Arc<Vec<WorldEdge>>,
+    scanner: Arc<AllocationScanner>,
     pending: bool,
     last_request: Option<Instant>,
     last_registration: Option<Registration>,
@@ -842,45 +882,26 @@ impl ComparisonWorker {
     pub(super) fn new(world: Arc<Vec<WorldNode>>, graph: Option<Arc<TreeGraph>>) -> Self {
         let (sender, jobs) = mpsc::sync_channel::<ComparisonJob>(1);
         let (results, receiver) = mpsc::channel();
-        let edges: Arc<Vec<WorldEdge>> = Arc::new(
-            graph
-                .as_ref()
-                .map(|g| g.edges.iter().map(WorldEdge::from).collect())
-                .unwrap_or_default(),
-        );
-        let scan_edges = edges.clone();
+        let edges = graph
+            .as_ref()
+            .map(|g| g.edges.iter().map(WorldEdge::from).collect())
+            .unwrap_or_default();
+        let scanner = Arc::new(AllocationScanner {
+            world,
+            graph,
+            edges,
+        });
+        let background = Arc::clone(&scanner);
         thread::spawn(move || {
             while let Ok(job) = jobs.recv() {
-                let start = Instant::now();
-                let scan = vision::scan_tree_allocations(
+                let result = background.scan(
                     &job.image,
-                    &world,
-                    &scan_edges,
                     &job.registration,
                     job.surface,
-                    graph.as_deref(),
+                    job.captured_at,
+                    job.epoch,
                 );
-                let partial_dim = scan
-                    .observations
-                    .iter()
-                    .filter(|n| n.partial_dim)
-                    .map(|n| n.node.id)
-                    .collect();
-                let nodes = scan.observations.into_iter().map(|n| n.node).collect();
-                if results
-                    .send(ComparisonResult {
-                        epoch: job.epoch,
-                        captured_at: job.captured_at,
-                        size: job.image.dimensions(),
-                        surface: job.surface,
-                        registration: job.registration,
-                        nodes,
-                        partial_dim,
-                        links: scan.links,
-                        elapsed: start.elapsed(),
-                    })
-                    .is_err()
-                {
+                if results.send(result).is_err() {
                     break;
                 }
             }
@@ -889,7 +910,7 @@ impl ComparisonWorker {
             sender,
             receiver,
             cache: AllocationCache::default(),
-            edges,
+            scanner,
             pending: false,
             last_request: None,
             last_registration: None,
@@ -911,6 +932,24 @@ impl ComparisonWorker {
         self.last_registration = None;
     }
 
+    fn accept_result(
+        &mut self,
+        result: ComparisonResult,
+        positions: &HashMap<u32, (f64, f64)>,
+        reg: &Registration,
+        size: (u32, u32),
+        surface: TreeSurface,
+        at: Instant,
+    ) {
+        self.last_elapsed = result.elapsed;
+        // A historical scan's missing endpoint may already be cropped in
+        // this camera. Update its visibility before merging the evidence.
+        self.cache
+            .refresh_visibility(positions, reg, size, surface, at);
+        self.cache
+            .accept_with_edges(result, positions, &self.scanner.edges, at);
+    }
+
     pub(super) fn project(
         &mut self,
         image: &RgbImage,
@@ -924,7 +963,7 @@ impl ComparisonWorker {
         if self.cache.update_tooltip(
             surface,
             positions,
-            &self.edges,
+            &self.scanner.edges,
             reg,
             image.dimensions(),
             captured_at,
@@ -933,13 +972,7 @@ impl ComparisonWorker {
         }
         while let Ok(result) = self.receiver.try_recv() {
             self.pending = false;
-            self.last_elapsed = result.elapsed;
-            // The result describes its own historical frame; its absent
-            // endpoint may already be cropped in the current camera.
-            self.cache
-                .refresh_visibility(positions, reg, image.dimensions(), surface, now);
-            self.cache
-                .accept_with_edges(result, positions, &self.edges, now);
+            self.accept_result(result, positions, reg, image.dimensions(), surface, now);
         }
         let due = acquired
             || self.last_request.is_none_or(|at| {
@@ -964,6 +997,33 @@ impl ComparisonWorker {
             .project_in(positions, reg, image.dimensions(), surface, now)
     }
 
+    /// A release owns this frame through registration, scan and projection.
+    /// Its capture time ages prior evidence even after a long idle interval.
+    pub(super) fn project_once(
+        &mut self,
+        image: &RgbImage,
+        reg: &Registration,
+        surface: TreeSurface,
+        captured_at: Instant,
+        positions: &HashMap<u32, (f64, f64)>,
+    ) -> Vec<VisibleNode> {
+        let size = image.dimensions();
+        self.cache.update_tooltip(
+            surface,
+            positions,
+            &self.scanner.edges,
+            reg,
+            size,
+            captured_at,
+        );
+        let result = self
+            .scanner
+            .scan(image, reg, surface, captured_at, self.cache.epoch);
+        self.accept_result(result, positions, reg, size, surface, captured_at);
+        self.cache
+            .project_in(positions, reg, size, surface, captured_at)
+    }
+
     pub(super) fn poe2_tooltip_node(
         &self,
         image: &RgbImage,
@@ -972,7 +1032,7 @@ impl ComparisonWorker {
         surface: TreeSurface,
         pointer: [f64; 2],
     ) -> Option<VisibleNode> {
-        vision::poe2_tooltip_node(image, world, &self.edges, reg, surface, pointer)
+        vision::poe2_tooltip_node(image, world, &self.scanner.edges, reg, surface, pointer)
     }
 
     /// Additional ID-based evidence for clipped path/glow rendering only.
@@ -1263,6 +1323,59 @@ mod tests {
             ty,
             confidence: 1.,
         }
+    }
+
+    #[test]
+    fn single_capture_projects_its_own_evidence_after_slow_registration_and_long_idle() {
+        let world = Arc::new(vec![
+            WorldNode {
+                id: 1,
+                x: 0.,
+                y: 0.,
+                neighbors: vec![2],
+            },
+            WorldNode {
+                id: 2,
+                x: 62.,
+                y: 0.,
+                neighbors: vec![1],
+            },
+        ]);
+        let positions = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
+        let mut worker = ComparisonWorker::new(world, None);
+        let reg = registration(100., 100.);
+        let surface = TreeSurface::default();
+        let background = image::Rgb([10, 12, 16]);
+        let mut pixels = RgbImage::from_fn(700, 500, |x, y| {
+            let dx = x.abs_diff(100).min(x.abs_diff(162));
+            let radius_squared = dx * dx + y.abs_diff(100).pow(2);
+            match radius_squared {
+                0..=4 => image::Rgb([42, 36, 30]),
+                5..=16 => image::Rgb([85, 72, 60]),
+                _ if y == 100 && (100..=162).contains(&x) => image::Rgb([220, 184, 124]),
+                _ => background,
+            }
+        });
+
+        // Both captures took longer to register than the live evidence TTL.
+        let second = Instant::now() - Duration::from_secs(2);
+        let first = second - Duration::from_secs(30);
+        let nodes = worker.project_once(&pixels, &reg, surface, first, &positions);
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.iter().all(|n| n.allocation == Allocation::Allocated));
+        assert_eq!(
+            worker.allocated_links(first),
+            [(1, 2)].into_iter().collect()
+        );
+
+        // The next release sees the same icons with their connection gone.
+        for x in 105..158 {
+            pixels.put_pixel(x, 100, background);
+        }
+        let nodes = worker.project_once(&pixels, &reg, surface, second, &positions);
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.iter().all(|n| n.allocation == Allocation::Unknown));
+        assert!(worker.allocated_links(second).is_empty());
     }
 
     #[test]

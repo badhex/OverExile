@@ -548,8 +548,27 @@
     return {name,nodes,paths};
   }
 
+  function listenForReleases(win, notify) {
+    let lastPointerUp = null;
+    const released = event => {
+      if (!event.isTrusted || event.repeat) return;
+      if (event.type === 'pointerup') {
+        if (event.pointerType !== 'mouse') return;
+        // Disabled controls can suppress mouseup after a real pointer release.
+        lastPointerUp = {button:event.button, at:event.timeStamp};
+      } else if (event.type === 'mouseup') {
+        const paired = lastPointerUp && lastPointerUp.button === event.button && lastPointerUp.at === event.timeStamp;
+        lastPointerUp = null;
+        if (paired) return;
+      }
+      notify();
+    };
+    for (const type of ['keyup','pointerup','mouseup'])
+      win.addEventListener(type,released,{capture:true,passive:true});
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = {readSelection,readHighlightColors,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide};
+    module.exports = {readSelection,readHighlightColors,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases};
   }
 
   // This script is installed at document-start, including before app
@@ -559,6 +578,7 @@
 
   const win = window;
   const doc = win.document;
+  const releaseCapture = win.__overexileReleaseCapture === true;
   let selectedGame = ['poe1','poe2'].includes(win.__overexileGame)?win.__overexileGame:routeGame(win.location.pathname)||'poe2';
   let poe2Home = win.__overexilePlannerUrl===ORIGIN+'/poe2/ptr'?'/poe2/ptr':'/poe2';
   let redirectingFrom=null;
@@ -2987,7 +3007,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     }
     gameTooltip.bounds=[l,t,r,b];
     gameTooltip.anchor=validPair(data.anchor,2)?data.anchor:null;
-    gameTooltip.expires=Date.now()+1000;
+    gameTooltip.expires=releaseCapture?Infinity:Date.now()+1000;
     if (changed||!gameTooltip.card?.isConnected) dispatchPointer(stage,'mousemove',x,y,0);
     schedule();
     return true;
@@ -3048,7 +3068,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         Math.hypot(event.clientX-down.x,event.clientY-down.y)>6) return;
     update();
     if (effectiveMode !== 'planning' ||
-        !markerBuildKey || Date.now()-planTargetsAt>PLAN_TARGET_TTL ||
+        !markerBuildKey || (!releaseCapture && Date.now()-planTargetsAt>PLAN_TARGET_TTL) ||
         !containsPoint(mainRect,event.clientX,event.clientY)) return;
     const target=nearestPlanTarget(planTargets,event.clientX,event.clientY);
     if (!target) return;
@@ -4178,6 +4198,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     };
     if (awaitingImport) win.__overexileImportReady.then(()=>{armRestore();schedule();});
     else armRestore();
+  }
+
+  if (releaseCapture) {
+    listenForReleases(win, () => { if (liveRoute()) post({type:'input-release'}); });
   }
 
   for (const type of ['pointerdown','click','auxclick','contextmenu','keydown','keyup'])

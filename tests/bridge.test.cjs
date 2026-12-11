@@ -9,6 +9,29 @@ const bridgePath = path.join(__dirname, '../assets/bridge.js');
 const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
+test('safe mode reports only trusted key and mouse releases from the planner', () => {
+  const listeners = new Map(), releases = [];
+  load().listenForReleases({
+    addEventListener(type, callback, options) {
+      assert.deepEqual(options, {capture:true, passive:true});
+      listeners.set(type, callback);
+    }
+  }, (...args) => releases.push(args));
+  const fire = (type, fields) => listeners.get(type)({type,...fields});
+  assert.deepEqual([...listeners.keys()].sort(), ['keyup', 'mouseup', 'pointerup']);
+  fire('keyup', {isTrusted:false});
+  fire('mouseup', {isTrusted:false});
+  fire('pointerup', {isTrusted:false, pointerType:'mouse'});
+  fire('keyup', {isTrusted:true, repeat:true});
+  assert.equal(releases.length, 0);
+  fire('keyup', {isTrusted:true, key:'a'});
+  fire('pointerup', {isTrusted:true, pointerType:'mouse', button:0, timeStamp:10});
+  fire('mouseup', {isTrusted:true, button:0, timeStamp:10});
+  fire('pointerup', {isTrusted:true, pointerType:'mouse', button:0, timeStamp:18});
+  fire('mouseup', {isTrusted:true, button:2, timeStamp:22});
+  assert.deepEqual(releases, [[], [], [], []]);
+});
+
 test('only valid saved highlight colors override their individual defaults', () => {
   const {readHighlightColors} = load();
   const defaults = {missing:'#00e5ff', incorrect:'#ff3545', completed:'#68b8c4', search:'#ff6767'};
