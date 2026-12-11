@@ -1,3 +1,6 @@
+mod release_input;
+pub use release_input::ReleaseInput;
+
 use super::{Game, GameFrame, GameTarget, TargetTracker};
 use anyhow::{anyhow, bail, Context, Result};
 use gtk::{gdk, prelude::*};
@@ -40,7 +43,7 @@ x11rb::atom_manager! {
     }
 }
 
-/// Only X11's public window metadata and rendered window pixels are read.
+/// Screen capture reads the X11 window's public metadata and rendered pixels.
 /// On Plasma Wayland the Proton game is an XWayland client.
 struct SharedPixels {
     segment: shm::Seg,

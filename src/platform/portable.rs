@@ -1,7 +1,7 @@
 //! Windows and macOS use their native desktop window/capture APIs through XCap.
 //! Position the transparent overlay relative to the captured game window.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-use super::{cursor_in_regions, Game, GameFrame, GameTarget, TargetTracker};
+use super::{cursor_in_regions, Game, GameFrame, GameTarget, ReleaseActivity, TargetTracker};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use anyhow::{Context, Result};
 use image::RgbImage;
@@ -15,6 +15,86 @@ use std::cell::Cell;
 use tao::dpi::{PhysicalPosition, PhysicalSize};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use tao::window::Window;
+
+#[cfg(target_os = "macos")]
+#[path = "release_macos.rs"]
+mod release;
+#[cfg(target_os = "windows")]
+#[path = "release_windows.rs"]
+mod release;
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[derive(Clone, Copy, Default)]
+struct GameInput {
+    activity: ReleaseActivity,
+    buttons: u32,
+    mouse_down_at: [f64; 2],
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl GameInput {
+    fn press(&mut self, buttons: u32, point: [f64; 2]) {
+        self.buttons |= buttons;
+        self.mouse_down_at = point;
+    }
+
+    fn moved(&mut self, point: [f64; 2], relative_motion: bool) {
+        if self.buttons != 0
+            && !self.activity.dragging
+            && (relative_motion || point != self.mouse_down_at)
+        {
+            self.activity.drag_started = true;
+            self.activity.dragging = true;
+        }
+    }
+
+    fn clear_buttons(&mut self, buttons: u32) {
+        self.buttons &= !buttons;
+        if self.buttons == 0 {
+            self.activity.dragging = false;
+        }
+    }
+
+    fn release_buttons(&mut self, buttons: u32, targets_game: bool) {
+        let was_dragging = self.activity.dragging;
+        self.clear_buttons(buttons);
+        // The game keeps ownership of a drag until the last held button is up,
+        // even if that up lands beyond its window.
+        self.activity.released |= targets_game || (was_dragging && !self.activity.dragging);
+    }
+
+    fn take_activity(&mut self) -> ReleaseActivity {
+        let current = self.activity;
+        self.activity.released = false;
+        self.activity.drag_started = false;
+        current
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub struct ReleaseInput {
+    armed: Option<(u64, release::Monitor)>,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl ReleaseInput {
+    pub fn new() -> Result<Self> {
+        Ok(Self { armed: None })
+    }
+
+    pub fn poll(&mut self, game_window: Option<u64>) -> Result<ReleaseActivity> {
+        if self.armed.as_ref().map(|(id, _)| *id) != game_window {
+            self.armed = None;
+            if let Some(id) = game_window {
+                self.armed = Some((id, release::Monitor::new(id)?));
+            }
+        }
+        match &self.armed {
+            Some((_, monitor)) => monitor.take_activity(),
+            None => Ok(ReleaseActivity::default()),
+        }
+    }
+}
 
 fn sampled_image(image: RgbImage, sample: u32) -> RgbImage {
     let sample = sample.clamp(1, 4);
@@ -343,6 +423,40 @@ pub fn screen_locked() -> bool {
 mod tests {
     use super::*;
     use image::Rgb;
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn drag_requires_owned_motion_and_last_button_up_ends_it() {
+        let mut input = GameInput::default();
+        let at = [10., 20.];
+        input.moved(at, true);
+        assert!(!input.take_activity().drag_started);
+        input.press(1, at);
+        input.moved(at, false);
+        assert!(!input.take_activity().dragging);
+        input.moved([11., 20.], false);
+        let started = input.take_activity();
+        assert!(started.drag_started && started.dragging);
+        assert!(!input.take_activity().drag_started);
+        input.press(2, [11., 20.]);
+        input.release_buttons(4, false);
+        assert!(input.take_activity().dragging);
+        input.release_buttons(1, false);
+        let partial = input.take_activity();
+        assert!(partial.dragging && !partial.released);
+        input.release_buttons(2, false);
+        let last = input.take_activity();
+        assert!(!last.dragging && last.released);
+        input.release_buttons(2, false);
+        assert!(!input.take_activity().released);
+
+        input.press(1, at);
+        input.moved(at, true);
+        input.release_buttons(1, false);
+        let completed = input.take_activity();
+        assert!(completed.drag_started && !completed.dragging && completed.released);
+        assert!(!input.take_activity().drag_started);
+    }
 
     #[test]
     fn samples_exact_source_pixels_and_preserves_odd_edges() {

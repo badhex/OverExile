@@ -9,6 +9,63 @@ const bridgePath = path.join(__dirname, '../assets/bridge.js');
 const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
+test('safe mode reports only trusted key and mouse releases from the planner', () => {
+  const listeners = new Map(), releases = [];
+  load().listenForReleases({
+    addEventListener(type, callback, options) {
+      assert.deepEqual(options, {capture:true, passive:true});
+      listeners.set(type, callback);
+    }
+  }, (...args) => releases.push(args));
+  const fire = (type, fields) => listeners.get(type)({type,...fields});
+  assert.deepEqual([...listeners.keys()].sort(), ['keyup', 'mouseup', 'pointerup']);
+  fire('keyup', {isTrusted:false});
+  fire('mouseup', {isTrusted:false});
+  fire('pointerup', {isTrusted:false, pointerType:'mouse'});
+  fire('keyup', {isTrusted:true, repeat:true});
+  assert.equal(releases.length, 0);
+  fire('keyup', {isTrusted:true, key:'a'});
+  fire('pointerup', {isTrusted:true, pointerType:'mouse', button:0, timeStamp:10});
+  fire('mouseup', {isTrusted:true, button:0, timeStamp:10});
+  fire('pointerup', {isTrusted:true, pointerType:'mouse', button:0, timeStamp:18});
+  fire('mouseup', {isTrusted:true, button:2, timeStamp:22});
+  assert.deepEqual(releases, [[], [], [], []]);
+});
+
+test('only a drag starting on a tree surface hides highlights; mouse-up ends it before refreshing', () => {
+  const handlers = new Map(), sent = [];
+  const win = {addEventListener(type, callback) {
+    if (!handlers.has(type)) handlers.set(type, []);
+    handlers.get(type).push(callback);
+  }};
+  const tree = {closest: selector => selector.includes('tree-input-surface') && tree};
+  const panel = {closest: () => null};
+  const fire = (type, fields = {}) => {
+    const event = {type, isTrusted:true, pointerType:'mouse', pointerId:3, button:0,
+      buttons:1, clientX:10, clientY:15, target:tree, ...fields};
+    for (const handler of handlers.get(type) || []) handler(event);
+  };
+  load().listenForTreeDrags(win, active => sent.push(active ? 'hide' : 'end'));
+  load().listenForReleases(win, () => sent.push('release'));
+  fire('pointerdown', {target:panel});
+  fire('pointermove', {clientX:40});
+  fire('pointerdown');
+  fire('pointermove');
+  fire('pointermove', {clientX:40, isTrusted:false});
+  assert.deepEqual(sent, []);
+  fire('pointermove', {clientX:40});
+  fire('pointermove', {clientX:50});
+  fire('blur', {isTrusted:false});
+  assert.deepEqual(sent, ['hide']);
+  fire('pointerup', {buttons:0, timeStamp:20});
+  fire('mouseup', {buttons:0, timeStamp:20});
+  assert.deepEqual(sent, ['hide','end','release']);
+  fire('pointerdown');
+  fire('pointermove', {clientY:20});
+  fire('pointercancel');
+  assert.deepEqual(sent.slice(3), ['hide','end']);
+});
+
 test('only valid saved highlight colors override their individual defaults', () => {
   const {readHighlightColors} = load();
   const defaults = {missing:'#00e5ff', incorrect:'#ff3545', completed:'#68b8c4', search:'#ff6767'};

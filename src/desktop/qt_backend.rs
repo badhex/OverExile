@@ -260,7 +260,7 @@ pub(super) fn run(
             options.reimport,
             options.browser_bundle.is_some()
         )?,
-        channel_script(&channel, true, realm.url_for(game)),
+        channel_script(&channel, true, options.safe, realm.url_for(game)),
         PLANNER_BRIDGE
     );
     helper.send(json!({"cmd":"init","data_dir":profile,"script":script,
@@ -284,6 +284,9 @@ pub(super) fn run(
     );
     let frames = new_frames();
     let target_monitor = start_target_monitor(previous);
+    let releases = options
+        .safe
+        .then(|| ReleaseCapture::start(game, target_monitor.clone()));
     let mut game_switch = GameSwitch::default();
     let mut planning = PlanningState::new(world.clone());
     start_capture(
@@ -292,6 +295,7 @@ pub(super) fn run(
         graph.clone(),
         frames.clone(),
         target_monitor.clone(),
+        releases.clone(),
         None,
     );
     let mut frame = FrameUpdate::absent(false);
@@ -336,9 +340,17 @@ pub(super) fn run(
     );
     loop {
         let mut dirty = false;
+        let mut outputs_changed = false;
         while let Ok(event) = events.try_recv() {
             match event.get("kind").and_then(Value::as_str).unwrap_or("") {
                 "initialized" => updates.native_ready(startup_ack),
+                "outputs-changed" => {
+                    outputs_changed = true;
+                    if let Some(releases) = &releases {
+                        releases.invalidate();
+                        frame = FrameUpdate::absent(false);
+                    }
+                }
                 "reload-accepted" => {
                     let action = event
                         .get("update_token")
@@ -454,6 +466,9 @@ pub(super) fn run(
                     }
                 }
                 "navigation" => {
+                    if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
+                        gate.planner_drag(target, false);
+                    }
                     guide_presentation = GuidePresentation::default();
                     updates.rotate_toolbar_offer();
                     last_update_offer = None;
@@ -552,6 +567,24 @@ pub(super) fn run(
                         continue;
                     };
                     match message {
+                        Message::InputRelease => {
+                            if visible && !authenticating && !native_dialog {
+                                if let Some((gate, target)) =
+                                    releases.as_ref().zip(frame.target.as_ref())
+                                {
+                                    gate.request(target);
+                                }
+                            }
+                        }
+                        Message::TreeDrag { active } => {
+                            if !active || (visible && !authenticating && !native_dialog) {
+                                if let Some((gate, target)) =
+                                    releases.as_ref().zip(frame.target.as_ref())
+                                {
+                                    gate.planner_drag(target, active);
+                                }
+                            }
+                        }
                         Message::Close => return Ok(SessionEnd::Quit),
                         Message::Reload => {
                             if visible && ready && !authenticating && !native_dialog {
@@ -611,6 +644,11 @@ pub(super) fn run(
                             revision,
                             frame_generation,
                         } if !native_dialog && !authenticating => {
+                            if let Some((gate, target)) =
+                                releases.as_ref().zip(frame.target.as_ref())
+                            {
+                                gate.request(target);
+                            }
                             planning.queue_click(
                                 id,
                                 x,
@@ -697,7 +735,7 @@ pub(super) fn run(
         }
         if let Some(target) = frame.target.as_ref() {
             let key = (target.id, target.viewport);
-            if configured != Some(key) {
+            if configured != Some(key) || outputs_changed {
                 if let Some(script) =
                     planning.invalidate(snapshot.as_ref().and_then(|s| s.camera_sync))
                 {
@@ -715,8 +753,8 @@ pub(super) fn run(
                 last_layout = None;
                 dirty = true;
             }
-        } else {
-            configured = None;
+        } else if configured.take().is_some() {
+            helper.send(json!({"cmd":"unconfigure"}))?;
             geometry_ack = false;
         }
         let (present, target_focus, locked) = current_target(&target_monitor, &frame);
@@ -779,7 +817,7 @@ pub(super) fn run(
         let game_focused = target_focus;
         let target_focus = target_focus || options.preview || !options.focus_only;
         let desired = gate.update(
-            frame.captured_at,
+            frame.live_timestamp(),
             present,
             frame.screen_open(),
             target_focus,
@@ -899,6 +937,7 @@ pub(super) fn run(
                 last_update_offer = Some(offer);
             }
         }
+        planning.hide_for_drag(releases.as_ref().is_some_and(|r| r.hides_passives(&frame)));
         let commands = planning.tick(
             snapshot.as_ref(),
             selection.as_ref(),

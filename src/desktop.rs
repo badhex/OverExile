@@ -37,6 +37,7 @@ mod planning;
 #[cfg(target_os = "linux")]
 mod qt_backend;
 mod realm;
+mod release_capture;
 mod search_hotkey;
 mod tray;
 mod update_manager;
@@ -44,6 +45,7 @@ use game_screen::{GamePanel, GuidePresentation, ScreenHistory};
 use guide_import::GuideImport;
 use planning::{HostCommand, PlanningState};
 use realm::{Realm, RealmPreference};
+use release_capture::{CaptureStep, ReleaseCapture};
 use tray::{Tray, TrayAction, TrayState};
 use update_manager::{update_button_script, Activity, UpdateManager, UpdateOffer, RELEASES_URL};
 
@@ -76,6 +78,7 @@ struct Options {
     reimport: bool,
     preview: bool,
     focus_only: bool,
+    safe: bool,
     planner_only: bool,
     capture: Option<PathBuf>,
     inspect: bool,
@@ -115,6 +118,7 @@ impl Options {
                 "--reimport" => o.reimport = true,
                 "--preview" => o.preview = true,
                 "--focus-only" => o.focus_only = true,
+                "--safe" => o.safe = true,
                 "--planner-only" => o.planner_only = true,
                 "--inspect" => o.inspect = true,
                 "--no-auto-update" => o.no_auto_update = true,
@@ -149,6 +153,7 @@ impl Options {
                         --planner-realm live|ptr  Override the last opened planner realm\n\
                         --backend auto|qt|gtk     Linux native overlay backend\n\
                         --focus-only              Hide when game and overlay lose focus\n\
+                        --safe                    Refresh the tree, Items and Skills overlays on key or mouse-button release\n\
                         --preview                 Compatibility alias for focus-independent overlay");
                     std::process::exit(0);
                 }
@@ -171,6 +176,7 @@ struct FrameUpdate {
     // Normalized rectangles measured on this game frame, independent of the website layout.
     guide_cutouts: Vec<Rect>,
     captured_at: Instant,
+    release_generation: Option<u64>,
     size: (u32, u32),
     surface: TreeSurface,
     // Fraction of the game window, sampled only while a native tree tooltip is visible.
@@ -195,6 +201,7 @@ impl FrameUpdate {
             game_panel: None,
             guide_cutouts: Vec::new(),
             captured_at: Instant::now(),
+            release_generation: None,
             size: (0, 0),
             surface: TreeSurface::default(),
             tooltip_pointer: None,
@@ -225,6 +232,16 @@ impl FrameUpdate {
 
     fn screen_open(&self) -> bool {
         self.tree || self.game_panel.is_some()
+    }
+
+    fn live_timestamp(&self) -> Option<Instant> {
+        self.release_generation
+            .is_none()
+            .then_some(self.captured_at)
+    }
+
+    fn fresh_for(&self, ttl: Duration) -> bool {
+        self.live_timestamp().is_none_or(|at| at.elapsed() <= ttl)
     }
 }
 #[derive(Default)]
@@ -481,7 +498,7 @@ fn private_channel() -> Result<String> {
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("generate IPC channel: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn channel_script(channel: &str, camera_sync: bool, planner_url: &str) -> String {
+fn channel_script(channel: &str, camera_sync: bool, safe: bool, planner_url: &str) -> String {
     let game = if planner_url == "https://app.solvedexile.com/poe1" {
         Game::Poe1
     } else {
@@ -498,6 +515,7 @@ fn channel_script(channel: &str, camera_sync: bool, planner_url: &str) -> String
             window.__overexilePlannerUrl = {planner_url};
             window.__overexileVersion = {version};
             window.__overexileCameraSyncEnabled = {camera_sync};
+            window.__overexileReleaseCapture = {safe};
         }}"
     )
 }
@@ -677,6 +695,7 @@ fn webview(
     proxy: EventLoopProxy<UserEvent>,
     import: String,
     planner_only: bool,
+    safe: bool,
     planner_url: &str,
     reload: Rc<RefCell<ReloadNavigation>>,
 ) -> Result<WebView> {
@@ -688,7 +707,7 @@ fn webview(
     let channel = private_channel()?;
     let script = format!(
         "{import}\n{planner_init}\n{}\n{}",
-        channel_script(&channel, !planner_only, planner_url),
+        channel_script(&channel, !planner_only, safe && !planner_only, planner_url),
         PLANNER_BRIDGE
     );
     let reload_finished = Rc::clone(&reload);
@@ -778,6 +797,7 @@ fn start_capture(
     graph: Option<Arc<TreeGraph>>,
     mailbox: FrameMailbox,
     monitor: TargetMonitor,
+    releases: Option<Arc<ReleaseCapture>>,
     wake: Option<EventLoopProxy<UserEvent>>,
 ) {
     thread::spawn(move || {
@@ -796,9 +816,15 @@ fn start_capture(
         let mut timing_start = Instant::now();
         let mut tracked_frames = 0u32;
         let mut fast_samples = 0u32;
+        let mut release_epoch = 0;
+        let debug_surface = std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some();
         let (mut capture_total, mut tracking_total, mut publish_total) =
             (Duration::ZERO, Duration::ZERO, Duration::ZERO);
         while Arc::strong_count(&mailbox) > 1 {
+            let step = releases.as_ref().map(|r| r.next(&mut release_epoch));
+            if step == Some(CaptureStep::Wait) {
+                continue;
+            }
             let started = Instant::now();
             let mut capture_cost = Duration::ZERO;
             let mut tracking_cost = Duration::ZERO;
@@ -814,12 +840,20 @@ fn start_capture(
                     .map(|m| (m.target.clone(), m.locked))
                     .unwrap_or((None, true));
                 locked = is_locked;
-                if locked {
-                    return Ok(FrameUpdate::absent(true));
+                if locked || step == Some(CaptureStep::Clear) {
+                    return Ok(FrameUpdate::absent(locked));
                 }
                 let Some(target) = target.filter(|target| target.game == game) else {
                     return Ok(FrameUpdate::absent(false));
                 };
+                if let Some(CaptureStep::Sample {
+                    target: expected, ..
+                }) = step
+                {
+                    if (target.id, target.viewport) != expected {
+                        return Ok(FrameUpdate::absent(false));
+                    }
+                }
                 if capture.is_none() {
                     capture = Some(Capture::new()?);
                 }
@@ -847,6 +881,9 @@ fn start_capture(
                 };
                 let capture_started = Instant::now();
                 let frame = c.capture_sampled(target, sample)?;
+                if debug_surface && releases.is_some() {
+                    eprintln!("Safe mode sampled game frame");
+                }
                 capture_cost = capture_started.elapsed();
                 let now = Instant::now();
                 let tracking_started = Instant::now();
@@ -861,6 +898,16 @@ fn start_capture(
                     Vec::new()
                 };
                 let surface = detected.unwrap_or_default();
+                let pointer = || {
+                    if tree && frame.target.focused && surface.tooltip_bounds(1., 1.).is_some() {
+                        c.pointer_in_game(&frame.target)
+                    } else {
+                        None
+                    }
+                };
+                // Registration can take time. The tooltip and pointer in a
+                // release capture must describe the same game interaction.
+                let released_pointer = releases.as_ref().and_then(|_| pointer());
                 let fast = if tree {
                     tracker
                         .as_mut()
@@ -878,6 +925,7 @@ fn start_capture(
                     game_panel,
                     guide_cutouts: guide_cutouts.clone(),
                     captured_at: now,
+                    release_generation: None,
                     size,
                     surface,
                     tooltip_pointer: None,
@@ -920,7 +968,11 @@ fn start_capture(
                 // to display. Validate it against the newest pixels before
                 // handing it to either of the presentation backends.
                 let ready = acquisition.take_ready();
-                if registration.is_none() {
+                if releases.is_some() && registration.is_none() {
+                    (registration, tracker) =
+                        motion::register_snapshot(&frame.image, &world, previous, game);
+                    acquired = registration.is_some();
+                } else if releases.is_none() && registration.is_none() {
                     if let Some(candidate) = ready {
                         if let Some((reg, followed)) = candidate.follow(&frame.image) {
                             tracker = followed;
@@ -949,11 +1001,27 @@ fn start_capture(
                 let (nodes, known_endpoints, active_links) = if let Some(reg) =
                     registration.as_ref()
                 {
-                    let nodes =
-                        comparison.project(&frame.image, reg, surface, now, &positions, acquired);
+                    let (nodes, evidence_at) = if releases.is_some() {
+                        (
+                            comparison.project_once(&frame.image, reg, surface, now, &positions),
+                            now,
+                        )
+                    } else {
+                        (
+                            comparison.project(
+                                &frame.image,
+                                reg,
+                                surface,
+                                now,
+                                &positions,
+                                acquired,
+                            ),
+                            Instant::now(),
+                        )
+                    };
                     let known =
-                        comparison.known_endpoints(&positions, reg, size, surface, Instant::now());
-                    (nodes, known, comparison.allocated_links(Instant::now()))
+                        comparison.known_endpoints(&positions, reg, size, surface, evidence_at);
+                    (nodes, known, comparison.allocated_links(evidence_at))
                 } else {
                     (Vec::new(), Vec::new(), BTreeSet::new())
                 };
@@ -963,14 +1031,13 @@ fn start_capture(
                 if registration.is_some() {
                     tracked_frames = tracked_frames.saturating_add(1);
                 }
-                let tooltip_pointer = if frame.target.focused
-                    && registration.is_some()
-                    && surface.tooltip_bounds(1., 1.).is_some()
-                {
-                    c.pointer_in_game(&frame.target)
-                } else {
-                    None
-                };
+                let tooltip_pointer = registration.and_then(|_| {
+                    if releases.is_some() {
+                        released_pointer
+                    } else {
+                        pointer()
+                    }
+                });
                 let tooltip_node =
                     tooltip_pointer
                         .zip(registration.as_ref())
@@ -992,6 +1059,7 @@ fn start_capture(
                     game_panel,
                     guide_cutouts,
                     captured_at: now,
+                    release_generation: None,
                     size,
                     surface,
                     registration,
@@ -1001,7 +1069,7 @@ fn start_capture(
                     locked: false,
                 })
             })();
-            let frame = match result {
+            let mut frame = match result {
                 Ok(f) => f,
                 Err(error) => {
                     previous = None;
@@ -1018,6 +1086,19 @@ fn start_capture(
                     FrameUpdate::absent(locked)
                 }
             };
+            // A failed sample can also finish after a new drag began. Retire it
+            // with the old geometry so it cannot take the website off screen.
+            if let Some(CaptureStep::Sample { drag_epoch, .. }) = step {
+                if !frame.locked {
+                    frame.release_generation = Some(drag_epoch);
+                }
+            }
+            if releases
+                .as_ref()
+                .is_some_and(|r| !r.accept(release_epoch, &frame))
+            {
+                continue;
+            }
             if frame.target.is_none() || !frame.tree {
                 if frame.target.is_none() {
                     previous = None;
@@ -1050,7 +1131,7 @@ fn start_capture(
                 }
             }
             if timing_start.elapsed() > Duration::from_secs(5) {
-                if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() && tracked_frames > 0 {
+                if debug_surface && tracked_frames > 0 {
                     let count = f64::from(fast_samples.max(1));
                     eprintln!("Verified motion updates: {:.1} Hz · capture {:.1} ms · tracking {:.1} ms · publication age {:.1} ms · allocation scan {:.1} ms (async)",
                         f64::from(tracked_frames)/timing_start.elapsed().as_secs_f64(),
@@ -1065,7 +1146,7 @@ fn start_capture(
                 publish_total = Duration::ZERO;
             }
             let remaining = remaining_frame_time(interval, started.elapsed());
-            if !remaining.is_zero() {
+            if releases.is_none() && !remaining.is_zero() {
                 thread::sleep(remaining);
             }
         }
@@ -1457,6 +1538,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             options.browser_bundle.is_some(),
         )?,
         options.planner_only,
+        options.safe,
         realm.url_for(game),
         Rc::clone(&reload),
     )?;
@@ -1480,6 +1562,10 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     let frames = new_frames();
     let mut planning = PlanningState::new(world.clone());
     let target_monitor = (!options.planner_only).then(|| start_target_monitor(detected_window));
+    let releases = target_monitor
+        .as_ref()
+        .filter(|_| options.safe)
+        .map(|monitor| ReleaseCapture::start(game, monitor.clone()));
     let mut game_switch = GameSwitch::default();
     if !options.planner_only {
         start_capture(
@@ -1488,6 +1574,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             graph.clone(),
             frames.clone(),
             target_monitor.as_ref().unwrap().clone(),
+            releases.clone(),
             Some(event_loop.create_proxy()),
         );
     }
@@ -1601,6 +1688,9 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 }
             }
             Event::UserEvent(UserEvent::PageReset) => {
+                if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
+                    gate.planner_drag(target, false);
+                }
                 last_guide_cutouts.clear();
                 search_hotkey.set_active(false);
                 guide_presentation = GuidePresentation::default();
@@ -1624,9 +1714,26 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 planning.on_evaluation(id,value);frame_dirty=true;
             }
             Event::UserEvent(UserEvent::Website(Message::PlanNode{id,x,y,revision,frame_generation}))=>{
+                if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
+                    gate.request(target);
+                }
                 let dims=platform::logical_size(&window);
                 planning.queue_click(id,x,y,revision,frame_generation,snapshot.as_ref(),&frame,dims,selection.as_ref(),graph.as_deref());
                 frame_dirty=true;
+            }
+            Event::UserEvent(UserEvent::Website(Message::InputRelease)) => {
+                if visible && authentication.is_none() {
+                    if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
+                        gate.request(target);
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::Website(Message::TreeDrag { active })) => {
+                if !active || (visible && authentication.is_none()) {
+                    if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
+                        gate.planner_drag(target, active);
+                    }
+                }
             }
             Event::UserEvent(UserEvent::Website(Message::InstallUpdate { token })) => {
                 let activity = Activity {
@@ -1851,7 +1958,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     let active = active || options.preview || !options.focus_only;
                     let overlay_focus = native.focused(&window) && visible;
                     let desired = visibility.update(
-                        frame.captured_at,
+                        frame.live_timestamp(),
                         present,
                         frame.screen_open(),
                         active,
@@ -1991,6 +2098,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                         }
                     }
                 }
+                planning.hide_for_drag(releases.as_ref().is_some_and(|r| r.hides_passives(&frame)));
                 let commands=planning.tick(snapshot.as_ref(),selection.as_ref(),graph.as_deref(),
                     &frame,dims,visible&&page_ready&&!options.planner_only,frame_dirty);
                 for command in commands {
@@ -2062,6 +2170,16 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_capture_is_opt_in() {
+        assert!(!Options::parse(std::iter::empty()).unwrap().safe);
+        assert!(
+            Options::parse([OsString::from("--safe")].into_iter())
+                .unwrap()
+                .safe
+        );
+    }
 
     #[test]
     fn normal_launches_follow_the_latest_install_but_diagnostics_and_updater_launches_stay_local() {

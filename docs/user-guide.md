@@ -189,10 +189,13 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 | `--no-native-guide` | Disable the optional native guide file. |
 | `--planner-only` | Open the full planner in a regular window. |
 | `--focus-only` | Hide the overlay when neither the game nor the overlay has focus. |
+| `--safe` | The first key or mouse-button release in the game or overlay shows the current game screen. Each release refreshes the passive tree, Items or Skills guide. Dragging the passive tree hides its colored nodes, paths and Node Power while SolvedExile windows stay visible. Releasing the mouse redraws the highlights at the new position. Hovering or rolling the wheel keeps the current snapshot. |
 | `--backend qt` / `--backend gtk` | Select the Linux KDE or GTK backend. |
 | `--planner-realm live\|ptr` | Override the last opened planner realm. |
 | `--no-auto-update` | Disable automatic checks and restarts for this run. Manual checks remain available. |
 | `--start-paused` | Start hidden until you resume from the tray. |
 | `--version` | Print the application version. |
+
+On macOS, refreshing from in-game releases with `--safe` requires Input Monitoring permission for OverExile.
 
 When you report a problem, include the app version, platform, game patch, and reproduction steps. Remove private build data and account information from any screenshots or logs.

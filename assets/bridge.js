@@ -548,8 +548,64 @@
     return {name,nodes,paths};
   }
 
+  function listenForReleases(win, notify) {
+    let lastPointerUp = null;
+    const released = event => {
+      if (!event.isTrusted || event.repeat) return;
+      if (event.type === 'pointerup') {
+        if (event.pointerType !== 'mouse') return;
+        // Disabled controls can suppress mouseup after a real pointer release.
+        lastPointerUp = {button:event.button, at:event.timeStamp};
+      } else if (event.type === 'mouseup') {
+        const paired = lastPointerUp && lastPointerUp.button === event.button && lastPointerUp.at === event.timeStamp;
+        lastPointerUp = null;
+        if (paired) return;
+      }
+      notify();
+    };
+    for (const type of ['keyup','pointerup','mouseup'])
+      win.addEventListener(type,released,{capture:true,passive:true});
+  }
+
+  function listenForTreeDrags(win, notify) {
+    let pointer = null;
+    const options = {capture:true, passive:true};
+    const finish = () => {
+      const dragged = pointer?.dragged;
+      pointer = null;
+      if (dragged) notify(false);
+    };
+    win.addEventListener('pointerdown', event => {
+      if (!event.isTrusted || event.pointerType !== 'mouse' || !event.buttons) return;
+      finish();
+      if (event.target?.closest?.('[data-overexile-plan-hit], #tabpanel-tree [data-testid="tree-input-surface"]')) {
+        pointer = {id:event.pointerId, x:event.clientX, y:event.clientY, dragged:false};
+      }
+    }, options);
+    win.addEventListener('pointermove', event => {
+      if (!pointer || !event.isTrusted || event.pointerId !== pointer.id) return;
+      if (!event.buttons) { finish(); return; }
+      if (!pointer.dragged && (event.clientX !== pointer.x || event.clientY !== pointer.y)) {
+        pointer.dragged = true;
+        notify(true);
+      }
+    }, options);
+    for (const type of ['pointerup','pointercancel']) {
+      win.addEventListener(type, event => {
+        if (pointer && event.isTrusted && event.pointerId === pointer.id &&
+            (type === 'pointercancel' || !event.buttons)) finish();
+      }, options);
+    }
+    win.addEventListener('mouseup', event => {
+      if (pointer && event.isTrusted && !event.buttons) finish();
+    }, options);
+    const leave = event => { if (event.isTrusted) finish(); };
+    win.addEventListener('blur', leave);
+    win.addEventListener('pagehide', leave);
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = {readSelection,readHighlightColors,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide};
+    module.exports = {readSelection,readHighlightColors,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags};
   }
 
   // This script is installed at document-start, including before app
@@ -559,6 +615,7 @@
 
   const win = window;
   const doc = win.document;
+  const releaseCapture = win.__overexileReleaseCapture === true;
   let selectedGame = ['poe1','poe2'].includes(win.__overexileGame)?win.__overexileGame:routeGame(win.location.pathname)||'poe2';
   let poe2Home = win.__overexilePlannerUrl===ORIGIN+'/poe2/ptr'?'/poe2/ptr':'/poe2';
   let redirectingFrom=null;
@@ -2987,7 +3044,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     }
     gameTooltip.bounds=[l,t,r,b];
     gameTooltip.anchor=validPair(data.anchor,2)?data.anchor:null;
-    gameTooltip.expires=Date.now()+1000;
+    gameTooltip.expires=releaseCapture?Infinity:Date.now()+1000;
     if (changed||!gameTooltip.card?.isConnected) dispatchPointer(stage,'mousemove',x,y,0);
     schedule();
     return true;
@@ -3048,7 +3105,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         Math.hypot(event.clientX-down.x,event.clientY-down.y)>6) return;
     update();
     if (effectiveMode !== 'planning' ||
-        !markerBuildKey || Date.now()-planTargetsAt>PLAN_TARGET_TTL ||
+        !markerBuildKey || (!releaseCapture && Date.now()-planTargetsAt>PLAN_TARGET_TTL) ||
         !containsPoint(mainRect,event.clientX,event.clientY)) return;
     const target=nearestPlanTarget(planTargets,event.clientX,event.clientY);
     if (!target) return;
@@ -4178,6 +4235,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     };
     if (awaitingImport) win.__overexileImportReady.then(()=>{armRestore();schedule();});
     else armRestore();
+  }
+
+  if (releaseCapture) {
+    // End the drag before reporting the mouse-up that authorizes the new frame.
+    listenForTreeDrags(win, active => post({type:'tree-drag',active}));
+    listenForReleases(win, () => { if (liveRoute()) post({type:'input-release'}); });
   }
 
   for (const type of ['pointerdown','click','auxclick','contextmenu','keydown','keyup'])

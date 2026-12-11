@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Optional integration test: use an isolated, entirely virtual KWin session.
+# Optional integration test using kwin_wayland and kscreen-doctor.
 # It never connects to the user's Wayland display.
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -10,7 +10,7 @@ mkdir -m700 "$tmp"/runtime "$tmp"/config "$tmp"/cache "$tmp"/data
 export OE_TMP="$tmp" XDG_RUNTIME_DIR="$tmp/runtime"
 export XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" XDG_DATA_HOME="$tmp/data"
 export WAYLAND_DISPLAY=overexile-test QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=none QT_STYLE_OVERRIDE=Fusion
-unset DISPLAY SESSION_MANAGER
+unset DISPLAY WAYLAND_SOCKET XAUTHORITY SESSION_MANAGER
 ulimit -c 0
 if ! timeout 30s dbus-run-session -- bash -euo pipefail -c '
 kwin_wayland --virtual --width 1000 --height 700 --output-count 2 --socket overexile-test \

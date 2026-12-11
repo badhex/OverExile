@@ -82,6 +82,15 @@ const UPPER: &[(f64, f64)] = &[
     (124., 169.),
     (179., 165.),
 ];
+const COMPACT_UPPER: &[(f64, f64)] = &[UPPER[0], UPPER[1], UPPER[2], UPPER[3], (96., 165.)];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum PointLayout {
+    #[default]
+    Full,
+    SearchHidden,
+    Compact,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Anchor {
@@ -108,7 +117,7 @@ impl Anchor {
 pub(super) struct Hud {
     lower: [Anchor; 2],
     upper: Anchor,
-    search_hidden: bool,
+    points: PointLayout,
 }
 
 fn strips(profile: &[(f64, f64)]) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
@@ -121,18 +130,21 @@ fn strips(profile: &[(f64, f64)]) -> impl Iterator<Item = (f64, f64, f64)> + '_ 
 }
 
 impl Hud {
-    pub(super) fn measure(image: &RgbImage) -> Self {
+    pub(super) fn measure(image: &RgbImage, compact_scale: Option<f64>) -> Self {
         let left = action_bar(image, false);
         let right = action_bar(image, true);
         let lower = [
             left.or(right).unwrap_or_default(),
             right.or(left).unwrap_or_default(),
         ];
-        let (upper, search_hidden) = point_controls(image, lower[1]);
+        let (upper, points) = match compact_scale {
+            Some(scale) => (Anchor { scale, inset: 0. }, PointLayout::Compact),
+            None => point_controls(image, lower[1]),
+        };
         Self {
             lower,
             upper,
-            search_hidden,
+            points,
         }
     }
 
@@ -150,8 +162,12 @@ impl Hud {
 
     fn upper_rects(self, w: f64, h: f64) -> impl Iterator<Item = [f64; 4]> {
         let (u, inset) = self.upper.units(w, h);
-        let count = UPPER.len() - usize::from(self.search_hidden);
-        strips(&UPPER[..count]).map(move |(top, bottom, width)| {
+        let profile = match self.points {
+            PointLayout::Full => UPPER,
+            PointLayout::SearchHidden => &UPPER[..UPPER.len() - 1],
+            PointLayout::Compact => COMPACT_UPPER,
+        };
+        strips(profile).map(move |(top, bottom, width)| {
             [
                 w - inset - width * u,
                 top * u,
@@ -258,7 +274,7 @@ fn action_bar(image: &RgbImage, right: bool) -> Option<Anchor> {
 
 /// The two weapon-set rows have black fields above warm point counters.
 /// Their lower edge locates the controls independently of the resource HUD.
-fn point_controls(image: &RgbImage, lower: Anchor) -> (Anchor, bool) {
+fn point_controls(image: &RgbImage, lower: Anchor) -> (Anchor, PointLayout) {
     let (w, h) = image.dimensions();
     let nominal = f64::from(h) / 720.;
     let black = |p: [u8; 3]| p.into_iter().all(|value| value <= 10);
@@ -295,11 +311,16 @@ fn point_controls(image: &RgbImage, lower: Anchor) -> (Anchor, bool) {
             } else {
                 u / nominal
             };
-            return (Anchor { scale, inset }, search_hidden);
+            let layout = if search_hidden {
+                PointLayout::SearchHidden
+            } else {
+                PointLayout::Full
+            };
+            return (Anchor { scale, inset }, layout);
         }
         if lower.inset == 0. {
             break;
         }
     }
-    (Anchor::default(), false)
+    (Anchor::default(), PointLayout::Full)
 }

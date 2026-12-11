@@ -11,7 +11,6 @@
 #include <QKeySequence>
 #include <QBackingStore>
 #include <QBuffer>
-#include <QCloseEvent>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -32,6 +31,7 @@
 #include <QRegion>
 #include <QResizeEvent>
 #include <QScreen>
+#include <QtGui/qscreen_platform.h>
 #include <QScopedValueRollback>
 #include <QSocketNotifier>
 #include <QStandardPaths>
@@ -257,7 +257,6 @@ public:
     QWindow *windowHandle() { return this; }
 
     std::function<void()> resized;
-    std::function<void()> closed;
 
 protected:
     void resizeEvent(QResizeEvent *event) override
@@ -265,17 +264,6 @@ protected:
         QQuickView::resizeEvent(event);
         if (resized)
             resized();
-    }
-
-    bool event(QEvent *event) override
-    {
-        if (event->type() == QEvent::Close) {
-            event->accept();
-            if (closed)
-                closed();
-            return true;
-        }
-        return QQuickView::event(event);
     }
 };
 
@@ -719,6 +707,12 @@ private:
                 LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft));
             shell_->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
             shell_->setDesiredSize(window_->size());
+            connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen *screen) {
+                if (configured_ && shell_->screen() == screen)
+                    suspendPresentation();
+                scheduleOutputCheck();
+            });
+            connect(qGuiApp, &QGuiApplication::screenAdded, this, [this]() { scheduleOutputCheck(); });
         }
         if (!plannerOnly_) {
             projection_ = std::make_unique<ProjectionWindow>(wayland);
@@ -752,7 +746,6 @@ private:
             return;
         }
         window_->resized = [this]() { resized(); };
-        window_->closed = [this]() { stop(0); };
         initialized_ = true;
         resized();
         visible_ = plannerOnly_;
@@ -782,6 +775,8 @@ private:
             invokeBrowser("nativeRequestReload", object.value("update_token").toString());
         } else if (cmd == QStringLiteral("configure")) {
             configure(object);
+        } else if (cmd == QStringLiteral("unconfigure")) {
+            suspendPresentation();
         } else if (cmd == QStringLiteral("show") && object.value("visible").isBool()) {
             visible_ = object.value("visible").toBool();
             if (!visible_) {
@@ -987,6 +982,33 @@ private:
         projection_->scheduleFrame();
     }
 
+    void suspendPresentation()
+    {
+        if (!configured_ || !shell_)
+            return;
+        configured_ = false;
+        ready_ = false;
+        hotkeyRequested_ = false;
+        lastUserInput_.invalidate();
+        lastPointerPress_ = 0;
+        stacking_.setTarget(0, {});
+        applyVisibility();
+    }
+
+    void scheduleOutputCheck()
+    {
+        if (outputCheckQueued_ || stopping_)
+            return;
+        // Qt may deliver both layer closes and multiple screen changes in one
+        // dispatch. Let the controller supply its current game bounds afterwards.
+        outputCheckQueued_ = true;
+        QTimer::singleShot(0, this, [this]() {
+            outputCheckQueued_ = false;
+            if (!stopping_)
+                report({{"kind", "outputs-changed"}});
+        });
+    }
+
     void configure(const QJsonObject &object)
     {
         const auto targetValue = object.value("target_id");
@@ -1009,11 +1031,18 @@ private:
             fail("target geometry outside the supported range");
             return;
         }
-        QScreen *screen = QGuiApplication::primaryScreen();
+        QScreen *screen = shell_ ? nullptr : QGuiApplication::primaryScreen();
         double largestArea = 0;
         // The controller sends physical XWayland game bounds; Qt layer-shell
         // margins and sizes are logical units relative to the chosen output.
         for (QScreen *candidate : QGuiApplication::screens()) {
+#if QT_CONFIG(wayland)
+            if (shell_) {
+                const auto *native = candidate->nativeInterface<QNativeInterface::QWaylandScreen>();
+                if (!native || !native->output())
+                    continue; // Qt keeps a placeholder QScreen after the last output disappears.
+            }
+#endif
             const QRect g = candidate->geometry();
             const qreal scale = candidate->devicePixelRatio();
             const QRectF output(g.x() * scale, g.y() * scale,
@@ -1026,7 +1055,7 @@ private:
             }
         }
         if (!screen) {
-            fail("no desktop output available");
+            suspendPresentation();
             return;
         }
         QWindow *handle = window_->windowHandle();
@@ -1513,6 +1542,23 @@ private:
     {
         if (!window_ || stopping_)
             return QObject::eventFilter(watched, event);
+        if (event->type() == QEvent::Close) {
+            if (shell_ && (watched == window_.get() || watched == projection_.get())) {
+                // A compositor may close either layer when its output goes away.
+                // The tray owns the session and the existing WebEngine document.
+                event->ignore();
+                if (configured_) {
+                    suspendPresentation();
+                    scheduleOutputCheck();
+                }
+                return true;
+            }
+            if (watched == window_.get()) {
+                event->accept();
+                stop(0);
+                return true;
+            }
+        }
         switch (event->type()) {
         case QEvent::Show:
         case QEvent::Hide:
@@ -1571,7 +1617,7 @@ private:
 
     void publishGeometry(bool force = false)
     {
-        if (!window_ || !window_->windowHandle())
+        if (!window_ || (shell_ && !configured_))
             return;
         const auto size = window_->size();
         const qreal scale = window_->windowHandle()->devicePixelRatio();
@@ -1684,6 +1730,7 @@ private:
     QRegion lastVisualRegion_, lastFrameCrops_;
     bool visualInitialized_ = false;
     bool initialized_ = false, configured_ = false, stopping_ = false, plannerOnly_ = false;
+    bool outputCheckQueued_ = false;
     bool authenticationActive_ = false, navigationPending_ = false;
     bool nativeDialogActive_ = false, nativeDialogCheckQueued_ = false;
     bool ready_ = false, visible_ = false, lastFocus_ = false, lastNativeFocus_ = false;
