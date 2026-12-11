@@ -1,6 +1,6 @@
 [package]
 name = "overexile"
-version = "0.4.4"
+version = "0.4.5"
 edition = "2021"
 rust-version = "1.90"
 description = "A native desktop companion for Solved Exile and Path of Exile"
