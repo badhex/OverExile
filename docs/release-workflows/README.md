@@ -11,11 +11,11 @@ archives are present and verified. A failed run keeps an unpublished draft.
 
 ## Publish a release
 
-1. Set the same new version in `Cargo.toml` and `Cargo.lock`.
+1. Set the same new version in `Cargo.toml` and `Cargo.lock`. Add the player-facing notes in `docs/releases/vMAJOR.MINOR.PATCH.md` for inclusion on the published release.
 2. Approve and merge the release source pull request into `main`.
 3. Run **Native release** from the Actions tab with the approved version.
 
-Alternatively, include one release marker (for example `[release v0.2.1]`) in
+Alternatively, include one release marker (for example `[release v0.4.5]`) in
 the approved merge commit message. The release workflow checks that the
 marker matches `Cargo.toml`. Ordinary pull requests and main-branch pushes
 run CI without publishing a release.

@@ -1162,7 +1162,7 @@ struct GuideSync {
     retry_after: Instant,
 }
 impl GuideSync {
-    const STATUS: &'static str = "Select OverExile in PoE2’s Build Planner for planned passives";
+    const STATUS: &'static str = "PoE2 Build Planner → Active Build → OverExile";
 
     fn new() -> Self {
         Self {

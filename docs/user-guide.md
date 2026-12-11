@@ -2,7 +2,7 @@
 
 [Back to README](../README.md)
 
-OverExile 0.4.0 detects Path of Exile 1 and 2. If both run, focus the game you want to use. The planner and Library select that game and disable the other selector.
+OverExile detects Path of Exile 1 and 2. If both run, focus the game you want to use. The planner and Library select that game and disable the other selector.
 
 ## Installation
 
@@ -30,6 +30,7 @@ For build instructions and development tools, see the [development guide](develo
 2. Open the game's passive skill tree. OverExile selects **Tree** in Solved Exile each time you open the passive tree in either game. You can still choose another planner tab while the game tree is open.
 3. Select a build in Solved Exile's **Builds** menu.
 4. Use the tree toggle on the toolbar to switch between **Game tree** and **Planner**. The overlay starts on **Game tree**.
+5. In PoE2, open **Passive Skills → Build Planner** and check that **Active Build** shows **OverExile**.
 
 OverExile follows the most recently opened supported game screen. Closing those screens or minimizing the game hides the overlay.
 
@@ -51,10 +52,11 @@ The Items guide starts with **Stash** collapsed. Select **Stash** to see spare g
 
 For Actual allocation, select **Classic** in Solved Exile's appearance settings and open **Passives**. Atlas, Workstation, and Nostalgia use the full planner.
 
-In PoE2, open the in-game **Build Planner** and select **OverExile** once. PoE2 highlights the passives to take. Switching builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game guide description shows the current build name. PoE2 watches this folder for changes. [GGG’s Build Planner guide](https://www.pathofexile.com/developer/docs/game#buildplanner)
+In PoE2, open **Passive Skills** and use the **Build Planner** button at the upper left. If **Active Build** shows a different guide or **None**, choose **OverExile**. PoE2 highlights the passives to take. Switching builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game guide description shows the current build name. PoE2 watches this folder for changes. [GGG’s Build Planner guide](https://www.pathofexile.com/developer/docs/game#buildplanner)
 
 | Default highlight | Meaning |
 | --- | --- |
+| PoE2 Build Planner highlight | The active build or stage calls for this passive. PoE2 chooses its color. |
 | Cyan | Planned node or path in PoE1, or in PoE2 when the native export is disabled or unavailable. |
 | Red | Verified allocation outside the selected build. |
 | Soft cyan | Correctly allocated node or path when **Show allocated** is on. |
@@ -67,7 +69,7 @@ Select the **OverExile** version button in the upper-right bar to open its secti
 
 Choose which passives show Solved Exile tooltips using **Allocated in build**, **Unallocated outside build**, **Unallocated in build**, and **Allocated outside build**. Switch a category off to use the game tooltip for those nodes. OverExile saves these four settings separately for PoE1 and PoE2.
 
-Under **Highlight colors**, select a swatch to adjust its red, green, and blue values, or enter a six-digit hex color. OverExile saves each color in its planner profile. Select **Reset colors** to restore the defaults.
+Under **Highlight colors**, **Needs allocation (PoE1 only)** sets the color of the planned path that OverExile draws in PoE1. **Incorrect allocation**, **Allocated**, and **Search matches** apply to both games. Select a swatch to adjust its red, green, and blue values, or enter a six-digit hex color. Select **Reset colors** to restore the defaults.
 
 Use Solved Exile's **Node power** button to display its real DPS, Defence, or Both effects. The dots, percentage labels, and marker rings appear on the game tree. Type into **Search nodes** to mark matching passives. When you collapse the right sidebar in PoE1, the search controls move to the right edge. In PoE2 they stay inset to leave room for the game's controls.
 
