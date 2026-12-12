@@ -68,8 +68,8 @@
     'details[open] > :not(summary), [data-testid="skills-empty-cta"] > span, [data-testid="items-stash-empty"], ' +
     '[data-testid^="items-text-slot-"], [data-testid^="items-text-stash-slot-"], [data-testid^="items-doll-slot-"], ' +
     'section[data-testid^="skills-group-"]';
-  const GUIDE_PORTALS = '.se-floating-menu, .se-setmenu-panel, [data-overexile-select-menu], ' +
-    'body > [role="listbox"], [data-modal-action-host] [role="dialog"], [data-testid="gem-picker-popover"], ' +
+  const GUIDE_MENUS = '.se-floating-menu, .se-setmenu-panel, [data-overexile-select-menu], body > [role="listbox"]';
+  const GUIDE_PORTALS = GUIDE_MENUS + ', [data-modal-action-host] [role="dialog"], [data-testid="gem-picker-popover"], ' +
     '[data-testid="item-hover-tooltip"], .tt-host[role="tooltip"], ' + SITE_HINT;
   const ITEMS_SCROLL = '[data-testid="items-orrery"] :has(> [data-items-col="gear"])';
   const STASH_TOGGLE = 'button[data-testid="items-section-stash"][aria-expanded]';
@@ -1141,6 +1141,11 @@ html[data-overexile-mode="guide"] :is(h1, h2, [data-testid="items-stash-empty"])
 html[data-overexile-mode="guide"] :is([data-overexile-guide-part="portal"], [data-overexile-guide-part="tip"]) {
   max-width: var(--oe-guide-safe-width) !important; translate: var(--oe-guide-shift, 0px) 0 !important;
 }
+/* The game receives clicks outside the measured menu. Paint the dropdown
+   at its final coordinates as soon as its native hit area is published. */
+html[data-overexile-mode="guide"] [data-overexile-guide-part="portal"]:is(${GUIDE_MENUS}) {
+  animation: none !important;
+}
 html[data-overexile-mode="guide"] [data-overexile-guide-part="tip"],
 html[data-overexile-mode="guide"] [data-overexile-guide-part="tip"] * { pointer-events: none !important; }
 [data-overexile-guide-toggle] {
@@ -1866,6 +1871,20 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     for (const [element,kind] of parts) setAttr(element,'data-overexile-guide-part',kind);
   }
 
+  function guideMenuChanged(record) {
+    if (record.type==='attributes') {
+      const menu=record.target;
+      if (!['class','style','hidden','aria-hidden'].includes(record.attributeName) ||
+          !menu.matches(GUIDE_MENUS) || guideSession.existingPortals.has(menu)) return false;
+      // SolvedExile also closes a set menu by hiding its still-mounted portal.
+      const shown=!menu.closest('[hidden], [aria-hidden="true"]') && !!rawRect(menu);
+      return shown!==guideParts.has(menu);
+    }
+    if (record.type!=='childList' || record.target.closest?.(DESK_MAIN)) return false;
+    return [record.addedNodes,record.removedNodes].some(nodes=>Array.from(nodes).some(node=>
+      node.matches?.(GUIDE_MENUS) || node.querySelector?.(GUIDE_MENUS)));
+  }
+
   function measureGuide(viewport,safe,parts,scroll) {
     const input=[], visual=[];
     for (const button of guideToggles.values()) {
@@ -2052,7 +2071,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         const toolbarHeight=skillList.parentElement.getBoundingClientRect().top-guidePane.getBoundingClientRect().top;
         height=Math.min(maxHeight,Math.max(80,Math.ceil(toolbarHeight+skillList.scrollHeight)));
       }
-      const top=Math.round(safe.y+(safe.height-height)/2);
+      // Keep the skill-set selector in place while the list grows, shrinks or
+      // opens a gem. Only the bottom edge of its backdrop follows the content.
+      const top=Math.round(safe.y+(safe.height-(kind==='skills'?maxHeight:height))/2);
       setCss(root,'--oe-guide-height',height+'px');
       setCss(root,'--oe-guide-top',top+'px');
       frame={x,y:top-padding,width:frameWidth,height:height+2*padding};
@@ -4110,7 +4131,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     let mode = guide?'guide':holdingCamera?'game':preferredMode==='collapsed'?'collapsed':
       layout.tree && !layout.dialog && transparentMode(preferredMode) ? preferredMode : 'planner';
     mountConfig(viewport,layout.dialog);
-    doc.documentElement.setAttribute('data-overexile-mode', mode);
+    setAttr(doc.documentElement,'data-overexile-mode',mode);
     if (holdingCamera) setAttr(doc.documentElement,'data-overexile-camera-hold','');
     else doc.documentElement.removeAttribute('data-overexile-camera-hold');
     setAttr(allocatedToggle,'aria-pressed',String(showAllocated));
@@ -4165,7 +4186,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       rects = guide?guide.input:full;
       inputPanels=rects;
       visiblePanels=guide?guide.visual:full;
-      doc.documentElement.setAttribute('data-overexile-mode', mode);
+      setAttr(doc.documentElement,'data-overexile-mode',mode);
     }
     if (!guide) updateRestore(viewport, build);
     if (cameraSync) {
@@ -4239,7 +4260,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   Object.defineProperty(win, '__overexile', {
-    value: Object.freeze({setGame,setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch,
+    value: Object.freeze({refreshLayout:update,setGame,setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch,
       receiveGuideTracking:payload=>guideTracking?.receive(payload),
       receiveMobalytics:payload=>guideImport?.receive(payload)}),
     configurable: false, enumerable: false
@@ -4297,6 +4318,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     timerStarted = true;
     installNativeListboxes();
     new MutationObserver(records => {
+      // Publish menu openings and closings before the next paint. Waiting for
+      // a later animation frame leaves the old native input region in place.
+      if (guidePane && guideSession && !guideSession.closing && records.some(guideMenuChanged)) {
+        update();
+        return;
+      }
       // Ignore our own paint/control updates and mode attribute so the
       // adapter cannot create a mutation-observer feedback loop.
       if (records.some(record =>

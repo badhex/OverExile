@@ -33,11 +33,11 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     def test_id(name):
         return '[data-testid=' + json.dumps(name) + ']'
 
-    def state(mode, tree, kind=None):
+    def state(mode, tree, kind=None, *, timeout=8):
         def matching():
             body = snapshot()
             return body and body['mode'] == mode and body['tree'] is tree and body.get('game_panel') == kind
-        wait_until(matching, f'Expected mode={mode}, tree={tree}, game_panel={kind}')
+        wait_until(matching, f'Expected mode={mode}, tree={tree}, game_panel={kind}', timeout)
 
     def context(kind, opposite_edge=None, *, both=False, tree=False):
         edges = {'inventory': .65, 'skills': .35}
@@ -340,6 +340,14 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
         })()""")
 
     wait_until(stacked_skills, 'Skill groups must stack vertically at the width of the guide')
+    door = '#tabpanel-skills ' + test_id('skill-set-door')
+    original_top = rect(door)[1]
+    for stage, first_skill in [(2, 'Spark'), (1, 'Lightning Arrow')]:
+        checked_click(door)
+        checked_click(test_id(f'skillset-rail-{stage}'))
+        wait_until(lambda: evaluate("document.querySelector('#tabpanel-skills [data-head-skill]')?.textContent")
+                   == first_skill, f'The game guide did not switch to {first_skill}')
+        assert rect(door)[1] == original_top, 'Switching skill sets moved the dropdown'
     # With just Skills open, the wider popup crosses the site's two-column
     # breakpoint. Check the actual cards and native regions at that width.
     evaluate("window.__overexile.setGamePanel({kind:'skills',anchor:[.341,.836],edge:.345})")
@@ -430,8 +438,10 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     # Preserve both the explicit full-planner preference and its previous
     # site tab when the native panel disappears while its guide is expanded.
     click('[data-overexile-mode-switch][aria-checked=true]')
+    state('planner', True)
     click('header:is([data-testid=desk-toolbar],.desk-toolbar) [data-desk-view=config]')
-    state('planner', False)
+    # The real site builds its full Config index on first entry.
+    state('planner', False, timeout=25)
     context('inventory')
     closed('inventory')
     open_guide('inventory')

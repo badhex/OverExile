@@ -2013,9 +2013,13 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                         }
                         let _ = view.evaluate_script(&script);
                     }
+                    let snapshot_age = last_snapshot_at.elapsed();
+                    if desired && matching_panel && site_layout.request_refresh(snapshot_age) {
+                        let _ = view.evaluate_script("window.__overexile?.refreshLayout()");
+                    }
                     let ready = matching_panel && site_layout.established() && configured.is_some()
                         && last_snapshot_at >= configured_at
-                        && last_snapshot_at.elapsed() < Duration::from_secs(5)
+                        && site_layout.heartbeat_fresh(snapshot_age, page_ready && visible && desired)
                         && snapshot
                             .as_ref()
                             .is_some_and(|s| overlay::viewport_matches(s, (width, height)));

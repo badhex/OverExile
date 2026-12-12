@@ -837,11 +837,20 @@ pub(super) fn run(
             }
             helper.send(json!({"cmd":"script","latest":"game-panel","script":script}))?;
         }
+        let snapshot_age = last_snapshot.elapsed();
+        if desired
+            && matching_panel
+            && !authenticating
+            && !native_dialog
+            && site_layout.request_refresh(snapshot_age)
+        {
+            helper.script("window.__overexile?.refreshLayout()".into())?;
+        }
         let page_ready = matching_panel
             && site_layout.established()
             && geometry_ack
             && last_snapshot >= configured_at
-            && last_snapshot.elapsed() < Duration::from_secs(5)
+            && site_layout.heartbeat_fresh(snapshot_age, ready && visible && desired)
             && snapshot
                 .as_ref()
                 .is_some_and(|s| overlay::viewport_matches(s, dimensions));

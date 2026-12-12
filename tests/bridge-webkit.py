@@ -2327,6 +2327,9 @@ const button=document.createElement('button');button.id='tab-skills';button.data
 button.setAttribute('role','tab');button.textContent='Skills';document.querySelector('nav[role=tablist]').append(button);
 const skills=document.createElement('div');skills.id='tabpanel-skills';skills.hidden=true;
 skills.innerHTML='<section data-testid="skills-group-0" style="width:180px;margin:32px"><button id="guide-skill" data-picker-anchor="0:0">Fixture skill</button></section>';
+const orrery=document.createElement('div');orrery.dataset.testid='skills-orrery';
+orrery.innerHTML='<header><button data-testid="skill-set-door">Act 1</button></header><div><div data-skills-list style="height:160px"></div></div>';
+orrery.querySelector('[data-skills-list]').append(skills.firstElementChild);skills.append(orrery);
 main.append(skills);
 const detail=document.createElement('div');detail.dataset.testid='inspector-gem';
 detail.innerHTML='<div style="height:42px"><button id="guide-gem-level">Gem level</button></div>';document.querySelector('.desk-insp').append(detail);
@@ -2435,6 +2438,13 @@ def guide_details(state):
     guide=state["gameGuide"]
     assert guide["back"] and guide["detail"]==[True,True] and guide["skill"]!=[True,True], guide
 
+def check_skill_anchor(measurements):
+    assert measurements["after"] > measurements["before"] and measurements["movement"] == 0, measurements
+    assert measurements["modeWrites"] == 0, measurements
+
+def check_skill_menu(measurements):
+    assert measurements == {"hit": True, "covered": True, "settled": True}, measurements
+
 DUAL_GUIDE = "{kind:'skills',anchor:[.32,.69],edge:.35,opposite_anchor:[.67,.835],opposite_edge:.65}"
 
 def both_guides(state, expanded=None, *, moved=False, tree=False, context=17):
@@ -2529,6 +2539,36 @@ game_guide_checks=[
     ("Skills fits in the middle while the inventory stays visible",
      "window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35,opposite_edge:.61})",
      lambda s:guide_between_panels(s,385,671,"skills")),
+    ("the Skills header stays under the pointer when a longer skill set is selected", """
+     const door=document.querySelector('#tabpanel-skills [data-testid=skill-set-door]');
+     window.skillHeaderTop=door.getBoundingClientRect().top;
+     const before=document.querySelector('[data-overexile-guide-frame]').offsetHeight;
+     const observe=new MutationObserver(()=>{});
+     observe.observe(document.documentElement,{attributes:true,attributeFilter:['data-overexile-mode']});
+     document.querySelector('#tabpanel-skills [data-skills-list]').style.height='390px';
+     window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35,opposite_edge:.61});
+     window.actionResult={before,after:document.querySelector('[data-overexile-guide-frame]').offsetHeight,
+       movement:door.getBoundingClientRect().top-window.skillHeaderTop,modeWrites:observe.takeRecords().length};
+     observe.disconnect();
+     """,lambda s:check_skill_anchor(s['actionResult'])),
+    ("a new skill-set dropdown publishes clickable options for its first paint", """
+     const style=document.createElement('style');
+     style.textContent='@keyframes guideMenuEnter{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}'+
+       '.se-setmenu-panel{animation:guideMenuEnter 200ms both}';
+     document.head.append(style);
+     const menu=document.createElement('div');menu.className='se-setmenu-panel';
+     menu.style.cssText='position:fixed;left:47vw;top:16px;width:130px;height:46px;z-index:99999';
+     menu.innerHTML='<button>Act 2</button>';
+     requestAnimationFrame(()=>{
+       const option=menu.firstElementChild,r=option.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+       const snapshot=window.messages.filter(m=>m.type==='snapshot').at(-1);
+       window.actionResult={hit:option.contains(document.elementFromPoint(x,y)),
+         covered:['rects','panel_rects'].every(key=>snapshot[key].some(b=>b.x<=x && x<b.x+b.width && b.y<=y && y<b.y+b.height)),
+         settled:Math.abs(menu.getBoundingClientRect().top-16)<1};
+       menu.remove();style.remove();
+     });
+     document.body.append(menu);
+     """,lambda s:check_skill_menu(s['actionResult'])),
     ("a selected gem opens its site Inspector inside the available width",
      "document.querySelector('#guide-skill').click()",guide_details),
     ("the Inspector Back button restores the gem list before a context change",
