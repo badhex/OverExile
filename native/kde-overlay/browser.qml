@@ -21,6 +21,32 @@ Item {
     }
     function nativeLoad(url) { web.url = url }
     function nativeRun(code) { web.runJavaScript(code, WebEngineScript.MainWorld) }
+    // A busy renderer can receive many panel changes before it can measure
+    // one. Keep only the latest waiting layout so it can catch up to the game.
+    property bool applyingGamePanel: false
+    property string pendingGamePanel: ""
+    property int panelDocument: 0
+    function nativeSetGamePanel(code) {
+        if (applyingGamePanel) {
+            pendingGamePanel = code
+            return
+        }
+        applyingGamePanel = true
+        const documentId = panelDocument
+        web.runJavaScript(code, WebEngineScript.MainWorld, applied => {
+            if (documentId !== panelDocument) return
+            applyingGamePanel = false
+            const next = pendingGamePanel
+            pendingGamePanel = ""
+            if (next && (next !== code || applied !== true))
+                nativeSetGamePanel(next)
+        })
+    }
+    function nativeResetGamePanel() {
+        ++panelDocument
+        applyingGamePanel = false
+        pendingGamePanel = ""
+    }
     function nativeEval(code, id) {
         web.runJavaScript(code, WebEngineScript.MainWorld, result => nativeControl.evaluated(id, result))
     }

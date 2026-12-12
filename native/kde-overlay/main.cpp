@@ -843,7 +843,8 @@ private:
             if (shell_ && guideEditing_ && !wasEditing && keyboardEligible_ && sincePress >= 0 && sincePress <= 750)
                 requestBrowserFocus(false);
         } else if (cmd == QStringLiteral("script") && object.value("script").isString()) {
-            runBrowserScript(object.value("script").toString());
+            const bool panel = object.value("latest").toString() == QStringLiteral("game-panel");
+            runBrowserScript(object.value("script").toString(), panel ? "nativeSetGamePanel" : "nativeRun");
         } else if (cmd == QStringLiteral("site-image")) {
             storeSiteImage(object);
         } else if (cmd == QStringLiteral("projection")) {
@@ -1125,14 +1126,15 @@ private:
             QMetaObject::invokeMethod(window_->rootObject(), method, Q_ARG(QVariant, argument));
     }
 
-    void runBrowserScript(const QString &script)
+    void runBrowserScript(const QString &script, const char *method = "nativeRun")
     {
         if (isSite(pageUrl()))
-            invokeBrowser("nativeRun", QVariant(script));
+            invokeBrowser(method, QVariant(script));
     }
 
     void resetDocumentPresentation()
     {
+        invokeBrowser("nativeResetGamePanel");
         report({{"kind", "navigation"}});
         cancelKeyboardFocus();
         hotkeyRequested_ = false;

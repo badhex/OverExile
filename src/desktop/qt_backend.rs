@@ -835,7 +835,7 @@ pub(super) fn run(
                 last_layout = None;
                 ready = false;
             }
-            helper.script(script)?;
+            helper.send(json!({"cmd":"script","latest":"game-panel","script":script}))?;
         }
         let page_ready = matching_panel
             && site_layout.established()
