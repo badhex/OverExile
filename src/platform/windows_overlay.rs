@@ -84,10 +84,13 @@ pub(crate) fn browser_visible(view: &wry::WebView, visible: bool) -> wry::Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::{GameTarget, NativeSurface};
-    use overexile::{game::Game, overlay::Viewport};
+    use crate::platform::{logical_size, GameTarget, NativeSurface};
+    use overexile::{
+        game::Game,
+        overlay::{Rect, Viewport},
+    };
     use std::{
-        cell::Cell,
+        cell::{Cell, RefCell},
         ptr,
         rc::Rc,
         time::{Duration, Instant},
@@ -100,6 +103,9 @@ mod tests {
     use windows_sys::Win32::{
         Foundation::POINT,
         Graphics::Gdi::{GetDC, GetPixel, ReleaseDC},
+        UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        },
     };
     use wry::{WebContext, WebViewBuilder};
 
@@ -212,6 +218,7 @@ mod tests {
         });
         let overlay = build(
             base.with_title("Overlay fixture")
+                .with_inner_size(PhysicalSize::new(240, 165))
                 .with_transparent(true)
                 .with_visible(false),
             &events,
@@ -226,17 +233,23 @@ mod tests {
             focused: true,
         };
         native.follow_game(&overlay, Some(&target));
-        native.configure(&overlay, viewport);
         let profile = tempfile::tempdir().unwrap();
         let mut context = WebContext::new(Some(profile.path().to_owned()));
         let loaded = Rc::new(Cell::new(false));
         let flag = loaded.clone();
+        let clicked = Rc::new(RefCell::new(String::new()));
+        let received = clicked.clone();
         let view=WebViewBuilder::new_with_web_context(&mut context)
             .with_transparent(true).with_background_color((0,0,0,0)).with_focused(false)
-            .with_html(r#"<style>html,body{background:transparent;margin:0}header{height:45px;background:#37b44d}aside{position:absolute;left:70px;top:75px;width:80px;height:60px;background:#f04040}</style><header id="bar"></header><aside id="tip" hidden></aside>"#)
+            .with_html(r#"<style>html,body{background:transparent;margin:0}header{height:45px;background:#37b44d}aside{position:absolute;left:70px;top:75px;width:80px;height:60px;background:#f04040}button{position:fixed;width:9%;height:8%;padding:0;transform:translate(-50%,-50%)}</style><header id="bar"></header><aside id="tip" hidden></aside>
+              <button style="left:95%;top:5%">Close</button><button style="left:95%;top:95%">Allow</button>
+              <button style="left:50%;top:95%">Supporter</button><button style="left:5%;top:95%">Discord</button>
+              <script>document.onclick=e=>{if(e.isTrusted && e.target.matches('button')) window.ipc.postMessage(e.target.textContent)}</script>"#)
+            .with_ipc_handler(move |request| *received.borrow_mut() = request.body().clone())
             .with_on_page_load_handler(move|event,_|{if matches!(event,wry::PageLoadEvent::Finished){flag.set(true)}})
             .build(&overlay).unwrap();
         until("fixture page loaded", || loaded.get());
+        native.configure(&overlay, viewport);
         for attempt in 0..3 {
             browser_visible(&view, true).unwrap();
             native.show(&overlay, true);
@@ -267,6 +280,45 @@ mod tests {
             until("moving off the passive reveals the game", || {
                 pixel(viewport.x + 90, y) == background
             });
+            // Real Windows input at the far edges after growing from half size. Exercise the
+            // same conditional click-through as the app on this isolated test desktop.
+            let (width, height) = logical_size(&overlay);
+            for (name, fx, fy) in [
+                ("Close", 0.95, 0.05),
+                ("Allow", 0.95, 0.95),
+                ("Supporter", 0.5, 0.95),
+                ("Discord", 0.05, 0.95),
+            ] {
+                let point = POINT {
+                    x: viewport.x + (f64::from(viewport.width) * fx) as i32,
+                    y: viewport.y + (f64::from(viewport.height) * fy) as i32,
+                };
+                let region = Rect::from([
+                    width * (fx - 0.045),
+                    height * (fy - 0.04),
+                    width * 0.09,
+                    height * 0.08,
+                ]);
+                assert_ne!(unsafe { SetCursorPos(point.x, point.y) }, 0);
+                native.apply_input(&overlay, &[region]);
+                until(name, || unsafe {
+                    GetAncestor(WindowFromPoint(point), GA_ROOT) == hwnd
+                });
+                clicked.borrow_mut().clear();
+                let mut inputs = [INPUT::default(); 2];
+                for (input, flags) in inputs
+                    .iter_mut()
+                    .zip([MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP])
+                {
+                    input.r#type = INPUT_MOUSE;
+                    input.Anonymous.mi.dwFlags = flags;
+                }
+                assert_eq!(
+                    unsafe { SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) },
+                    2
+                );
+                until(name, || clicked.borrow().as_str() == name);
+            }
             native.set_ready(&overlay, false);
             native.show(&overlay, false);
             browser_visible(&view, false).unwrap();
