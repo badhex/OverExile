@@ -1901,7 +1901,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (value!==null && (!value || !['inventory','skills'].includes(value.kind) ||
         !validAnchor(value.anchor) || (value.opposite_anchor!=null && !validAnchor(value.opposite_anchor)))) return false;
     const space=value?.gemcutting_space;
-    if (space!=null && (selectedGame!=='poe2' || value.kind!=='skills' || !validAnchor(space) ||
+    if (space!=null && (selectedGame!=='poe2' || value.kind!=='inventory' || value.opposite_anchor || !validAnchor(space) ||
         space[0]>=space[1] || !space.includes(value.edge))) return false;
     const fraction=n=>Number.isFinite(n)&&n>=0&&n<=1?n:null;
     guideLaunchers=[];
@@ -2098,7 +2098,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     }
     for (const panel of guideLaunchers) {
       const {kind,anchor}=panel;
-      const alignEnd=panel.side==='skills' && !panel.space;
+      const alignEnd=panel.side==='skills';
       let button=guideToggles.get(kind);
       if (!button) {
         button=doc.createElement('button');

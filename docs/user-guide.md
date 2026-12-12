@@ -40,7 +40,7 @@ In PoE1, open **Inventory** (default **I**). The lower-left edge has **Items gui
 
 In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just below the gold total at the panel’s left edge. In **Skills**, select **Skills guide** at the same height on the panel’s right edge. The selected section opens near the middle of the game window. Browsing the guide keeps keyboard focus in PoE2. Select a text field to type into the guide.
 
-Open an uncut gem to bring up **Gemcutting**, then select **Skills guide** to the right of the gem search box at the bottom of the window. Select it again to close the guide. The guide opens on the side with more room and keeps the category tabs and gem grid accessible. In both Skills and Gemcutting, scroll down through the skill groups. Long skill names and group labels wrap within each card.
+In PoE2, open an Uncut Skill Gem and select **OverExile** in **Gemcutting** to see the active Solved Exile skill set. Open an Uncut Support Gem to see its linked supports. Switching skill sets updates the in-game filter. For the full list with group labels, open **Skills → Skills guide**.
 
 Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 
@@ -55,6 +55,8 @@ For Actual allocation, select **Classic** in Solved Exile's appearance settings 
 In PoE2, open **Passive Skills** and use the **Build Planner** button at the upper left. If **Active Build** shows a different guide or **None**, choose **OverExile**. PoE2 highlights the passives to take. Switching builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game guide description shows the current build name. PoE2 watches this folder for changes. [GGG’s Build Planner guide](https://www.pathofexile.com/developer/docs/game#buildplanner)
 
 PoE2 saves each character’s guide choice on exit. Leave OverExile running in the tray, or start it before the game. Once its guide exists, OverExile sets **Active Build** for the next launch if exactly one character has a saved guide entry. For a new character or a profile with several entries, launch OverExile with `--guide-character "CharacterName"`. This targets that character and preserves the others. The in-game picker applies a choice immediately during a session.
+
+To show only the remaining branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. This is off by default. OverExile keeps the allocated connectors between unfinished nodes in each weapon set. Solved Exile keeps the full tree.
 
 | Default highlight | Meaning |
 | --- | --- |

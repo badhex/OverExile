@@ -10,7 +10,7 @@
 
 OverExile brings the live [Solved Exile planner](https://app.solvedexile.com/) into Path of Exile. See build calculations, notes, and passive-tree guidance alongside the game.
 
-OverExile 0.4.5 selects the Solved Exile planner and build Library for the active game. PoE1 uses OverExile’s planned-path highlights. PoE2 uses its in-game Build Planner.
+OverExile 0.4.6 selects the Solved Exile planner and build Library for the active game. PoE1 uses OverExile’s planned-path highlights. PoE2 uses its in-game Build Planner.
 
 **[Download](https://github.com/badhex/OverExile/releases)** · [User guide](docs/user-guide.md) · [Report a bug](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
 
@@ -64,8 +64,6 @@ Open **Inventory** and select **Items guide** at the panel’s lower-left edge. 
 In PoE1, open **Inventory** (default **I**) and select **Skills guide** directly below **Items guide**. In PoE2, open **Skills** and select **Skills guide** at the panel’s lower-right edge. Select a guide skill to inspect its gems and supports.
 
 In PoE2’s **Gemcutting** window, open the **OverExile** tab to find the selected Solved Exile skill set’s gems. Open an Uncut Support Gem to see the supports linked to each skill. Switching skill sets updates the tab. PoE2’s native guide currently omits Meta gems. [PoE2 Build Planner format](https://www.pathofexile.com/developer/docs/game#buildplanner)
-
-For the full planner view, select **Skills guide** beside the Gemcutting search box. It opens on the side with more room so you can compare skills while choosing a gem. Skill groups stack vertically in both overlay views.
 
 ![Full-screen Path of Exile 2 with the character’s Skills panel on the left and the Act 4 Skills guide in the center.](docs/screenshots/overexile-skills-guide.png)
 

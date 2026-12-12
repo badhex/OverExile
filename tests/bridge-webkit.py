@@ -2126,6 +2126,7 @@ def source_plan_unverified(state):
 
 def gemcutting_cloud_plan(state, expected):
     assert state["s"]["mode"] == "guide", state["s"]["mode"]
+    assert state["s"]["game_panel"] == "inventory", state["s"]["game_panel"]
     build = state["s"]["build"]
     if expected:
         assert build and build["id"] == "b_cloud" and build["nodes"] == [11,19,42], build
@@ -2150,14 +2151,14 @@ source_selection_checks = [
      save.setAttribute('aria-disabled','true');save.textContent='Saved';
      document.querySelector('header.desk-toolbar .desk-tb-l').append(save);
     """,lambda s:saved_source_plan_selected(s,"b_cloud","Generated current skill title")),
-    ("the Gemcutting guide keeps the cloud build when it covers the tree HUD and Saved button", """
+    ("the Items guide beside Gemcutting keeps the cloud build while the tree HUD and Saved button are hidden", """
      const key='solved_exile_poe2_display_v1',display=JSON.parse(sessionStorage.getItem(key));
      Object.assign(display.shown.view,{active_spec:0,specs:2});sessionStorage.setItem(key,JSON.stringify(display));
      const select=document.createElement('select');select.dataset.testid='tree-spec-select';
      select.setAttribute('data-source-plan-fixture','');
      select.innerHTML='<option value="1">Act 1</option><option value="2">Act 2</option><option value="manage">Manage trees</option>';
      document.querySelector('[data-testid=tree-hud-topleft]').append(select);
-     window.__overexile.setGamePanel({kind:'skills',anchor:[.58,.86],edge:.72,gemcutting_space:[.72,1]});
+     window.__overexile.setGamePanel({kind:'inventory',anchor:[.72,.836],edge:.19,gemcutting_space:[0,.19]});
     """,lambda s:gemcutting_cloud_plan(s,True)),
     ("a parked tree for a different spec cannot supply the current build's points",
      "document.querySelector('[data-testid=tree-spec-select]').value='2'",lambda s:gemcutting_cloud_plan(s,False)),
