@@ -270,8 +270,12 @@ impl GameListener {
                     }
                 }
                 Event::XinputRawKeyRelease(e) if self.focused => {
-                    activity.released |= !e.flags.contains(xinput::KeyEventFlags::KEY_REPEAT)
-                        && self.keys.remove(&(e.sourceid, e.detail));
+                    if !e.flags.contains(xinput::KeyEventFlags::KEY_REPEAT)
+                        && self.keys.remove(&(e.sourceid, e.detail))
+                    {
+                        activity.released = true;
+                        activity.key_released = true;
+                    }
                 }
                 Event::XinputRawButtonPress(e)
                     if self.pointer_inside || (self.focused && !self.held.is_empty()) =>
@@ -653,8 +657,9 @@ mod tests {
             "button in an unrelated window"
         );
         tap()?;
+        let key = observe(&mut input, Some(game))?;
         assert!(
-            poll(&mut input, Some(game))?,
+            key.released && key.key_released,
             "focused key with pointer outside"
         );
         point(child)?;

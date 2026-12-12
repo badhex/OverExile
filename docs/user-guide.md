@@ -203,7 +203,7 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 | `--no-native-guide` | Use OverExile’s highlights for planned PoE2 passives and skip native guide updates. |
 | `--planner-only` | Open the full planner in a regular window. |
 | `--focus-only` | Hide the overlay when neither the game nor the overlay has focus. |
-| `--safe` | Accepted for compatibility. Every launch uses input-triggered capture. A key or mouse-button release or vertical wheel turn in the game or overlay authorizes one read of the game window for Passives, Items, and Skills. When the passive tree is closed, a game key or button release gives the panel 650 ms to open before capture. Hovering and idle time take no screenshots. During a drag, colored marks hide until mouse-up. A burst of wheel turns redraws once when zoom settles. |
+| `--safe` | Accepted for compatibility. Every launch uses input-triggered capture. A key or mouse-button release or vertical wheel turn in the game or overlay authorizes one read of the game window for Passives, Items, and Skills. After a key press or click in the game, OverExile waits 650 ms for the panel to finish opening. During a tree drag, colored marks hide and redraw shortly after mouse-up. A burst of wheel turns redraws once when zoom settles. Hovering and idle time take no screenshots. |
 | `--backend qt` / `--backend gtk` | Select the Linux KDE or GTK backend. |
 | `--planner-realm live\|ptr` | Override the last opened planner realm. |
 | `--no-auto-update` | Disable automatic checks and restarts for this run. Manual checks remain available. |

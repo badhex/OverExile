@@ -321,6 +321,8 @@ capture = """(() => {
    oldRevision:window.oldRevision ?? null,
    cameraTest:window.cameraTest??null,
    layoutTest:window.layoutTest??null,
+   consentChoices:window.consentChoices,
+   consentControls:[...document.querySelectorAll('[data-consent-toast] :is(button,a)')].map(e=>[r(e),realHit(e)]),
    toolsRect:r(treeTools),leftHudRect:r(treeLeftHud),treeSearchHit:realHit(treeSearch),treePowerHit:realHit(treePower),
    hudSearchClicks:window.hudSearchClicks,hudPowerClicks:window.hudPowerClicks,
    stageRect:r(treeSurface),inspectorRect:r(inspector),inspectorExpanded:document.querySelector('.desk-shell').getAttribute('data-insp')==='true',
@@ -1561,6 +1563,48 @@ tooltip_checks=[
       document.getElementById('skill-popup').remove();document.getElementById('skill-dismiss').remove();
       t.tipFrameUnchanged=api.captureTree(640,t.tipFrame)?.unchanged===true;
     """,tooltip_hidden),
+]
+
+def consent_regions(state, choices, visible):
+    rects = state["s"]["rects"]
+    panels = state["s"]["panel_rects"]
+    assert state["s"]["mode"] == "game" and state["consentChoices"] == choices
+    assert len(state["consentControls"]) == (3 if visible else 0)
+    for bounds, hit in state["consentControls"]:
+        x, y = rect_center(bounds)
+        assert hit and covers(rects, x, y) and covers(panels, x, y), (bounds, rects)
+    width, height = state["s"]["viewport"]
+    assert not covers(rects, width / 2, height - 40)
+    if not visible:
+        assert not covers(rects, width - 80, height - 40)
+
+consent_checks = [
+    ("the consent card owns its controls while the rest of the toast row passes through", """
+      window.__overexile.setMode('game');
+      document.querySelector('.desk-shell').dataset.insp='false';
+      const stack=document.createElement('div');
+      stack.dataset.seToasts='';
+      stack.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;display:flex;justify-content:flex-end;pointer-events:none;z-index:245';
+      document.body.append(stack);
+      window.consentChoices=[];
+      window.showConsent=()=>{
+        const card=document.createElement('section');
+        card.dataset.consentToast='';
+        card.style.cssText='position:relative;width:235px;padding:16px;background:#222;pointer-events:auto';
+        card.innerHTML='<a href="#privacy">Privacy</a><div><button>No thanks</button><button>Allow</button></div>';
+        card.addEventListener('click', e=>{
+          if(e.isTrusted && e.target.matches('button')) {window.consentChoices.push(e.target.textContent);card.remove();}
+        });
+        stack.append(card);
+      };
+      window.showConsent();""", lambda s: consent_regions(s, [], True)),
+    ("No thanks dismisses consent and releases its input region", "@consent-decline", lambda s: consent_regions(s, ["No thanks"], False)),
+    ("a newly mounted consent card is interactive again",
+     "window.showConsent()", lambda s: consent_regions(s, ["No thanks"], True)),
+    ("Allow dismisses the new consent card", "@consent-allow", lambda s: consent_regions(s, ["No thanks", "Allow"], False)),
+    ("restore the Inspector after the consent test", """
+      document.querySelector('[data-se-toasts]').remove();
+      document.querySelector('.desk-shell').dataset.insp='true';""", game),
 ]
 
 def skill_menu_open(state):
@@ -3288,6 +3332,8 @@ elif "--mobalytics-only" in sys.argv:
     checks=mobalytics_checks
 elif "--game-guides-only" in sys.argv:
     checks=game_guide_checks
+elif "--consent-only" in sys.argv:
+    checks=consent_checks
 elif "--edge-clip-only" in sys.argv:
     checks=edge_clip_checks
 elif "--source-selection-only" in sys.argv:
@@ -3315,7 +3361,7 @@ elif "--toolbar-only" in sys.argv:
 elif "--native-tree-only" in sys.argv:
     checks=native_tree_checks
 else:
-    checks.extend(native_tree_checks)
+    checks.extend(consent_checks+native_tree_checks)
     checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+panel_opacity_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
 
 # The live server renders a loading shell before React mounts the planner.
@@ -3457,7 +3503,7 @@ def check(index):
     if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width", "@update-wide"):
         app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":UPDATE_TEST_WIDTH,"@update-wide":1440}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click") or action.startswith("@guide-url:"):
+    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click","@consent-decline","@consent-allow") or action.startswith("@guide-url:"):
         setup=""
         if action.startswith("@guide-url:"):
             setup="const url=document.querySelector('#overexile-guide-url');url.value="+json.dumps(action.removeprefix("@guide-url:"))+";url.dispatchEvent(new Event('input',{bubbles:true}));"
@@ -3465,7 +3511,8 @@ def check(index):
         selector={"@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,
                   "@moba-load":"[data-overexile-guide-load]","@moba-full":"[data-overexile-guide-full]","@moba-single":"[data-overexile-guide-create]",
                   "@items-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-items]",
-                  "@skills-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-skills]"}[action]
+                  "@skills-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-skills]",
+                  "@consent-decline":"[data-consent-toast] button:first-child","@consent-allow":"[data-consent-toast] button:last-child"}[action]
         def located(v,result):
             try:
                 point=json.loads(v.evaluate_javascript_finish(result).to_string())

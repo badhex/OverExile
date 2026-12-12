@@ -45,7 +45,10 @@ impl GameInput {
         if down {
             *word |= mask;
         } else {
-            self.activity.released |= *word & mask != 0;
+            if *word & mask != 0 {
+                self.activity.released = true;
+                self.activity.key_released = true;
+            }
             *word &= !mask;
         }
     }
@@ -83,10 +86,8 @@ impl GameInput {
     }
 
     fn take_activity(&mut self) -> ReleaseActivity {
-        let current = self.activity;
-        self.activity.released = false;
-        self.activity.wheel = false;
-        self.activity.drag_started = false;
+        let current = std::mem::take(&mut self.activity);
+        self.activity.dragging = current.dragging;
         current
     }
 }
@@ -323,6 +324,9 @@ impl NativeSurface {
         {
             window.set_outer_position(PhysicalPosition::new(viewport.x, viewport.y));
             window.set_inner_size(PhysicalSize::new(viewport.width, viewport.height));
+            if let Err(error) = windows_overlay::refresh_input_bounds(window) {
+                eprintln!("{error:#}");
+            }
         }
         #[cfg(target_os = "macos")]
         {
@@ -409,9 +413,10 @@ mod tests {
         input.key(38, true);
         input.key(38, true);
         input.key(38, false);
-        assert!(input.take_activity().released);
+        let key = input.take_activity();
+        assert!(key.released && key.key_released);
         input.key(38, false);
-        assert!(!input.take_activity().released);
+        assert_eq!(input.take_activity(), ReleaseActivity::default());
         let at = [10., 20.];
         input.moved(at, true);
         assert!(!input.take_activity().drag_started);
@@ -430,7 +435,7 @@ mod tests {
         assert!(partial.dragging && !partial.released);
         input.release_buttons(2, false);
         let last = input.take_activity();
-        assert!(!last.dragging && last.released);
+        assert!(!last.dragging && last.released && !last.key_released);
         input.release_buttons(2, false);
         assert!(!input.take_activity().released);
 

@@ -19,6 +19,8 @@ pub struct GameTarget {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReleaseActivity {
     pub released: bool,
+    /// A game-owned key release can close or reopen a panel regardless of the last frame.
+    pub key_released: bool,
     /// A manual vertical wheel step or smooth-scroll delta.
     pub wheel: bool,
     /// Includes a drag that started and ended between polls.

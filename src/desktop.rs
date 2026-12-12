@@ -1389,10 +1389,10 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
         let updates = UpdateManager::new(&dir, options.no_auto_update)?;
         Some((lock, updates))
     };
-    let detected_window = Capture::following(preferred)
+    let detected_target = Capture::following(preferred)
         .ok()
-        .and_then(|capture| capture.target().ok().flatten())
-        .map(|t| t.window());
+        .and_then(|capture| capture.target().ok().flatten());
+    let detected_window = detected_target.as_ref().map(GameTarget::window);
     let detected_game = detected_window.map(|w| w.game);
     let (source, imported) = if let Some(file) = options.browser_bundle.as_ref() {
         ("Browser build file", build::import_browser_bundle(file))
@@ -1540,6 +1540,12 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     let window = if options.planner_only {
         builder.build(&event_loop)?
     } else {
+        if let Some(target) = &detected_target {
+            let viewport = target.viewport;
+            builder = builder
+                .with_position(tao::dpi::PhysicalPosition::new(viewport.x, viewport.y))
+                .with_inner_size(PhysicalSize::new(viewport.width, viewport.height));
+        }
         platform::windows_overlay::build(builder, &event_loop)?
     };
     #[cfg(not(target_os = "windows"))]
