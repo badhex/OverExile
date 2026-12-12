@@ -379,14 +379,20 @@ fn helmet_haloes(image: &RgbImage, frame: Frame) -> usize {
         .into_iter()
         .filter(|&cx| {
             let mut gold_samples = 0;
+            let mut gold_below = 0;
             for i in 0..7 {
                 for j in 0..5 {
                     let x = in_bounds(frame.x(cx - 0.037 + 0.012 * f64::from(i)), image.width());
-                    let y = in_bounds(frame.y(0.08 + 0.013 * f64::from(j)), image.height());
+                    let row = 0.08 + 0.013 * f64::from(j);
+                    let y = in_bounds(frame.y(row), image.height());
                     gold_samples += usize::from(gold(image.get_pixel(x, y).0));
+                    let below = in_bounds(frame.y(row + 0.09), image.height());
+                    gold_below += usize::from(gold(image.get_pixel(x, below).0));
                 }
             }
-            gold_samples >= 8
+            // Each gold halo ends above the grey statue. A sunlit patch of
+            // ground can cover both ornaments and continue straight below.
+            gold_samples >= 8 && gold_samples * 2 >= gold_below * 3
         })
         .count()
 }
@@ -414,6 +420,26 @@ fn flasks(image: &RgbImage, frame: Frame) -> usize {
 }
 
 fn inventory_below_header(image: &RgbImage, frame: Frame) -> bool {
+    // The two ends of the raised title plaque stand out from the trim above
+    // and below. Desert terrain often matches the plaque and close-button
+    // colors but lacks their horizontal outline.
+    let above = in_bounds(frame.y(-0.036), image.height());
+    let middle = in_bounds(frame.close_y, image.height());
+    let below = in_bounds(frame.y(0.042), image.height());
+    let shoulder = |start: f64| {
+        (0..6)
+            .filter(|&i| {
+                let x = in_bounds(frame.x(start + 0.015 * f64::from(i)), image.width());
+                let pixel = image.get_pixel(x, middle).0;
+                let surround = image.get_pixel(x, above)[0].max(image.get_pixel(x, below)[0]);
+                gold(pixel) && pixel[0].saturating_sub(surround) >= 35
+            })
+            .count()
+            >= 3
+    };
+    if !shoulder(0.335) || !shoulder(0.59) {
+        return false;
+    }
     // The title and close button have already fixed the frame. Its paired
     // helmet artwork or an ornament and a flask survive a covered backpack.
     let haloes = helmet_haloes(image, frame);
@@ -1184,6 +1210,65 @@ mod tests {
         for (step, dx, dy) in SAMPLING {
             let found = guide_panels(&sampled(&image, step, dx, dy));
             check_position(found.inventory, image.dimensions(), [908., 453.], 900., 6.);
+        }
+    }
+
+    #[test]
+    fn desert_colors_surrounding_a_plaque_do_not_open_or_retain_inventory() {
+        let left = 627;
+        let mut world = RgbImage::new(960, 540);
+        // A light rock face crosses both expected helmet ornaments. Scattered
+        // gold and red patches above it can also resemble the title and close.
+        rect(&mut world, left + 104, 27, 124, 15, Rgb([229, 199, 131]));
+        rect(&mut world, left + 309, 29, 10, 10, Rgb([137, 31, 12]));
+        rect(&mut world, left + 74, 52, 178, 54, Rgb([176, 148, 82]));
+        rect(&mut world, left + 95, 254, 13, 19, Rgb([152, 25, 20]));
+        let mut open = world.clone();
+        inventory_with_flasks(&mut open, left);
+        for (step, dx, dy) in SAMPLING {
+            let closed = sampled(&world, step, dx, dy);
+            let mut tracker = GuidePanelTracker::default();
+            assert!(
+                tracker.detect(&closed).inventory.is_none(),
+                "terrain opened Inventory"
+            );
+            assert!(tracker
+                .detect(&sampled(&open, step, dx, dy))
+                .inventory
+                .is_some());
+            assert!(
+                tracker.detect(&closed).inventory.is_none(),
+                "terrain retained Inventory"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires OVEREXILE_GUIDE_INVENTORY_IMAGE and OVEREXILE_GUIDE_WORLD_IMAGES"]
+    fn replay_inventory_closing_to_world() {
+        let open = image::open(std::env::var_os("OVEREXILE_GUIDE_INVENTORY_IMAGE").unwrap())
+            .unwrap()
+            .into_rgb8();
+        let paths = std::env::var_os("OVEREXILE_GUIDE_WORLD_IMAGES").unwrap();
+        for path in std::env::split_paths(&paths) {
+            let world = image::open(&path).unwrap().into_rgb8();
+            assert_eq!(open.dimensions(), world.dimensions());
+            for (step, dx, dy) in SAMPLING {
+                let closed = sampled(&world, step, dx, dy);
+                let mut tracker = GuidePanelTracker::default();
+                assert!(
+                    tracker.detect(&closed).inventory.is_none(),
+                    "opened on {path:?} at {step} ({dx},{dy})"
+                );
+                assert!(tracker
+                    .detect(&sampled(&open, step, dx, dy))
+                    .inventory
+                    .is_some());
+                assert!(
+                    tracker.detect(&closed).inventory.is_none(),
+                    "stayed open on {path:?} at {step} ({dx},{dy})"
+                );
+            }
         }
     }
 
