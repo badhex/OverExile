@@ -363,6 +363,7 @@ capture = """(() => {
    versionText:versionButton?.textContent,versionHit:realHit(versionButton),versionRect:r(versionButton),
    versionCount:document.querySelectorAll('[data-overexile-version]').length,versionNested:!!versionButton?.parentElement?.closest('button,a'),
    versionBannerRect:r(versionBanner),versionBesideBanner:!!versionBanner?.parentElement?.contains(versionButton),
+   versionPlacement:versionButton?.dataset.overexileVersion,versionBarOpacity:versionBanner&&getComputedStyle(versionBanner).opacity,
    updateCount:document.querySelectorAll('[data-overexile-update-ready]').length,
    updateIsReload:!!updateButton&&updateButton===reload&&versionButton?.nextElementSibling===reload,
    updateCaption:realVisible(updateButton?.querySelector('span')),
@@ -1775,6 +1776,9 @@ def expect_reload(state, count):
     reload_location(state)
     assert state["reload"]["requests"]==count,state["reload"]
 
+def transparent_version_bar(state):
+    assert state["versionBarOpacity"] == "0" and state["versionPlacement"] == "revision-strip",state
+
 version_checks=[
     ("running app version sits beside the site's release controls", """
      const root=document.querySelector('[data-build-root]'),desk=document.querySelector('.desk-shell');
@@ -1786,6 +1790,14 @@ version_checks=[
      banner.style.cssText='height:37px;display:flex;width:100%';
      banner.innerHTML='<span style="flex:1">1.0 PTR · Rev 8</span><div style="display:flex;align-items:center;gap:3px"><button data-testid="ptr-changelog-button">What’s new (Rev 8)</button><button data-testid="ptr-banner-toggle">Collapse</button></div>';
      document.querySelector('.desk-shell').before(banner);""",version_location),
+    ("zero opacity keeps the version controls in their strip", """
+     localStorage.setItem('overexile:panel-opacity','{"version":0}');
+     window.dispatchEvent(new StorageEvent('storage',{key:'overexile:panel-opacity'}));
+    """,transparent_version_bar),
+    ("restoring version strip opacity restores its controls in place", """
+     localStorage.removeItem('overexile:panel-opacity');
+     window.dispatchEvent(new StorageEvent('storage',{key:'overexile:panel-opacity'}));
+    """,version_location),
     ("a synthetic reload click leaves the overlay running",
      "document.querySelector('[data-overexile-reload]').click()",lambda s:expect_reload(s,0)),
     ("a user click beside the version requests one native reload", "@reload-click",lambda s:expect_reload(s,1)),
