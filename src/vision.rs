@@ -1147,6 +1147,62 @@ pub fn register_for_game(
     register_geometry(image, nodes, previous, Some(game), || {})
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuideLayout {
+    Planner,
+    Alternate,
+}
+
+/// Compare two official layouts in the same verified game camera. Require
+/// both more rendered landmarks and better coverage before using a different
+/// revision for the native guide. A view shared by the two layouts cannot vote.
+pub fn native_guide_layout(
+    image: &RgbImage,
+    surface: TreeSurface,
+    camera: &Registration,
+    planner: &[WorldNode],
+    alternate: &[WorldNode],
+) -> Option<GuideLayout> {
+    if !surface.can_project() || surface.game() != Game::Poe2 {
+        return None;
+    }
+    let features = FeatureImage::new_in(image, true).with_surface(surface);
+    let points = features.points_in(true);
+    let grid = PixelGrid::new(&points, features.width, features.height).with_surface(surface);
+    let (w, h) = (features.width as f64, features.height as f64);
+    let reg = features.to_feature_registration(*camera);
+    let measure = |nodes: &[WorldNode]| {
+        match_points(
+            &unique_world(nodes),
+            &grid,
+            reg,
+            w,
+            h,
+            2.5 * (h / 720.).clamp(0.75, 1.5),
+            true,
+        )
+    };
+    let old = measure(planner);
+    let new = measure(alternate);
+    let better = |a: &Match, b: &Match| {
+        let recall = |m: &Match| m.count as f64 / m.expected.max(1) as f64;
+        a.count >= 15
+            && a.cells >= 4
+            && a.span_y >= h * 0.16
+            && a.span_x >= w * 0.17 * surface.width_fraction()
+            && a.count >= b.count + 6
+            && recall(a) >= 0.45
+            && recall(a) >= recall(b) + 0.06
+    };
+    if better(&new, &old) {
+        Some(GuideLayout::Alternate)
+    } else if better(&old, &new) {
+        Some(GuideLayout::Planner)
+    } else {
+        None
+    }
+}
+
 fn surface_for_game(image: &RgbImage, game: Game) -> Option<TreeSurface> {
     passive_tree_surface_with_panels_for(image, guide_panels_for(image, game), game)
 }
@@ -2472,6 +2528,12 @@ fn link_evidence(
     let mut bright = 0;
     let mut dim = 0;
     let mut possible_bright = 0;
+    // At distant zoom the native guide paints cyan rails across the metal.
+    // Under those rails even a spent path can have a subdued gold center.
+    let mut guided_gold = 0;
+    let mut paired_rails = 0;
+    let mut gap = 0;
+    let mut longest_gap = 0;
     for i in 0..count {
         let distance = start + (end - start) * i as f64 / (count - 1) as f64;
         let (point, normal) = path.sample(distance);
@@ -2502,10 +2564,35 @@ fn link_evidence(
         // Gold active links (with white hot centers); red/green weapon-set
         // effects without independently confirmed link colors remain unknown.
         let active = r > 130 && g > 105 && b > 55 && r > b + 18 && r >= g - 8;
+        let hot_stroke = active && intensity - flank > 40;
+        if hot_stroke {
+            gap = 0;
+        } else if surface.game() == Game::Poe2 {
+            let gold = [-1.5, -0.75, 0., 0.75, 1.5].into_iter().any(|offset| {
+                let [r, g, b] = sample(offset * unit).map(i32::from);
+                r >= 74 && g >= 58 && r >= g + 3 && g >= b + 10
+            });
+            let rail = |side: f64| {
+                [1., 1.5, 2., 2.5].into_iter().any(|offset| {
+                    let [r, g, b] = sample(side * offset * unit).map(i32::from);
+                    g - r >= 24 && b - r >= 32 && b >= 59
+                })
+            };
+            let left = gold && rail(-1.);
+            let right = gold && rail(1.);
+            if left || right {
+                guided_gold += 1;
+                paired_rails += usize::from(left && right);
+                gap = 0;
+            } else {
+                gap += 1;
+                longest_gap = longest_gap.max(gap);
+            }
+        }
         if possible_active_pixel(center) {
             possible_bright += 1;
         }
-        if active && intensity - flank > 40 {
+        if hot_stroke {
             bright += 1;
         } else if (27..=105).contains(&intensity)
             && r >= g - 3
@@ -2515,7 +2602,12 @@ fn link_evidence(
             dim += 1;
         }
     }
-    if bright * 5 >= count * 4 {
+    if bright * 5 >= count * 4
+        || (count >= 12
+            && (guided_gold + bright) * 5 >= count * 4
+            && paired_rails * 5 >= count
+            && longest_gap <= (count / 8).max(2))
+    {
         LinkEvidence::Bright
     } else if (dim * 5 >= count * 4 && possible_bright == 0)
         || interior_dim_link(image, path, radius_p.core, radius_q.core, unit, surface)
@@ -4856,6 +4948,89 @@ mod tests {
             }
         }
         assert!(!is_passive_tree(&im));
+    }
+
+    #[test]
+    fn native_guide_layout_requires_a_visible_advantage_in_either_direction() {
+        let old = graph();
+        let mut new = old.clone();
+        for node in new.iter_mut().step_by(3) {
+            node.x += 80.;
+            node.y += 65.;
+        }
+        let camera = Registration {
+            scale: 0.19,
+            tx: 65.,
+            ty: 76.,
+            confidence: 1.,
+        };
+        for (layout, expected) in [(&old, GuideLayout::Planner), (&new, GuideLayout::Alternate)] {
+            let frame = render(layout, camera.scale, camera.tx, camera.ty, false);
+            let surface = passive_tree_surface(&frame).unwrap();
+            assert_eq!(
+                native_guide_layout(&frame, surface, &camera, &old, &new),
+                Some(expected)
+            );
+            assert_eq!(
+                native_guide_layout(&frame, surface, &camera, layout, layout),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn native_guide_rails_need_a_continuous_spent_core() {
+        let mut image = RgbImage::from_pixel(400, 300, Rgb([9, 13, 17]));
+        let p = Point { x: 100., y: 125. };
+        let q = Point { x: 200., y: 125. };
+        let radius = IconRadii {
+            core: 5.,
+            outer: 5.,
+        };
+        let evidence = |im: &RgbImage| {
+            link_evidence(
+                im,
+                p,
+                q,
+                None,
+                radius,
+                radius,
+                1.,
+                TreeSurface::default(),
+                false,
+            )
+        };
+        for x in 100..=200 {
+            for y in [123, 127] {
+                image.put_pixel(x, y, Rgb([24, 93, 122]));
+            }
+            image.put_pixel(x, 125, Rgb([47, 36, 26]));
+        }
+        assert_ne!(
+            evidence(&image),
+            LinkEvidence::Bright,
+            "cyan can also surround an upcoming path"
+        );
+        for x in 100..151 {
+            image.put_pixel(x, 125, Rgb([101, 89, 60]));
+        }
+        assert_ne!(
+            evidence(&image),
+            LinkEvidence::Bright,
+            "half a gold path is insufficient"
+        );
+        for x in 151..=200 {
+            image.put_pixel(x, 125, Rgb([101, 89, 60]));
+        }
+        assert_eq!(evidence(&image), LinkEvidence::Bright);
+        for x in 100..=200 {
+            image.put_pixel(x, 123, Rgb([9, 13, 17]));
+        }
+        assert_ne!(
+            evidence(&image),
+            LinkEvidence::Bright,
+            "one cyan border can come from adjacent artwork"
+        );
     }
 
     #[test]

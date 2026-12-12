@@ -51,12 +51,20 @@ fn mouse_targets_game(game: HWND, point: POINT) -> bool {
 }
 
 unsafe extern "system" fn keyboard(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 && matches!(message as u32, WM_KEYUP | WM_SYSKEYUP) {
+    if code == HC_ACTION as i32
+        && matches!(
+            message as u32,
+            WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP
+        )
+    {
         // For HC_ACTION, lParam points to the documented low-level hook structure.
         if (*(data as *const KBDLLHOOKSTRUCT)).flags & LLKHF_INJECTED == 0 {
             with_input(|game, input| {
                 if GetForegroundWindow() == game {
-                    input.activity.released = true;
+                    input.key(
+                        (*(data as *const KBDLLHOOKSTRUCT)).vkCode,
+                        matches!(message as u32, WM_KEYDOWN | WM_SYSKEYDOWN),
+                    );
                 } else {
                     *input = GameInput::default();
                 }
@@ -68,6 +76,7 @@ unsafe extern "system" fn keyboard(code: i32, message: WPARAM, data: LPARAM) -> 
 
 enum MouseAction {
     Move,
+    Wheel,
     Down(u32),
     Up(u32),
 }
@@ -77,6 +86,7 @@ impl MouseAction {
         let extra = ((mouse_data >> 16) & u32::from(XBUTTON1 | XBUTTON2)) << 3;
         Some(match message {
             WM_MOUSEMOVE => Self::Move,
+            WM_MOUSEWHEEL if (mouse_data >> 16) != 0 => Self::Wheel,
             WM_LBUTTONDOWN => Self::Down(1),
             WM_LBUTTONUP => Self::Up(1),
             WM_RBUTTONDOWN => Self::Down(2),
@@ -93,17 +103,20 @@ impl MouseAction {
         if matches!(self, Self::Move) && input.buttons == 0 {
             return;
         }
-        if unsafe { GetForegroundWindow() } != game {
-            *input = GameInput::default();
-            return;
-        }
+        // The press that activates the game can arrive before the foreground
+        // notification. Keep its origin so the very first movement counts.
         let position = [f64::from(point.x), f64::from(point.y)];
         match self {
-            Self::Move => input.moved(position, false),
-            Self::Down(buttons) if mouse_targets_game(game, point) => {
-                input.press(buttons, position)
+            Self::Down(buttons) => {
+                if mouse_targets_game(game, point) {
+                    input.press(buttons, position);
+                } else {
+                    input.clear_buttons(buttons);
+                }
             }
-            Self::Down(buttons) => input.clear_buttons(buttons),
+            _ if unsafe { GetForegroundWindow() } != game => *input = GameInput::default(),
+            Self::Move => input.moved(position, false),
+            Self::Wheel => input.activity.wheel |= mouse_targets_game(game, point),
             Self::Up(buttons) => input.release_buttons(buttons, mouse_targets_game(game, point)),
         }
     }
@@ -217,7 +230,10 @@ impl Monitor {
             .lock()
             .ok()
             .context("Windows input observer stopped")?;
-        if (input.buttons != 0 || input.activity.released || input.activity.drag_started)
+        if (input.activity.dragging
+            || input.activity.released
+            || input.activity.wheel
+            || input.activity.drag_started)
             && unsafe { GetForegroundWindow() } != self.game as usize as HWND
         {
             *input = GameInput::default();
@@ -232,5 +248,21 @@ impl Drop for Monitor {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn either_vertical_direction_is_one_wheel_input() {
+        for delta in [-120i16, 1, 120] {
+            assert!(matches!(
+                MouseAction::from_message(WM_MOUSEWHEEL, u32::from(delta as u16) << 16),
+                Some(MouseAction::Wheel)
+            ));
+        }
+        assert!(MouseAction::from_message(WM_MOUSEWHEEL, 0).is_none());
+        assert!(MouseAction::from_message(WM_MOUSEHWHEEL, 120 << 16).is_none());
     }
 }

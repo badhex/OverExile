@@ -326,13 +326,22 @@ pub enum Message {
     Close,
     Reload,
     #[serde(rename = "input-release")]
-    InputRelease,
+    InputRelease {
+        #[serde(default)]
+        wheel: bool,
+    },
     #[serde(rename = "tree-drag")]
     TreeDrag {
         active: bool,
     },
     #[serde(rename = "report-bug")]
     ReportBug,
+    #[serde(rename = "item-trade")]
+    ItemTrade {
+        game: crate::game::Game,
+        request: u32,
+        item: crate::build::trade::ItemSearch,
+    },
     #[serde(rename = "mobalytics-load")]
     MobalyticsLoad {
         request: String,
@@ -366,6 +375,10 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         return None;
     }
     let message: Message = serde_json::from_str(body).ok()?;
+    if matches!(&message, Message::ItemTrade { request, item, .. } if *request == 0 || !item.valid())
+    {
+        return None;
+    }
     if let Message::MobalyticsLoad { request, url, .. } = &message {
         if request.len() != 32
             || !request.bytes().all(|c| c.is_ascii_hexdigit())

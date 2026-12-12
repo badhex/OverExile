@@ -10,7 +10,8 @@ use objc2_core_graphics::{
 };
 use std::{cell::Cell, ffi::c_void, ptr::NonNull, rc::Rc};
 
-const GAME_EVENTS: u64 = (1 << CGEventType::KeyUp.0)
+const GAME_EVENTS: u64 = (1 << CGEventType::KeyDown.0)
+    | (1 << CGEventType::KeyUp.0)
     | (1 << CGEventType::LeftMouseDown.0)
     | (1 << CGEventType::RightMouseDown.0)
     | (1 << CGEventType::OtherMouseDown.0)
@@ -20,6 +21,7 @@ const GAME_EVENTS: u64 = (1 << CGEventType::KeyUp.0)
     | (1 << CGEventType::LeftMouseUp.0)
     | (1 << CGEventType::RightMouseUp.0)
     | (1 << CGEventType::OtherMouseUp.0)
+    | (1 << CGEventType::ScrollWheel.0)
     | (1 << CGEventType::FlagsChanged.0);
 
 // IOKit's IOLLEvent.h also distinguishes the left/right keys and the physical
@@ -39,15 +41,10 @@ struct TapState {
 }
 
 impl TapState {
-    fn note_key(&self, kind: CGEventType, flags: CGEventFlags, repeat: bool) {
+    fn note_modifiers(&self, flags: CGEventFlags) {
         let held = flags.0 & HELD_MODIFIERS;
         let previous = self.held.replace(held);
-        let released = match kind {
-            CGEventType::FlagsChanged => previous & !held != 0 && held & !previous == 0,
-            CGEventType::KeyUp => !repeat,
-            _ => false,
-        };
-        if released {
+        if previous & !held != 0 && held & !previous == 0 {
             let mut input = self.input.get();
             input.activity.released = true;
             self.input.set(input);
@@ -63,6 +60,22 @@ impl TapState {
                 | CGEventType::OtherMouseDragged
         ) && (input.buttons == 0 || input.activity.dragging)
         {
+            return;
+        }
+        if kind == CGEventType::ScrollWheel {
+            let event = Some(event);
+            let manual =
+                CGEvent::integer_value_field(event, CGEventField::ScrollWheelEventMomentumPhase)
+                    == 0;
+            let vertical = [
+                CGEventField::ScrollWheelEventDeltaAxis1,
+                CGEventField::ScrollWheelEventPointDeltaAxis1,
+                CGEventField::ScrollWheelEventFixedPtDeltaAxis1,
+            ]
+            .into_iter()
+            .any(|field| CGEvent::double_value_field(event, field) != 0.);
+            input.activity.wheel |= manual && vertical;
+            self.input.set(input);
             return;
         }
         let button =
@@ -123,10 +136,17 @@ unsafe extern "C-unwind" fn observe(
     // The state lives until both the source and the port have been invalidated.
     // This callback runs exclusively on the worker's run loop.
     let state = &*info.cast::<TapState>();
-    if matches!(kind, CGEventType::KeyUp | CGEventType::FlagsChanged) {
-        let repeat = kind == CGEventType::KeyUp
-            && CGEvent::integer_value_field(value, CGEventField::KeyboardEventAutorepeat) != 0;
-        state.note_key(kind, CGEvent::flags(value), repeat);
+    if kind == CGEventType::FlagsChanged {
+        state.note_modifiers(CGEvent::flags(value));
+    } else if matches!(kind, CGEventType::KeyUp | CGEventType::KeyDown) {
+        if CGEvent::integer_value_field(value, CGEventField::KeyboardEventAutorepeat) == 0 {
+            let mut input = state.input.get();
+            let key = CGEvent::integer_value_field(value, CGEventField::KeyboardEventKeycode);
+            if let Ok(key) = u32::try_from(key) {
+                input.key(key, kind == CGEventType::KeyDown);
+            }
+            state.input.set(input);
+        }
     } else {
         state.note_mouse(kind, event.as_ref());
     }
@@ -198,19 +218,20 @@ impl Monitor {
             "macOS game release observer was disabled"
         );
         let mut input = self.state.input.get();
-        let focused = if input.activity.released || input.activity.drag_started {
-            self.window.is_focused()?
-        } else if input.buttons == 0 {
-            true
-        } else if let Some(app) =
-            NSRunningApplication::runningApplicationWithProcessIdentifier(self.pid)
-        {
-            // A held button only needs its owner's active state. XCap also
-            // enumerates windows to resolve that owner on each focus query.
-            app.isActive()
-        } else {
-            self.window.is_focused()?
-        };
+        let focused =
+            if input.activity.released || input.activity.wheel || input.activity.drag_started {
+                self.window.is_focused()?
+            } else if input.buttons == 0 {
+                true
+            } else if let Some(app) =
+                NSRunningApplication::runningApplicationWithProcessIdentifier(self.pid)
+            {
+                // A held button only needs its owner's active state. XCap also
+                // enumerates windows to resolve that owner on each focus query.
+                app.isActive()
+            } else {
+                self.window.is_focused()?
+            };
         if !focused {
             input = GameInput::default();
         }
@@ -250,19 +271,15 @@ mod tests {
         };
         let left_shift = CGEventFlags(CGEventFlags::MaskShift.0 | 0x2);
         let both_shifts = CGEventFlags(left_shift.0 | 0x4);
-        state.note_key(CGEventType::FlagsChanged, left_shift, false);
-        state.note_key(CGEventType::FlagsChanged, both_shifts, false);
+        state.note_modifiers(left_shift);
+        state.note_modifiers(both_shifts);
         assert!(!state.input.get().activity.released);
-        state.note_key(CGEventType::FlagsChanged, left_shift, false);
+        state.note_modifiers(left_shift);
         assert!(state.input.take().activity.released);
-        state.note_key(CGEventType::FlagsChanged, CGEventFlags::empty(), false);
+        state.note_modifiers(CGEventFlags::empty());
         assert!(state.input.take().activity.released);
-        state.note_key(
-            CGEventType::FlagsChanged,
-            CGEventFlags::MaskAlphaShift,
-            false,
-        );
-        state.note_key(CGEventType::FlagsChanged, CGEventFlags::empty(), false);
+        state.note_modifiers(CGEventFlags::MaskAlphaShift);
+        state.note_modifiers(CGEventFlags::empty());
         assert!(!state.input.get().activity.released);
     }
 }

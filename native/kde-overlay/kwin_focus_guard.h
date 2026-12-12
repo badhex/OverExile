@@ -24,7 +24,7 @@ public:
 
     void setTarget(quint32 xid, const QString &output);
     quint32 target() const { return target_; }
-    void request(qint64 pointerAt, bool guideEditor);
+    void request(qint64 pointerAt);
     void cancel();
     bool ready() const { return preparation_.ready(target_ && !unavailable_); }
     bool denied() const { return preparation_.denied(); }
@@ -49,7 +49,6 @@ private:
     QTimer timeout_;
     quint32 target_ = 0;
     qint64 pointerAt_ = 0;
-    bool guideEditor_ = false;
     QString output_, token_, service_, plugin_, compositorOwner_;
     std::optional<QDBusConnection> bus_;
     std::unique_ptr<QTemporaryDir> directory_;

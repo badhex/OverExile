@@ -363,6 +363,7 @@ capture = """(() => {
    versionText:versionButton?.textContent,versionHit:realHit(versionButton),versionRect:r(versionButton),
    versionCount:document.querySelectorAll('[data-overexile-version]').length,versionNested:!!versionButton?.parentElement?.closest('button,a'),
    versionBannerRect:r(versionBanner),versionBesideBanner:!!versionBanner?.parentElement?.contains(versionButton),
+   versionPlacement:versionButton?.dataset.overexileVersion,versionBarOpacity:versionBanner&&getComputedStyle(versionBanner).opacity,
    updateCount:document.querySelectorAll('[data-overexile-update-ready]').length,
    updateIsReload:!!updateButton&&updateButton===reload&&versionButton?.nextElementSibling===reload,
    updateCaption:realVisible(updateButton?.querySelector('span')),
@@ -1547,7 +1548,25 @@ tooltip_checks=[
     ("an unexpectedly fullscreen tooltip cannot claim an unrestricted visual crop",LAYOUT+"hint.style.cssText='left:0;top:0;width:100vw;height:100vh';",tooltip_oversized),
     ("toolbar hover out removes the tooltip crop immediately", "@leave-toolbar-tooltip",lambda s:assert_tip_removed(s)),
     ("tooltip-only changes preserve the already verified renderer frame",LAYOUT+"t.tipFrameUnchanged=api.captureTree(640,t.tipFrame)?.unchanged===true;",tooltip_hidden),
+    ("opening the sidebar skill list keeps the same tree, input hole and registered highlight",LAYOUT+"""
+      const backdrop=document.createElement('div'),menu=document.createElement('div');
+      backdrop.id='skill-dismiss';backdrop.setAttribute('role','presentation');backdrop.setAttribute('data-modal-inert-exempt','');
+      backdrop.style.cssText='position:fixed;inset:0;background:#111';
+      menu.id='skill-popup';menu.setAttribute('data-ss-popover','');menu.setAttribute('data-modal-inert-exempt','');
+      menu.style.cssText='position:fixed;left:160px;top:160px;width:210px;height:140px';
+      menu.innerHTML='<ul role="listbox"><li role="option">Entangle</li><li role="option">Bonestorm</li></ul>';
+      document.body.append(backdrop,menu);
+    """,lambda s: skill_menu_open(s)),
+    ("dismissing the skill list restores the previous input and keeps its verified tree bitmap",LAYOUT+"""
+      document.getElementById('skill-popup').remove();document.getElementById('skill-dismiss').remove();
+      t.tipFrameUnchanged=api.captureTree(640,t.tipFrame)?.unchanged===true;
+    """,tooltip_hidden),
 ]
+
+def skill_menu_open(state):
+    painted(state)
+    assert state["s"]["revision"] == state["layoutTest"]["tipRevision"], state
+    assert covers(state["s"]["rects"], 333, 275) and covers(state["s"]["panel_rects"], 333, 275), state
 
 
 def game_node_card(shown, above_node=False):
@@ -1757,6 +1776,9 @@ def expect_reload(state, count):
     reload_location(state)
     assert state["reload"]["requests"]==count,state["reload"]
 
+def transparent_version_bar(state):
+    assert state["versionBarOpacity"] == "0" and state["versionPlacement"] == "revision-strip",state
+
 version_checks=[
     ("running app version sits beside the site's release controls", """
      const root=document.querySelector('[data-build-root]'),desk=document.querySelector('.desk-shell');
@@ -1768,6 +1790,14 @@ version_checks=[
      banner.style.cssText='height:37px;display:flex;width:100%';
      banner.innerHTML='<span style="flex:1">1.0 PTR · Rev 8</span><div style="display:flex;align-items:center;gap:3px"><button data-testid="ptr-changelog-button">What’s new (Rev 8)</button><button data-testid="ptr-banner-toggle">Collapse</button></div>';
      document.querySelector('.desk-shell').before(banner);""",version_location),
+    ("zero opacity keeps the version controls in their strip", """
+     localStorage.setItem('overexile:panel-opacity','{"version":0}');
+     window.dispatchEvent(new StorageEvent('storage',{key:'overexile:panel-opacity'}));
+    """,transparent_version_bar),
+    ("restoring version strip opacity restores its controls in place", """
+     localStorage.removeItem('overexile:panel-opacity');
+     window.dispatchEvent(new StorageEvent('storage',{key:'overexile:panel-opacity'}));
+    """,version_location),
     ("a synthetic reload click leaves the overlay running",
      "document.querySelector('[data-overexile-reload]').click()",lambda s:expect_reload(s,0)),
     ("a user click beside the version requests one native reload", "@reload-click",lambda s:expect_reload(s,1)),

@@ -5,7 +5,7 @@ function createFullscreenFocusGuard(workspace, helperPid) {
     let xid = 0, bound = null, constraints = [], deniedEpoch = null;
     let lastOwnerAt = -Infinity;
     let approvedEpoch = null, activatedEpoch = null, pointerHandover = null;
-    let editorEpoch = null, coveredDocks = [];
+    let coveredDocks = [];
     let lastActive = workspace.activeWindow, activeSince = Date.now();
     const pointerHandoverMs = 450;
     const gameCaption = /^Path of Exile(?: 2)?(?: \([^()\r\n]+\))?$/;
@@ -32,7 +32,6 @@ function createFullscreenFocusGuard(workspace, helperPid) {
 
     function restore() {
         lastOwnerAt = -Infinity;
-        editorEpoch = null;
         coveredDocks = [];
         setConstraints([], workspace.windowList());
     }
@@ -89,25 +88,21 @@ function createFullscreenFocusGuard(workspace, helperPid) {
         if (browser) edges.push([projection || target, browser]);
         for (const dialog of owned.filter(w => w.dialog || (w.normalWindow && !isLayer(w) && !w.popupWindow)))
             edges.push([browser || projection || target, dialog]);
-        // Keyboard focus on a guide field temporarily demotes KWin's active
-        // fullscreen layer. Preserve only docks the game already covered on
-        // this output, and release them when the user switches away.
+        // KWin demotes a fullscreen game when the planner takes keyboard focus.
+        // Remember the taskbars it actually covered before the handoff, including
+        // when Qt has already received focus by the time a new lease arrives.
         const active = workspace.activeWindow;
-        if (lease.interactive && lease.guide_editor && target.fullScreen && deniedEpoch !== lease.epoch) {
-            if (editorEpoch !== lease.epoch) {
-                editorEpoch = lease.epoch;
-                const order = workspace.stackingOrder || [];
-                const index = order.indexOf(target);
-                coveredDocks = active === target && index >= 0
-                    ? order.slice(0, index).filter(w => w.dock && w.output === output && !w.hidden)
-                    : [];
-            }
-            if (active && active !== target && active !== browser) coveredDocks = [];
+        if (target.fullScreen && active === target) {
+            const order = workspace.stackingOrder || [];
+            const index = order.indexOf(target);
+            coveredDocks = index < 0 ? [] : order.slice(0, index)
+                .filter(w => w.dock && w.output === output && !w.hidden);
+        } else if (!target.fullScreen || (active && active !== browser)) {
+            coveredDocks = [];
+        }
+        if (lease.interactive && deniedEpoch !== lease.epoch) {
             coveredDocks = coveredDocks.filter(w => windows.includes(w) && !w.deleted && !w.hidden && w.output === output);
             for (const dock of coveredDocks) edges.push([dock, target]);
-        } else {
-            editorEpoch = null;
-            coveredDocks = [];
         }
         setConstraints(edges, windows);
 

@@ -142,6 +142,21 @@ impl SiteMap {
             self.rect.y + p.1 * self.rect.height / f64::from(self.image.height()),
         )
     }
+    fn misses_game_nodes(&self, frame: &FrameUpdate) -> bool {
+        let Some(game) = frame.registration else {
+            return false;
+        };
+        if frame.nodes.len() < 3 || game.scale <= 0. {
+            return false;
+        }
+        let (w, h) = self.image.dimensions();
+        !frame.nodes.iter().any(|n| {
+            let (x, y) = self
+                .registration
+                .position((n.x - game.tx) / game.scale, (n.y - game.ty) / game.scale);
+            x >= 0. && x < f64::from(w) && y >= 0. && y < f64::from(h)
+        })
+    }
     fn can_click(&self, node: &WorldNode) -> bool {
         let (x, y) = self.site_point(node);
         x > self.stage.x + 8.
@@ -376,6 +391,7 @@ pub(super) struct PlanningState {
     register: Option<RegistrationJob>,
     failed_capture: Option<(u64, u64)>,
     zoom_attempts: u8,
+    power_recenter_attempted: bool,
     pending: Option<PendingEdit>,
     request: Option<(u64, Request, Instant)>,
     sequence: u64,
@@ -385,7 +401,7 @@ pub(super) struct PlanningState {
     last_capture: Instant,
     next_capture: Instant,
     last_render: Instant,
-    rendered_release: Option<(Instant, u64)>,
+    rendered_release: Option<(Instant, u64, u64)>,
     game_tooltip: Option<GameTooltip>,
     last_tooltip_send: Instant,
     // A discarded render key does not mean the native raster is gone.
@@ -417,6 +433,7 @@ impl PlanningState {
             register: None,
             failed_capture: None,
             zoom_attempts: 0,
+            power_recenter_attempted: false,
             pending: None,
             request: None,
             sequence: 0,
@@ -446,7 +463,6 @@ impl PlanningState {
     pub(super) fn change_world(&mut self, world: Arc<Vec<WorldNode>>) {
         self.reset();
         self.world = world;
-        self.rendered_release = None;
         self.search = SearchMatches::default();
     }
     pub(super) fn reset(&mut self) {
@@ -474,9 +490,11 @@ impl PlanningState {
         }
         self.failed_capture = None;
         self.zoom_attempts = 0;
+        self.power_recenter_attempted = false;
         self.pending = None;
         self.request = None;
         self.rendered_signature = None;
+        self.rendered_release = None;
         self.rendered_panels.clear();
         self.last_targets.clear();
         self.awaiting = None;
@@ -895,6 +913,7 @@ impl PlanningState {
                         .filter(|url| url.starts_with("data:image/png;base64,"))
                     else {
                         self.map = None;
+                        self.failed_capture = Some((capture.revision, capture.frame_id));
                         self.rendered_signature = None;
                         self.next_capture = Instant::now() + Duration::from_millis(650);
                         return;
@@ -1276,7 +1295,29 @@ impl PlanningState {
         if s.camera_sync.is_some() {
             self.tick_camera_sync(s, selection.is_some(), frame, dims, now, &mut commands);
         } else if capture_needed && self.request.is_none() && self.register.is_none() {
-            if self.map.is_none()
+            // A saved or edited planner can retain a camera far from its passives.
+            // Recover the hidden site's camera once using its own Recenter action.
+            let lost_power_frame =
+                if s.mode == Mode::Game && s.node_power && !self.power_recenter_attempted {
+                    self.map
+                        .as_ref()
+                        .filter(|map| map.power_layer && map.misses_game_nodes(frame))
+                        .map(|map| map.frame_id)
+                        .or_else(|| {
+                            self.failed_capture
+                                .filter(|(rev, _)| *rev == revision)
+                                .map(|(_, id)| id)
+                        })
+                } else {
+                    None
+                };
+            if let Some(id) = lost_power_frame {
+                self.power_recenter_attempted = true;
+                commands.push(self.evaluation(
+                    Request::Zoom,
+                    format!("window.__overexile?.recenterPowerTree({revision},{id}) ?? false"),
+                ));
+            } else if self.map.is_none()
                 && self.zoom_attempts < 4
                 && self.failed_capture.is_some_and(|(rev, _)| rev == revision)
             {
@@ -1463,14 +1504,11 @@ impl PlanningState {
             || self.rendered_colors != s.highlight_colors
             || search_changed;
         let publish = if frame.release_generation.is_some() {
-            // A web layout heartbeat or a color slider can change while a
-            // button is held. Paint those changes with the next game sample.
-            // The site's asynchronous bitmap may finish the current release.
-            let finished_bitmap =
-                frame_id != 0 && self.rendered_release == Some((frame.captured_at, 0));
-            (self.rendered_release.map(|(at, _)| at) != Some(frame.captured_at)
-                && (frame_dirty || changed))
-                || finished_bitmap
+            // A passive edit, scoring completion, or newly registered planner bitmap
+            // can replace the site's projection using the same authorized game camera.
+            // A heartbeat alone never redraws it, and dragging is gated above.
+            let source = (frame.captured_at, revision, frame_id);
+            self.rendered_release != Some(source) && (frame_dirty || changed)
         } else {
             changed || self.last_render.elapsed() > Duration::from_millis(350)
         };
@@ -1495,7 +1533,7 @@ impl PlanningState {
             self.last_render = now;
             self.rendered_release = frame
                 .release_generation
-                .map(|_| (frame.captured_at, frame_id));
+                .map(|_| (frame.captured_at, revision, frame_id));
             self.rendered_signature = Some(signature);
             self.rendered_panels = panels;
             self.rendered_colors.clone_from(&s.highlight_colors);
@@ -2361,6 +2399,7 @@ mod tests {
                             }
                         })
                         .collect(),
+                    guide_evidence: None,
                     known_endpoints: vec![],
                     active_links: [(1, 2)].into_iter().collect(),
                     locked: false,
@@ -2497,6 +2536,7 @@ mod tests {
                 visible(1, Allocation::Allocated),
                 visible(3, Allocation::Allocated),
             ],
+            guide_evidence: None,
             known_endpoints: vec![
                 visible(2, Allocation::Allocated),
                 visible(4, Allocation::Unallocated),
@@ -2659,6 +2699,7 @@ mod tests {
                 confidence: 1.,
             }),
             nodes,
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
             locked: false,
@@ -2733,6 +2774,7 @@ mod tests {
                 confidence: 1.,
             }),
             nodes,
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
             locked: false,
@@ -2810,6 +2852,102 @@ mod tests {
         assert_ne!(after["matrix"], before["matrix"]);
         assert_ne!(after["nodes"], before["nodes"]);
         assert_ne!(after["paths"], before["paths"]);
+    }
+
+    #[test]
+    fn lost_power_canvas_recenters_the_hidden_planner_once() {
+        let (graph, mut frame, selection, mut snapshot) = search_fixture();
+        snapshot.node_power = true;
+        frame.release_generation = Some(3);
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = snapshot.revision;
+        let mut map = captured_power_map(&frame);
+        map.registration.tx += 10000.;
+        assert!(map.misses_game_nodes(&frame));
+        state.map = Some(map);
+        let tick = |state: &mut PlanningState| {
+            state.tick(
+                Some(&snapshot),
+                Some(&selection),
+                Some(&graph),
+                &frame,
+                (1200., 800.),
+                true,
+                false,
+            )
+        };
+        let id = tick(&mut state)
+            .into_iter()
+            .find_map(|c| match c {
+                HostCommand::Eval(id, script) if script.contains("recenterPowerTree(1,88)") => {
+                    Some(id)
+                }
+                _ => None,
+            })
+            .expect("a registered but offscreen power canvas should recover");
+        state.on_evaluation(id, Value::Bool(true));
+        assert!(!tick(&mut state).iter().any(
+            |c| matches!(c,HostCommand::Eval(_,script) if script.contains("recenterPowerTree"))
+        ));
+    }
+
+    #[test]
+    fn recalculated_power_replaces_the_bitmap_on_the_same_game_capture() {
+        let (graph, mut frame, selection, mut snapshot) = search_fixture();
+        frame.release_generation = Some(1);
+        snapshot.node_power = true;
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.revision = snapshot.revision;
+        state.map = Some(captured_power_map(&frame));
+        let render = |state: &mut PlanningState, snap: &Snapshot| {
+            state
+                .tick(
+                    Some(snap),
+                    Some(&selection),
+                    Some(&graph),
+                    &frame,
+                    (1200., 800.),
+                    true,
+                    false,
+                )
+                .into_iter()
+                .find_map(|command| match command {
+                    HostCommand::Projection { projection, .. } => Some(projection),
+                    _ => None,
+                })
+        };
+        assert_eq!(render(&mut state, &snapshot).unwrap()["frame_id"], 88);
+        snapshot.revision = Some(2);
+        snapshot.node_power_loading = true;
+        assert_ne!(render(&mut state, &snapshot).unwrap()["power_layer"], true);
+        snapshot.revision = Some(3);
+        snapshot.node_power_loading = false;
+        render(&mut state, &snapshot);
+        let mut map = captured_power_map(&frame);
+        map.revision = 3;
+        map.frame_id = 89;
+        state.map = Some(map);
+        let updated = render(&mut state, &snapshot)
+            .expect("publish the recalculated effect without another game input");
+        assert_eq!(updated["power_layer"], true);
+        assert_eq!(updated["frame_id"], 89);
+        assert!(render(&mut state, &snapshot).is_none());
+        state.map.as_mut().unwrap().frame_id = 90;
+        assert_eq!(render(&mut state, &snapshot).unwrap()["frame_id"], 90);
+        snapshot.mode = Mode::Planner;
+        snapshot.revision = Some(4);
+        assert_eq!(render(&mut state, &snapshot), Some(Value::Null));
+        snapshot.mode = Mode::Game;
+        snapshot.revision = Some(5);
+        render(&mut state, &snapshot);
+        let mut returned = captured_power_map(&frame);
+        returned.revision = 5;
+        returned.frame_id = 91;
+        state.map = Some(returned);
+        let restored = render(&mut state, &snapshot)
+            .expect("mode round trip must not wait for another screen read");
+        assert_eq!(restored["power_layer"], true);
+        assert_eq!(restored["frame_id"], 91);
     }
 
     #[test]
@@ -3917,6 +4055,7 @@ mod tests {
                     },
                 })
                 .collect(),
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
             locked: false,
@@ -4100,6 +4239,7 @@ mod tests {
             surface,
             registration: Some(reg),
             nodes: scan.observations.into_iter().map(|o| o.node).collect(),
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: scan
                 .links
@@ -4234,6 +4374,7 @@ mod tests {
                     },
                 })
                 .collect(),
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: [(1, 4), (4, 5), (1, 9)].into_iter().collect(),
             locked: false,
@@ -4571,6 +4712,7 @@ mod tests {
                     allocation: Allocation::Unallocated,
                 },
             ],
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
             locked: false,
@@ -4744,6 +4886,7 @@ mod tests {
                 y: 220.,
                 allocation: Allocation::Unallocated,
             }],
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
             locked: false,

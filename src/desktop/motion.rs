@@ -1,78 +1,7 @@
-//! Allocation evidence is captured independently of the fast camera loop.
+//! Registration and allocation evidence for one input-triggered game image.
 
 use super::*;
 use image::RgbImage;
-use std::collections::VecDeque;
-
-const ACQUISITION_INTERVAL: Duration = Duration::from_millis(120);
-const HISTORY_INTERVAL: Duration = Duration::from_millis(65);
-const HISTORY_LIMIT: usize = 64 * 1024 * 1024;
-
-struct RegistrationJob {
-    epoch: u64,
-    image: RgbImage,
-    prior: Option<Registration>,
-}
-
-#[derive(Default)]
-struct AcquisitionHistory {
-    epoch: u64,
-    frames: VecDeque<Arc<RgbImage>>,
-    last_record: Option<Instant>,
-    bytes: usize,
-}
-
-impl AcquisitionHistory {
-    fn clear(&mut self, epoch: u64) {
-        self.epoch = epoch;
-        self.frames.clear();
-        self.last_record = None;
-        self.bytes = 0;
-    }
-
-    fn push(&mut self, image: &RgbImage, now: Instant) {
-        if self
-            .last_record
-            .is_some_and(|at| now.saturating_duration_since(at) < HISTORY_INTERVAL)
-        {
-            return;
-        }
-        let bytes = image.as_raw().len();
-        if bytes > HISTORY_LIMIT {
-            return;
-        }
-        while self.bytes + bytes > HISTORY_LIMIT || self.frames.len() >= 25 {
-            let Some(old) = self.frames.pop_front() else {
-                break;
-            };
-            self.bytes -= old.as_raw().len();
-        }
-        self.frames.push_back(Arc::new(image.clone()));
-        self.bytes += bytes;
-        self.last_record = Some(now);
-    }
-}
-
-pub(super) struct RegistrationCandidate {
-    epoch: u64,
-    baseline: Option<Registration>,
-    tracker: Option<vision::QuickTracker>,
-    elapsed: Duration,
-}
-
-impl RegistrationCandidate {
-    /// Only use a historical result as a seed. Even one received moments
-    /// ago can refer to the wrong pan/zoom after a wheel event.
-    pub(super) fn follow(
-        mut self,
-        image: &RgbImage,
-    ) -> Option<(Registration, Option<vision::QuickTracker>)> {
-        let mut tracker = self.tracker.take()?;
-        let reg = tracker.track(image)?;
-        Some((reg, Some(tracker)))
-    }
-}
-
 /// Verify the remembered camera or acquire a new one from these pixels.
 pub(super) fn register_snapshot(
     image: &RgbImage,
@@ -96,169 +25,6 @@ pub(super) fn register_snapshot(
     (registration, tracker)
 }
 
-/// Global registration may take a second or longer. Keep capturing and
-/// clearing unverified projections while it runs. A bounded snapshot
-/// history allows its solution to catch up to a moving camera on the
-/// worker, rather than publish stale geometry or block the capture loop.
-pub(super) struct RegistrationWorker {
-    sender: mpsc::SyncSender<RegistrationJob>,
-    receiver: mpsc::Receiver<RegistrationCandidate>,
-    history: Arc<Mutex<AcquisitionHistory>>,
-    epoch: u64,
-    pending: bool,
-    last_request: Option<Instant>,
-}
-
-impl RegistrationWorker {
-    pub(super) fn new(world: Arc<Vec<WorldNode>>, game: Game) -> Self {
-        let (sender, jobs) = mpsc::sync_channel::<RegistrationJob>(1);
-        let (results, receiver) = mpsc::channel();
-        let history = Arc::new(Mutex::new(AcquisitionHistory::default()));
-        let snapshots = Arc::clone(&history);
-        thread::spawn(move || {
-            while let Ok(job) = jobs.recv() {
-                let start = Instant::now();
-                let (mut baseline, mut tracker) =
-                    register_snapshot(&job.image, &world, job.prior, game);
-                let frames = snapshots
-                    .lock()
-                    .ok()
-                    .filter(|h| h.epoch == job.epoch)
-                    .map(|h| h.frames.clone())
-                    .unwrap_or_default();
-                if let Some(reg) = baseline {
-                    if let (Some(initial), Some(latest)) = (tracker.as_mut(), frames.back()) {
-                        if let Some(current) = initial.track(latest) {
-                            baseline = Some(current);
-                        } else {
-                            // The camera may have changed more than one
-                            // tracker's search window. Replay sampled
-                            // intervening frames privately on the worker.
-                            tracker =
-                                vision::QuickTracker::new_for_game(&job.image, &world, reg, game);
-                            if let Some(replay) = tracker.as_mut() {
-                                for frame in &frames {
-                                    if let Some(current) = replay.track(frame) {
-                                        baseline = Some(current);
-                                    } else if !replay.can_retry() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                // If history replay could not catch the camera, make a
-                // broader local recovery here, never on the capture thread.
-                if tracker.as_ref().is_none_or(|t| t.current().is_none()) {
-                    if let Some(prior) = baseline {
-                        let latest = frames.back().map(|im| im.as_ref()).unwrap_or(&job.image);
-                        if let Some(reg) =
-                            vision::recover_tree_registration_for_game(latest, &world, &prior, game)
-                        {
-                            baseline = Some(reg);
-                            tracker = vision::QuickTracker::new_for_game(latest, &world, reg, game);
-                        }
-                    }
-                }
-                if results
-                    .send(RegistrationCandidate {
-                        epoch: job.epoch,
-                        baseline,
-                        tracker,
-                        elapsed: start.elapsed(),
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-        Self {
-            sender,
-            receiver,
-            history,
-            epoch: 0,
-            pending: false,
-            last_request: None,
-        }
-    }
-
-    pub(super) fn reset(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        self.last_request = None;
-        if let Ok(mut h) = self.history.lock() {
-            h.clear(self.epoch);
-        }
-    }
-
-    pub(super) fn record(&self, image: &RgbImage) {
-        if self.pending {
-            if let Ok(mut h) = self.history.lock() {
-                if h.epoch == self.epoch {
-                    h.push(image, Instant::now());
-                }
-            }
-        }
-    }
-
-    pub(super) fn take_ready(&mut self) -> Option<RegistrationCandidate> {
-        match self.receiver.try_recv() {
-            Ok(candidate) => {
-                self.pending = false;
-                if let Ok(mut h) = self.history.lock() {
-                    h.clear(self.epoch);
-                }
-                if candidate.epoch != self.epoch {
-                    return None;
-                }
-                if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
-                    eprintln!(
-                        "Background tree registration: {:.1} ms · found={}",
-                        candidate.elapsed.as_secs_f64() * 1000.,
-                        candidate.baseline.is_some()
-                    );
-                }
-                Some(candidate)
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.pending = false;
-                None
-            }
-            Err(mpsc::TryRecvError::Empty) => None,
-        }
-    }
-
-    pub(super) fn request(&mut self, image: &RgbImage, prior: Option<Registration>) {
-        let now = Instant::now();
-        if self.pending
-            || self
-                .last_request
-                .is_some_and(|at| now.saturating_duration_since(at) < ACQUISITION_INTERVAL)
-        {
-            return;
-        }
-        if let Ok(mut h) = self.history.lock() {
-            h.clear(self.epoch);
-            h.last_record = Some(now);
-        }
-        if self
-            .sender
-            .try_send(RegistrationJob {
-                epoch: self.epoch,
-                image: image.clone(),
-                prior,
-            })
-            .is_ok()
-        {
-            self.pending = true;
-            self.last_request = Some(now);
-        }
-    }
-}
-
-const COMPARISON_INTERVAL: Duration = Duration::from_millis(90);
-const MOVING_COMPARISON_INTERVAL: Duration = Duration::from_millis(30);
 const EVIDENCE_TTL: Duration = Duration::from_millis(750);
 // The same open tree can temporarily move outside the viewport or be
 // covered by native UI. Its confirmed allocations are still useful for
@@ -273,14 +39,6 @@ const UNKNOWN_GRACE: Duration = Duration::from_millis(750);
 const ICON_GRACE: Duration = Duration::from_millis(160);
 const PARTIAL_EVIDENCE_TTL: Duration = Duration::from_millis(280);
 
-struct ComparisonJob {
-    epoch: u64,
-    captured_at: Instant,
-    registration: Registration,
-    surface: TreeSurface,
-    image: RgbImage,
-}
-
 struct ComparisonResult {
     epoch: u64,
     captured_at: Instant,
@@ -290,10 +48,12 @@ struct ComparisonResult {
     nodes: Vec<VisibleNode>,
     partial_dim: HashSet<u32>,
     links: HashMap<(u32, u32), vision::LinkEvidence>,
-    elapsed: Duration,
 }
 
+type ScannedFrame = (ComparisonResult, Option<Arc<GuideEvidence>>);
+
 struct AllocationScanner {
+    guide: Option<NativeGuideScan>,
     world: Arc<Vec<WorldNode>>,
     graph: Option<Arc<TreeGraph>>,
     edges: Vec<WorldEdge>,
@@ -307,8 +67,7 @@ impl AllocationScanner {
         surface: TreeSurface,
         captured_at: Instant,
         epoch: u64,
-    ) -> ComparisonResult {
-        let start = Instant::now();
+    ) -> ScannedFrame {
         let scan = vision::scan_tree_allocations(
             image,
             &self.world,
@@ -317,23 +76,40 @@ impl AllocationScanner {
             surface,
             self.graph.as_deref(),
         );
+        let guide = self
+            .guide
+            .as_ref()
+            .zip(self.graph.as_deref())
+            .map(|(guide, graph)| {
+                Arc::new(guide.observe(
+                    image,
+                    registration,
+                    surface,
+                    epoch,
+                    graph,
+                    &self.world,
+                    &scan,
+                ))
+            });
         let partial_dim = scan
             .observations
             .iter()
             .filter(|n| n.partial_dim)
             .map(|n| n.node.id)
             .collect();
-        ComparisonResult {
-            epoch,
-            captured_at,
-            size: image.dimensions(),
-            surface,
-            registration: *registration,
-            nodes: scan.observations.into_iter().map(|n| n.node).collect(),
-            partial_dim,
-            links: scan.links,
-            elapsed: start.elapsed(),
-        }
+        (
+            ComparisonResult {
+                epoch,
+                captured_at,
+                size: image.dimensions(),
+                surface,
+                registration: *registration,
+                nodes: scan.observations.into_iter().map(|n| n.node).collect(),
+                partial_dim,
+                links: scan.links,
+            },
+            guide,
+        )
     }
 }
 
@@ -547,9 +323,10 @@ impl AllocationCache {
             _ => true,
         };
         let moved = current.is_some()
-            && self.tooltip_registration.as_ref().is_none_or(|previous| {
-                comparison_interval(Some(previous), reg, size) == MOVING_COMPARISON_INTERVAL
-            });
+            && self
+                .tooltip_registration
+                .as_ref()
+                .is_none_or(|previous| camera_moved(previous, reg, size));
         if !changed && !moved {
             return false;
         }
@@ -865,136 +642,67 @@ impl AllocationCache {
     }
 }
 
-/// Continuous tracking queues at most one scan and polls its evidence.
-/// A single capture runs the same scanner before publishing its projection.
+/// Compare the single authorized frame against the public tree.
 pub(super) struct ComparisonWorker {
-    sender: mpsc::SyncSender<ComparisonJob>,
-    receiver: mpsc::Receiver<ComparisonResult>,
+    pub(super) guide_evidence: Option<Arc<GuideEvidence>>,
     cache: AllocationCache,
-    scanner: Arc<AllocationScanner>,
-    pending: bool,
-    last_request: Option<Instant>,
-    last_registration: Option<Registration>,
-    pub(super) last_elapsed: Duration,
+    scanner: AllocationScanner,
 }
 
 impl ComparisonWorker {
-    pub(super) fn new(world: Arc<Vec<WorldNode>>, graph: Option<Arc<TreeGraph>>) -> Self {
-        let (sender, jobs) = mpsc::sync_channel::<ComparisonJob>(1);
-        let (results, receiver) = mpsc::channel();
+    pub(super) fn new(
+        world: Arc<Vec<WorldNode>>,
+        graph: Option<Arc<TreeGraph>>,
+        reference: Option<TreeGeometry>,
+    ) -> Self {
         let edges = graph
             .as_ref()
             .map(|g| g.edges.iter().map(WorldEdge::from).collect())
             .unwrap_or_default();
-        let scanner = Arc::new(AllocationScanner {
-            world,
-            graph,
-            edges,
-        });
-        let background = Arc::clone(&scanner);
-        thread::spawn(move || {
-            while let Ok(job) = jobs.recv() {
-                let result = background.scan(
-                    &job.image,
-                    &job.registration,
-                    job.surface,
-                    job.captured_at,
-                    job.epoch,
-                );
-                if results.send(result).is_err() {
-                    break;
-                }
-            }
-        });
+        let guide = graph
+            .as_deref()
+            .zip(reference)
+            .and_then(|(g, r)| NativeGuideScan::new(g, r));
         Self {
-            sender,
-            receiver,
             cache: AllocationCache::default(),
-            scanner,
-            pending: false,
-            last_request: None,
-            last_registration: None,
-            last_elapsed: Duration::ZERO,
+            guide_evidence: None,
+            scanner: AllocationScanner {
+                world,
+                graph,
+                edges,
+                guide,
+            },
         }
     }
 
     pub(super) fn reset(&mut self) {
         self.cache.reset();
-        self.last_request = None;
-        self.last_registration = None;
-        // A previously queued scan may finish, but its epoch no longer
-        // matches. Do not queue a second unbounded job while it runs.
+        self.guide_evidence = None;
     }
 
-    pub(super) fn camera_lost(&mut self) {
-        self.cache.camera_lost(Instant::now());
-        self.last_request = None;
-        self.last_registration = None;
+    pub(super) fn camera_lost(&mut self, at: Instant) {
+        self.cache.camera_lost(at);
     }
 
     fn accept_result(
         &mut self,
-        result: ComparisonResult,
+        (result, guide): ScannedFrame,
         positions: &HashMap<u32, (f64, f64)>,
         reg: &Registration,
         size: (u32, u32),
         surface: TreeSurface,
         at: Instant,
     ) {
-        self.last_elapsed = result.elapsed;
         // A historical scan's missing endpoint may already be cropped in
         // this camera. Update its visibility before merging the evidence.
         self.cache
             .refresh_visibility(positions, reg, size, surface, at);
-        self.cache
-            .accept_with_edges(result, positions, &self.scanner.edges, at);
-    }
-
-    pub(super) fn project(
-        &mut self,
-        image: &RgbImage,
-        reg: &Registration,
-        surface: TreeSurface,
-        captured_at: Instant,
-        positions: &HashMap<u32, (f64, f64)>,
-        acquired: bool,
-    ) -> Vec<VisibleNode> {
-        let now = Instant::now();
-        if self.cache.update_tooltip(
-            surface,
-            positions,
-            &self.scanner.edges,
-            reg,
-            image.dimensions(),
-            captured_at,
-        ) {
-            self.last_request = None;
+        if self
+            .cache
+            .accept_with_edges(result, positions, &self.scanner.edges, at)
+        {
+            self.guide_evidence = guide;
         }
-        while let Ok(result) = self.receiver.try_recv() {
-            self.pending = false;
-            self.accept_result(result, positions, reg, image.dimensions(), surface, now);
-        }
-        let due = acquired
-            || self.last_request.is_none_or(|at| {
-                now.saturating_duration_since(at)
-                    >= comparison_interval(self.last_registration.as_ref(), reg, image.dimensions())
-            });
-        if !self.pending && due && now.saturating_duration_since(captured_at) <= EVIDENCE_TTL {
-            let job = ComparisonJob {
-                epoch: self.cache.epoch,
-                captured_at,
-                registration: *reg,
-                surface,
-                image: image.clone(),
-            };
-            if self.sender.try_send(job).is_ok() {
-                self.pending = true;
-                self.last_request = Some(now);
-                self.last_registration = Some(*reg);
-            }
-        }
-        self.cache
-            .project_in(positions, reg, image.dimensions(), surface, now)
     }
 
     /// A release owns this frame through registration, scan and projection.
@@ -1055,17 +763,8 @@ impl ComparisonWorker {
     }
 }
 
-fn comparison_interval(
-    previous: Option<&Registration>,
-    current: &Registration,
-    size: (u32, u32),
-) -> Duration {
-    let Some(previous) = previous else {
-        return COMPARISON_INTERVAL;
-    };
-    // Measure camera movement in viewport pixels (also detects centered
-    // zoom) rather than treating tiny fractional registration jitter as
-    // a new pan. At most one bounded scan stays in flight.
+fn camera_moved(previous: &Registration, current: &Registration, size: (u32, u32)) -> bool {
+    // Measure motion across the viewport so zoom counts even around its center.
     let ratio = current.scale / previous.scale;
     let dx = current.tx - previous.tx * ratio;
     let dy = current.ty - previous.ty * ratio;
@@ -1078,27 +777,12 @@ fn comparison_interval(
         })
         .fold(0., f64::max);
     let unit = (f64::from(size.1) / 720.).clamp(0.75, 3.);
-    if movement >= 2. * unit {
-        MOVING_COMPARISON_INTERVAL
-    } else {
-        COMPARISON_INTERVAL
-    }
+    movement >= 2. * unit
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn historical_transform_cannot_be_published_without_a_verified_current_tracker() {
-        let candidate = RegistrationCandidate {
-            epoch: 0,
-            baseline: Some(registration(100., 100.)),
-            tracker: None,
-            elapsed: Duration::from_secs(1),
-        };
-        assert!(candidate.follow(&RgbImage::new(320, 240)).is_none());
-    }
 
     #[test]
     #[ignore = "private screenshot and previously verified public-graph camera seed"]
@@ -1136,46 +820,13 @@ mod tests {
             confidence: 0.9,
         };
         let started = Instant::now();
-        let mut worker = RegistrationWorker::new(world, Game::Poe2);
-        worker.request(&image, Some(prior));
-        let candidate = loop {
-            if let Some(candidate) = worker.take_ready() {
-                break candidate;
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "registration timed out"
-            );
-            thread::sleep(Duration::from_millis(2));
-        };
-        let (now, _) = candidate
-            .follow(&image)
-            .expect("remembered camera verified on current frame");
+        let (now, _) = register_snapshot(&image, &world, Some(prior), Game::Poe2);
+        let now = now.expect("remembered camera verified on current frame");
         assert!((now.scale / prior.scale - 1.).abs() < 0.003);
         assert!((now.tx - prior.tx).hypot(now.ty - prior.ty) < 2.);
         eprintln!(
             "Reopened extreme-zoom tree in {:.1}ms",
             started.elapsed().as_secs_f64() * 1000.
-        );
-    }
-
-    #[test]
-    fn registration_acquisition_discards_completed_work_from_a_previous_scene() {
-        let mut worker = RegistrationWorker::new(Arc::new(Vec::new()), Game::Poe2);
-        let image = RgbImage::new(320, 240);
-        worker.request(&image, None);
-        assert!(worker.pending);
-        worker.reset();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while worker.pending && Instant::now() < deadline {
-            assert!(worker.take_ready().is_none());
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(!worker.pending, "obsolete acquisition is drained");
-        worker.request(&image, None);
-        assert!(
-            worker.pending,
-            "the latest scene can request a new acquisition"
         );
     }
 
@@ -1299,7 +950,6 @@ mod tests {
                             nodes: visible,
                             partial_dim,
                             links: HashMap::new(),
-                            elapsed: Duration::from_millis(25),
                         },
                         &positions,
                         at,
@@ -1342,7 +992,7 @@ mod tests {
             },
         ]);
         let positions = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
-        let mut worker = ComparisonWorker::new(world, None);
+        let mut worker = ComparisonWorker::new(world, None, None);
         let reg = registration(100., 100.);
         let surface = TreeSurface::default();
         let background = image::Rgb([10, 12, 16]);
@@ -1405,7 +1055,6 @@ mod tests {
             ],
             partial_dim: HashSet::new(),
             links: HashMap::new(),
-            elapsed: Duration::from_millis(30),
         };
         assert!(cache.accept(response, &positions, now));
         let nodes = cache.project(
@@ -1449,7 +1098,6 @@ mod tests {
                     .collect(),
                 partial_dim: HashSet::new(),
                 links: HashMap::new(),
-                elapsed: Duration::ZERO,
             },
             &positions,
             now
@@ -1484,7 +1132,6 @@ mod tests {
                     .collect(),
                 partial_dim: HashSet::new(),
                 links: HashMap::new(),
-                elapsed: Duration::ZERO,
             },
             &positions,
             now
@@ -1544,7 +1191,6 @@ mod tests {
                 .collect(),
             partial_dim: HashSet::new(),
             links: HashMap::new(),
-            elapsed: Duration::ZERO,
         };
         assert!(cache.accept(response(cache.epoch), &positions, now));
         let old_epoch = cache.epoch;
@@ -1619,7 +1265,6 @@ mod tests {
                 ],
                 partial_dim: HashSet::new(),
                 links: HashMap::new(),
-                elapsed: Duration::ZERO,
             },
             &positions,
             now
@@ -1652,7 +1297,6 @@ mod tests {
             }],
             partial_dim: HashSet::new(),
             links: HashMap::new(),
-            elapsed: Duration::from_millis(30),
         };
         cache.reset();
         assert!(!cache.accept(response, &positions, now));
@@ -1673,7 +1317,6 @@ mod tests {
             }],
             partial_dim: HashSet::new(),
             links: HashMap::new(),
-            elapsed: Duration::from_millis(30),
         };
         assert!(!cache.accept(old, &positions, now));
     }
@@ -1697,7 +1340,6 @@ mod tests {
             }],
             partial_dim: HashSet::new(),
             links: HashMap::new(),
-            elapsed: Duration::from_millis(25),
         };
         cache.accept(
             result(cache.epoch, now, Allocation::Unallocated),
@@ -1773,7 +1415,6 @@ mod tests {
                 HashSet::new()
             },
             links: HashMap::new(),
-            elapsed: Duration::from_millis(30),
         };
         // Partial evidence alone must never invent a new missing node.
         cache.accept(sample(now, Allocation::Unknown, true), &positions, now);
@@ -1858,7 +1499,6 @@ mod tests {
             nodes,
             partial_dim: HashSet::new(),
             links: HashMap::new(),
-            elapsed: Duration::from_millis(15),
         };
         let first = VisibleNode {
             id: 1,
@@ -1938,7 +1578,6 @@ mod tests {
                 .collect(),
             partial_dim: HashSet::new(),
             links: HashMap::new(),
-            elapsed: Duration::from_millis(30),
         };
         cache.accept(
             scan(now, start, Some(Allocation::Allocated)),
@@ -2005,7 +1644,6 @@ mod tests {
                 }],
                 partial_dim: HashSet::new(),
                 links: HashMap::new(),
-                elapsed: Duration::ZERO,
             },
             &positions,
             now,
@@ -2023,7 +1661,6 @@ mod tests {
                 nodes: vec![],
                 partial_dim: HashSet::new(),
                 links: HashMap::new(),
-                elapsed: Duration::ZERO,
             },
             &positions,
             clipped,
@@ -2073,7 +1710,6 @@ mod tests {
                         .collect(),
                     partial_dim: HashSet::new(),
                     links: HashMap::new(),
-                    elapsed: Duration::ZERO,
                 },
                 &positions,
                 at,
@@ -2114,7 +1750,6 @@ mod tests {
                 }],
                 partial_dim: HashSet::new(),
                 links: HashMap::new(),
-                elapsed: Duration::ZERO,
             },
             &positions,
             &edges,
@@ -2171,7 +1806,7 @@ mod tests {
         ]);
         let positions = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
         let pointer = [500. / 1280., 340. / 720.];
-        let mut worker = ComparisonWorker::new(world.clone(), None);
+        let mut worker = ComparisonWorker::new(world.clone(), None, None);
         for expected in [Allocation::Allocated, Allocation::Unallocated] {
             let image = RgbImage::from_fn(1280, 720, |x, y| {
                 let radius = f64::from(x.abs_diff(500).min(x.abs_diff(550)))
@@ -2258,7 +1893,6 @@ mod tests {
                     }],
                     partial_dim: HashSet::new(),
                     links: HashMap::new(),
-                    elapsed: Duration::ZERO,
                 },
                 &positions,
                 at,
@@ -2306,7 +1940,6 @@ mod tests {
             ],
             partial_dim: HashSet::new(),
             links: HashMap::new(),
-            elapsed: Duration::ZERO,
         };
         cache.accept(response(cache.epoch, start), &positions, start);
         let old_epoch = cache.epoch;
@@ -2328,33 +1961,22 @@ mod tests {
     }
 
     #[test]
-    fn allocation_scan_cadence_accelerates_for_meaningful_pan_or_zoom() {
+    fn tooltip_mask_recognizes_meaningful_pan_or_zoom() {
         let size = (1280, 720);
         let center = registration(0., 0.);
-        assert_eq!(
-            comparison_interval(Some(&center), &center, size),
-            COMPARISON_INTERVAL
-        );
-        let jitter = registration(0.25, -0.5);
-        assert_eq!(
-            comparison_interval(Some(&center), &jitter, size),
-            COMPARISON_INTERVAL
-        );
-        let pan = registration(8., 0.);
-        assert_eq!(
-            comparison_interval(Some(&center), &pan, size),
-            MOVING_COMPARISON_INTERVAL
-        );
-        let zoom = Registration {
-            scale: 1.1,
-            tx: -64.,
-            ty: -36.,
-            confidence: 1.,
-        };
-        assert_eq!(
-            comparison_interval(Some(&center), &zoom, size),
-            MOVING_COMPARISON_INTERVAL
-        );
+        assert!(!camera_moved(&center, &center, size));
+        assert!(!camera_moved(&center, &registration(0.25, -0.5), size));
+        assert!(camera_moved(&center, &registration(8., 0.), size));
+        assert!(camera_moved(
+            &center,
+            &Registration {
+                scale: 1.1,
+                tx: -64.,
+                ty: -36.,
+                confidence: 1.
+            },
+            size
+        ));
     }
 
     #[test]
@@ -2394,7 +2016,6 @@ mod tests {
                 .collect(),
             partial_dim: HashSet::new(),
             links: HashMap::new(),
-            elapsed: Duration::ZERO,
         };
         for at in [start, start + Duration::from_millis(180)] {
             cache.accept(
@@ -2470,7 +2091,6 @@ mod tests {
                 .collect(),
             partial_dim: HashSet::new(),
             links: HashMap::from([((1, 2), state)]),
-            elapsed: Duration::ZERO,
         };
         cache.accept(
             scan(cache.epoch, start, vision::LinkEvidence::Bright),
@@ -2545,7 +2165,6 @@ mod tests {
                     },
                 ),
             ]),
-            elapsed: Duration::ZERO,
         };
         for (at, second) in [(start, false), (start + Duration::from_millis(200), true)] {
             cache.accept_with_edges(scan(cache.epoch, at, second), &positions, &edges, at);

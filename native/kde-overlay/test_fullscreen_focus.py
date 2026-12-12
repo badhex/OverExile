@@ -148,14 +148,18 @@ try:
         send('evaluate',id=7,script="document.activeElement?.id")
         assert wait(lambda e:e.get('kind')=='evaluation' and e.get('id')==7)['value']=='private-focus-input'
     def open_focus():
-        invoke_search();expect_native_focus()
-        assert not above(game), 'Focusing the overlay promoted the game over unrelated windows'
-        # The compositor chooses the position of a dock without a strut.
+        # A panel which was behind the fullscreen game must stay there, while
+        # a panel already visible before the click must keep its place.
         geometry = subprocess.check_output(['xwininfo','-id',hex(dock)], text=True)
         dock_y = int(re.search(r'Absolute upper-left Y:\s+(-?\d+)', geometry)[1])
-        wait_until(lambda: screenshot('panel-over-overlay').getpixel((650,dock_y+20)) == (32,16,64),
-                   'The overlay covered the system panel while it had keyboard focus')
+        point=(650,dock_y+20)
+        visible_before=screenshot('panel-before-focus').getpixel(point)==(32,16,64)
+        invoke_search();expect_native_focus()
+        assert not above(game), 'Focusing the overlay promoted the game over unrelated windows'
+        wait_until(lambda: (screenshot('panel-over-overlay').getpixel(point)==(32,16,64)) == visible_before,
+                   'Planner keyboard focus changed the visibility of the taskbar')
         assert not active(game),'Game was reactivated instead of preserving overlay keyboard focus'
+
     def disable():
         send('regions',rects=[panel],visual_rects=[panel],mode='collapsed')
         wait(lambda e:e.get('kind')=='hotkey-status' and e.get('registered') is False)
@@ -207,7 +211,7 @@ try:
          'paths':[],'matrix':[1,0,0,1,0,0],'source_rect':dict(x=0,y=0,width=900,height=600)})
     wait_until(game_pixels,'Both overlay surfaces must paint above the focused game',timeout=10)
     open_focus()
-    print('FULLSCREEN native keyboard, planner and raster above game, panel above planner',flush=True)
+    print('FULLSCREEN native keyboard, planner and raster above game, taskbar visibility preserved',flush=True)
     disable()
     wait_until(lambda:not above(game),'Collapsing the overlay did not restore original flags')
     print('FULLSCREEN collapse restored stacking',flush=True)

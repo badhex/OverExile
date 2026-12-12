@@ -31,11 +31,25 @@ pub(crate) mod windows_overlay;
 struct GameInput {
     activity: ReleaseActivity,
     buttons: u32,
+    keys: [u64; 4],
     mouse_down_at: [f64; 2],
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 impl GameInput {
+    fn key(&mut self, code: u32, down: bool) {
+        let Some(word) = self.keys.get_mut((code / 64) as usize) else {
+            return;
+        };
+        let mask = 1u64 << (code % 64);
+        if down {
+            *word |= mask;
+        } else {
+            self.activity.released |= *word & mask != 0;
+            *word &= !mask;
+        }
+    }
+
     fn press(&mut self, buttons: u32, point: [f64; 2]) {
         self.buttons |= buttons;
         self.mouse_down_at = point;
@@ -59,16 +73,19 @@ impl GameInput {
     }
 
     fn release_buttons(&mut self, buttons: u32, targets_game: bool) {
+        let owned = self.buttons & buttons != 0;
         let was_dragging = self.activity.dragging;
         self.clear_buttons(buttons);
         // The game keeps ownership of a drag until the last held button is up,
         // even if that up lands beyond its window.
-        self.activity.released |= targets_game || (was_dragging && !self.activity.dragging);
+        self.activity.released |=
+            owned && (targets_game || (was_dragging && !self.activity.dragging));
     }
 
     fn take_activity(&mut self) -> ReleaseActivity {
         let current = self.activity;
         self.activity.released = false;
+        self.activity.wheel = false;
         self.activity.drag_started = false;
         current
     }
@@ -386,6 +403,15 @@ mod tests {
     #[test]
     fn drag_requires_owned_motion_and_last_button_up_ends_it() {
         let mut input = GameInput::default();
+        input.key(38, false);
+        input.release_buttons(1, true);
+        assert!(!input.take_activity().released);
+        input.key(38, true);
+        input.key(38, true);
+        input.key(38, false);
+        assert!(input.take_activity().released);
+        input.key(38, false);
+        assert!(!input.take_activity().released);
         let at = [10., 20.];
         input.moved(at, true);
         assert!(!input.take_activity().drag_started);

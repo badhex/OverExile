@@ -538,6 +538,7 @@ impl Capture {
                         if let Some(old) = self.scaled.borrow_mut().take() {
                             old.release(&self.connection);
                         }
+                        return Err(error.context("try shared-memory capture on the next input"));
                     }
                 }
             }
@@ -554,6 +555,7 @@ impl Capture {
                     if let Some(old) = self.shared.borrow_mut().take() {
                         let _ = self.connection.shm_detach(old.segment);
                     }
+                    return Err(error.context("try plain X11 capture on the next input"));
                 }
             }
         }
@@ -1001,6 +1003,7 @@ mod tests {
         // resize. That error must not disable acceleration for later sizes.
         let mut old_size = target.clone();
         old_size.viewport.width -= 1;
+        assert!(capture.capture_sampled(old_size.clone(), 2).is_err());
         assert!(capture.capture_sampled(old_size, 2).is_ok());
         let recovered = capture.capture_sampled(target.clone(), 2).unwrap();
         assert!(
@@ -1010,27 +1013,6 @@ mod tests {
         assert_eq!(recovered.image, capture.shared_image(&target, 2).unwrap());
         c.free_gc(gc).unwrap().check().unwrap();
         c.destroy_window(window).unwrap().check().unwrap();
-    }
-    #[test]
-    #[ignore = "explicit local desktop capture benchmark; requires a running game window"]
-    fn measure_live_capture_cost() {
-        assert!(std::env::var_os("OVEREXILE_DEBUG_CAPTURE").is_some());
-        let capture = Capture::new().unwrap();
-        let target = capture.target().unwrap().expect("live game window");
-        let mut total = 0.;
-        for _ in 0..12 {
-            let start = std::time::Instant::now();
-            let frame = capture.capture_sampled(target.clone(), 2).unwrap();
-            assert!(frame.image.width() > 0);
-            let ms = start.elapsed().as_secs_f64() * 1000.;
-            total += ms;
-            eprintln!(
-                "Sampled desktop frame {:.2}ms shared={}",
-                ms,
-                !capture.shared_disabled.get()
-            );
-        }
-        eprintln!("Sampled mean {:.2}ms", total / 12.);
     }
     #[test]
     fn decode_little_endian_bgrx_pixels_without_alpha() {

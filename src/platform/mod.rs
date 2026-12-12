@@ -19,6 +19,8 @@ pub struct GameTarget {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReleaseActivity {
     pub released: bool,
+    /// A manual vertical wheel step or smooth-scroll delta.
+    pub wheel: bool,
     /// Includes a drag that started and ended between polls.
     pub drag_started: bool,
     pub dragging: bool,

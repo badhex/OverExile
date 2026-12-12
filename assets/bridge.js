@@ -24,6 +24,15 @@
   const SHOW_ALLOCATED_PREF = 'overexile:show-allocated';
   const OMIT_ALLOCATED_PREF = 'overexile:poe2:omit-allocated-passives';
   const HIGHLIGHT_PREF = 'overexile:highlight-colors';
+  const OPACITY_PREF = 'overexile:panel-opacity';
+  const PANEL_LABELS = {left:'Left panel',right:'Right panel',version:'Version bar',
+    build:'Build toolbar',tabs:'Section tabs',tree:'Tree controls'};
+  function panelOpacity(raw) {
+    let saved;
+    try { if (raw && raw.length<=512) saved=JSON.parse(raw); } catch (_) {}
+    return Object.fromEntries(Object.keys(PANEL_LABELS).map(key=>[key,Number.isFinite(saved?.[key])
+      ? Math.max(0,Math.min(100,Math.round(saved[key]))) : 100]));
+  }
   const nodeTooltipsKey = game => 'overexile:'+game+':node-tooltips';
   const NODE_TOOLTIP_OPTIONS = [
     ['allocated_planned','Allocated in build',true],
@@ -74,6 +83,38 @@
     '[data-testid="item-hover-tooltip"], .tt-host[role="tooltip"], ' + SITE_HINT;
   const ITEMS_SCROLL = '[data-testid="items-orrery"] :has(> [data-items-col="gear"])';
   const STASH_TOGGLE = 'button[data-testid="items-section-stash"][aria-expanded]';
+
+  // Match only unambiguous website affixes from the catalogue for this game.
+  // Random rare names cannot identify a listing, but base, rarity and rolls can.
+  function tradeStats(mods,lines) {
+    const key=text=>text.toLowerCase().replace(/[+]?\d+(?:\.\d+)?/g,'#').replace(/\+#/g,'#').replace(/\s+/g,' ').trim();
+    const index=new Map();
+    for (const mod of mods || []) {
+      if (typeof mod?.t!=='string' || !/^(explicit|implicit)\.[a-z0-9_]+$/.test(mod.id)) continue;
+      const label=mod.id.split('.')[0]+' '+key(mod.t);
+      if (!index.has(label)) index.set(label,mod.id);
+      else if (index.get(label)!==mod.id) index.set(label,null);
+    }
+    const stats=new Map();
+    for (const [kind,line] of lines) {
+      const id=index.get(kind+' '+key(line));
+      if (!id || stats.has(id)) continue;
+      const numbers=line.match(/[+-]?\d+(?:\.\d+)?/g)||[];
+      const min=numbers.length===1?Number(numbers[0]):0;
+      stats.set(id,min>0 && min<=100000 ? {id,value:{min}} : {id});
+      if (stats.size===12) break;
+    }
+    return [...stats.values()];
+  }
+
+  function tradeLeague(store,game,choice) {
+    const usable=value=>typeof value==='string'&&value.trim().length>0&&value.length<=100?value.trim():null;
+    if (usable(choice)) return usable(choice);
+    try {
+      const pref=JSON.parse(store?.getItem('se:lab:trade')||'null');
+      return usable(pref?.leagues?.[game]) || (game==='poe1'?usable(pref?.league):null);
+    } catch (_) { return null; }
+  }
 
   function readHighlightColors(raw) {
     const colors = {...DEFAULT_HIGHLIGHT_COLORS};
@@ -560,7 +601,7 @@
     }
     // Never accidentally expose the ordinary colorful planner if the
     // power renderer has not yet switched its base tree to grayscale.
-    if(visibleCount<64||chromaCount/visibleCount>.5)return null;
+    if(visibleCount<64||!chromaCount||chromaCount/visibleCount>.5)return null;
     const labelX=Math.max(1,Math.round(2*sx)),labelY=Math.max(1,Math.round(2*sy));
     for(let p=0;p<count;p++)if(labels[p]) {
       const x=p%width,y=Math.floor(p/width);
@@ -621,22 +662,25 @@
   }
 
   function listenForReleases(win, notify) {
-    let lastPointerUp = null;
-    const released = event => {
-      if (!event.isTrusted || event.repeat) return;
-      if (event.type === 'pointerup') {
-        if (event.pointerType !== 'mouse') return;
-        // Disabled controls can suppress mouseup after a real pointer release.
-        lastPointerUp = {button:event.button, at:event.timeStamp};
-      } else if (event.type === 'mouseup') {
-        const paired = lastPointerUp && lastPointerUp.button === event.button && lastPointerUp.at === event.timeStamp;
-        lastPointerUp = null;
-        if (paired) return;
-      }
-      notify();
-    };
-    for (const type of ['keyup','pointerup','mouseup'])
-      win.addEventListener(type,released,{capture:true,passive:true});
+    const keys=new Set(), buttons=new Set();
+    const on=(type,cb)=>win.addEventListener(type,event=>{
+      if (event.isTrusted) cb(event);
+    },{capture:true,passive:true});
+    const key=e=>e.code||e.key;
+    on('keydown',e=>{if (!e.repeat && key(e)) keys.add(key(e));});
+    on('keyup',e=>{if (!e.repeat && keys.delete(key(e))) notify(false);});
+    // A focus change, compatibility mouse event or canceled pointer can
+    // deliver a release by itself. Only consume a press observed here, once.
+    const mouse=e=>e.pointerType===undefined||e.pointerType==='mouse';
+    for (const type of ['pointerdown','mousedown'])
+      on(type,e=>{if (mouse(e) && e.button>=0) buttons.add(e.button);});
+    for (const type of ['pointerup','mouseup'])
+      on(type,e=>{if (mouse(e) && buttons.delete(e.button)) notify(false);});
+    on('pointercancel',e=>{if (mouse(e)) buttons.clear();});
+    const reset=()=>{keys.clear();buttons.clear();};
+    on('blur',e=>{if (e.target===win) reset();});
+    on('pagehide',reset);
+    on('wheel',e=>{if (Number.isFinite(e.deltaY) && e.deltaY && !e.momentum) notify(true);});
   }
 
   function listenForTreeDrags(win, notify) {
@@ -657,7 +701,7 @@
     win.addEventListener('pointermove', event => {
       if (!pointer || !event.isTrusted || event.pointerId !== pointer.id) return;
       if (!event.buttons) { finish(); return; }
-      if (!pointer.dragged && (event.clientX !== pointer.x || event.clientY !== pointer.y)) {
+      if (!pointer.dragged && (event.clientX !== pointer.x || event.clientY !== pointer.y || event.movementX || event.movementY)) {
         pointer.dragged = true;
         notify(true);
       }
@@ -677,7 +721,7 @@
   }
 
   if (typeof module === 'object' && module.exports) {
-    module.exports = {readSelection,nativeGemCatalogue,loadNativeGemCatalogue,readHighlightColors,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags};
+    module.exports = {readSelection,nativeGemCatalogue,loadNativeGemCatalogue,readHighlightColors,panelOpacity,tradeStats,tradeLeague,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags};
   }
 
   // This script is installed at document-start, including before app
@@ -798,6 +842,10 @@ html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) [data-bui
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) .desk-shell,
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) .desk-panes,
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) main.desk-work { background: transparent !important; }
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"])
+  body > [role="presentation"][data-modal-inert-exempt]:has(+ [data-ss-popover][data-modal-inert-exempt] [role="listbox"]) {
+  background: transparent !important; backdrop-filter: none !important;
+}
 /* Fit the Classic footer to its own house card when the game is visible.
    A provider slot or additional footer content keeps its site's geometry. */
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) .desk-foot >
@@ -1002,6 +1050,21 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
 [data-overexile-actions] { display: flex; gap: 6px; flex-wrap: wrap; }
 [data-overexile-node-tooltips] { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(190px,100%),1fr)); gap: 6px 12px; }
 [data-overexile-control] button:is([data-overexile-node-tooltip],[data-overexile-omit-allocated]:not([hidden])) { display: flex; align-items: center; gap: 8px; text-align: start; white-space: normal; }
+button[data-overexile-item-trade] { width: auto !important; min-width: 3em; padding-inline: 6px !important; }
+[data-overexile-trade-error]:not([hidden]) { flex-basis: 100%; color: var(--se-ink-2,currentColor); }
+[data-overexile-control] details:has(> [data-overexile-opacity]) > summary { cursor: pointer; font-weight: 600; }
+[data-overexile-opacity] { margin-block: 8px; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(240px,100%),1fr)); gap: 8px 20px; }
+[data-overexile-opacity] label { display: grid; grid-template-columns: minmax(6em,1fr) minmax(55px,1fr) 4ch; gap: 6px; align-items: center; }
+[data-overexile-opacity] input { width: 100%; min-width: 0; }
+[data-overexile-opacity] output { text-align: end; font-variant-numeric: tabular-nums; }
+html[data-oe-left] aside#desk-side-pane { opacity: var(--oe-left) !important; }
+html[data-oe-right] ${INSPECTOR}:not(:has([data-overexile-guide-detail])) { opacity: var(--oe-right) !important; }
+html[data-oe-version] :is([data-testid="ptr-promo-banner"],[data-testid="ptr-active-banner"],[data-overexile-version-controls]:has([data-overexile-version="collapsed-strip"])) { opacity: var(--oe-version) !important; }
+html:is([data-oe-build],[data-oe-tabs]) [data-oe-split-bar] { background: transparent !important; }
+html:is([data-oe-build],[data-oe-tabs]) .desk-toolbar > :is(.desk-tb-l,.desk-tb-r,.desk-seg) { background-color: var(--se-surface,#11141c); }
+html[data-oe-build] [data-oe-bar="build"] { opacity: var(--oe-build) !important; }
+html[data-oe-tabs] [data-oe-bar="tabs"] { opacity: var(--oe-tabs) !important; }
+html[data-oe-tree] [data-tree-hud-band] { opacity: var(--oe-tree) !important; }
 [data-overexile-colors] { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(200px,100%),1fr)); gap: 10px 18px; }
 [data-overexile-color-row] { display: grid; grid-template-columns: minmax(0,1fr) auto 78px; align-items: center; gap: 5px; }
 [data-overexile-color-row] input[type=text] {
@@ -1258,6 +1321,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   let nativeTreeOpening=null, handledTreeOpening=0, clickedTreeButton=null;
   let highlightColors = {...DEFAULT_HIGHLIGHT_COLORS};
   try { highlightColors = readHighlightColors(win.localStorage.getItem(HIGHLIGHT_PREF)); } catch (_) {}
+  let opacity=readPanelOpacity();
+  const opacityEditors=new Map();
   let toolbarFit = {header:null, width:0, overlapSince:0};
   let inspectorLayout = null;
   let allocatedToggle, omitAllocatedToggle;
@@ -1300,6 +1365,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   let inputPanelRects = [];
   let planPiecesKey = '';
   let selectMenu = null, pendingSelect = null;
+  const tradeCatalogues=new Map();
+  let tradeRequest=0,tradeButton=null,tradeTimeout;
   let guideLaunchers=[], selectedGuide=null, guideContext=0, guideTree=false;
   let guideSession=null, guidePane, guideDetail, guideBack, guideFrame;
   const guideToggles=new Map();
@@ -1761,6 +1828,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     addRect(result, modeSwitch, viewport);
     addRect(result, versionControls, viewport);
     addRect(result, cameraProgress, viewport);
+    const fixed=result.slice();
     addRect(result, selectMenu?.menu, viewport);
     for (const notice of doc.querySelectorAll('body > [data-overexile-guide-notice]')) addRect(result,notice,viewport);
     for (const element of doc.querySelectorAll(POPUP)) {
@@ -1776,10 +1844,14 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     for (const element of doc.body?.children || []) {
       if (element === controls || element === modeSwitch || element === markerCanvas || element === planHitLayer || element === showControl || element === cameraProgress ||
           element.hasAttribute('data-build-root')) continue;
+      // Solved Exile's combobox puts a viewport-sized outside-click target
+      // directly before its bounded menu. Only the menu gets a native crop.
+      if (element.matches('[role="presentation"][data-modal-inert-exempt]') &&
+          element.nextElementSibling?.matches('[data-ss-popover][data-modal-inert-exempt]:has([role="listbox"])')) continue;
       const computed = win.getComputedStyle(element);
       if (computed.position === 'fixed' || computed.position === 'absolute') addRect(result, element, viewport);
     }
-    return result;
+    return {fixed,input:result};
   }
 
   function visualRegions(input,viewport) {
@@ -2528,7 +2600,13 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // A fresh Config tab can replace its loading pane with a new chapter.
     configJump.chapter=chapter;
     controls.focus({preventScroll:true});
-    controls.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'});
+    // Scroll the Config chapter without moving the entire application's toolbar.
+    for (let parent=controls.parentElement;parent && parent!==doc.body;parent=parent.parentElement) {
+      if (parent.scrollHeight>parent.clientHeight && /^(auto|scroll)$/.test(win.getComputedStyle(parent).overflowY)) {
+        parent.scrollTop+=controls.getBoundingClientRect().top-parent.getBoundingClientRect().top;
+        break;
+      }
+    }
     selectConfigSection(pane);
   }
 
@@ -2686,8 +2764,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   function positionVersion(layout,viewport) {
     if (!versionControls) return;
+    // A strip faded to zero still owns its buttons and reserves their space.
     const banner=liveRoute() && [...doc.querySelectorAll('[data-testid="ptr-promo-banner"],[data-testid="ptr-active-banner"]')]
-      .find(element=>visible(element,viewport));
+      .find(element=>visible(element,viewport) || (opacity.version===0 && box(element,viewport) &&
+        win.getComputedStyle(element).visibility==='visible' && visible(element.parentElement,viewport)));
     const compact=banner?.tagName==='BUTTON' ? banner : null;
     if (compactVersionStrip && compactVersionStrip!==compact) {
       compactVersionStrip.removeAttribute('data-overexile-version-space');
@@ -2922,7 +3002,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const geometry = siteTreeGeometry(layout,viewport);
     return geometry && {
       ...geometry,
-      blocked_rects: regions(layout, viewport, hudRects(layout, viewport))
+      blocked_rects: regions(layout, viewport, hudRects(layout, viewport)).input
     };
   }
 
@@ -3101,6 +3181,18 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       schedule();
       return true;
     } catch (_) { return false; }
+  }
+
+  function recenterPowerTree(sourceRevision,frameId) {
+    const action=currentActionTree(sourceRevision,frameId,true);
+    if (!action || cameraSync || effectiveMode!=='game') return false;
+    const power=readNodePower(action.tree.viewport);
+    const button=doc.querySelector('#tabpanel-tree button[data-testid="tree-recenter"]');
+    if (!power.node_power || power.node_power_loading || !button || button.disabled) return false;
+    action.last.consumed=true;
+    button.click();
+    schedule();
+    return true;
   }
 
   function zoomTree(delta,sourceRevision,frame_id) {
@@ -3863,6 +3955,136 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return track;
   }
 
+  function tradeCatalogue(path) {
+    if (!tradeCatalogues.has(path)) {
+      const task=win.fetch(ORIGIN+path,{credentials:'omit',redirect:'error',signal:win.AbortSignal.timeout(5000)})
+        .then(async response=>{
+          if (!response.ok) throw Error();
+          const body=await response.text();
+          if (body.length>8*1024*1024) throw Error();
+          return JSON.parse(body);
+        }).catch(()=>{ tradeCatalogues.delete(path);return null; });
+      tradeCatalogues.set(path,task);
+    }
+    return tradeCatalogues.get(path);
+  }
+
+  function tradeFinished(id,error) {
+    if (id!==tradeRequest || !tradeButton) return;
+    win.clearTimeout(tradeTimeout);
+    const button=tradeButton;
+    tradeButton=null;button.disabled=false;
+    button.textContent=error?'Retry trade':'Trade';
+    const notice=button.nextElementSibling;
+    if (notice?.hasAttribute('data-overexile-trade-error')) {
+      notice.textContent=error||'';notice.hidden=!error;
+    }
+  }
+
+  async function searchItemTrade(event) {
+    if (!event.isTrusted || !liveRoute()) return;
+    const button=event.currentTarget,card=button.closest('[data-testid="inspector-item"]');
+    const frame=card?.querySelector('[data-rarity]:has(.tt-title)');
+    const title=boundedText(frame?.querySelector('.tt-title')?.textContent,160);
+    if (!title || tradeButton) return;
+    const game=selectedGame, id=tradeRequest=tradeRequest%0xffffffff+1;
+    tradeButton=button;button.disabled=true;button.textContent='Opening…';
+    const lines=[...frame.querySelectorAll('.tt-explicit-lines .tt-line, [data-testid="tt-explicit-lines"] .tt-line, .tt-implicit-group .tt-line')]
+      .filter(line=>line.dataset.testid!=='tt-affix-tier'&&!line.closest('[data-disabled-mod="true"]'))
+      .slice(0,96).map(el=>[el.closest('.tt-implicit-group')?'implicit':'explicit',el.textContent.trim()]);
+    const rarity=frame.dataset.rarity==='relic'?'uniquefoil':frame.dataset.rarity;
+    const unique=rarity==='unique'||rarity==='uniquefoil';
+    let base=boundedText(frame.querySelector('.tt-subtitle')?.textContent,160);
+    const select=doc.querySelector('#tabpanel-trade [data-testid="trade-settings"] label:first-child select');
+    const league=tradeLeague(storage(),game,select?.value);
+    try {
+      if (!['normal','magic','rare','unique','uniquefoil'].includes(rarity)) throw Error('Trade does not support this item rarity.');
+      const [catalog,bases]=await Promise.all([
+        unique||!lines.length?null:tradeCatalogue('/client-data/trade-query-mods-'+game+'.json'),
+        !base&&rarity==='magic'?tradeCatalogue((game==='poe2'?'/poe2-data':'')+'/client-data/base-items.json'):null
+      ]);
+      if (!base&&rarity==='magic') {
+        const names=(Array.isArray(bases)?bases:[]).map(row=>row?.name).filter(name=>typeof name==='string'&&
+          (' '+title.toLowerCase()+' ').includes(' '+name.toLowerCase()+' '));
+        base=names.sort((a,b)=>b.length-a.length)[0];
+        if (!base) throw Error('Could not identify the base type of this magic item.');
+      }
+      if (game!==selectedGame || !button.isConnected) { tradeFinished(id,null);return; }
+      const item={base:base||(!unique?title:''),name:unique?title:null,rarity,league,stats:tradeStats(catalog?.mods,lines)};
+      tradeTimeout=win.setTimeout(()=>tradeFinished(id,'Trade took too long to open. Try again.'),45000);
+      if (!post({type:'item-trade',request:id,game,item})) throw Error('Could not reach OverExile. Try again.');
+    } catch (error) { tradeFinished(id,error.message||'Could not open trade.'); }
+  }
+
+  function mountItemTrade() {
+    for (const copy of doc.querySelectorAll('[data-testid="inspector-item"] button[data-testid="inspector-item-copy"]')) {
+      if (copy.nextElementSibling?.hasAttribute('data-overexile-item-trade')) continue;
+      const button=doc.createElement('button'),notice=doc.createElement('span');
+      button.type='button';button.className=copy.className;
+      button.setAttribute('data-overexile-item-trade','');
+      button.textContent='Trade';button.title='Search for this item on the official trade site';
+      button.setAttribute('aria-label','Search trade for this item');
+      button.addEventListener('click',searchItemTrade);
+      notice.setAttribute('data-overexile-trade-error','');notice.setAttribute('role','status');notice.hidden=true;
+      copy.after(button,notice);
+    }
+  }
+
+  function readPanelOpacity() {
+    try { return panelOpacity(storage()?.getItem(OPACITY_PREF)); } catch (_) { return panelOpacity(null); }
+  }
+
+  function applyPanelOpacity() {
+    const root=doc.documentElement;
+    for (const [key,value] of Object.entries(opacity)) {
+      root.toggleAttribute('data-oe-'+key,value<100);
+      setCss(root,'--oe-'+key,String(value/100));
+      const pair=opacityEditors.get(key);
+      if (pair) { pair.slider.value=String(value); pair.output.value=value+'%'; }
+    }
+  }
+
+  function buildPanelOpacity() {
+    const group=doc.createElement('div');
+    group.setAttribute('data-overexile-opacity','');
+    for (const [key,caption] of Object.entries(PANEL_LABELS)) {
+      const label=doc.createElement('label'),slider=doc.createElement('input'),output=doc.createElement('output');
+      slider.type='range';slider.min='0';slider.max='100';
+      slider.id='overexile-opacity-'+key;slider.setAttribute('aria-label',caption+' opacity');
+      output.setAttribute('for',slider.id);
+      label.append(caption,slider,output);group.append(label);
+      opacityEditors.set(key,{slider,output});
+      slider.addEventListener('input',()=>{
+        opacity[key]=Number(slider.value);
+        applyPanelOpacity();
+        try { storage()?.setItem(OPACITY_PREF,JSON.stringify(opacity)); } catch (_) {}
+        schedule();
+      });
+    }
+    applyPanelOpacity();
+    return group;
+  }
+
+  function markToolbarRows({header,nav}) {
+    if (!header) return;
+    // In Classic, the tabs may share a row with the build controls. Apply
+    // opacity to sibling groups so the two sliders never multiply.
+    const mark=element=>{
+      const containsTabs=nav && element.contains(nav);
+      if (element===header || (containsTabs && element!==nav &&
+          [...element.querySelectorAll('button,a[href]')].some(el=>!nav.contains(el)))) {
+        element.removeAttribute('data-oe-bar');
+        element.toggleAttribute('data-oe-split-bar',true);
+        for (const child of element.children) mark(child);
+      } else {
+        element.removeAttribute('data-oe-split-bar');
+        setAttr(element,'data-oe-bar',containsTabs?'tabs':'build');
+      }
+    };
+    mark(header);
+    if (nav && !header.contains(nav)) setAttr(nav,'data-oe-bar','tabs');
+  }
+
   function buildNodeTooltipSwitches() {
     const group=doc.createElement('div');
     group.setAttribute('data-overexile-node-tooltips','');
@@ -4049,6 +4271,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         try { storage()?.setItem(OMIT_ALLOCATED_PREF,String(omitAllocated)); } catch (_) {}
         update();
       });
+      const opacitySection=doc.createElement('details'),opacityTitle=doc.createElement('summary');
+      opacityTitle.textContent='Panel opacity';
+      opacitySection.append(opacityTitle,buildPanelOpacity());
       const colorsTitle=doc.createElement('h4');colorsTitle.textContent='Highlight colors';
       const colors=buildColorEditors();
       const tipsTitle=doc.createElement('h4');
@@ -4068,7 +4293,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       ascendancyGuideSection.hidden=true;
       ascendancyGuideSection.open=true;
       ascendancyGuideSection.addEventListener('toggle',schedule);
-      controls.append(brand,statusNode,colorsTitle,colors,actions,omitAllocatedToggle,tipsTitle,tips,ascendancyGuideSection);
+      controls.append(brand,statusNode,opacitySection,colorsTitle,colors,actions,omitAllocatedToggle,tipsTitle,tips,ascendancyGuideSection);
       if (guideTracking) controls.append(guideTracking.settings());
       renderAscendancyGuide();
       refreshStatus();
@@ -4239,6 +4464,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (correctPlannerRoute()) return;
     if (!ensureElements()) return;
     matchGameControls();
+    mountItemTrade();
     showSavedOpenError();
     guideTracking?.mount();
     guideImport?.mount(liveRoute() && preferredMode !== 'collapsed');
@@ -4314,6 +4540,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     setAttr(modeSwitch,'title',classicRequired?'Select Classic in Solved Exile Appearance to use the in-game tree':
       gameSelected?'Switch to the planner passive tree':'Switch to the in-game passive tree');
     if (mode!=='collapsed' && !guide) positionControls(layout, viewport);
+    markToolbarRows(layout);
     positionTreeTools(layout,viewport,mode);
     positionSelectMenu(viewport,mode);
     // An in-flow toolbar can wrap; measure the real tree HUD only after
@@ -4322,8 +4549,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const hud = mode==='collapsed'||guide?[]:hudRects(layout, viewport);
     const centre=box(layout.main,viewport);
     const showRect=mode==='collapsed'?box(showControl,viewport):null;
+    const treeRegions=!guide&&transparentMode(mode)?regions(layout,viewport,hud):null;
     let inputPanels=guide?guide.input:mode==='collapsed'?(showRect?[showRect]:[]):
-      transparentMode(mode)?regions(layout,viewport,hud):full;
+      treeRegions?treeRegions.input:full;
     let visiblePanels=guide?guide.visual:transparentMode(mode)?visualRegions(inputPanels,viewport):inputPanels;
     let rects=inputPanels.slice();
     let planLayoutOk=true;
@@ -4373,7 +4601,11 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       ...(guide?.editing?{guide_editing:true}:{}),
       show_allocated:showAllocated, omit_allocated_passives:selectedGame==='poe2' && omitAllocated, highlight_colors:highlightColors, node_tooltips:nodeTooltips,
       ...readNodePower(viewport),search_query,search_ids,planner_dirty,planner_game,planner_ptr,rects,panel_rects:inputPanels,build,viewport};
-    const stateKey = JSON.stringify(state);
+    // Floating menus and hints are masks on the existing tree. Opening or
+    // moving them must not discard its registered canvas or pending Node Power.
+    const stateKey = JSON.stringify(treeRegions&&transparentMode(mode)
+      ? {...state,rects:holdingCamera?full:mode==='planning'&&centre?[...treeRegions.fixed,centre]:treeRegions.fixed,
+        panel_rects:treeRegions.fixed} : state);
     if (stateKey !== lastStateKey) {
       // Never carry old marker positions forward after a selection or a
       // viewport/mode change. The host must send fresh registered markers.
@@ -4425,7 +4657,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   Object.defineProperty(win, '__overexile', {
-    value: Object.freeze({refreshLayout:update,setGame,setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,alignCamera,finishCameraSync,openSearch,
+    value: Object.freeze({refreshLayout:update,tradeFinished,setGame,setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,recenterPowerTree,alignCamera,finishCameraSync,openSearch,
       receiveGuideTracking:payload=>guideTracking?.receive(payload),
       receiveMobalytics:payload=>guideImport?.receive(payload)}),
     configurable: false, enumerable: false
@@ -4462,7 +4694,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   if (releaseCapture) {
     // End the drag before reporting the mouse-up that authorizes the new frame.
     listenForTreeDrags(win, active => post({type:'tree-drag',active}));
-    listenForReleases(win, () => { if (liveRoute()) post({type:'input-release'}); });
+    listenForReleases(win, wheel => { if (liveRoute()) post({type:'input-release',wheel}); });
   }
 
   for (const type of ['pointerdown','click','auxclick','contextmenu','keydown','keyup'])
@@ -4507,6 +4739,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // until the next periodic poll or native evaluation.
     win.addEventListener('resize', refreshCameraLayout, {passive: true});
     win.addEventListener('storage',event=>{
+      if (event.key===OPACITY_PREF || event.key===null) { opacity=readPanelOpacity();applyPanelOpacity(); }
       if (event.key===OMIT_ALLOCATED_PREF || event.key===null) omitAllocated=readOmitAllocated();
       if (event.key===nodeTooltipsKey(selectedGame) || event.key===null)
         nodeTooltips=readNodeTooltips(selectedGame);
