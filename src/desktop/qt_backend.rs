@@ -717,6 +717,10 @@ pub(super) fn run(
             guide_needs_sync = true;
             dirty = true;
         }
+        trees.native_guide_reference(
+            guide_dir.is_some() && snapshot.as_ref().is_some_and(|s| s.omit_allocated_passives),
+            &frames,
+        );
         let captured = take_frame(&frames);
         if guide_needs_sync || captured.is_some() {
             guide_sync.reconcile(

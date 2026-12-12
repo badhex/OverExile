@@ -191,6 +191,29 @@ impl PlannerTrees {
             );
             return true;
         }
+        self.request(version);
+        false
+    }
+
+    pub(super) fn native_guide_reference(&mut self, enabled: bool, frames: &FrameMailbox) {
+        let reference = self
+            .active
+            .graph
+            .as_ref()
+            .filter(|_| enabled && self.game == Game::Poe2)
+            .and_then(|g| {
+                TREE_EXPORTS
+                    .iter()
+                    .find(|e| e.game == self.game && e.revision != g.tree_version)
+            })
+            .map(|export| export.revision);
+        if let Some(version) = reference.filter(|v| !self.loaded.contains_key(v)) {
+            self.request(version);
+        }
+        frames.set_guide_reference(reference.and_then(|v| self.loaded.get(&v)));
+    }
+
+    fn request(&mut self, version: u32) {
         if self.fetch
             && self.pending.is_none()
             && self
@@ -210,7 +233,6 @@ impl PlannerTrees {
                 self.pending = Some((version, receive));
             }
         }
-        false
     }
 }
 

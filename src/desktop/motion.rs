@@ -293,7 +293,10 @@ struct ComparisonResult {
     elapsed: Duration,
 }
 
+type ScannedFrame = (ComparisonResult, Option<Arc<GuideEvidence>>);
+
 struct AllocationScanner {
+    guide: Option<NativeGuideScan>,
     world: Arc<Vec<WorldNode>>,
     graph: Option<Arc<TreeGraph>>,
     edges: Vec<WorldEdge>,
@@ -307,7 +310,7 @@ impl AllocationScanner {
         surface: TreeSurface,
         captured_at: Instant,
         epoch: u64,
-    ) -> ComparisonResult {
+    ) -> ScannedFrame {
         let start = Instant::now();
         let scan = vision::scan_tree_allocations(
             image,
@@ -317,23 +320,41 @@ impl AllocationScanner {
             surface,
             self.graph.as_deref(),
         );
+        let guide = self
+            .guide
+            .as_ref()
+            .zip(self.graph.as_deref())
+            .map(|(guide, graph)| {
+                Arc::new(guide.observe(
+                    image,
+                    registration,
+                    surface,
+                    epoch,
+                    graph,
+                    &self.world,
+                    &scan,
+                ))
+            });
         let partial_dim = scan
             .observations
             .iter()
             .filter(|n| n.partial_dim)
             .map(|n| n.node.id)
             .collect();
-        ComparisonResult {
-            epoch,
-            captured_at,
-            size: image.dimensions(),
-            surface,
-            registration: *registration,
-            nodes: scan.observations.into_iter().map(|n| n.node).collect(),
-            partial_dim,
-            links: scan.links,
-            elapsed: start.elapsed(),
-        }
+        (
+            ComparisonResult {
+                epoch,
+                captured_at,
+                size: image.dimensions(),
+                surface,
+                registration: *registration,
+                nodes: scan.observations.into_iter().map(|n| n.node).collect(),
+                partial_dim,
+                links: scan.links,
+                elapsed: start.elapsed(),
+            },
+            guide,
+        )
     }
 }
 
@@ -869,7 +890,8 @@ impl AllocationCache {
 /// A single capture runs the same scanner before publishing its projection.
 pub(super) struct ComparisonWorker {
     sender: mpsc::SyncSender<ComparisonJob>,
-    receiver: mpsc::Receiver<ComparisonResult>,
+    receiver: mpsc::Receiver<ScannedFrame>,
+    pub(super) guide_evidence: Option<Arc<GuideEvidence>>,
     cache: AllocationCache,
     scanner: Arc<AllocationScanner>,
     pending: bool,
@@ -879,14 +901,23 @@ pub(super) struct ComparisonWorker {
 }
 
 impl ComparisonWorker {
-    pub(super) fn new(world: Arc<Vec<WorldNode>>, graph: Option<Arc<TreeGraph>>) -> Self {
+    pub(super) fn new(
+        world: Arc<Vec<WorldNode>>,
+        graph: Option<Arc<TreeGraph>>,
+        reference: Option<TreeGeometry>,
+    ) -> Self {
         let (sender, jobs) = mpsc::sync_channel::<ComparisonJob>(1);
         let (results, receiver) = mpsc::channel();
         let edges = graph
             .as_ref()
             .map(|g| g.edges.iter().map(WorldEdge::from).collect())
             .unwrap_or_default();
+        let guide = graph
+            .as_deref()
+            .zip(reference)
+            .and_then(|(g, r)| NativeGuideScan::new(g, r));
         let scanner = Arc::new(AllocationScanner {
+            guide,
             world,
             graph,
             edges,
@@ -910,6 +941,7 @@ impl ComparisonWorker {
             sender,
             receiver,
             cache: AllocationCache::default(),
+            guide_evidence: None,
             scanner,
             pending: false,
             last_request: None,
@@ -920,6 +952,7 @@ impl ComparisonWorker {
 
     pub(super) fn reset(&mut self) {
         self.cache.reset();
+        self.guide_evidence = None;
         self.last_request = None;
         self.last_registration = None;
         // A previously queued scan may finish, but its epoch no longer
@@ -934,7 +967,7 @@ impl ComparisonWorker {
 
     fn accept_result(
         &mut self,
-        result: ComparisonResult,
+        (result, guide): ScannedFrame,
         positions: &HashMap<u32, (f64, f64)>,
         reg: &Registration,
         size: (u32, u32),
@@ -946,8 +979,12 @@ impl ComparisonWorker {
         // this camera. Update its visibility before merging the evidence.
         self.cache
             .refresh_visibility(positions, reg, size, surface, at);
-        self.cache
-            .accept_with_edges(result, positions, &self.scanner.edges, at);
+        if self
+            .cache
+            .accept_with_edges(result, positions, &self.scanner.edges, at)
+        {
+            self.guide_evidence = guide;
+        }
     }
 
     pub(super) fn project(
@@ -1342,7 +1379,7 @@ mod tests {
             },
         ]);
         let positions = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
-        let mut worker = ComparisonWorker::new(world, None);
+        let mut worker = ComparisonWorker::new(world, None, None);
         let reg = registration(100., 100.);
         let surface = TreeSurface::default();
         let background = image::Rgb([10, 12, 16]);
@@ -2171,7 +2208,7 @@ mod tests {
         ]);
         let positions = world.iter().map(|n| (n.id, (n.x, n.y))).collect();
         let pointer = [500. / 1280., 340. / 720.];
-        let mut worker = ComparisonWorker::new(world.clone(), None);
+        let mut worker = ComparisonWorker::new(world.clone(), None, None);
         for expected in [Allocation::Allocated, Allocation::Unallocated] {
             let image = RgbImage::from_fn(1280, 720, |x, y| {
                 let radius = f64::from(x.abs_diff(500).min(x.abs_diff(550)))

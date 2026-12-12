@@ -310,6 +310,8 @@ struct ExportNode {
     incoming: Vec<ExportNodeId>,
     #[serde(default)]
     out: Vec<ExportNodeId>,
+    #[serde(default)]
+    connections: Vec<ExportConnection>,
 }
 
 #[derive(Deserialize)]
@@ -333,6 +335,13 @@ impl ExportNodeId {
 #[serde(rename_all = "camelCase")]
 struct ExportEdge {
     from: ExportNodeId,
+    #[serde(flatten)]
+    connection: ExportConnection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportConnection {
     to: ExportNodeId,
     orbit: Option<u32>,
     orbit_x: Option<f64>,
@@ -397,6 +406,7 @@ impl TreeGraph {
             "Invalid passive node count"
         );
 
+        let mut declared_edges = raw.edges;
         let mut nodes = BTreeMap::new();
         let mut node_orbits = BTreeMap::new();
         let mut edges = BTreeSet::new();
@@ -433,6 +443,12 @@ impl TreeGraph {
                     }
                 }
             }
+            // 1.0 moved orbit overrides from the top-level edge list onto
+            // their source nodes. Both formats describe the same geometry.
+            declared_edges.extend(node.connections.into_iter().map(|connection| ExportEdge {
+                from: ExportNodeId::Number(id),
+                connection,
+            }));
             let old = nodes.insert(
                 id,
                 TreeNode {
@@ -465,8 +481,12 @@ impl TreeGraph {
         }
         ensure!(!nodes.is_empty(), "No numeric passive nodes in export");
         let mut explicit_edges = BTreeMap::new();
-        for edge in raw.edges {
-            if let (Some(from), Some(to)) = (edge.from.numeric()?, edge.to.numeric()?) {
+        for ExportEdge {
+            from,
+            connection: edge,
+        } in declared_edges
+        {
+            if let (Some(from), Some(to)) = (from.numeric()?, edge.to.numeric()?) {
                 if from == to {
                     continue;
                 }
@@ -2530,6 +2550,34 @@ mod tests {
             .iter()
             .any(|edge| (edge.from == 10 && edge.to == 20) || (edge.from == 20 && edge.to == 10)));
         assert_eq!(graph.edges.len(), 4);
+    }
+
+    #[test]
+    fn node_connections_and_graph_edges_preserve_the_same_arc_and_straight_override() {
+        let mut data = json!({"tree":"Default","groups":{"7":{"x":0,"y":0}},"nodes":{
+            "1":{"id":"a","name":"A","x":100,"y":0,"group":7,"orbit":2,"out":["2","3"]},
+            "2":{"id":"b","name":"B","x":0,"y":100,"group":7,"orbit":2},
+            "3":{"id":"c","name":"C","x":-100,"y":0,"group":7,"orbit":2}
+        }});
+        let connections =
+            json!([{"to":"2","orbit":4,"orbitX":-120,"orbitY":35},{"to":"3","orbit":0}]);
+        data["nodes"]["1"]["connections"] = connections.clone();
+        let modern = TreeGraph::from_poe2_json(&data.to_string(), POE2_1_0_TREE_VERSION).unwrap();
+        data["nodes"]["1"]
+            .as_object_mut()
+            .unwrap()
+            .remove("connections");
+        data["edges"] = connections;
+        for edge in data["edges"].as_array_mut().unwrap() {
+            edge["from"] = json!(1);
+        }
+        let legacy = TreeGraph::from_json(&data.to_string()).unwrap();
+        for graph in [legacy, modern] {
+            assert_eq!(graph.edges.len(), 2);
+            assert_eq!(graph.edges[0].center, Some((-120., 35.)));
+            assert_eq!(graph.edges[1].center, None);
+            assert!(graph.edges.iter().all(|e| !e.shared_orbit));
+        }
     }
 
     #[test]

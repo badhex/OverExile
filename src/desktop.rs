@@ -33,6 +33,7 @@ mod camera;
 mod game_screen;
 mod guide_import;
 mod motion;
+mod native_guide_scan;
 mod planning;
 #[cfg(target_os = "linux")]
 mod qt_backend;
@@ -44,6 +45,7 @@ mod tree_data;
 mod update_manager;
 use game_screen::{GamePanel, GuidePresentation, ScreenHistory};
 use guide_import::GuideImport;
+use native_guide_scan::{GuideEvidence, NativeGuideScan};
 use planning::{HostCommand, PlanningState};
 use realm::{Realm, RealmPreference};
 use release_capture::{CaptureStep, ReleaseCapture};
@@ -199,6 +201,7 @@ struct FrameUpdate {
     tooltip_node: Option<VisibleNode>,
     registration: Option<Registration>,
     nodes: Vec<VisibleNode>,
+    guide_evidence: Option<Arc<GuideEvidence>>,
     // Confirmed allocation endpoints retained beyond the visible icon
     // area. They are comparison geometry only, never input targets.
     known_endpoints: Vec<VisibleNode>,
@@ -222,6 +225,7 @@ impl FrameUpdate {
             tooltip_node: None,
             registration: None,
             nodes: Vec::new(),
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
             locked,
@@ -231,6 +235,7 @@ impl FrameUpdate {
     fn clear_tree_geometry(&mut self) {
         self.registration = None;
         self.nodes.clear();
+        self.guide_evidence = None;
         self.known_endpoints.clear();
         self.active_links.clear();
         self.tooltip_pointer = None;
@@ -271,6 +276,7 @@ impl FrameUpdate {
 struct FrameSlot {
     current: Option<FrameUpdate>,
     tree: TreeGeometry,
+    guide_reference: Option<TreeGeometry>,
     generation: u64,
 }
 #[derive(Default)]
@@ -283,8 +289,20 @@ impl LatestFrame {
     fn set_tree(&self, tree: TreeGeometry) {
         let mut slot = self.slot.lock().unwrap();
         slot.tree = tree;
+        slot.guide_reference = None;
         slot.generation += 1;
         slot.current = None;
+    }
+
+    fn set_guide_reference(&self, reference: Option<&TreeGeometry>) {
+        let mut slot = self.slot.lock().unwrap();
+        if reference.map(|t| Arc::as_ptr(&t.world))
+            != slot.guide_reference.as_ref().map(|t| Arc::as_ptr(&t.world))
+        {
+            slot.guide_reference = reference.cloned();
+            slot.generation += 1;
+            slot.current = None;
+        }
     }
 
     fn tree(&self) -> (u64, TreeGeometry) {
@@ -823,7 +841,11 @@ fn start_capture(
             (
                 positions,
                 motion::RegistrationWorker::new(tree.world.clone(), game),
-                motion::ComparisonWorker::new(tree.world.clone(), tree.graph.clone()),
+                motion::ComparisonWorker::new(
+                    tree.world.clone(),
+                    tree.graph.clone(),
+                    mailbox.slot.lock().unwrap().guide_reference.clone(),
+                ),
             )
         };
         let (mut generation, initial) = mailbox.tree();
@@ -959,6 +981,7 @@ fn start_capture(
                     tooltip_node: None,
                     registration: None,
                     nodes: Vec::new(),
+                    guide_evidence: None,
                     known_endpoints: Vec::new(),
                     active_links: BTreeSet::new(),
                     locked: false,
@@ -1085,6 +1108,7 @@ fn start_capture(
                     surface,
                     registration,
                     nodes,
+                    guide_evidence: comparison.guide_evidence.clone(),
                     known_endpoints,
                     active_links,
                     locked: false,
@@ -1180,6 +1204,7 @@ struct GuideSync {
     applied: Option<Value>,
     allocations: BTreeMap<u32, Allocation>,
     allocation_window: Option<(u64, u32)>,
+    observed_revision: Option<u32>,
     tree_opening: Option<u64>,
     current: bool,
     initialized: bool,
@@ -1194,6 +1219,7 @@ impl GuideSync {
             applied: None,
             allocations: BTreeMap::new(),
             allocation_window: None,
+            observed_revision: None,
             tree_opening: None,
             current: false,
             initialized: false,
@@ -1238,19 +1264,44 @@ impl GuideSync {
             changed = !self.allocations.is_empty();
             self.allocations.clear();
             self.allocation_window = window;
+            self.observed_revision = None;
             self.tree_opening = opening;
         }
         if opening.is_none()
             || frame.registration.is_none()
             || frame.locked
             || !frame.fresh_for(overlay::FRAME_TTL)
+            || (frame.guide_evidence.is_none() && frame.nodes.is_empty())
         {
             return changed;
         }
-        for node in &frame.nodes {
-            if node.allocation != Allocation::Unknown {
-                changed |=
-                    self.allocations.insert(node.id, node.allocation) != Some(node.allocation);
+        let evidence = frame.guide_evidence.as_deref();
+        let revision = match evidence {
+            Some(e) => e.revision,
+            None => graph.map(|g| g.tree_version),
+        };
+        if let Some(revision) = revision {
+            if self
+                .observed_revision
+                .is_some_and(|previous| previous != revision)
+            {
+                changed |= !self.allocations.is_empty();
+                self.allocations.clear();
+            }
+            self.observed_revision = Some(revision);
+        }
+        let mut record = |id, allocation| {
+            if allocation != Allocation::Unknown {
+                changed |= self.allocations.insert(id, allocation) != Some(allocation);
+            }
+        };
+        if let Some(evidence) = evidence {
+            for &(id, state) in &evidence.states {
+                record(id, state);
+            }
+        } else {
+            for node in &frame.nodes {
+                record(node.id, node.allocation);
             }
         }
         changed
@@ -1931,6 +1982,8 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     guide_needs_sync = true;
                     frame_dirty = true;
                 }
+                trees.native_guide_reference(
+                    guide_dir.is_some() && snapshot.as_ref().is_some_and(|s| s.omit_allocated_passives), &frames);
                 let captured = take_frame(&frames);
                 if guide_needs_sync || captured.is_some() {
                     guide_sync.reconcile(guide_dir.as_deref(), selection.as_ref(), trees.active.graph.as_deref(),
@@ -2655,6 +2708,50 @@ mod tests {
         sync.update(Some(directory.path()), Some(&empty), Some(&graph));
         let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(file.get("skills").is_none());
+    }
+
+    #[test]
+    fn confirmed_game_layout_replaces_prior_guide_evidence_and_survives_an_ambiguous_view() {
+        let graph = TreeGraph::from_json(
+            r#"{"tree":"Default","nodes":{"1":{"id":"one","name":"One","x":0,"y":0}}}"#,
+        )
+        .unwrap();
+        let mut frame = FrameUpdate::absent(false);
+        frame.target = Some(window_for_game(1, Game::Poe2));
+        frame.tree = true;
+        frame.tree_opening = Some(1);
+        frame.registration = Some(Registration {
+            scale: 1.,
+            tx: 0.,
+            ty: 0.,
+            confidence: 1.,
+        });
+        frame.nodes = vec![VisibleNode {
+            id: 1,
+            x: 0.,
+            y: 0.,
+            allocation: Allocation::Allocated,
+        }];
+        let mut sync = GuideSync::new();
+        assert!(sync.observe_allocations(true, &frame, Some(&graph)));
+        frame.guide_evidence = Some(Arc::new(GuideEvidence {
+            revision: Some(100),
+            states: vec![(2, Allocation::Unallocated)],
+        }));
+        assert!(sync.observe_allocations(true, &frame, Some(&graph)));
+        assert_eq!(
+            sync.allocations,
+            BTreeMap::from([(2, Allocation::Unallocated)])
+        );
+        frame.guide_evidence = Some(Arc::new(GuideEvidence {
+            revision: None,
+            states: vec![],
+        }));
+        assert!(!sync.observe_allocations(true, &frame, Some(&graph)));
+        frame.nodes.clear();
+        frame.guide_evidence = None;
+        assert!(!sync.observe_allocations(true, &frame, Some(&graph)));
+        assert_eq!(sync.observed_revision, Some(100));
     }
 
     #[test]

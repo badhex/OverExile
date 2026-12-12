@@ -2361,6 +2361,7 @@ mod tests {
                             }
                         })
                         .collect(),
+                    guide_evidence: None,
                     known_endpoints: vec![],
                     active_links: [(1, 2)].into_iter().collect(),
                     locked: false,
@@ -2497,6 +2498,7 @@ mod tests {
                 visible(1, Allocation::Allocated),
                 visible(3, Allocation::Allocated),
             ],
+            guide_evidence: None,
             known_endpoints: vec![
                 visible(2, Allocation::Allocated),
                 visible(4, Allocation::Unallocated),
@@ -2659,6 +2661,7 @@ mod tests {
                 confidence: 1.,
             }),
             nodes,
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
             locked: false,
@@ -2733,6 +2736,7 @@ mod tests {
                 confidence: 1.,
             }),
             nodes,
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
             locked: false,
@@ -3917,6 +3921,7 @@ mod tests {
                     },
                 })
                 .collect(),
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
             locked: false,
@@ -4100,6 +4105,7 @@ mod tests {
             surface,
             registration: Some(reg),
             nodes: scan.observations.into_iter().map(|o| o.node).collect(),
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: scan
                 .links
@@ -4234,6 +4240,7 @@ mod tests {
                     },
                 })
                 .collect(),
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: [(1, 4), (4, 5), (1, 9)].into_iter().collect(),
             locked: false,
@@ -4571,6 +4578,7 @@ mod tests {
                     allocation: Allocation::Unallocated,
                 },
             ],
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
             locked: false,
@@ -4744,6 +4752,7 @@ mod tests {
                 y: 220.,
                 allocation: Allocation::Unallocated,
             }],
+            guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
             locked: false,
