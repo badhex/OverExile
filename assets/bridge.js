@@ -2764,8 +2764,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   function positionVersion(layout,viewport) {
     if (!versionControls) return;
+    // A strip faded to zero still owns its buttons and reserves their space.
     const banner=liveRoute() && [...doc.querySelectorAll('[data-testid="ptr-promo-banner"],[data-testid="ptr-active-banner"]')]
-      .find(element=>visible(element,viewport));
+      .find(element=>visible(element,viewport) || (opacity.version===0 && box(element,viewport) &&
+        win.getComputedStyle(element).visibility==='visible' && visible(element.parentElement,viewport)));
     const compact=banner?.tagName==='BUTTON' ? banner : null;
     if (compactVersionStrip && compactVersionStrip!==compact) {
       compactVersionStrip.removeAttribute('data-overexile-version-space');
