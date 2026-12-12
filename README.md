@@ -39,7 +39,7 @@ OverExile can select its guide for your next PoE2 launch. It uses the sole chara
 
 Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
 
-To show only the passives you still need, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. The switch defaults to off. As you view the tree, OverExile removes confirmed allocations from the game file and restores refunded nodes. Solved Exile keeps your full plan.
+To hide completed branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. The switch defaults to off. OverExile keeps the allocated nodes that connect unfinished paths in each weapon set and restores refunded nodes as you view the tree. Solved Exile keeps your full plan.
 
 For release-triggered capture, launch OverExile with `--safe`. Dragging the tree hides OverExile’s colored marks until you release the mouse. Its planner windows stay visible.
 

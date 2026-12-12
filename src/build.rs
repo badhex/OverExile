@@ -8,7 +8,7 @@ use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -1572,7 +1572,7 @@ pub fn native_guide_excluding(
     let replacements = graph.effective_replacements(&context);
     let mut emitted = BTreeSet::new();
     let mut slots = BTreeSet::new();
-    let mut passives = Vec::new();
+    let mut planned_passives = Vec::new();
     for id in &selection.nodes {
         if !emitted.insert(*id) {
             continue;
@@ -1611,10 +1611,14 @@ pub fn native_guide_excluding(
             .or_else(|| replacements.get(&node.id).map(|(_, r)| *r))
             .map(|r| r.passive_id.as_str())
             .unwrap_or_else(|| node.passive_id.as_ref().unwrap());
-        if !allocated_slots.contains(&node.id) {
-            passives.push(json!({"id":passive_id, "weapon_set":set}));
-        }
+        planned_passives.push((node.id, passive_id, set));
     }
+    let connectors = allocated_guide_connectors(graph, &planned_passives, allocated_slots);
+    let passives = planned_passives
+        .into_iter()
+        .filter(|(slot, _, _)| !allocated_slots.contains(slot) || connectors.contains(slot))
+        .map(|(_, id, set)| json!({"id":id,"weapon_set":set}))
+        .collect();
     let mut guide = guide_document(Some(&selection.name), passives);
     if let Some(ascendancy) = context.ascendancy {
         guide["ascendancy"] = Value::String(ascendancy);
@@ -1645,6 +1649,66 @@ pub fn native_guide_excluding(
         guide["skills"] = Value::Array(skills);
     }
     Ok(guide)
+}
+
+/// The game draws a guide edge only when the file includes both endpoints.
+/// Keep the allocated end of each unfinished edge and a continuous route
+/// between those ends through each already allocated part of the planned tree.
+fn allocated_guide_connectors(
+    graph: &TreeGraph,
+    passives: &[(u32, &str, u8)],
+    allocated: &BTreeSet<u32>,
+) -> BTreeSet<u32> {
+    let mut connectors = BTreeSet::new();
+    if allocated.is_empty() {
+        return connectors;
+    }
+    let weapon_sets: &[u8] = if passives.iter().any(|&(_, _, set)| set != 0) {
+        &[1, 2]
+    } else {
+        &[0]
+    };
+    for &weapon in weapon_sets {
+        let planned: BTreeSet<_> = passives
+            .iter()
+            .filter(|&&(_, _, set)| set == 0 || set == weapon)
+            .map(|&(slot, _, _)| slot)
+            .collect();
+        let mut parents = BTreeMap::new();
+        let mut kept = BTreeSet::new();
+        for &end in planned.intersection(allocated) {
+            if !graph.nodes[&end]
+                .neighbors
+                .iter()
+                .any(|n| planned.contains(n) && !allocated.contains(n))
+            {
+                continue;
+            }
+            // Start at the first unfinished edge of this allocated component.
+            // The breadth-first tree gives each other edge a real planned route
+            // back to it, without retaining completed side branches or loops.
+            if let Entry::Vacant(root) = parents.entry(end) {
+                root.insert(end);
+                let mut queue = VecDeque::from([end]);
+                while let Some(slot) = queue.pop_front() {
+                    for &next in &graph.nodes[&slot].neighbors {
+                        if planned.contains(&next) && allocated.contains(&next) {
+                            if let Entry::Vacant(parent) = parents.entry(next) {
+                                parent.insert(slot);
+                                queue.push_back(next);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut slot = end;
+            while kept.insert(slot) {
+                slot = parents[&slot];
+            }
+        }
+        connectors.extend(kept);
+    }
+    connectors
 }
 
 fn native_gem_id(id: &str) -> bool {
@@ -2589,6 +2653,75 @@ mod tests {
         );
     }
 
+    #[test]
+    fn native_guide_keeps_allocated_connectors_on_the_remaining_weapon_paths() {
+        // 1--2--3--4--5 joins two unfinished nodes. 6--7 is a finished
+        // branch off 3. 8 touches an unfinished node, 9 and 10 only touch
+        // an incompatible weapon set or a node outside the plan.
+        let mut nodes = Map::new();
+        for id in 1..=13 {
+            nodes.insert(id.to_string(), json!({
+                "id":format!("passive{id}"),"skill":id,"name":format!("Passive {id}"),"x":id,"y":0
+            }));
+        }
+        let links = [
+            (1, 2),
+            (2, 3),
+            (3, 4),
+            (4, 5),
+            (3, 6),
+            (6, 7),
+            (5, 8),
+            (5, 9),
+            (9, 10),
+            (10, 11),
+            (11, 1),
+            (3, 12),
+        ];
+        let edges: Vec<_> = links
+            .iter()
+            .map(|(from, to)| json!({"from":from,"to":to}))
+            .collect();
+        let graph = TreeGraph::from_json(
+            &json!({"tree":"Default","nodes":nodes,"edges":edges}).to_string(),
+        )
+        .unwrap();
+        let plan: BuildSelection = serde_json::from_value(json!({
+            "id":"fixture","name":"Connections","tree_version":5,
+            "nodes":[5,4,3,2,1,6,7,8,9,10,12,13],
+            "weapon_sets":[{"id":1,"set":1},{"id":4,"set":1},{"id":5,"set":1},
+                {"id":9,"set":2},{"id":10,"set":2},{"id":12,"set":2}]
+        }))
+        .unwrap();
+        let mut allocated = BTreeSet::from([2, 3, 4, 6, 7, 8, 9, 10, 11]);
+        let passives = |allocated: &BTreeSet<u32>| {
+            native_guide_excluding(&plan, &graph, allocated).unwrap()["passives"].clone()
+        };
+        assert_eq!(
+            passives(&allocated),
+            json!([
+                {"id":"passive5","weapon_set":1},{"id":"passive4","weapon_set":1},
+                {"id":"passive3","weapon_set":0},{"id":"passive2","weapon_set":0},
+                {"id":"passive1","weapon_set":1},{"id":"passive8","weapon_set":0},
+                {"id":"passive12","weapon_set":2},{"id":"passive13","weapon_set":0}
+            ])
+        );
+        allocated.extend(plan.nodes.iter().copied());
+        assert_eq!(passives(&allocated), json!([]));
+        allocated.remove(&5);
+        assert_eq!(
+            passives(&allocated),
+            json!([
+                {"id":"passive5","weapon_set":1},{"id":"passive4","weapon_set":1},
+                {"id":"passive8","weapon_set":0}
+            ])
+        );
+        assert_eq!(
+            passives(&BTreeSet::new()),
+            native_guide(&plan, &graph).unwrap()["passives"]
+        );
+    }
+
     // The public export lists skill replacements separately from the node
     // geometry. Empty overridePairs arrays and obsolete pairs whose original
     // slot is absent both occur in the pinned data.
@@ -2739,6 +2872,7 @@ mod tests {
         assert_eq!(
             filtered["passives"],
             json!([
+                {"id":"alternate_titan130","weapon_set":0},
                 {"id":"alternate_titan131","weapon_set":0}, {"id":"titan32","weapon_set":0},
                 {"id":"melee17","weapon_set":2}
             ])
