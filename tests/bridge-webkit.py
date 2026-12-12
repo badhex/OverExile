@@ -2124,6 +2124,14 @@ def source_plan_unverified(state):
     game(state)
     assert state["s"]["build"] is None,state
 
+def gemcutting_cloud_plan(state, expected):
+    assert state["s"]["mode"] == "guide", state["s"]["mode"]
+    build = state["s"]["build"]
+    if expected:
+        assert build and build["id"] == "b_cloud" and build["nodes"] == [11,19,42], build
+    else:
+        assert build is None, build
+
 source_selection_checks = [
     ("a visible current source-backed tab calculation exports its nodes without a saved library selection",SOURCE_PLAN_SETUP,source_plan_selected),
     ("a source-backed calculation cannot survive a changed live point counter",
@@ -2141,6 +2149,21 @@ source_selection_checks = [
      save.setAttribute('data-testid','desk-save');save.setAttribute('data-tone','quiet');
      save.setAttribute('aria-disabled','true');save.textContent='Saved';
      document.querySelector('header.desk-toolbar .desk-tb-l').append(save);
+    """,lambda s:saved_source_plan_selected(s,"b_cloud","Generated current skill title")),
+    ("the Gemcutting guide keeps the cloud build when it covers the tree HUD and Saved button", """
+     const key='solved_exile_poe2_display_v1',display=JSON.parse(sessionStorage.getItem(key));
+     Object.assign(display.shown.view,{active_spec:0,specs:2});sessionStorage.setItem(key,JSON.stringify(display));
+     const select=document.createElement('select');select.dataset.testid='tree-spec-select';
+     select.setAttribute('data-source-plan-fixture','');
+     select.innerHTML='<option value="1">Act 1</option><option value="2">Act 2</option><option value="manage">Manage trees</option>';
+     document.querySelector('[data-testid=tree-hud-topleft]').append(select);
+     window.__overexile.setGamePanel({kind:'skills',anchor:[.58,.86],edge:.72,gemcutting_space:[.72,1]});
+    """,lambda s:gemcutting_cloud_plan(s,True)),
+    ("a parked tree for a different spec cannot supply the current build's points",
+     "document.querySelector('[data-testid=tree-spec-select]').value='2'",lambda s:gemcutting_cloud_plan(s,False)),
+    ("return from Gemcutting to the verified cloud tree", """
+     document.querySelector('[data-testid=tree-spec-select]').value='1';
+     window.__overexile.setGamePanel(null);
     """,lambda s:saved_source_plan_selected(s,"b_cloud","Generated current skill title")),
     ("a new unnamed draft with matching counters must not inherit an older generated title's guide", """
      const save=document.querySelector('[data-testid=desk-save]');

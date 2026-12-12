@@ -252,9 +252,17 @@
       if (typeof id !== 'string' || id.length > 160 ||
           !/^Metadata\/Items\/Gems?\/(?:SkillGem|Support)[A-Za-z0-9_]+$/.test(id) ||
           id.includes('/SkillGemPlayerDefault')) continue;
-      entries.set(gem.id, {id, support:gem.support});
+      entries.set(gem.id, {id, support:gem.support, skillId:boundedText(gem.skillId,160)});
     }
     return entries;
+  }
+
+  function nativeGroupGems(view, group, catalogue) {
+    if (!catalogue || !Array.isArray(group) || !Array.isArray(view.gems) || view.gems.length > 2048) return [];
+    const [, start, count] = group;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) ||
+        start < 0 || count < 1 || count > 32 || start + count > view.gems.length) return [];
+    return view.gems.slice(start, start + count).map(row => catalogue.get(row?.[0])).filter(Boolean);
   }
 
   function nativeGuideSkills(view, catalogue) {
@@ -262,11 +270,7 @@
         !Array.isArray(view.gems) || view.gems.length > 2048) return [];
     const skills = new Map();
     for (const group of view.groups) {
-      if (!Array.isArray(group)) continue;
-      const [, start, count] = group;
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) ||
-          start < 0 || count < 1 || count > 32 || start + count > view.gems.length) continue;
-      const gems = view.gems.slice(start, start + count).map(row => catalogue.get(row?.[0])).filter(Boolean);
+      const gems = nativeGroupGems(view, group, catalogue);
       const supports = gems.filter(gem => gem.support);
       for (const gem of gems) {
         if (gem.support) continue;
@@ -332,8 +336,13 @@
 
     // A coherent stored pair may still describe the previous build.
     // Check independent, real visible calculation counters when present.
+    let pointsUsed = ui.pointsUsed;
+    if (game === 'poe2' && ui.parkedTree && Number.isSafeInteger(view.active_spec) && Number.isSafeInteger(view.specs)) {
+      if (ui.parkedTree.index !== view.active_spec || ui.parkedTree.count !== view.specs) return null;
+      pointsUsed = ui.parkedTree.points;
+    }
     const evidence=[
-      [ui.pointsUsed,view.points_used],
+      [pointsUsed,view.points_used],
       [ui.level,view.level],
       [ui.skillGroup,view.main_group]
     ];
@@ -347,8 +356,22 @@
       (model.savedSource===undefined && currentEvidence &&
        isBaselineSource(active.sourceValue) &&
        savedBaselineSource(model)===active.sourceValue));
+    // A cold start on Skills or Items may never mount Tree. For an exactly
+    // source-linked build, compare the sidebar's native skill to the active
+    // group's catalogue ID and check the open skill set against its model.
+    let linkedEvidence = currentEvidence;
+    if (sourceLinked && game === 'poe2' && pointsUsed === undefined && ui.offTreeMainSkill &&
+        Number.isSafeInteger(ui.level) && ui.level === view.level &&
+        Number.isSafeInteger(ui.skillGroup) && ui.skillGroup === view.main_group) {
+      const gemGroup = view.groups?.[view.main_group - 1];
+      const sets = model.meta?.meta?.skill_sets;
+      const stage = Array.isArray(sets) && sets.find(row => Array.isArray(row) && row[0] === view.active_skill_set);
+      if (ui.skillSetTitle && stage?.[1] && boundedText(stage[1],240) !== ui.skillSetTitle) return null;
+      linkedEvidence = nativeGroupGems(view, gemGroup, gemCatalogue)
+        .some(gem => !gem.support && gem.skillId === ui.offTreeMainSkill);
+    }
     const incompleteLocal=active?.scope==='local' && active.libraryCode===undefined;
-    if (incompleteLocal && (!sourceLinked || !currentEvidence)) return null;
+    if (incompleteLocal && (!sourceLinked || !linkedEvidence)) return null;
     const savedName = boundedText(active?.name, 240) || boundedText(row?.name, 240);
     const liveName = boundedText(ui.name, 240);
     if (sourceLinked) {
@@ -368,7 +391,7 @@
       // site's Saved indicator and every visible counter in addition
       // to the exact source linkage.
       const generatedTitle=active.autoNamed===true && ui.draft===true &&
-        ui.savedIndicator===true && currentEvidence;
+        ui.savedIndicator===true && linkedEvidence;
       if (savedName && liveName && savedName!==liveName && !generatedTitle) {
         if (!linkedDirty) return null;
         const groupKnown = Number.isSafeInteger(ui.skillGroup) && Number.isSafeInteger(view.main_group);
@@ -1439,10 +1462,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return clipRect(rawRect(element), viewport);
   }
 
-  function visible(element, viewport, pointer = false) {
+  function visible(element, viewport, pointer = false, throughGuideMask = false) {
     if (!element || !box(element, viewport)) return false;
     const computed = win.getComputedStyle(element);
-    if (computed.display === 'none' || computed.visibility === 'hidden' ||
+    if (computed.display === 'none' || (!throughGuideMask && computed.visibility === 'hidden') ||
         computed.visibility === 'collapse' || Number(computed.opacity) === 0 ||
         (pointer && computed.pointerEvents === 'none')) return false;
     const desk = element.closest(DESK_MAIN);
@@ -1489,20 +1512,38 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const skillGroup=/^(\d{1,4}):/.exec(skillValue||'');
     const title=doc.querySelector(DESK_HEADER+' .desk-tb-name, [data-testid="build-name-button"]');
     const save=doc.querySelector(DESK_HEADER+' [data-testid="desk-save"]');
-    const points=doc.querySelector('main.desk-work[data-desk-tab="tree"] #tabpanel-tree [data-testid="tree-points-allocated"]');
-    const pointsText=visible(points,viewport)?boundedText(points.textContent,8):'';
+    const desk=doc.querySelector(DESK_MAIN);
+    const tree=desk?.querySelector('#tabpanel-tree');
+    const points=tree?.querySelector('[data-testid="tree-points-allocated"]');
+    const pointsText=boundedText(points?.textContent,8);
+    const pointCount=/^\d{1,4}$/.test(pointsText)?Number(pointsText):undefined;
+    const liveTree=desk?.dataset.deskTab==='tree' && visible(points,viewport);
+    const guideMask=doc.documentElement.getAttribute('data-overexile-mode')==='guide';
+    const offTree=desk?.dataset.deskTab && desk.dataset.deskTab!=='tree';
+    let parkedTree;
+    // The site keeps its Tree HUD mounted behind other tabs. Only use its
+    // point count together with the selected spec and the number of specs,
+    // which readSelection checks against the current engine calculation.
+    if (selectedGame==='poe2' && !liveTree && pointCount!==undefined && (guideMask || offTree)) {
+      const select=tree.querySelector('select[data-testid="tree-spec-select"]');
+      const specs=select?Array.from(select.options).filter(option=>/^\d+$/.test(option.value)):[];
+      const index=select?specs.indexOf(select.selectedOptions[0]):0;
+      if (index>=0) parkedTree={points:pointCount,index,count:select?specs.length:1};
+    }
     const level=/^Lv\s*(\d{1,3})\b/.exec(text('[data-testid="character-readout-name"]'));
     return {
       game: toolbarGame(),
       name: boundedText(title?.textContent,240),
       draft: title?.hasAttribute('data-unnamed')===true,
-      savedIndicator: visible(save,viewport) && save.getAttribute('data-tone')==='quiet' &&
+      savedIndicator: visible(save,viewport,false,guideMask) && save.getAttribute('data-tone')==='quiet' &&
         save.getAttribute('aria-disabled')==='true',
-      pointsUsed: /^\d{1,4}$/.test(pointsText)?Number(pointsText):undefined,
+      pointsUsed: liveTree?pointCount:undefined, parkedTree,
       level: level?Number(level[1]):undefined,
       ascendancy: text('[data-testid="character-readout-ascendancy"]'),
-      loading: awaitingImport || visible(doc.querySelector('[data-testid="header-loading-bar"]'), viewport),
+      loading: awaitingImport || visible(doc.querySelector('[data-testid="header-loading-bar"]'), viewport,false,guideMask),
       skillGroup: skillGroup ? Number(skillGroup[1])+1 : undefined,
+      offTreeMainSkill: offTree ? /^\d{1,4}:\d{1,4}:([A-Za-z0-9_]{1,160})$/.exec(skillValue||'')?.[1] : undefined,
+      skillSetTitle: desk?.dataset.deskTab==='skills' ? text('#tabpanel-skills [data-testid="skill-set-door"]') : '',
       searchQuery, searchIds,
       selectedIds: collect('[data-node-id][aria-selected="true"], [data-passive-id][aria-selected="true"]')
     };

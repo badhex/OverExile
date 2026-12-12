@@ -709,6 +709,37 @@ test('a clean auto-named save may have a different generated live title', () => 
   }
 });
 
+test('Gemcutting keeps Unearth from the active cloud build while the matching Tree HUD is parked', () => {
+  const {readSelection, nativeGemCatalogue} = load();
+  const f = cloudFixture(), view = f.values.display_v1.shown.view;
+  const id = 'Metadata/Items/Gem/SkillGemUnearth';
+  const catalogue = nativeGemCatalogue({game:'poe2', gems:[{id:1125, gameId:1, support:false,skillId:'UnearthPlayer'}],
+    native:{spaces:{'import/selector':['',id]}}});
+  Object.assign(view, {active_spec:1, specs:3, active_skill_set:3, main_group:1, groups:[[1,0,1]], gems:[[1125]]});
+  Object.assign(f.ui, {name:'Generated current skill name',draft:true,savedIndicator:true,
+    skillGroup:1,pointsUsed:undefined,parkedTree:{index:1,count:3,points:3}});
+  const current = () => readSelection(f.storage, f.ui, null, '/poe2', catalogue);
+  assert.deepEqual(current()?.skills, [{id}]);
+  f.ui.parkedTree.points = 2;
+  assert.equal(current(), null);
+  f.ui.parkedTree.points = 3;
+  view.active_spec = 0;
+  assert.equal(current(), null);
+  view.active_spec = 1;
+  delete f.ui.parkedTree;
+  Object.assign(f.ui, {offTreeMainSkill:'UnearthPlayer',skillSetTitle:'ACT 2'});
+  f.values.model_v1.meta = {meta:{skill_sets:[[1,'Guide'],[2,'ACT 1'],[3,'ACT 2']]}};
+  assert.deepEqual(current()?.skills, [{id}], 'cold start directly into Gemcutting');
+  f.ui.offTreeMainSkill='EntanglePlayer';
+  assert.equal(current(), null);
+  f.ui.offTreeMainSkill='UnearthPlayer';
+  f.ui.skillSetTitle='ACT 1';
+  assert.equal(current(), null);
+  f.ui.skillSetTitle='ACT 2';
+  f.values.model_v1.savedSource = 'code:another-build';
+  assert.equal(current(), null);
+});
+
 test('an unlinked source-backed plan must not bypass a mismatched or invalid active selection', () => {
   const {readSelection}=load();
   const old=fixture(),f=sourceBackedPlan();
