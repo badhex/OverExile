@@ -27,7 +27,7 @@ For build instructions and development tools, see the [development guide](develo
 ## Use the overlay
 
 1. Start OverExile and open either Path of Exile game.
-2. Open the game's passive skill tree. OverExile selects **Tree** in Solved Exile each time you open the passive tree in either game. You can still choose another planner tab while the game tree is open.
+2. Open the game's passive skill tree. OverExile gives the game 650 ms after the opening key or mouse-button release to draw the tree, then takes one capture and selects **Tree** in Solved Exile. You can choose another planner tab while the game tree is open.
 3. Select a build in Solved Exile's **Builds** menu.
 4. Use the tree toggle on the toolbar to switch between **Game tree** and **Planner**. The overlay starts on **Game tree**.
 5. In PoE2, open **Passive Skills → Build Planner** and check that **Active Build** shows **OverExile**.
@@ -86,7 +86,7 @@ Select **Tree** from another planner section to return to the game tree in Actua
 ### Other controls
 
 - **Ctrl+K:** open Solved Exile's search palette. The shortcut is active only when the expanded overlay is ready and the game or overlay has focus. It does not reach the game. OverExile leaves shortcuts already owned by another application unchanged.
-- **Panel opacity** adjusts the left and right panels, version bar, build toolbar, section tabs, and tree controls independently from 0% to 100%. Values persist in the planner profile.
+- **Panel opacity** adjusts the left and right panels, version bar, build toolbar, section tabs, and tree controls independently. At 50% the game shows through the panel in both Config and Game tree. At 0% the panel disappears. Your planner profile remembers each setting.
 - **Planned ascendancy:** view the selected guide's ascendancy locations. This diagram is a reference, not a comparison of the actual ascendancy wheel.
 - **Report bug:** open the [GitHub issue template](https://github.com/badhex/OverExile/issues/new?template=bug_report.md) in your browser. No logs or saved builds are submitted automatically.
 
@@ -203,7 +203,7 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 | `--no-native-guide` | Use OverExile’s highlights for planned PoE2 passives and skip native guide updates. |
 | `--planner-only` | Open the full planner in a regular window. |
 | `--focus-only` | Hide the overlay when neither the game nor the overlay has focus. |
-| `--safe` | Accepted for compatibility. Every launch uses input-triggered capture. A key or mouse-button release or vertical wheel turn in the game or overlay authorizes one read of the game window for Passives, Items, and Skills. Hovering and idle time take no screenshots. During a drag, colored marks hide until mouse-up. A burst of wheel turns redraws once when zoom settles. |
+| `--safe` | Accepted for compatibility. Every launch uses input-triggered capture. A key or mouse-button release or vertical wheel turn in the game or overlay authorizes one read of the game window for Passives, Items, and Skills. When the passive tree is closed, a game key or button release gives the panel 650 ms to open before capture. Hovering and idle time take no screenshots. During a drag, colored marks hide until mouse-up. A burst of wheel turns redraws once when zoom settles. |
 | `--backend qt` / `--backend gtk` | Select the Linux KDE or GTK backend. |
 | `--planner-realm live\|ptr` | Override the last opened planner realm. |
 | `--no-auto-update` | Disable automatic checks and restarts for this run. Manual checks remain available. |

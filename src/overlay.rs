@@ -238,12 +238,22 @@ pub struct Snapshot {
     pub rects: Vec<Rect>,
     #[serde(default)]
     pub panel_rects: Vec<Rect>,
+    /// Final opacity of measured panel pixels, independent of input and tree registration.
+    #[serde(default)]
+    pub panel_opacities: Vec<PanelOpacity>,
     #[serde(default)]
     pub build: Option<serde_json::Value>,
     #[serde(default)]
     pub viewport: Option<[f64; 2]>,
     #[serde(default)]
     pub revision: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub struct PanelOpacity {
+    #[serde(flatten)]
+    pub rect: Rect,
+    pub percent: u8,
 }
 
 impl Snapshot {
@@ -436,12 +446,17 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         if !valid_node_search(s.search_query.as_deref(), &s.search_ids) {
             return None;
         }
-        if s.rects.len() > MAX_REGIONS || s.panel_rects.len() > MAX_REGIONS {
+        if s.rects.len() > MAX_REGIONS
+            || s.panel_rects.len() > MAX_REGIONS
+            || s.panel_opacities.len() > MAX_REGIONS
+            || s.panel_opacities.iter().any(|p| p.percent > 100)
+        {
             return None;
         }
         if s.rects
             .iter()
             .chain(s.panel_rects.iter())
+            .chain(s.panel_opacities.iter().map(|p| &p.rect))
             .chain(s.guide_frame.iter())
             .any(|r| ![r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite()))
         {
@@ -578,6 +593,28 @@ pub struct Marker {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn panel_opacity_reaches_the_renderer_without_changing_input_regions() {
+        let mut msg = serde_json::json!({
+            "type":"snapshot","mode":"planner","tree":false,"viewport":[900,600],
+            "rects":[{"x":0,"y":0,"width":900,"height":600}],
+            "panel_opacities":[{"x":0,"y":40,"width":180,"height":560,"percent":50}]
+        });
+        let Some(Message::Snapshot(s)) = parse_message(SITE, &msg.to_string()) else {
+            panic!("valid planner opacity");
+        };
+        assert_eq!(
+            s.panel_opacities.as_slice(),
+            &[PanelOpacity {
+                rect: Rect::from([0., 40., 180., 560.]),
+                percent: 50
+            }]
+        );
+        assert!(s.regions(900., 600.)[0].contains(700., 300.));
+        msg["panel_opacities"][0]["percent"] = 101.into();
+        assert!(parse_message(SITE, &msg.to_string()).is_none());
+    }
 
     #[test]
     fn game_guides_establish_their_own_layout_and_cannot_claim_the_entire_window() {
@@ -893,6 +930,7 @@ mod tests {
             camera_sync: None,
             rects: vec![],
             panel_rects: vec![],
+            panel_opacities: vec![],
             guide_frame: None,
             guide_editing: false,
             build: None,

@@ -46,6 +46,11 @@
   const DESK_HEADER = 'header:is([data-testid="desk-toolbar"],.desk-toolbar)';
   const DESK_MAIN = 'main:is([data-desk-tab],.desk-work)';
   const INSPECTOR = 'aside:is([data-testid="desk-right-pane"],.desk-insp)';
+  const PANEL_SURFACES = {
+    version:'[data-testid="ptr-promo-banner"],[data-testid="ptr-active-banner"],[data-overexile-version-controls]:has([data-overexile-version="collapsed-strip"])',
+    tabs:'[data-oe-bar="tabs"]', build:'[data-oe-bar="build"]',
+    left:'aside#desk-side-pane', right:INSPECTOR+':not(:has([data-overexile-guide-detail]))'
+  };
   const ENABLED_CONTROL = ':is(button,input,select,textarea):not(:disabled),a[href]';
   const CORE = 'aside#desk-side-pane, '+INSPECTOR+', ' +
     '[data-testid="ptr-promo-banner"], [data-testid="ptr-active-banner"], ' +
@@ -1057,14 +1062,11 @@ button[data-overexile-item-trade] { width: auto !important; min-width: 3em; padd
 [data-overexile-opacity] label { display: grid; grid-template-columns: minmax(6em,1fr) minmax(55px,1fr) 4ch; gap: 6px; align-items: center; }
 [data-overexile-opacity] input { width: 100%; min-width: 0; }
 [data-overexile-opacity] output { text-align: end; font-variant-numeric: tabular-nums; }
-html[data-oe-left] aside#desk-side-pane { opacity: var(--oe-left) !important; }
-html[data-oe-right] ${INSPECTOR}:not(:has([data-overexile-guide-detail])) { opacity: var(--oe-right) !important; }
-html[data-oe-version] :is([data-testid="ptr-promo-banner"],[data-testid="ptr-active-banner"],[data-overexile-version-controls]:has([data-overexile-version="collapsed-strip"])) { opacity: var(--oe-version) !important; }
-html:is([data-oe-build],[data-oe-tabs]) [data-oe-split-bar] { background: transparent !important; }
-html:is([data-oe-build],[data-oe-tabs]) .desk-toolbar > :is(.desk-tb-l,.desk-tb-r,.desk-seg) { background-color: var(--se-surface,#11141c); }
-html[data-oe-build] [data-oe-bar="build"] { opacity: var(--oe-build) !important; }
-html[data-oe-tabs] [data-oe-bar="tabs"] { opacity: var(--oe-tabs) !important; }
-html[data-oe-tree] [data-tree-hud-band] { opacity: var(--oe-tree) !important; }
+/* At zero, hidden controls also drop out of game-mode hit regions. Partial
+   opacity belongs to the final page or native surface, including its backing. */
+${Object.entries(PANEL_SURFACES).map(([key,selector])=>'html[data-oe-zero-'+key+'] :is('+selector+')').join(',\n')} { opacity: 0 !important; }
+html[data-oe-panel-mask], html[data-oe-panel-mask] body { background: transparent !important; }
+html[data-oe-panel-mask] body { mask: var(--oe-panel-mask) !important; }
 [data-overexile-colors] { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(200px,100%),1fr)); gap: 10px 18px; }
 [data-overexile-color-row] { display: grid; grid-template-columns: minmax(0,1fr) auto 78px; align-items: center; gap: 5px; }
 [data-overexile-color-row] input[type=text] {
@@ -4037,11 +4039,50 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   function applyPanelOpacity() {
     const root=doc.documentElement;
     for (const [key,value] of Object.entries(opacity)) {
-      root.toggleAttribute('data-oe-'+key,value<100);
-      setCss(root,'--oe-'+key,String(value/100));
+      if (key in PANEL_SURFACES) root.toggleAttribute('data-oe-zero-'+key,value===0);
       const pair=opacityEditors.get(key);
       if (pair) { pair.slider.value=String(value); pair.output.value=value+'%'; }
     }
+  }
+
+  function panelFades(mode,layout,viewport,hud,nodeCard) {
+    if (mode==='guide' || mode==='collapsed' || !Object.values(opacity).some(value=>value<100)) return [];
+    // Menus and tooltips paint in front of the panel that launched them.
+    const covered=visualRegions([],viewport);
+    if (nodeCard) covered.push(nodeCard);
+    for (const el of doc.querySelectorAll('[role="listbox"],[role="menu"],[role="dialog"],dialog[open],'+
+        '[data-overexile-select-menu],[data-overexile-guide-toggle],[data-overexile-guide-notice]')) {
+      if (visible(el,viewport)) covered.push(box(el,viewport));
+    }
+    const fades=[];
+    const add=(key,rect)=>{
+      if (opacity[key]<100) {
+        for (const piece of subtractRects(rect,covered) || []) fades.push({...piece,percent:opacity[key]});
+      }
+      covered.push(rect);
+    };
+    for (const [key,selector] of Object.entries(PANEL_SURFACES)) {
+      for (const el of doc.querySelectorAll(selector)) {
+        const rect=box(el,viewport);
+        if (rect && win.getComputedStyle(el).visibility==='visible') add(key,rect);
+      }
+    }
+    if (layout.tree && opacity.tree<100) for (const rect of hud) add('tree',rect);
+    return fades.length<=MAX_REGIONS?fades:[];
+  }
+
+  function maskPagePanels(fades) {
+    const root=doc.documentElement;
+    root.toggleAttribute('data-oe-panel-mask',fades.length>0);
+    if (!fades.length) { root.style.removeProperty('--oe-panel-mask'); return; }
+    const origin=doc.body.getBoundingClientRect();
+    // Subtract the union of the disjoint holes from an opaque page. Clearing
+    // the document canvas lets these pixels reach the WebView's alpha channel.
+    // Accelerated WebKit needs the mask on the body to preserve the page pixels.
+    const holes=fades.map(({x,y,width,height,percent})=>
+      'linear-gradient(rgb(0 0 0 / '+(100-percent)+'%) 0 0) '+(x-origin.x)+'px '+(y-origin.y)+'px / '+
+        width+'px '+height+'px no-repeat');
+    setCss(root,'--oe-panel-mask','linear-gradient(black,black) subtract, '+holes.join(','));
   }
 
   function buildPanelOpacity() {
@@ -4074,10 +4115,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       if (element===header || (containsTabs && element!==nav &&
           [...element.querySelectorAll('button,a[href]')].some(el=>!nav.contains(el)))) {
         element.removeAttribute('data-oe-bar');
-        element.toggleAttribute('data-oe-split-bar',true);
         for (const child of element.children) mark(child);
       } else {
-        element.removeAttribute('data-oe-split-bar');
         setAttr(element,'data-oe-bar',containsTabs?'tabs':'build');
       }
     };
@@ -4549,7 +4588,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const hud = mode==='collapsed'||guide?[]:hudRects(layout, viewport);
     const centre=box(layout.main,viewport);
     const showRect=mode==='collapsed'?box(showControl,viewport):null;
-    const treeRegions=!guide&&transparentMode(mode)?regions(layout,viewport,hud):null;
+    const treeRegions=!guide&&transparentMode(mode)?regions(layout,viewport,opacity.tree===0?[]:hud):null;
     let inputPanels=guide?guide.input:mode==='collapsed'?(showRect?[showRect]:[]):
       treeRegions?treeRegions.input:full;
     let visiblePanels=guide?guide.visual:transparentMode(mode)?visualRegions(inputPanels,viewport):inputPanels;
@@ -4638,7 +4677,11 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // posted immediately but must not discard a verified renderer frame.
     const nodeCard=gameTooltipRect(viewport);
     if (nodeCard && visiblePanels.length<MAX_REGIONS) visiblePanels=[...visiblePanels,nodeCard];
+    const fades=panelFades(mode,layout,viewport,hud,nodeCard);
+    const nativeFades=win.__overexileNativePanelOpacity===true;
+    if (!nativeFades) maskPagePanels(fades);
     const message = {type: 'snapshot', ...state, panel_rects:visiblePanels, revision,
+      ...(nativeFades && fades.length?{panel_opacities:fades}:{}),
       ...(cameraSync&&!cameraSync.awaitingTree&&mode==='game'?{camera_sync:cameraSync.id}:{})};
     const serialized = JSON.stringify(message);
     const now = Date.now();

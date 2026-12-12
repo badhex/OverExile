@@ -1779,6 +1779,33 @@ def expect_reload(state, count):
 def transparent_version_bar(state):
     assert state["versionBarOpacity"] == "0" and state["versionPlacement"] == "revision-strip",state
 
+def panel_pixels(left, right):
+    def check_panels(state):
+        w, h = state["s"]["viewport"]
+        for x, expected in [(30, left), (w-30, right)]:
+            pixel = Gdk.pixbuf_get_from_window(view.get_window(), x, h//2, 1, 1).get_pixels()[:3]
+            assert all(abs(a-b) <= 2 for a,b in zip(pixel, expected)), (x, tuple(pixel), expected)
+    return check_panels
+
+# The WebView's blue backing represents scenery beneath both dark side panels.
+# Sample the actual Xvfb window after each UI transition.
+panel_opacity_checks = [
+    ("Config blends both panels independently with the scenery", OPEN_CONFIG + """;
+     window.__overexile.refreshLayout();
+     document.querySelector('.desk-shell').dataset.insp='true';
+     document.querySelector('.desk-panes').style.background='white';
+     for(const [side,value] of [['left',50],['right',25]]){
+       const slider=document.querySelector('#overexile-opacity-'+side);
+       slider.value=value;slider.dispatchEvent(new Event('input',{bubbles:true}));
+     }""", panel_pixels((19,101,130),(10,127,167))),
+    ("Game tree preserves the same panel blend", "document.querySelector('#tab-tree').click();window.__overexile.setMode('game')",
+     panel_pixels((19,101,130),(10,127,167))),
+    ("clearing the preferences restores fully opaque panels", """
+     localStorage.removeItem('overexile:panel-opacity');
+     window.dispatchEvent(new StorageEvent('storage',{key:'overexile:panel-opacity'}));
+     document.querySelector('.desk-panes').style.removeProperty('background');""", panel_pixels((38,48,56),(38,48,56))),
+]
+
 version_checks=[
     ("running app version sits beside the site's release controls", """
      const root=document.querySelector('[data-build-root]'),desk=document.querySelector('.desk-shell');
@@ -3275,6 +3302,8 @@ elif "--update-only" in sys.argv:
     checks=update_checks
 elif "--version-only" in sys.argv:
     checks=version_checks
+elif "--panel-opacity-only" in sys.argv:
+    checks=panel_opacity_checks
 elif "--tooltip-only" in sys.argv:
     checks=tooltip_checks
 elif "--layout-only" in sys.argv:
@@ -3287,7 +3316,7 @@ elif "--native-tree-only" in sys.argv:
     checks=native_tree_checks
 else:
     checks.extend(native_tree_checks)
-    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+panel_opacity_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
 
 # The live server renders a loading shell before React mounts the planner.
 # Retain fixture listeners while withholding its app DOM for the first frame.
@@ -3321,6 +3350,7 @@ app = Gtk.Window()
 app.set_default_size(1100, 740)
 context = WebKit2.WebContext.new_ephemeral()
 view = WebKit2.WebView.new_with_context(context)
+view.set_background_color(Gdk.RGBA(0, 0.6, 0.8, 1))
 manager = view.get_user_content_manager()
 companion=BRIDGE.parents[1]/"browser-import"
 manager.add_script(WebKit2.UserScript.new(
