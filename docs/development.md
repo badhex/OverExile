@@ -92,6 +92,8 @@ native/kde-overlay/test_clipboard_focus.sh --authentication-return
 
 The virtual-compositor tests require KWin, Spectacle, Xvfb, and the Qt runtime. They use disposable profiles, not the user's live build. The real-site test requires network access. Pixel-quality tests accept scale factors `1`, `1.25`, and `2`.
 
+To test panel opacity in WebKit, run `GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py --panel-opacity-only`. It samples both side panels over a colored background. The KDE `--real-site` test measures the left panel at 0%, 50%, and 100% in both Config and Game tree.
+
 The fullscreen focus tests start a separate KWin/XWayland session with synthetic game and desktop panel windows. The clipboard focus test requires `wl-copy` and `wl-paste` from `wl-clipboard`. It uses private Xvfb and KWin with disposable text fixtures.
 
 `scripts/test-gtk-stacking.sh` runs the release GTK controller under both KWin/X11 and KWin/XWayland. It requires Python Tk, Xvfb and `xprop`. The `--authentication-return` browser test uses OpenSSL and local HTTPS pages to check cancelling sign-in and choosing whether to leave an unsaved planner.
