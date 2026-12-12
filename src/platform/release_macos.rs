@@ -47,6 +47,7 @@ impl TapState {
         if previous & !held != 0 && held & !previous == 0 {
             let mut input = self.input.get();
             input.activity.released = true;
+            input.activity.key_released = true;
             self.input.set(input);
         }
     }

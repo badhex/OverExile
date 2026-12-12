@@ -8,7 +8,7 @@ use std::{
 
 // Sample after the game has had a chance to present the released input.
 const SETTLE: Duration = Duration::from_millis(40);
-// A closed tree may still be loading when the game receives the release.
+// A new or reopened panel may still be loading when the game receives the release.
 const PANEL_OPEN_SETTLE: Duration = Duration::from_millis(650);
 // Wait for the zoom animation and successive detents before taking one frame.
 const ZOOM_SETTLE: Duration = Duration::from_millis(140);
@@ -95,12 +95,17 @@ impl Schedule {
             self.start_drag();
         }
         self.game_dragging = activity.dragging;
-        if activity.released && !activity.wheel && !self.tree_open && !self.dragging() {
+        // The last frame can still show the old tree during a close/reopen.
+        // Any bound game key may toggle it. Mouse-up after panning stays fast.
+        if activity.released && (activity.key_released || !self.tree_open) && !self.dragging() {
             let due = now + PANEL_OPEN_SETTLE;
             let (_, latest) = self.opening.get_or_insert((due, due));
             *latest = due;
-        } else if activity.released || activity.wheel {
-            self.release(target, now, activity.wheel);
+        } else if activity.released && !activity.wheel {
+            self.release(target, now, false);
+        }
+        if activity.wheel {
+            self.release(target, now, true);
         }
     }
 
@@ -347,6 +352,49 @@ mod tests {
         ));
         assert_eq!(
             schedule.next(&mut epoch, now + Duration::from_secs(30)),
+            CaptureStep::Wait
+        );
+    }
+
+    #[test]
+    fn rapid_tree_key_reopens_use_the_last_press_even_if_the_previous_frame_was_open() {
+        let target = (
+            9,
+            Viewport {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
+        );
+        let mut schedule = Schedule::default();
+        let mut epoch = 0;
+        let now = Instant::now();
+        schedule.observe(Some(target));
+        assert_eq!(schedule.next(&mut epoch, now), CaptureStep::Clear);
+        schedule.tree_open = true;
+        let key = ReleaseActivity {
+            released: true,
+            key_released: true,
+            ..Default::default()
+        };
+        schedule.game_input(target, key, now);
+        let reopened = now + Duration::from_millis(190);
+        schedule.game_input(target, key, reopened);
+        assert_eq!(
+            schedule.next(&mut epoch, reopened + SETTLE),
+            CaptureStep::Wait
+        );
+        assert!(matches!(
+            schedule.next(&mut epoch, now + PANEL_OPEN_SETTLE),
+            CaptureStep::Sample { .. }
+        ));
+        assert!(matches!(
+            schedule.next(&mut epoch, reopened + PANEL_OPEN_SETTLE),
+            CaptureStep::Sample { .. }
+        ));
+        assert_eq!(
+            schedule.next(&mut epoch, reopened + Duration::from_secs(5)),
             CaptureStep::Wait
         );
     }

@@ -45,7 +45,10 @@ impl GameInput {
         if down {
             *word |= mask;
         } else {
-            self.activity.released |= *word & mask != 0;
+            if *word & mask != 0 {
+                self.activity.released = true;
+                self.activity.key_released = true;
+            }
             *word &= !mask;
         }
     }
@@ -83,10 +86,8 @@ impl GameInput {
     }
 
     fn take_activity(&mut self) -> ReleaseActivity {
-        let current = self.activity;
-        self.activity.released = false;
-        self.activity.wheel = false;
-        self.activity.drag_started = false;
+        let current = std::mem::take(&mut self.activity);
+        self.activity.dragging = current.dragging;
         current
     }
 }

@@ -69,6 +69,7 @@
   const INSPECTOR_TOGGLE = '[data-testid="desk-toggle-inspector"]';
   const TREE_NODE_TIP = '[data-testid="tree-node-tooltip"][data-node]';
   const SITE_HINT = '#se-hint[data-testid="se-hint"][role="tooltip"][data-shown]';
+  const CONSENT_TOAST = '[data-se-toasts] [data-consent-toast]';
   // The live PoE2 travel-node chooser is a site-owned body portal with
   // these test IDs and a dialog role. Recognize the concrete surface even
   // if its ARIA role is briefly absent during a site transition.
@@ -1832,7 +1833,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     addRect(result, cameraProgress, viewport);
     const fixed=result.slice();
     addRect(result, selectMenu?.menu, viewport);
-    for (const notice of doc.querySelectorAll('body > [data-overexile-guide-notice]')) addRect(result,notice,viewport);
+    // The site's full-width toast stack ignores the pointer. Its consent card accepts it.
+    for (const notice of doc.querySelectorAll('body > [data-overexile-guide-notice], '+CONSENT_TOAST)) addRect(result,notice,viewport);
     for (const element of doc.querySelectorAll(POPUP)) {
       if (element.hasAttribute('aria-controls') && element.getAttribute('aria-expanded') === 'true') {
         const target = doc.getElementById(element.getAttribute('aria-controls'));
@@ -4051,7 +4053,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const covered=visualRegions([],viewport);
     if (nodeCard) covered.push(nodeCard);
     for (const el of doc.querySelectorAll('[role="listbox"],[role="menu"],[role="dialog"],dialog[open],'+
-        '[data-overexile-select-menu],[data-overexile-guide-toggle],[data-overexile-guide-notice]')) {
+        '[data-overexile-select-menu],[data-overexile-guide-toggle],[data-overexile-guide-notice],'+CONSENT_TOAST)) {
       if (visible(el,viewport)) covered.push(box(el,viewport));
     }
     const fades=[];
