@@ -44,6 +44,8 @@ In PoE2, open an Uncut Skill Gem and select **OverExile** in **Gemcutting** to s
 
 Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 
+Select an item and use **Trade** beside **Copy** to search for it on the official website. Unique items use their name and base. Other items use their base, rarity, and matching affixes from Solved Exile’s catalogue. **Trade → Search options → League** controls the destination for each game. With no league selected, OverExile looks up the current softcore trade league on poe.ninja.
+
 The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.
 
 ### Actual allocation and Planning
@@ -84,6 +86,7 @@ Select **Tree** from another planner section to return to the game tree in Actua
 ### Other controls
 
 - **Ctrl+K:** open Solved Exile's search palette. The shortcut is active only when the expanded overlay is ready and the game or overlay has focus. It does not reach the game. OverExile leaves shortcuts already owned by another application unchanged.
+- **Panel opacity** adjusts the left and right panels, version bar, build toolbar, section tabs, and tree controls independently from 0% to 100%. Values persist in the planner profile.
 - **Planned ascendancy:** view the selected guide's ascendancy locations. This diagram is a reference, not a comparison of the actual ascendancy wheel.
 - **Report bug:** open the [GitHub issue template](https://github.com/badhex/OverExile/issues/new?template=bug_report.md) in your browser. No logs or saved builds are submitted automatically.
 
@@ -200,13 +203,13 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 | `--no-native-guide` | Use OverExile’s highlights for planned PoE2 passives and skip native guide updates. |
 | `--planner-only` | Open the full planner in a regular window. |
 | `--focus-only` | Hide the overlay when neither the game nor the overlay has focus. |
-| `--safe` | The first key or mouse-button release in the game or overlay shows the current game screen. Each release refreshes the passive tree, Items or Skills guide. Dragging the passive tree hides its colored nodes, paths and Node Power while SolvedExile windows stay visible. Releasing the mouse redraws the highlights at the new position. Hovering or rolling the wheel keeps the current snapshot. |
+| `--safe` | Accepted for compatibility. Every launch uses input-triggered capture. A key or mouse-button release or vertical wheel turn in the game or overlay authorizes one read of the game window for Passives, Items, and Skills. Hovering and idle time take no screenshots. During a drag, colored marks hide until mouse-up. A burst of wheel turns redraws once when zoom settles. |
 | `--backend qt` / `--backend gtk` | Select the Linux KDE or GTK backend. |
 | `--planner-realm live\|ptr` | Override the last opened planner realm. |
 | `--no-auto-update` | Disable automatic checks and restarts for this run. Manual checks remain available. |
 | `--start-paused` | Start hidden until you resume from the tray. |
 | `--version` | Print the application version. |
 
-On macOS, refreshing from in-game releases with `--safe` requires Input Monitoring permission for OverExile.
+On macOS, detecting in-game releases and wheel turns requires Input Monitoring permission for OverExile.
 
 When you report a problem, include the app version, platform, game patch, and reproduction steps. Remove private build data and account information from any screenshots or logs.

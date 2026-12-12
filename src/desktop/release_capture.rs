@@ -8,34 +8,41 @@ use std::{
 
 // Sample after the game has had a chance to present the released input.
 const SETTLE: Duration = Duration::from_millis(40);
+// Wait for the zoom animation and successive detents before taking one frame.
+const ZOOM_SETTLE: Duration = Duration::from_millis(140);
 type Target = (u64, Viewport);
 
 #[derive(Debug, PartialEq)]
 pub(super) enum CaptureStep {
+    Closed,
+    Reproject,
     Wait,
     Clear,
-    Sample { target: Target, drag_epoch: u64 },
+    Sample { target: Target, camera_epoch: u64 },
 }
 
 #[derive(Default)]
 struct Schedule {
+    closed: bool,
+    reproject: bool,
     target: Option<Target>,
     epoch: u64,
     due: Option<Instant>,
     tree_open: bool,
     game_dragging: bool,
     planner_dragging: bool,
-    drag_epoch: u64,
+    camera_epoch: u64,
 }
 
 impl Schedule {
     fn clear(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.due = None;
+        self.reproject = false;
         self.tree_open = false;
         self.game_dragging = false;
         self.planner_dragging = false;
-        self.drag_epoch = self.drag_epoch.wrapping_add(1);
+        self.camera_epoch = self.camera_epoch.wrapping_add(1);
     }
 
     fn observe(&mut self, target: Option<Target>) -> bool {
@@ -47,10 +54,14 @@ impl Schedule {
         true
     }
 
-    fn release(&mut self, target: Target, now: Instant) {
+    fn release(&mut self, target: Target, now: Instant, wheel: bool) {
         if self.target == Some(target) && !(self.tree_open && self.dragging()) {
-            // Several button/key releases from the same gesture need one frame.
-            self.due = Some(now + SETTLE);
+            if wheel {
+                // An older frame may still be registering in the previous camera.
+                self.camera_epoch = self.camera_epoch.wrapping_add(1);
+            }
+            let due = now + if wheel { ZOOM_SETTLE } else { SETTLE };
+            self.due = Some(self.due.map_or(due, |pending| due.max(pending)));
         }
     }
 
@@ -59,7 +70,7 @@ impl Schedule {
     }
 
     fn start_drag(&mut self) {
-        self.drag_epoch = self.drag_epoch.wrapping_add(1);
+        self.camera_epoch = self.camera_epoch.wrapping_add(1);
         if self.tree_open {
             self.due = None;
         }
@@ -73,8 +84,8 @@ impl Schedule {
             self.start_drag();
         }
         self.game_dragging = activity.dragging;
-        if activity.released {
-            self.release(target, now);
+        if activity.released || activity.wheel {
+            self.release(target, now, activity.wheel);
         }
     }
 
@@ -87,11 +98,14 @@ impl Schedule {
         }
     }
 
-    fn hides_passives(&self, captured_drag_epoch: u64) -> bool {
-        self.dragging() || self.drag_epoch != captured_drag_epoch
+    fn hides_passives(&self, captured_camera_epoch: u64) -> bool {
+        self.dragging() || self.camera_epoch != captured_camera_epoch
     }
 
     fn next(&mut self, seen: &mut u64, now: Instant) -> CaptureStep {
+        if self.closed {
+            return CaptureStep::Closed;
+        }
         if *seen != self.epoch {
             *seen = self.epoch;
             return CaptureStep::Clear;
@@ -99,11 +113,15 @@ impl Schedule {
         if let Some(target) = self.target {
             if self.due.is_some_and(|due| now >= due) {
                 self.due = None;
+                self.reproject = false;
                 return CaptureStep::Sample {
                     target,
-                    drag_epoch: self.drag_epoch,
+                    camera_epoch: self.camera_epoch,
                 };
             }
+        }
+        if self.due.is_none() && !self.dragging() && std::mem::take(&mut self.reproject) {
+            return CaptureStep::Reproject;
         }
         CaptureStep::Wait
     }
@@ -115,9 +133,24 @@ pub(super) struct ReleaseCapture {
     changed: Condvar,
 }
 
+/// The UI owns the session. Closing it wakes an idle capture worker immediately.
+pub(super) struct ReleaseSession(Arc<ReleaseCapture>);
+impl std::ops::Deref for ReleaseSession {
+    type Target = Arc<ReleaseCapture>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl Drop for ReleaseSession {
+    fn drop(&mut self) {
+        self.0.schedule.lock().unwrap().closed = true;
+        self.0.changed.notify_all();
+    }
+}
+
 impl ReleaseCapture {
-    pub(super) fn start(game: Game, monitor: TargetMonitor) -> Arc<Self> {
-        eprintln!("Safe mode enabled. Release a key or mouse button in the game or overlay to refresh the guides.");
+    pub(super) fn start(game: Game, monitor: TargetMonitor) -> ReleaseSession {
+        eprintln!("Input-triggered capture enabled. Release a key or mouse button, or turn the wheel in the game or overlay, to refresh the guides.");
         let releases = Arc::new(Self::default());
         let owner = Arc::downgrade(&releases);
         thread::spawn(move || {
@@ -125,6 +158,9 @@ impl ReleaseCapture {
             let mut retry = Instant::now();
             let mut last_error = String::new();
             while let Some(releases) = owner.upgrade() {
+                if releases.schedule.lock().unwrap().closed {
+                    break;
+                }
                 let target = monitor.lock().ok().and_then(|m| {
                     if m.locked || m.observed_at.elapsed() >= Duration::from_millis(550) {
                         return None;
@@ -137,16 +173,17 @@ impl ReleaseCapture {
                 }
                 let foreground = target.as_ref().filter(|t| t.focused);
                 let result = (|| -> anyhow::Result<()> {
-                    if foreground.is_some() && input.is_none() && Instant::now() >= retry {
+                    if target.is_some() && input.is_none() && Instant::now() >= retry {
                         input = Some(platform::ReleaseInput::new()?);
                     }
                     if let Some(source) = input.as_mut() {
-                        let activity = source.poll(foreground.map(|t| t.id))?;
+                        let activity = source.poll(target.as_ref().map(|t| t.id))?;
                         if let Some(key) = key {
                             let mut state = releases.schedule.lock().unwrap();
                             let was_dragging = state.game_dragging;
                             state.game_input(key, activity, Instant::now());
                             if activity.released
+                                || activity.wheel
                                 || activity.drag_started
                                 || was_dragging != activity.dragging
                             {
@@ -174,14 +211,19 @@ impl ReleaseCapture {
                 }));
             }
         });
-        releases
+        ReleaseSession(releases)
     }
 
-    pub(super) fn request(&self, target: &GameTarget) {
+    pub(super) fn request(&self, target: &GameTarget, wheel: bool) {
         self.schedule
             .lock()
             .unwrap()
-            .release((target.id, target.viewport), Instant::now());
+            .release((target.id, target.viewport), Instant::now(), wheel);
+        self.changed.notify_one();
+    }
+
+    pub(super) fn reproject_tree(&self) {
+        self.schedule.lock().unwrap().reproject = true;
         self.changed.notify_one();
     }
 
@@ -221,17 +263,21 @@ impl ReleaseCapture {
 
     pub(super) fn next(&self, epoch: &mut u64) -> CaptureStep {
         let mut state = self.schedule.lock().unwrap();
-        let now = Instant::now();
-        let step = state.next(epoch, now);
-        if step != CaptureStep::Wait {
-            return step;
+        loop {
+            let now = Instant::now();
+            let step = state.next(epoch, now);
+            if step != CaptureStep::Wait {
+                return step;
+            }
+            state = if let Some(due) = state.due {
+                self.changed
+                    .wait_timeout(state, due.saturating_duration_since(now))
+                    .unwrap()
+                    .0
+            } else {
+                self.changed.wait(state).unwrap()
+            };
         }
-        // Periodically release the worker when the controller closes its mailbox.
-        let timeout = state.due.map_or(Duration::from_millis(150), |due| {
-            due.saturating_duration_since(now)
-        });
-        state = self.changed.wait_timeout(state, timeout).unwrap().0;
-        state.next(epoch, Instant::now())
     }
 }
 
@@ -259,17 +305,17 @@ mod tests {
             let mut state = gate.schedule.lock().unwrap();
             state.observe(Some(target));
             state.next(&mut epoch, now);
-            frame.release_generation = Some(state.drag_epoch);
+            frame.release_generation = Some(state.camera_epoch);
         }
         assert!(gate.accept(epoch, &frame));
         let drag = ReleaseActivity {
             drag_started: true,
             dragging: true,
-            released: false,
+            ..Default::default()
         };
         {
             let mut state = gate.schedule.lock().unwrap();
-            state.release(target, now);
+            state.release(target, now, false);
             state.game_input(target, drag, now);
             state.game_input(
                 target,
@@ -277,6 +323,7 @@ mod tests {
                     drag_started: false,
                     dragging: true,
                     released: true,
+                    ..Default::default()
                 },
                 now,
             );
@@ -297,12 +344,12 @@ mod tests {
                 },
                 now,
             );
-            let CaptureStep::Sample { drag_epoch, .. } = state.next(&mut epoch, now + SETTLE)
+            let CaptureStep::Sample { camera_epoch, .. } = state.next(&mut epoch, now + SETTLE)
             else {
                 panic!("mouse-up must authorize a new screenshot");
             };
             assert!(state.hides_passives(frame.release_generation.unwrap()));
-            frame.release_generation = Some(drag_epoch);
+            frame.release_generation = Some(camera_epoch);
             // Another drag starts while the previous release is still registering.
             state.game_input(target, drag, now);
         }
@@ -317,11 +364,11 @@ mod tests {
                 },
                 now,
             );
-            let CaptureStep::Sample { drag_epoch, .. } = state.next(&mut epoch, now + SETTLE)
+            let CaptureStep::Sample { camera_epoch, .. } = state.next(&mut epoch, now + SETTLE)
             else {
                 panic!("second drag finished");
             };
-            frame.release_generation = Some(drag_epoch);
+            frame.release_generation = Some(camera_epoch);
         }
         assert!(gate.accept(epoch, &frame));
         assert!(!gate.hides_passives(&frame));
@@ -357,7 +404,7 @@ mod tests {
         assert_eq!(state.next(&mut epoch, now + SETTLE), CaptureStep::Wait);
         state.planner_drag(target, false);
         assert_eq!(state.next(&mut epoch, now + SETTLE), CaptureStep::Wait);
-        state.release(target, now);
+        state.release(target, now, false);
         assert!(matches!(
             state.next(&mut epoch, now + SETTLE),
             CaptureStep::Sample { .. }
@@ -371,6 +418,7 @@ mod tests {
                 drag_started: true,
                 dragging: true,
                 released: true,
+                ..Default::default()
             },
             now,
         );
@@ -379,10 +427,62 @@ mod tests {
             CaptureStep::Sample { .. }
         ));
         let mut guide_frame = FrameUpdate::absent(false);
-        guide_frame.release_generation = Some(state.drag_epoch);
+        guide_frame.release_generation = Some(state.camera_epoch);
         drop(state);
         assert!(gate.accept(epoch, &guide_frame));
         assert!(!gate.hides_passives(&guide_frame));
+    }
+
+    #[test]
+    fn wheel_bursts_spend_one_frame_after_the_last_zoom() {
+        let target = (
+            7,
+            Viewport {
+                x: 0,
+                y: 0,
+                width: 900,
+                height: 600,
+            },
+        );
+        let mut state = Schedule::default();
+        let mut epoch = 0;
+        let now = Instant::now();
+        state.observe(Some(target));
+        assert_eq!(state.next(&mut epoch, now), CaptureStep::Clear);
+        let old = state.camera_epoch;
+        let wheel = ReleaseActivity {
+            wheel: true,
+            ..Default::default()
+        };
+        state.game_input(target, wheel, now);
+        let last = now + Duration::from_millis(35);
+        state.game_input(target, wheel, last);
+        state.release(target, last, false);
+        assert!(state.hides_passives(old));
+        assert_eq!(state.next(&mut epoch, now + ZOOM_SETTLE), CaptureStep::Wait);
+        let sample = state.next(&mut epoch, last + ZOOM_SETTLE);
+        assert_eq!(
+            sample,
+            CaptureStep::Sample {
+                target,
+                camera_epoch: state.camera_epoch
+            }
+        );
+        assert_eq!(
+            state.next(&mut epoch, last + Duration::from_secs(20)),
+            CaptureStep::Wait
+        );
+    }
+
+    #[test]
+    fn tree_data_changes_only_reprocess_cached_pixels_and_a_close_wakes_the_worker() {
+        let gate = Arc::new(ReleaseCapture::default());
+        let session = ReleaseSession(gate.clone());
+        let mut epoch = 0;
+        gate.reproject_tree();
+        assert_eq!(gate.next(&mut epoch), CaptureStep::Reproject);
+        drop(session);
+        assert_eq!(gate.next(&mut epoch), CaptureStep::Closed);
     }
 
     #[test]
@@ -399,24 +499,24 @@ mod tests {
         let target = (7, view);
         schedule.observe(Some(target));
         assert_eq!(schedule.next(&mut epoch, now), CaptureStep::Clear);
-        schedule.release((8, view), now);
+        schedule.release((8, view), now, false);
         assert_eq!(schedule.next(&mut epoch, now + SETTLE), CaptureStep::Wait);
-        schedule.release(target, now);
+        schedule.release(target, now, false);
         let last_release = now + Duration::from_millis(12);
-        schedule.release(target, last_release);
+        schedule.release(target, last_release, false);
         assert_eq!(schedule.next(&mut epoch, now + SETTLE), CaptureStep::Wait);
         assert_eq!(
             schedule.next(&mut epoch, last_release + SETTLE),
             CaptureStep::Sample {
                 target,
-                drag_epoch: schedule.drag_epoch
+                camera_epoch: schedule.camera_epoch
             }
         );
         assert_eq!(
             schedule.next(&mut epoch, now + Duration::from_secs(30)),
             CaptureStep::Wait
         );
-        schedule.release(target, now);
+        schedule.release(target, now, false);
         schedule.observe(None);
         schedule.observe(Some(target));
         assert_eq!(schedule.next(&mut epoch, now + SETTLE), CaptureStep::Clear);

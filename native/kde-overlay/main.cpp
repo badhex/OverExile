@@ -820,7 +820,10 @@ private:
             // above the native projection, not the interactive tree layout.
             // Keep the current raster until the controller supplies its next
             // clipped frame, rather than blinking all registered highlights.
-            const bool layoutChanged = regions_ != rects || mode_ != mode;
+            const QJsonValue revision = object.value("revision");
+            const bool layoutChanged = mode_ != mode || (revision.isDouble()
+                ? revision != regionRevision_ : regions_ != rects);
+            regionRevision_ = revision;
             const bool wasEditing = guideEditing_;
             regions_ = rects;
             visualRegions_ = visualRects;
@@ -1436,7 +1439,7 @@ private:
         activationPending_ = true;
         searchPending_ = searchPending_ || search;
         focusRequest_.start();
-        if (shell_) stacking_.request(search ? 0 : lastPointerPress_, guideEditing_);
+        if (shell_) stacking_.request(search ? 0 : lastPointerPress_);
         finishFocusRequest();
         publishFocus();
         QTimer::singleShot(850, this, [this, serial]() {
@@ -1726,6 +1729,7 @@ private:
     overexile::ProjectionMailbox projectionMailbox_;
     LayerShellQt::Window *shell_ = nullptr;
     QJsonArray regions_, visualRegions_, guideCutouts_;
+    QJsonValue regionRevision_;
     QJsonValue guideFrame_;
     QRect lastGuideFrame_;
     QString mode_;

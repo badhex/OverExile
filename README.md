@@ -10,7 +10,7 @@
 
 OverExile brings the live [Solved Exile planner](https://app.solvedexile.com/) into Path of Exile. See build calculations, notes, and passive-tree guidance alongside the game.
 
-OverExile 0.4.7 selects the Solved Exile planner and build Library for the active game. PoE1 uses OverExile’s planned-path highlights. PoE2 uses its in-game Build Planner.
+OverExile selects the Solved Exile planner and build Library for the active game. PoE1 uses OverExile’s planned-path highlights. PoE2 uses its in-game Build Planner.
 
 **[Download](https://github.com/badhex/OverExile/releases)** · [User guide](docs/user-guide.md) · [Report a bug](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
 
@@ -41,7 +41,9 @@ Changing builds or stages in Solved Exile updates the same `OverExile.build` fil
 
 To hide completed branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. The switch defaults to off. Each remaining branch keeps its first connection to the allocated tree. A longer allocated path stays highlighted only when it connects branches OverExile has seen are unfinished in the same weapon set. Refunded nodes return to the guide as you view the tree. Solved Exile keeps your full plan.
 
-For release-triggered capture, launch OverExile with `--safe`. Dragging the tree hides OverExile’s colored marks until you release the mouse. Its planner windows stay visible.
+OverExile samples the game window on a key release, mouse-button release, or vertical wheel turn. This is the default for Passives, Items, and Skills. Dragging the tree hides its colored marks until mouse-up. Quick wheel turns share a single redraw at the final zoom level. Solved Exile can refresh Node Power from that same game snapshot after a passive edit or a return from Planner.
+
+In **Config → OverExile → Panel opacity**, adjust the left panel, inspector, version bar, build toolbar, section tabs, and tree controls separately. In an item inspector, **Trade** beside **Copy** opens the official trade search in your browser. It uses your Solved Exile trade league or the current softcore challenge league.
 
 ### Build importer
 

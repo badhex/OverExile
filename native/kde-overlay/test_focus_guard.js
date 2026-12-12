@@ -166,12 +166,16 @@ for (const reason of ['foreign', 'minimized', 'desktop', 'activity', 'output', '
     const other = {dock: true, output: {name: 'two'}};
     f.ws.windowList().push(toolbar, other);
     f.ws.stackingOrder = [f.dock, other, f.game, f.helper, toolbar];
-    const edit = {...f.lease, guide_editor: true};
+    const edit = f.lease;
+    f.policy.update({...edit, interactive: false, epoch: '0'});
+    assert.ok(!f.constrained(f.dock, f.game));
     f.helper.wantsInput = true;
     f.policy.update(edit);
     f.policy.update({...edit, keyboard_ready: true});
     assert.equal(f.ws.activeWindow, f.helper);
-    assert.ok(f.constrained(f.dock, f.game), 'Typing in a guide exposed a previously covered dock');
+    assert.ok(f.constrained(f.dock, f.game), 'Interacting with the planner exposed a previously covered taskbar');
+    f.policy.update({...edit, epoch: '2', keyboard_ready: true});
+    assert.ok(f.constrained(f.dock, f.game), 'A second planner click exposed the taskbar');
     assert.ok(!f.constrained(toolbar, f.game) && !f.constrained(other, f.game));
     f.ws.activeWindow = f.foreign;
     f.policy.update(edit);
@@ -186,7 +190,7 @@ for (const reason of ['foreign', 'minimized', 'desktop', 'activity', 'output', '
         get: () => active,
         set: next => { if (committed) active = next; }
     });
-    const edit = {...f.lease, guide_editor: true, keyboard_ready: true};
+    const edit = {...f.lease, keyboard_ready: true};
     f.policy.update(edit);
     assert.equal(active, f.game);
     committed = true;

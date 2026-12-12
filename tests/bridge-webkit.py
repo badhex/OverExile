@@ -1547,7 +1547,25 @@ tooltip_checks=[
     ("an unexpectedly fullscreen tooltip cannot claim an unrestricted visual crop",LAYOUT+"hint.style.cssText='left:0;top:0;width:100vw;height:100vh';",tooltip_oversized),
     ("toolbar hover out removes the tooltip crop immediately", "@leave-toolbar-tooltip",lambda s:assert_tip_removed(s)),
     ("tooltip-only changes preserve the already verified renderer frame",LAYOUT+"t.tipFrameUnchanged=api.captureTree(640,t.tipFrame)?.unchanged===true;",tooltip_hidden),
+    ("opening the sidebar skill list keeps the same tree, input hole and registered highlight",LAYOUT+"""
+      const backdrop=document.createElement('div'),menu=document.createElement('div');
+      backdrop.id='skill-dismiss';backdrop.setAttribute('role','presentation');backdrop.setAttribute('data-modal-inert-exempt','');
+      backdrop.style.cssText='position:fixed;inset:0;background:#111';
+      menu.id='skill-popup';menu.setAttribute('data-ss-popover','');menu.setAttribute('data-modal-inert-exempt','');
+      menu.style.cssText='position:fixed;left:160px;top:160px;width:210px;height:140px';
+      menu.innerHTML='<ul role="listbox"><li role="option">Entangle</li><li role="option">Bonestorm</li></ul>';
+      document.body.append(backdrop,menu);
+    """,lambda s: skill_menu_open(s)),
+    ("dismissing the skill list restores the previous input and keeps its verified tree bitmap",LAYOUT+"""
+      document.getElementById('skill-popup').remove();document.getElementById('skill-dismiss').remove();
+      t.tipFrameUnchanged=api.captureTree(640,t.tipFrame)?.unchanged===true;
+    """,tooltip_hidden),
 ]
+
+def skill_menu_open(state):
+    painted(state)
+    assert state["s"]["revision"] == state["layoutTest"]["tipRevision"], state
+    assert covers(state["s"]["rects"], 333, 275) and covers(state["s"]["panel_rects"], 333, 275), state
 
 
 def game_node_card(shown, above_node=False):

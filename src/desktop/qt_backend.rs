@@ -34,6 +34,7 @@ struct BrowserRegions {
     input: Vec<Rect>,
     visual: Vec<Rect>,
     mode: Option<Mode>,
+    revision: Option<u64>,
     guide_frame: Option<Rect>,
     guide_cutouts: Vec<Rect>,
     guide_editing: bool,
@@ -159,7 +160,7 @@ impl Helper {
     fn regions(&mut self, layout: &BrowserRegions) -> Result<()> {
         self.send(json!({
             "cmd": "regions", "rects": layout.input, "visual_rects": layout.visual,
-            "mode": layout.mode, "guide_frame": layout.guide_frame, "guide_editing": layout.guide_editing,
+            "mode": layout.mode, "revision": layout.revision, "guide_frame": layout.guide_frame, "guide_editing": layout.guide_editing,
             "guide_buttons": layout.guide_buttons, "guide_cutouts": layout.guide_cutouts
         }))
     }
@@ -260,7 +261,7 @@ pub(super) fn run(
             options.reimport,
             options.browser_bundle.is_some()
         )?,
-        channel_script(&channel, true, options.safe, realm.url_for(game)),
+        channel_script(&channel, true, realm.url_for(game)),
         PLANNER_BRIDGE
     );
     helper.send(json!({"cmd":"init","data_dir":profile,"script":script,
@@ -273,16 +274,14 @@ pub(super) fn run(
             options.guide_character.as_deref(),
         ),
     );
-    let releases = options
-        .safe
-        .then(|| ReleaseCapture::start(game, target_monitor.clone()));
+    let releases = ReleaseCapture::start(game, target_monitor.clone());
     let mut game_switch = GameSwitch::default();
     let mut planning = PlanningState::new(trees.active.world.clone());
     start_capture(
         game,
         frames.clone(),
         target_monitor.clone(),
-        releases.clone(),
+        Arc::clone(&releases),
         None,
     );
     let mut frame = FrameUpdate::absent(false);
@@ -310,6 +309,7 @@ pub(super) fn run(
     let mut log = String::new();
     let mut guide_sync = GuideSync::new();
     let mut guide_import = GuideImport::default();
+    let mut trade = TradeSearch::default();
 
     let mut dimensions = (1600., 900.);
     let mut dom_diagnosed = false;
@@ -334,10 +334,8 @@ pub(super) fn run(
                 "initialized" => updates.native_ready(startup_ack),
                 "outputs-changed" => {
                     outputs_changed = true;
-                    if let Some(releases) = &releases {
-                        releases.invalidate();
-                        frame = FrameUpdate::absent(false);
-                    }
+                    releases.invalidate();
+                    frame = FrameUpdate::absent(false);
                 }
                 "reload-accepted" => {
                     let action = event
@@ -454,8 +452,8 @@ pub(super) fn run(
                     }
                 }
                 "navigation" => {
-                    if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
-                        gate.planner_drag(target, false);
+                    if let Some(target) = frame.target.as_ref() {
+                        releases.planner_drag(target, false);
                     }
                     guide_presentation = GuidePresentation::default();
                     updates.rotate_toolbar_offer();
@@ -555,21 +553,17 @@ pub(super) fn run(
                         continue;
                     };
                     match message {
-                        Message::InputRelease => {
+                        Message::InputRelease { wheel } => {
                             if visible && !authenticating && !native_dialog {
-                                if let Some((gate, target)) =
-                                    releases.as_ref().zip(frame.target.as_ref())
-                                {
-                                    gate.request(target);
+                                if let Some(target) = frame.target.as_ref() {
+                                    releases.request(target, wheel);
                                 }
                             }
                         }
                         Message::TreeDrag { active } => {
                             if !active || (visible && !authenticating && !native_dialog) {
-                                if let Some((gate, target)) =
-                                    releases.as_ref().zip(frame.target.as_ref())
-                                {
-                                    gate.planner_drag(target, active);
+                                if let Some(target) = frame.target.as_ref() {
+                                    releases.planner_drag(target, active);
                                 }
                             }
                         }
@@ -577,6 +571,15 @@ pub(super) fn run(
                         Message::Reload => {
                             if visible && ready && !authenticating && !native_dialog {
                                 helper.send(json!({"cmd":"request-reload"}))?;
+                            }
+                        }
+                        Message::ItemTrade {
+                            game: requested,
+                            request,
+                            item,
+                        } => {
+                            if requested == game && visible && !authenticating && !native_dialog {
+                                trade.start(request, game, item);
                             }
                         }
                         Message::ReportBug => {
@@ -632,11 +635,6 @@ pub(super) fn run(
                             revision,
                             frame_generation,
                         } if !native_dialog && !authenticating => {
-                            if let Some((gate, target)) =
-                                releases.as_ref().zip(frame.target.as_ref())
-                            {
-                                gate.request(target);
-                            }
                             planning.queue_click(
                                 id,
                                 x,
@@ -714,6 +712,7 @@ pub(super) fn run(
             helper.send(json!({"cmd":"request-reload"}))?;
         }
         if trees.follow(selection.as_ref(), &frames, &mut frame, &mut planning) {
+            releases.reproject_tree();
             guide_needs_sync = true;
             dirty = true;
         }
@@ -772,6 +771,9 @@ pub(super) fn run(
             unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
         };
         updates.poll();
+        if let Some(script) = trade.finish() {
+            helper.script(script)?;
+        }
         if let Some(script) = guide_import.poll() {
             helper.script(script)?;
         }
@@ -904,6 +906,7 @@ pub(super) fn run(
                     input: s.regions(dims.0, dims.1),
                     visual: s.panel_regions(dims.0, dims.1),
                     mode: Some(s.mode),
+                    revision: s.revision,
                     guide_frame,
                     guide_cutouts: if s.mode == Mode::Guide {
                         frame.guide_cutouts_at(dims.0, dims.1)
@@ -943,7 +946,7 @@ pub(super) fn run(
             }
         }
         planning.set_native_guide_current(guide_sync.current);
-        planning.hide_for_drag(releases.as_ref().is_some_and(|r| r.hides_passives(&frame)));
+        planning.hide_for_drag(releases.hides_passives(&frame));
         let commands = planning.tick(
             snapshot.as_ref(),
             selection.as_ref(),

@@ -83,7 +83,6 @@ struct Options {
     reimport: bool,
     preview: bool,
     focus_only: bool,
-    safe: bool,
     planner_only: bool,
     capture: Option<PathBuf>,
     inspect: bool,
@@ -133,7 +132,7 @@ impl Options {
                 "--reimport" => o.reimport = true,
                 "--preview" => o.preview = true,
                 "--focus-only" => o.focus_only = true,
-                "--safe" => o.safe = true,
+                "--safe" => {} // Compatibility with existing launchers. All overlays use input-triggered capture.
                 "--planner-only" => o.planner_only = true,
                 "--inspect" => o.inspect = true,
                 "--no-auto-update" => o.no_auto_update = true,
@@ -169,7 +168,7 @@ impl Options {
                         --planner-realm live|ptr  Override the last opened planner realm\n\
                         --backend auto|qt|gtk     Linux native overlay backend\n\
                         --focus-only              Hide when game and overlay lose focus\n\
-                        --safe                    Refresh the tree, Items and Skills overlays on key or mouse-button release\n\
+                        --safe                    Compatibility flag; input-triggered capture is always enabled\n\
                         --preview                 Compatibility alias for focus-independent overlay");
                     std::process::exit(0);
                 }
@@ -520,7 +519,7 @@ fn private_channel() -> Result<String> {
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("generate IPC channel: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn channel_script(channel: &str, camera_sync: bool, safe: bool, planner_url: &str) -> String {
+fn channel_script(channel: &str, camera_sync: bool, planner_url: &str) -> String {
     let game = if planner_url == "https://app.solvedexile.com/poe1" {
         Game::Poe1
     } else {
@@ -537,24 +536,70 @@ fn channel_script(channel: &str, camera_sync: bool, safe: bool, planner_url: &st
             window.__overexilePlannerUrl = {planner_url};
             window.__overexileVersion = {version};
             window.__overexileCameraSyncEnabled = {camera_sync};
-            window.__overexileReleaseCapture = {safe};
+            window.__overexileReleaseCapture = {camera_sync};
         }}"
     )
 }
-fn open_external(url: &str) {
-    if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() > 4096 {
-        return;
+#[derive(Default)]
+struct TradeSearch {
+    pending: Option<(u32, mpsc::Receiver<Result<url::Url>>)>,
+}
+impl TradeSearch {
+    fn start(&mut self, request: u32, game: Game, item: build::trade::ItemSearch) {
+        let (sender, result) = mpsc::channel();
+        self.pending = Some((request, result));
+        thread::spawn(move || {
+            let _ = sender.send(item.url(game));
+        });
     }
+
+    fn finish(&mut self) -> Option<String> {
+        let (id, receiver) = self.pending.as_ref()?;
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(_) => Err(anyhow::anyhow!("Trade search was interrupted.")),
+        };
+        let id = *id;
+        self.pending = None;
+        let error = result
+            .and_then(|url| launch_external(url.as_str()))
+            .err()
+            .map(|e| e.to_string());
+        Some(format!(
+            "window.__overexile?.tradeFinished({id},{})",
+            serde_json::json!(error)
+        ))
+    }
+}
+
+fn open_external(url: &str) {
+    if let Err(error) = launch_external(url) {
+        eprintln!("Could not open external page: {error}");
+    }
+}
+
+fn launch_external(url: &str) -> Result<()> {
+    ensure!(
+        (url.starts_with("https://") || url.starts_with("http://")) && url.len() <= 4096,
+        "Invalid browser URL"
+    );
     // Open external pages in the user's browser, not the planner profile.
     #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let mut command = Command::new("xdg-open");
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    let mut command = Command::new("open");
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("rundll32.exe")
-        .arg("url.dll,FileProtocolHandler")
+    let mut command = {
+        let mut launcher = Command::new("rundll32.exe");
+        launcher.arg("url.dll,FileProtocolHandler");
+        launcher
+    };
+    command
         .arg(url)
-        .spawn();
+        .spawn()
+        .context("Could not launch the default browser")?;
+    Ok(())
 }
 
 fn create_tray() -> Option<Tray> {
@@ -717,7 +762,6 @@ fn webview(
     proxy: EventLoopProxy<UserEvent>,
     import: String,
     planner_only: bool,
-    safe: bool,
     planner_url: &str,
     reload: Rc<RefCell<ReloadNavigation>>,
 ) -> Result<WebView> {
@@ -729,7 +773,7 @@ fn webview(
     let channel = private_channel()?;
     let script = format!(
         "{import}\n{planner_init}\n{}\n{}",
-        channel_script(&channel, !planner_only, safe && !planner_only, planner_url),
+        channel_script(&channel, !planner_only, planner_url),
         PLANNER_BRIDGE
     );
     let reload_finished = Rc::clone(&reload);
@@ -818,381 +862,228 @@ fn overlay_focusable(window: &Window, focusable: bool) {
     window.set_focusable(focusable);
 }
 
-fn remaining_frame_time(interval: Duration, elapsed: Duration) -> Duration {
-    interval.saturating_sub(elapsed)
+fn sample_game(
+    c: &Capture,
+    target: GameTarget,
+    game: Game,
+    screens: &mut ScreenHistory,
+    panels: &mut vision::GuidePanelTracker,
+    camera_epoch: u64,
+    debug: bool,
+) -> Result<(FrameUpdate, Arc<image::RgbImage>)> {
+    let sample = if target.viewport.width >= 1920 && target.viewport.height >= 1000 {
+        2
+    } else {
+        1
+    };
+    // The manual input authorizes one game image. All detectors and
+    // camera recovery operate on these same pixels, including zoom.
+    let frame = c.capture_sampled(target, sample)?;
+    if debug {
+        eprintln!("Safe mode sampled game frame");
+    }
+    let now = Instant::now();
+    let detected_panels = panels.detect_for(&frame.image, game);
+    let detected =
+        vision::passive_tree_surface_with_panels_for(&frame.image, detected_panels, game);
+    let (tree, game_panel) = screens.observe(detected.is_some(), detected_panels);
+    let surface = detected.unwrap_or_default();
+    let guide_cutouts = if game_panel.is_some() {
+        vision::guide_tooltips_for(&frame.image, detected_panels, game)
+    } else {
+        Vec::new()
+    };
+    let pointer = if tree && frame.target.focused && surface.tooltip_bounds(1., 1.).is_some() {
+        c.pointer_in_game(&frame.target)
+    } else {
+        None
+    };
+    let size = frame.image.dimensions();
+    let update = FrameUpdate {
+        target: Some(frame.target),
+        tree,
+        tree_opening: screens.foreground_tree_opening(),
+        game_panel,
+        guide_cutouts,
+        captured_at: now,
+        size,
+        surface,
+        tooltip_pointer: pointer,
+        release_generation: Some(camera_epoch),
+        ..FrameUpdate::absent(false)
+    };
+    Ok((update, Arc::new(frame.image)))
 }
 
 fn start_capture(
     game: Game,
     mailbox: FrameMailbox,
     monitor: TargetMonitor,
-    releases: Option<Arc<ReleaseCapture>>,
+    releases: Arc<ReleaseCapture>,
     wake: Option<EventLoopProxy<UserEvent>>,
 ) {
     thread::spawn(move || {
         let mut capture = None;
         let mut tracker = None::<vision::QuickTracker>;
-        let mut previous = None::<Registration>;
-        let mut previous_target = None::<(u64, Viewport)>;
+        let mut previous = None;
+        let mut previous_target = None;
+        let mut cached_tree: Option<(FrameUpdate, Arc<image::RgbImage>)> = None;
         let mut screens = ScreenHistory::new(game);
-        let mut panel_tracker = vision::GuidePanelTracker::default();
+        let mut panels = vision::GuidePanelTracker::default();
         let workers = |tree: &TreeGeometry| {
             let positions: HashMap<_, _> = tree.world.iter().map(|n| (n.id, (n.x, n.y))).collect();
-            (
-                positions,
-                motion::RegistrationWorker::new(tree.world.clone(), game),
-                motion::ComparisonWorker::new(
-                    tree.world.clone(),
-                    tree.graph.clone(),
-                    mailbox.slot.lock().unwrap().guide_reference.clone(),
-                ),
-            )
+            let comparison = motion::ComparisonWorker::new(
+                tree.world.clone(),
+                tree.graph.clone(),
+                mailbox.slot.lock().unwrap().guide_reference.clone(),
+            );
+            (positions, comparison)
         };
         let (mut generation, initial) = mailbox.tree();
-        let (mut positions, mut acquisition, mut comparison) = workers(&initial);
-        let mut projection_paused = false;
-        let mut locked = false;
-        let mut last_error = Instant::now() - Duration::from_secs(10);
-        let mut timing_start = Instant::now();
-        let mut tracked_frames = 0u32;
-        let mut fast_samples = 0u32;
+        let (mut positions, mut comparison) = workers(&initial);
         let mut release_epoch = 0;
-        let debug_surface = std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some();
-        let (mut capture_total, mut tracking_total, mut publish_total) =
-            (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let mut last_error = Instant::now() - Duration::from_secs(10);
+        let debug = std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some();
         while Arc::strong_count(&mailbox) > 1 {
-            let step = releases.as_ref().map(|r| r.next(&mut release_epoch));
-            if step == Some(CaptureStep::Wait) {
-                continue;
+            let step = releases.next(&mut release_epoch);
+            if step == CaptureStep::Closed {
+                break;
             }
-            let (requested, tree_geometry) = mailbox.tree();
+            let (requested, geometry) = mailbox.tree();
             if requested != generation {
                 generation = requested;
-                (positions, acquisition, comparison) = workers(&tree_geometry);
+                (positions, comparison) = workers(&geometry);
                 previous = None;
                 tracker = None;
-                projection_paused = false;
             }
-            let world = &tree_geometry.world;
-            let started = Instant::now();
-            let mut capture_cost = Duration::ZERO;
-            let mut tracking_cost = Duration::ZERO;
-            let mut fast_frame = false;
-            let result: Result<FrameUpdate> = (|| {
-                // Window enumeration and screen-lock queries belong to the
-                // independent monitor. Reuse its fresh public observation
-                // instead of adding desktop round-trips to each pixel frame.
-                let (target, is_locked) = monitor
-                    .lock()
-                    .ok()
-                    .filter(|m| m.observed_at.elapsed() < Duration::from_millis(550))
-                    .map(|m| (m.target.clone(), m.locked))
-                    .unwrap_or((None, true));
-                locked = is_locked;
-                if locked || step == Some(CaptureStep::Clear) {
-                    return Ok(FrameUpdate::absent(locked));
-                }
-                let Some(target) = target.filter(|target| target.game == game) else {
-                    return Ok(FrameUpdate::absent(false));
-                };
-                if let Some(CaptureStep::Sample {
-                    target: expected, ..
-                }) = step
-                {
-                    if (target.id, target.viewport) != expected {
-                        return Ok(FrameUpdate::absent(false));
-                    }
-                }
-                if capture.is_none() {
-                    capture = Some(Capture::new()?);
-                }
-                let c = capture.as_ref().unwrap();
-                let key = (target.id, target.viewport);
-                if previous_target.map(|(id, _)| id) != Some(target.id) {
-                    screens.reset_window();
-                }
-                if previous_target != Some(key) {
-                    panel_tracker = vision::GuidePanelTracker::default();
-                    tracker = None;
-                    previous = None;
-                    acquisition.reset();
-                    comparison.reset();
-                    projection_paused = false;
-                    previous_target = Some(key);
-                }
-                // Sample desktop pixels directly at half resolution on large
-                // viewports. The precise projection is scaled back to native
-                // window coordinates; no game renderer or memory is hooked.
-                let sample = if target.viewport.width >= 1920 && target.viewport.height >= 1000 {
-                    2
-                } else {
-                    1
-                };
-                let capture_started = Instant::now();
-                let frame = c.capture_sampled(target, sample)?;
-                if debug_surface && releases.is_some() {
-                    eprintln!("Safe mode sampled game frame");
-                }
-                capture_cost = capture_started.elapsed();
-                let now = Instant::now();
-                let tracking_started = Instant::now();
-                let panels = panel_tracker.detect_for(&frame.image, game);
-                let detected =
-                    vision::passive_tree_surface_with_panels_for(&frame.image, panels, game);
-                let (tree, game_panel) = screens.observe(detected.is_some(), panels);
-                let tree_opening = screens.foreground_tree_opening();
-                let guide_cutouts = if game_panel.is_some() {
-                    vision::guide_tooltips_for(&frame.image, panels, game)
-                } else {
-                    Vec::new()
-                };
-                let surface = detected.unwrap_or_default();
-                let pointer = || {
-                    if tree && frame.target.focused && surface.tooltip_bounds(1., 1.).is_some() {
-                        c.pointer_in_game(&frame.target)
-                    } else {
-                        None
-                    }
-                };
-                // Registration can take time. The tooltip and pointer in a
-                // release capture must describe the same game interaction.
-                let released_pointer = releases.as_ref().and_then(|_| pointer());
-                let fast = if tree {
-                    tracker
-                        .as_mut()
-                        .and_then(|tracker| tracker.track_in(&frame.image, surface))
-                } else {
-                    None
-                };
-                tracking_cost = tracking_started.elapsed();
-                fast_frame = fast.is_some();
-                let size = frame.image.dimensions();
-                let empty = || FrameUpdate {
-                    target: Some(frame.target.clone()),
-                    tree,
-                    tree_opening,
-                    game_panel,
-                    guide_cutouts: guide_cutouts.clone(),
-                    captured_at: now,
-                    release_generation: None,
-                    size,
-                    surface,
-                    tooltip_pointer: None,
-                    tooltip_node: None,
-                    registration: None,
-                    nodes: Vec::new(),
-                    guide_evidence: None,
-                    known_endpoints: Vec::new(),
-                    active_links: BTreeSet::new(),
-                    locked: false,
-                };
-                if !tree || world.is_empty() {
-                    tracker = None;
-                    // Retain only a historical camera proposal for this
-                    // same window/viewport. No registrations or
-                    // allocation evidence are exposed on a closed tree.
-                    acquisition.reset();
-                    comparison.reset();
-                    projection_paused = false;
-                    return Ok(empty());
-                }
-
-                if !surface.can_project() {
-                    // The side controls prove the passive screen is
-                    // open. Preserve its web UI, but never publish
-                    // allocation or camera evidence from an unbounded
-                    // occlusion. Keep the old tracker only as a seed.
-                    if !projection_paused {
-                        acquisition.reset();
-                        comparison.reset();
-                        projection_paused = true;
-                    }
-                    let _ = acquisition.take_ready();
-                    return Ok(empty());
-                }
-                projection_paused = false;
-
-                let mut acquired = false;
-                let mut registration = fast;
-                // A historical acquisition is only a seed, not a frame
-                // to display. Validate it against the newest pixels before
-                // handing it to either of the presentation backends.
-                let ready = acquisition.take_ready();
-                if releases.is_some() && registration.is_none() {
-                    (registration, tracker) =
-                        motion::register_snapshot(&frame.image, world, previous, game);
-                    acquired = registration.is_some();
-                } else if releases.is_none() && registration.is_none() {
-                    if let Some(candidate) = ready {
-                        if let Some((reg, followed)) = candidate.follow(&frame.image) {
-                            tracker = followed;
-                            registration = Some(reg);
-                            acquired = true;
-                        }
-                    }
-                    if registration.is_none() {
-                        // A single LOD transition need not trigger a global
-                        // search. The tracker retains its verified seed
-                        // briefly but never returns it as a current frame.
-                        if tracker.as_ref().is_none_or(|t| !t.can_retry()) {
-                            if tracker.is_some() {
-                                // The camera is being recovered, not the
-                                // character reset. Keep recent allocation
-                                // evidence by public ID; never publish it
-                                // without a freshly verified transform.
-                                comparison.camera_lost();
-                            }
-                            tracker = None;
-                            acquisition.request(&frame.image, previous);
-                        }
-                        acquisition.record(&frame.image);
-                    }
-                }
-                let (nodes, known_endpoints, active_links) = if let Some(reg) =
-                    registration.as_ref()
-                {
-                    let (nodes, evidence_at) = if releases.is_some() {
-                        (
-                            comparison.project_once(&frame.image, reg, surface, now, &positions),
-                            now,
+            let (target, locked) = monitor
+                .lock()
+                .ok()
+                .filter(|m| m.observed_at.elapsed() < Duration::from_millis(550))
+                .map(|m| (m.target.clone(), m.locked))
+                .unwrap_or((None, true));
+            if step == CaptureStep::Reproject
+                && !cached_tree.as_ref().is_some_and(|(saved, _)| {
+                    !locked
+                        && !releases.hides_passives(saved)
+                        && saved.target.as_ref().zip(target.as_ref()).is_some_and(
+                            |(old, current)| {
+                                old.id == current.id
+                                    && old.viewport == current.viewport
+                                    && current.game == game
+                            },
                         )
-                    } else {
-                        (
-                            comparison.project(
-                                &frame.image,
-                                reg,
-                                surface,
-                                now,
-                                &positions,
-                                acquired,
-                            ),
-                            Instant::now(),
-                        )
-                    };
-                    let known =
-                        comparison.known_endpoints(&positions, reg, size, surface, evidence_at);
-                    (nodes, known, comparison.allocated_links(evidence_at))
-                } else {
-                    (Vec::new(), Vec::new(), BTreeSet::new())
-                };
-                if registration.is_some() {
-                    previous = registration;
-                }
-                if registration.is_some() {
-                    tracked_frames = tracked_frames.saturating_add(1);
-                }
-                let tooltip_pointer = registration.and_then(|_| {
-                    if releases.is_some() {
-                        released_pointer
-                    } else {
-                        pointer()
-                    }
-                });
-                let tooltip_node =
-                    tooltip_pointer
-                        .zip(registration.as_ref())
-                        .and_then(|(pointer, reg)| {
-                            comparison.poe2_tooltip_node(&frame.image, world, reg, surface, pointer)
-                        });
-                Ok(FrameUpdate {
-                    tooltip_pointer,
-                    tooltip_node,
-                    target: Some(frame.target),
-                    tree,
-                    tree_opening,
-                    game_panel,
-                    guide_cutouts,
-                    captured_at: now,
-                    release_generation: None,
-                    size,
-                    surface,
-                    registration,
-                    nodes,
-                    guide_evidence: comparison.guide_evidence.clone(),
-                    known_endpoints,
-                    active_links,
-                    locked: false,
                 })
-            })();
-            let mut frame = match result {
-                Ok(f) => f,
-                Err(error) => {
-                    previous = None;
-                    previous_target = None;
-                    tracker = None;
-                    acquisition.reset();
-                    comparison.reset();
-                    projection_paused = false;
-                    capture = None;
-                    if last_error.elapsed() > Duration::from_secs(5) {
-                        eprintln!("Game capture waiting: {error:#}");
-                        last_error = Instant::now();
-                    }
-                    FrameUpdate::absent(locked)
-                }
-            };
-            // A failed sample can also finish after a new drag began. Retire it
-            // with the old geometry so it cannot take the website off screen.
-            if let Some(CaptureStep::Sample { drag_epoch, .. }) = step {
-                if !frame.locked {
-                    frame.release_generation = Some(drag_epoch);
-                }
-            }
-            if releases
-                .as_ref()
-                .is_some_and(|r| !r.accept(release_epoch, &frame))
             {
                 continue;
             }
-            if frame.target.is_none() || !frame.tree {
-                if frame.target.is_none() {
-                    previous = None;
-                    previous_target = None;
+            let result: Result<FrameUpdate> = (|| {
+                let (mut update, image) = if step == CaptureStep::Reproject {
+                    cached_tree.as_ref().unwrap().clone()
+                } else {
+                    cached_tree = None;
+                    let CaptureStep::Sample {
+                        target: expected,
+                        camera_epoch,
+                    } = step
+                    else {
+                        capture = None;
+                        previous_target = None;
+                        return Ok(FrameUpdate::absent(locked));
+                    };
+                    let Some(target) = target
+                        .filter(|t| !locked && t.game == game && (t.id, t.viewport) == expected)
+                    else {
+                        return Ok(FrameUpdate::absent(locked));
+                    };
+                    if previous_target != Some(expected) {
+                        if previous_target.map(|(id, _)| id) != Some(target.id) {
+                            screens.reset_window();
+                        }
+                        panels = vision::GuidePanelTracker::default();
+                        tracker = None;
+                        previous = None;
+                        comparison.reset();
+                        previous_target = Some(expected);
+                    }
+                    if capture.is_none() {
+                        capture = Some(Capture::new()?);
+                    }
+                    let c = capture.as_ref().unwrap();
+                    let sampled = sample_game(
+                        c,
+                        target,
+                        game,
+                        &mut screens,
+                        &mut panels,
+                        camera_epoch,
+                        debug,
+                    )?;
+                    cached_tree = sampled.0.tree.then(|| sampled.clone());
+                    sampled
+                };
+                let surface = update.surface;
+                let size = update.size;
+                let now = update.captured_at;
+                if !update.tree || geometry.world.is_empty() {
+                    return Ok(update);
                 }
-                tracker = None;
-                acquisition.reset();
-                comparison.reset();
-                projection_paused = false;
-                // Release obsolete worker results as soon as they finish,
-                // including when the game/window is no longer visible.
-                let _ = acquisition.take_ready();
+                if !surface.can_project() {
+                    comparison.reset();
+                    return Ok(update);
+                }
+                let registration = tracker
+                    .as_mut()
+                    .and_then(|t| t.track_in(&image, surface))
+                    .or_else(|| {
+                        let (reg, next) =
+                            motion::register_snapshot(&image, &geometry.world, previous, game);
+                        tracker = next;
+                        reg
+                    });
+                if let Some(reg) = registration {
+                    previous = Some(reg);
+                    update.nodes = comparison.project_once(&image, &reg, surface, now, &positions);
+                    update.guide_evidence = comparison.guide_evidence.clone();
+                    update.known_endpoints =
+                        comparison.known_endpoints(&positions, &reg, size, surface, now);
+                    update.active_links = comparison.allocated_links(now);
+                    update.tooltip_node = update.tooltip_pointer.and_then(|p| {
+                        comparison.poe2_tooltip_node(&image, &geometry.world, &reg, surface, p)
+                    });
+                    update.registration = Some(reg);
+                } else {
+                    comparison.camera_lost(now);
+                }
+                Ok(update)
+            })();
+            let mut frame = result.unwrap_or_else(|error| {
+                if last_error.elapsed() > Duration::from_secs(5) {
+                    eprintln!("Game capture waiting: {error:#}");
+                    last_error = Instant::now();
+                }
+                FrameUpdate::absent(locked)
+            });
+            if let CaptureStep::Sample { camera_epoch, .. } = step {
+                if !frame.locked {
+                    frame.release_generation = Some(camera_epoch);
+                }
             }
-            let interval = if frame.tree {
-                Duration::from_millis(10)
-            } else if frame.game_panel.is_some() {
-                Duration::from_millis(90)
-            } else {
-                Duration::from_millis(250)
-            };
-            if fast_frame && frame.registration.is_some() {
-                fast_samples = fast_samples.saturating_add(1);
-                capture_total += capture_cost;
-                tracking_total += tracking_cost;
-                publish_total += frame.captured_at.elapsed();
+            if !releases.accept(release_epoch, &frame) {
+                continue;
+            }
+            if frame.target.is_none() {
+                previous = None;
+                previous_target = None;
+            }
+            if !frame.tree {
+                tracker = None;
+                comparison.reset();
             }
             if publish_frame(&mailbox, generation, frame) {
                 if let Some(proxy) = &wake {
                     let _ = proxy.send_event(UserEvent::FrameReady);
                 }
-            }
-            if timing_start.elapsed() > Duration::from_secs(5) {
-                if debug_surface && tracked_frames > 0 {
-                    let count = f64::from(fast_samples.max(1));
-                    eprintln!("Verified motion updates: {:.1} Hz · capture {:.1} ms · tracking {:.1} ms · publication age {:.1} ms · allocation scan {:.1} ms (async)",
-                        f64::from(tracked_frames)/timing_start.elapsed().as_secs_f64(),
-                        capture_total.as_secs_f64()*1000./count,tracking_total.as_secs_f64()*1000./count,
-                        publish_total.as_secs_f64()*1000./count,comparison.last_elapsed.as_secs_f64()*1000.);
-                }
-                timing_start = Instant::now();
-                tracked_frames = 0;
-                fast_samples = 0;
-                capture_total = Duration::ZERO;
-                tracking_total = Duration::ZERO;
-                publish_total = Duration::ZERO;
-            }
-            let remaining = remaining_frame_time(interval, started.elapsed());
-            if releases.is_none() && !remaining.is_zero() {
-                thread::sleep(remaining);
             }
         }
     });
@@ -1673,7 +1564,6 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             options.browser_bundle.is_some(),
         )?,
         options.planner_only,
-        options.safe,
         realm.url_for(game),
         Rc::clone(&reload),
     )?;
@@ -1690,7 +1580,6 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     });
     let releases = target_monitor
         .as_ref()
-        .filter(|_| options.safe)
         .map(|monitor| ReleaseCapture::start(game, monitor.clone()));
     let mut game_switch = GameSwitch::default();
     if !options.planner_only {
@@ -1698,7 +1587,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             game,
             frames.clone(),
             target_monitor.as_ref().unwrap().clone(),
-            releases.clone(),
+            Arc::clone(releases.as_ref().unwrap()),
             Some(event_loop.create_proxy()),
         );
     }
@@ -1719,6 +1608,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     let mut guide_sync = GuideSync::new();
     let mut guide_needs_sync = false;
     let mut guide_import = GuideImport::default();
+    let mut trade = TradeSearch::default();
     let mut guide_presentation = GuidePresentation::default();
     let mut last_status = String::new();
 
@@ -1839,17 +1729,14 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 planning.on_evaluation(id,value);frame_dirty=true;
             }
             Event::UserEvent(UserEvent::Website(Message::PlanNode{id,x,y,revision,frame_generation}))=>{
-                if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
-                    gate.request(target);
-                }
                 let dims=platform::logical_size(&window);
                 planning.queue_click(id,x,y,revision,frame_generation,snapshot.as_ref(),&frame,dims,selection.as_ref(),trees.active.graph.as_deref());
                 frame_dirty=true;
             }
-            Event::UserEvent(UserEvent::Website(Message::InputRelease)) => {
+            Event::UserEvent(UserEvent::Website(Message::InputRelease { wheel })) => {
                 if visible && authentication.is_none() {
                     if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
-                        gate.request(target);
+                        gate.request(target, wheel);
                     }
                 }
             }
@@ -1894,6 +1781,9 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             }
             Event::UserEvent(UserEvent::Website(Message::Close)) => {
                 *flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::Website(Message::ItemTrade { game:requested,request,item })) => {
+                if requested == game && visible && authentication.is_none() { trade.start(request,game,item); }
             }
             Event::UserEvent(UserEvent::Website(Message::ReportBug)) => {
                 if visible && authentication.is_none() {
@@ -1948,6 +1838,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 frame_dirty = true;
             }
             Event::MainEventsCleared => {
+                if let Some(script) = trade.finish() { let _ = view.evaluate_script(&script); }
                 if let Some(script) = guide_import.poll() {
                     let _ = view.evaluate_script(&script);
                 }
@@ -1979,6 +1870,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     request_browser_reload(&view, &reload, ReloadAction::Reopen);
                 }
                 if trees.follow(selection.as_ref(), &frames, &mut frame, &mut planning) {
+                    if let Some(gate)=&releases { gate.reproject_tree(); }
                     guide_needs_sync = true;
                     frame_dirty = true;
                 }
@@ -2315,13 +2207,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn release_capture_is_opt_in() {
-        assert!(!Options::parse(std::iter::empty()).unwrap().safe);
-        assert!(
-            Options::parse([OsString::from("--safe")].into_iter())
-                .unwrap()
-                .safe
-        );
+    fn default_and_legacy_safe_flag_both_launch_the_overlay() {
+        for args in [vec![], vec![OsString::from("--safe")]] {
+            let options = Options::parse(args.into_iter()).unwrap();
+            assert!(!options.planner_only && options.capture.is_none());
+        }
+        assert!(Options::parse([OsString::from("--unsafe")].into_iter()).is_err());
     }
 
     #[test]
@@ -2521,19 +2412,6 @@ mod tests {
         wait_for_frame(&frames, Duration::from_secs(1));
         assert!(take_frame(&frames).is_some());
         assert!(started.elapsed() < Duration::from_millis(500));
-    }
-    #[test]
-    fn capture_scheduler_does_not_underflow_on_an_overrun() {
-        let interval = Duration::from_millis(16);
-        assert_eq!(
-            remaining_frame_time(interval, Duration::from_millis(15)),
-            Duration::from_millis(1)
-        );
-        assert_eq!(remaining_frame_time(interval, interval), Duration::ZERO);
-        assert_eq!(
-            remaining_frame_time(interval, Duration::from_millis(17)),
-            Duration::ZERO
-        );
     }
     #[test]
     fn an_unseen_branch_cannot_restore_an_entire_allocated_path_to_the_game_guide() {

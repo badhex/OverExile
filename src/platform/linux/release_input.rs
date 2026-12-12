@@ -60,6 +60,7 @@ struct GameListener {
     armed: bool,
     pointer_inside: bool,
     held: HashSet<(xinput::DeviceId, u32)>,
+    keys: HashSet<(xinput::DeviceId, u32)>,
     positions: HashMap<xinput::DeviceId, PointerPosition>,
     dragging: bool,
 }
@@ -68,6 +69,7 @@ struct GameListener {
 struct PointerPosition {
     axes: [Option<(i32, u32)>; 2],
     entered_at: Option<(i32, i32)>,
+    scroll_axes: Vec<(u16, (i32, u32))>,
 }
 
 fn mask(deviceid: xinput::DeviceId, events: XIEventMask) -> xinput::EventMask {
@@ -125,6 +127,10 @@ impl GameListener {
                     if let Some(value) = position.axes.get_mut(usize::from(axis.number)) {
                         *value = Some((axis.value.integral, axis.value.frac));
                     }
+                    if device.classes.iter().any(|c| matches!(&c.data,
+                        xinput::DeviceClassData::Scroll(scroll) if scroll.number == axis.number && scroll.scroll_type == xinput::ScrollType::VERTICAL)) {
+                        position.scroll_axes.push((axis.number, (axis.value.integral, axis.value.frac)));
+                    }
                 }
             }
             positions.insert(device.deviceid, position);
@@ -156,6 +162,18 @@ impl GameListener {
                 .reply()?
                 .child;
         }
+        // Button ownership must be known before the press that activates
+        // this window. Accept only starts under its pointer, and require
+        // focus before reporting any interaction to the capture scheduler.
+        connection
+            .xinput_xi_select_events(
+                root,
+                &[mask(
+                    seat.deviceid,
+                    XIEventMask::RAW_BUTTON_PRESS | XIEventMask::RAW_BUTTON_RELEASE,
+                )],
+            )?
+            .check()?;
         let mut listener = Self {
             connection,
             window,
@@ -166,6 +184,7 @@ impl GameListener {
             armed: false,
             pointer_inside: under_pointer == window,
             held: HashSet::new(),
+            keys: HashSet::new(),
             positions,
             dragging: false,
         };
@@ -179,19 +198,13 @@ impl GameListener {
             // attached-device button press can give this client an implicit grab.
             // Observe seat edges and qualify presses using the game's enter/leave
             // events. This also keeps the matching release when a drag exits it.
-            let (keys, buttons) = if self.focused {
-                (
-                    XIEventMask::RAW_KEY_RELEASE,
-                    XIEventMask::RAW_BUTTON_PRESS | XIEventMask::RAW_BUTTON_RELEASE,
-                )
+            let keys = if self.focused {
+                XIEventMask::RAW_KEY_PRESS | XIEventMask::RAW_KEY_RELEASE
             } else {
-                (XIEventMask::default(), XIEventMask::default())
+                XIEventMask::default()
             };
             self.connection
-                .xinput_xi_select_events(
-                    self.root,
-                    &[mask(self.keyboard, keys), mask(self.pointer, buttons)],
-                )?
+                .xinput_xi_select_events(self.root, &[mask(self.keyboard, keys)])?
                 .check()?;
             self.armed = self.focused;
         }
@@ -204,6 +217,7 @@ impl GameListener {
         activity: &mut ReleaseActivity,
     ) {
         canceled.extend(self.held.drain());
+        self.keys.clear();
         self.dragging = false;
         *activity = ReleaseActivity::default();
     }
@@ -250,26 +264,40 @@ impl GameListener {
                         self.dragging = !self.held.is_empty();
                     }
                 }
+                Event::XinputRawKeyPress(e) if self.focused => {
+                    if !e.flags.contains(xinput::KeyEventFlags::KEY_REPEAT) {
+                        self.keys.insert((e.sourceid, e.detail));
+                    }
+                }
                 Event::XinputRawKeyRelease(e) if self.focused => {
-                    activity.released |= !e.flags.contains(xinput::KeyEventFlags::KEY_REPEAT);
+                    activity.released |= !e.flags.contains(xinput::KeyEventFlags::KEY_REPEAT)
+                        && self.keys.remove(&(e.sourceid, e.detail));
                 }
                 Event::XinputRawButtonPress(e)
-                    if self.focused && (self.pointer_inside || !self.held.is_empty()) =>
+                    if self.pointer_inside || (self.focused && !self.held.is_empty()) =>
                 {
-                    if mouse_button(e.detail, e.flags) {
+                    if matches!(e.detail, 4 | 5)
+                        && !e
+                            .flags
+                            .contains(xinput::PointerEventFlags::POINTER_EMULATED)
+                    {
+                        activity.wheel |= self.focused && self.pointer_inside;
+                    } else if mouse_button(e.detail, e.flags) {
                         canceled.remove(&(e.sourceid, e.detail));
                         self.held.insert((e.sourceid, e.detail));
                     }
                 }
-                Event::XinputRawButtonRelease(e) if self.focused => {
+                Event::XinputRawButtonRelease(e) => {
                     if self.held.remove(&(e.sourceid, e.detail)) {
-                        activity.released = true;
+                        activity.released |= self.focused;
                         self.dragging &= !self.held.is_empty();
                     }
                 }
                 Event::XinputButtonRelease(e) if self.focused && self.pointer_inside => {
                     activity.released |= mouse_button(e.detail, e.flags)
+                        && self.held.remove(&(e.sourceid, e.detail))
                         && !canceled.contains(&(e.sourceid, e.detail));
+                    self.dragging &= !self.held.is_empty();
                     let point = (e.root_x >> 16, e.root_y >> 16);
                     if check_entry.take().is_some_and(|entry| entry != point) {
                         activity.drag_started = true;
@@ -277,12 +305,29 @@ impl GameListener {
                     }
                 }
                 Event::XinputMotion(e)
-                    if e.valuator_mask.first().is_some_and(|axes| axes & 3 != 0)
-                        && !e
-                            .flags
-                            .contains(xinput::PointerEventFlags::POINTER_EMULATED) =>
+                    if !e
+                        .flags
+                        .contains(xinput::PointerEventFlags::POINTER_EMULATED) =>
                 {
                     if let Some(position) = self.positions.get_mut(&e.sourceid) {
+                        // XWayland can replay the valuators at the first pointer
+                        // position after a surface crossing, including scrolling
+                        // that happened on the other surface. Rebase that sample.
+                        let entry_motion = position.entered_at.is_some()
+                            && e.valuator_mask.first().is_some_and(|axes| axes & 3 != 0);
+                        for (number, last) in &mut position.scroll_axes {
+                            if let Some(value) = valuator(&e.valuator_mask, &e.axisvalues, *number)
+                            {
+                                activity.wheel |= !entry_motion
+                                    && self.focused
+                                    && self.pointer_inside
+                                    && *last != value;
+                                *last = value;
+                            }
+                        }
+                        if !e.valuator_mask.first().is_some_and(|axes| axes & 3 != 0) {
+                            continue;
+                        }
                         let moved = position_changed(&mut position.axes, &e);
                         let entry = position.entered_at.take();
                         if self.focused && !self.held.is_empty() && !self.dragging {
@@ -330,6 +375,19 @@ impl GameListener {
 
 fn mouse_button(detail: u32, flags: xinput::PointerEventFlags) -> bool {
     matches!(detail, 1..=3 | 8..) && !flags.contains(xinput::PointerEventFlags::POINTER_EMULATED)
+}
+
+/// XI2 packs only the axes identified by the mask into the value array.
+fn valuator(mask: &[u32], values: &[xinput::Fp3232], number: u16) -> Option<(i32, u32)> {
+    let word = usize::from(number / 32);
+    let bit = 1u32 << (number % 32);
+    let bits = *mask.get(word)?;
+    if bits & bit == 0 {
+        return None;
+    }
+    let preceding: u32 = mask[..word].iter().map(|m| m.count_ones()).sum();
+    let value = values.get((preceding + (bits & (bit - 1)).count_ones()) as usize)?;
+    Some((value.integral, value.frac))
 }
 
 fn position_changed(position: &mut [Option<(i32, u32)>; 2], motion: &xinput::MotionEvent) -> bool {
@@ -394,6 +452,28 @@ mod tests {
             "fixture input requires a private Xvfb server"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_vertical_scroll_axis_uses_its_packed_valuator_position() {
+        let axes = [1 | (1 << 29), 1 << 3];
+        let values = [
+            xinput::Fp3232 {
+                integral: 1,
+                frac: 0,
+            },
+            xinput::Fp3232 {
+                integral: 2,
+                frac: 0,
+            },
+            xinput::Fp3232 {
+                integral: -1,
+                frac: 0x80000000,
+            },
+        ];
+        assert_eq!(valuator(&axes, &values, 35), Some((-1, 0x80000000)));
+        assert_eq!(valuator(&axes, &values, 3), None);
+        assert_eq!(valuator(&axes, &values[..2], 35), None);
     }
 
     #[test]
@@ -477,9 +557,25 @@ mod tests {
         let poll = |input: &mut ReleaseInput, window: Option<Window>| -> Result<bool> {
             Ok(observe(input, window)?.released)
         };
-        focus(child)?;
+        // An activating press can precede FocusIn. The first drag after
+        // switching back from the planner must work before any prior click.
+        focus(other)?;
         point(child)?;
         let mut input = ReleaseInput::new()?;
+        assert!(!poll(&mut input, Some(game))?);
+        send(BUTTON_PRESS_EVENT, 1)?;
+        focus(child)?;
+        c.xtest_fake_input(xproto::MOTION_NOTIFY_EVENT, 0, 0, root, 70, 60, 0)?
+            .check()?;
+        let first_drag = observe(&mut input, Some(game))?;
+        assert!(
+            first_drag.drag_started && first_drag.dragging && !first_drag.released,
+            "activating drag: {first_drag:?}"
+        );
+        send(BUTTON_RELEASE_EVENT, 1)?;
+        assert!(poll(&mut input, Some(game))?);
+        received()?;
+        point(child)?;
         assert!(!poll(&mut input, Some(game))?);
         tap()?;
         assert!(poll(&mut input, Some(game))?, "tap completed between polls");
@@ -499,11 +595,31 @@ mod tests {
                 [(BUTTON_PRESS_EVENT, child), (BUTTON_RELEASE_EVENT, child)]
             );
         }
-        for wheel in 4..=7 {
-            click(wheel)?;
+        for wheel in [4, 5] {
+            send(BUTTON_PRESS_EVENT, wheel)?;
+            let tick = observe(&mut input, Some(game))?;
+            assert_ne!(tick, ReleaseActivity::default(), "vertical wheel {wheel}");
+            assert!(!tick.drag_started && !tick.dragging);
+            send(BUTTON_RELEASE_EVENT, wheel)?;
+            assert_eq!(
+                observe(&mut input, Some(game))?,
+                ReleaseActivity::default(),
+                "one refresh per detent"
+            );
+            assert_eq!(
+                received()?,
+                [(BUTTON_PRESS_EVENT, child), (BUTTON_RELEASE_EVENT, child)]
+            );
+        }
+        for tilt in [6, 7] {
+            click(tilt)?;
         }
         point(game)?;
-        assert!(!poll(&mut input, Some(game))?, "scroll and motion");
+        assert_eq!(
+            observe(&mut input, Some(game))?,
+            ReleaseActivity::default(),
+            "horizontal scroll and hover"
+        );
         received()?;
 
         send(KEY_PRESS_EVENT, 38)?;
@@ -525,6 +641,12 @@ mod tests {
         assert!(poll(&mut input, Some(game))?);
 
         point(other)?;
+        click(4)?;
+        assert_eq!(
+            observe(&mut input, Some(game))?,
+            ReleaseActivity::default(),
+            "wheel in an unrelated window"
+        );
         click(1)?;
         assert!(
             !poll(&mut input, Some(game))?,

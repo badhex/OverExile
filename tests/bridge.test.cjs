@@ -9,27 +9,68 @@ const bridgePath = path.join(__dirname, '../assets/bridge.js');
 const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
-test('safe mode reports only trusted key and mouse releases from the planner', () => {
+test('panel opacity is independent, bounded and defaults to full opacity for older profiles', () => {
+  const {panelOpacity}=load();
+  const defaults={left:100,right:100,version:100,build:100,tabs:100,tree:100};
+  for (const raw of [null,'{}','null','[]','broken']) assert.deepEqual(panelOpacity(raw),defaults);
+  assert.deepEqual(panelOpacity('{"left":-3,"right":28.7,"tabs":140,"build":"10","other":0}'),
+    {...defaults,left:0,right:29});
+});
+
+test('item trade uses the selected game league and only unambiguous catalogue affixes', () => {
+  const {tradeLeague,tradeStats}=load();
+  const store={getItem:key=>key==='se:lab:trade'?'{"league":"Legacy","leagues":{"poe2":"Hardcore"}}':null};
+  assert.equal(tradeLeague(store,'poe2'), 'Hardcore');
+  assert.equal(tradeLeague(store,'poe1'), 'Legacy');
+  assert.equal(tradeLeague(store,'poe2','Standard'), 'Standard');
+  assert.equal(tradeLeague({getItem:()=>null},'poe1'), null);
+  const mods=[{id:'explicit.stat_1',t:'+# to maximum Life'},{id:'implicit.stat_2',t:'+# to maximum Life'},
+    {id:'explicit.stat_3',t:'Adds # to # Cold Damage'},{id:'explicit.stat_4',t:'+# to Dexterity'},
+    {id:'explicit.stat_5',t:'+# to Dexterity'}];
+  assert.deepEqual(tradeStats(mods,[['explicit','+40 to maximum Life'],['implicit','+10 to maximum Life'],
+    ['explicit','+40 to maximum Life'],['explicit','Adds 4 to 8 Cold Damage'],['explicit','+20 to Dexterity']]),
+    [{id:'explicit.stat_1',value:{min:40}},{id:'implicit.stat_2',value:{min:10}},{id:'explicit.stat_3'}]);
+});
+
+test('safe mode reports trusted releases and vertical wheel input once from the planner', () => {
   const listeners = new Map(), releases = [];
-  load().listenForReleases({
+  const win={
     addEventListener(type, callback, options) {
       assert.deepEqual(options, {capture:true, passive:true});
       listeners.set(type, callback);
     }
-  }, (...args) => releases.push(args));
-  const fire = (type, fields) => listeners.get(type)({type,...fields});
-  assert.deepEqual([...listeners.keys()].sort(), ['keyup', 'mouseup', 'pointerup']);
+  };
+  load().listenForReleases(win, (...args) => releases.push(args));
+  const fire = (type, fields) => listeners.get(type)?.({type,...fields});
+  for (const type of ['mouseover','pointermove','mousemove','focus','input','click'])
+    fire(type,{isTrusted:true});
   fire('keyup', {isTrusted:false});
   fire('mouseup', {isTrusted:false});
   fire('pointerup', {isTrusted:false, pointerType:'mouse'});
   fire('keyup', {isTrusted:true, repeat:true});
-  assert.equal(releases.length, 0);
+  fire('wheel', {isTrusted:false, deltaY:-120});
+  fire('wheel', {isTrusted:true, deltaX:120, deltaY:0});
+  fire('wheel', {isTrusted:true, deltaY:2, momentum:true});
   fire('keyup', {isTrusted:true, key:'a'});
+  fire('mouseup', {isTrusted:true, button:0});
+  fire('keydown', {isTrusted:true, key:'a'});
+  fire('blur', {isTrusted:true, target:win});
+  fire('keyup', {isTrusted:true, key:'a'});
+  assert.equal(releases.length, 0);
+  fire('keydown', {isTrusted:true, key:'a'});
+  fire('keyup', {isTrusted:true, key:'a'});
+  fire('pointerdown', {isTrusted:true, pointerType:'mouse', button:0});
+  fire('mousedown', {isTrusted:true, button:0});
   fire('pointerup', {isTrusted:true, pointerType:'mouse', button:0, timeStamp:10});
-  fire('mouseup', {isTrusted:true, button:0, timeStamp:10});
+  fire('mouseup', {isTrusted:true, button:0, timeStamp:12});
+  fire('pointerdown', {isTrusted:true, pointerType:'mouse', button:0});
+  fire('pointercancel', {isTrusted:true, pointerType:'mouse'});
   fire('pointerup', {isTrusted:true, pointerType:'mouse', button:0, timeStamp:18});
+  fire('mousedown', {isTrusted:true, button:2});
   fire('mouseup', {isTrusted:true, button:2, timeStamp:22});
-  assert.deepEqual(releases, [[], [], [], []]);
+  fire('wheel', {isTrusted:true, deltaY:-120});
+  fire('wheel', {isTrusted:true, deltaY:0.25});
+  assert.deepEqual(releases, [[false], [false], [false], [true], [true]]);
 });
 
 test('only a drag starting on a tree surface hides highlights; mouse-up ends it before refreshing', () => {
