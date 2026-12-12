@@ -56,7 +56,7 @@ In PoE2, open **Passive Skills** and use the **Build Planner** button at the upp
 
 PoE2 saves each character’s guide choice on exit. Leave OverExile running in the tray, or start it before the game. Once its guide exists, OverExile sets **Active Build** for the next launch if exactly one character has a saved guide entry. For a new character or a profile with several entries, launch OverExile with `--guide-character "CharacterName"`. This targets that character and preserves the others. The in-game picker applies a choice immediately during a session.
 
-To show only the remaining branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. This is off by default. OverExile keeps the allocated connectors between unfinished nodes in each weapon set. Solved Exile keeps the full tree.
+To show the remaining branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. This is off by default. Each remaining branch keeps its first connection to the allocated tree. OverExile keeps a longer allocated path when it has seen unfinished branches at both ends in the same weapon set. Solved Exile keeps the full tree.
 
 | Default highlight | Meaning |
 | --- | --- |
