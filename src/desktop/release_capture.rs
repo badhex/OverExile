@@ -8,6 +8,8 @@ use std::{
 
 // Sample after the game has had a chance to present the released input.
 const SETTLE: Duration = Duration::from_millis(40);
+// A closed tree may still be loading when the game receives the release.
+const PANEL_OPEN_SETTLE: Duration = Duration::from_millis(650);
 // Wait for the zoom animation and successive detents before taking one frame.
 const ZOOM_SETTLE: Duration = Duration::from_millis(140);
 type Target = (u64, Viewport);
@@ -28,6 +30,9 @@ struct Schedule {
     target: Option<Target>,
     epoch: u64,
     due: Option<Instant>,
+    // First and latest game releases waiting for a panel to finish opening.
+    // Holding the first deadline keeps repeated input from postponing it forever.
+    opening: Option<(Instant, Instant)>,
     tree_open: bool,
     game_dragging: bool,
     planner_dragging: bool,
@@ -38,6 +43,7 @@ impl Schedule {
     fn clear(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.due = None;
+        self.opening = None;
         self.reproject = false;
         self.tree_open = false;
         self.game_dragging = false;
@@ -56,11 +62,15 @@ impl Schedule {
 
     fn release(&mut self, target: Target, now: Instant, wheel: bool) {
         if self.target == Some(target) && !(self.tree_open && self.dragging()) {
+            let due = now + if wheel { ZOOM_SETTLE } else { SETTLE };
             if wheel {
                 // An older frame may still be registering in the previous camera.
                 self.camera_epoch = self.camera_epoch.wrapping_add(1);
+                if let Some((first, latest)) = &mut self.opening {
+                    *first = (*first).max(due);
+                    *latest = (*latest).max(due);
+                }
             }
-            let due = now + if wheel { ZOOM_SETTLE } else { SETTLE };
             self.due = Some(self.due.map_or(due, |pending| due.max(pending)));
         }
     }
@@ -73,6 +83,7 @@ impl Schedule {
         self.camera_epoch = self.camera_epoch.wrapping_add(1);
         if self.tree_open {
             self.due = None;
+            self.opening = None;
         }
     }
 
@@ -84,7 +95,11 @@ impl Schedule {
             self.start_drag();
         }
         self.game_dragging = activity.dragging;
-        if activity.released || activity.wheel {
+        if activity.released && !activity.wheel && !self.tree_open && !self.dragging() {
+            let due = now + PANEL_OPEN_SETTLE;
+            let (_, latest) = self.opening.get_or_insert((due, due));
+            *latest = due;
+        } else if activity.released || activity.wheel {
             self.release(target, now, activity.wheel);
         }
     }
@@ -102,6 +117,13 @@ impl Schedule {
         self.dragging() || self.camera_epoch != captured_camera_epoch
     }
 
+    fn deadline(&self) -> Option<Instant> {
+        self.due
+            .into_iter()
+            .chain(self.opening.map(|(first, _)| first))
+            .min()
+    }
+
     fn next(&mut self, seen: &mut u64, now: Instant) -> CaptureStep {
         if self.closed {
             return CaptureStep::Closed;
@@ -111,8 +133,13 @@ impl Schedule {
             return CaptureStep::Clear;
         }
         if let Some(target) = self.target {
-            if self.due.is_some_and(|due| now >= due) {
-                self.due = None;
+            if self.deadline().is_some_and(|due| now >= due) {
+                if self.due.is_some_and(|due| now >= due) {
+                    self.due = None;
+                }
+                if let Some((_, latest)) = self.opening.filter(|(first, _)| now >= *first) {
+                    self.opening = (latest > now).then_some((latest, latest));
+                }
                 self.reproject = false;
                 return CaptureStep::Sample {
                     target,
@@ -120,7 +147,7 @@ impl Schedule {
                 };
             }
         }
-        if self.due.is_none() && !self.dragging() && std::mem::take(&mut self.reproject) {
+        if self.deadline().is_none() && !self.dragging() && std::mem::take(&mut self.reproject) {
             return CaptureStep::Reproject;
         }
         CaptureStep::Wait
@@ -269,7 +296,7 @@ impl ReleaseCapture {
             if step != CaptureStep::Wait {
                 return step;
             }
-            state = if let Some(due) = state.due {
+            state = if let Some(due) = state.deadline() {
                 self.changed
                     .wait_timeout(state, due.saturating_duration_since(now))
                     .unwrap()
@@ -284,6 +311,143 @@ impl ReleaseCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_the_tree_waits_for_a_slow_panel_and_spends_only_the_released_input() {
+        let target = (
+            7,
+            Viewport {
+                x: 0,
+                y: 0,
+                width: 900,
+                height: 600,
+            },
+        );
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        let mut epoch = 0;
+        schedule.observe(Some(target));
+        assert_eq!(schedule.next(&mut epoch, now), CaptureStep::Clear);
+        schedule.game_input(
+            target,
+            ReleaseActivity {
+                released: true,
+                ..Default::default()
+            },
+            now,
+        );
+        // The old game scene is still on screen during the opening animation.
+        assert_eq!(
+            schedule.next(&mut epoch, now + Duration::from_millis(300)),
+            CaptureStep::Wait
+        );
+        assert!(matches!(
+            schedule.next(&mut epoch, now + Duration::from_millis(700)),
+            CaptureStep::Sample { .. }
+        ));
+        assert_eq!(
+            schedule.next(&mut epoch, now + Duration::from_secs(30)),
+            CaptureStep::Wait
+        );
+    }
+
+    #[test]
+    fn a_wheel_turn_while_the_tree_opens_waits_for_the_zoom() {
+        let target = (
+            7,
+            Viewport {
+                x: 0,
+                y: 0,
+                width: 900,
+                height: 600,
+            },
+        );
+        let mut state = Schedule::default();
+        let mut epoch = 0;
+        let now = Instant::now();
+        state.observe(Some(target));
+        assert_eq!(state.next(&mut epoch, now), CaptureStep::Clear);
+        state.game_input(
+            target,
+            ReleaseActivity {
+                released: true,
+                ..Default::default()
+            },
+            now,
+        );
+        let zoom = now + PANEL_OPEN_SETTLE - Duration::from_millis(20);
+        state.game_input(
+            target,
+            ReleaseActivity {
+                wheel: true,
+                ..Default::default()
+            },
+            zoom,
+        );
+        assert_eq!(
+            state.next(&mut epoch, now + PANEL_OPEN_SETTLE),
+            CaptureStep::Wait
+        );
+        assert!(matches!(
+            state.next(&mut epoch, zoom + ZOOM_SETTLE),
+            CaptureStep::Sample { .. }
+        ));
+        assert_eq!(
+            state.next(&mut epoch, now + Duration::from_secs(2)),
+            CaptureStep::Wait
+        );
+    }
+
+    #[test]
+    fn repeated_releases_keep_an_opening_deadline_and_target_changes_cancel_it() {
+        let target = (
+            9,
+            Viewport {
+                x: 0,
+                y: 0,
+                width: 900,
+                height: 600,
+            },
+        );
+        let now = Instant::now();
+        let release = ReleaseActivity {
+            released: true,
+            ..Default::default()
+        };
+        let mut state = Schedule::default();
+        let mut epoch = 0;
+        state.observe(Some(target));
+        assert_eq!(state.next(&mut epoch, now), CaptureStep::Clear);
+        for elapsed in [0, 100, 350, 600] {
+            state.game_input(target, release, now + Duration::from_millis(elapsed));
+        }
+        assert!(matches!(
+            state.next(&mut epoch, now + PANEL_OPEN_SETTLE),
+            CaptureStep::Sample { .. }
+        ));
+        // The last release can be the one that opened the tree just before that capture.
+        assert!(matches!(
+            state.next(
+                &mut epoch,
+                now + Duration::from_millis(600) + PANEL_OPEN_SETTLE
+            ),
+            CaptureStep::Sample { .. }
+        ));
+        assert_eq!(
+            state.next(&mut epoch, now + Duration::from_secs(2)),
+            CaptureStep::Wait
+        );
+        state.game_input(target, release, now + Duration::from_secs(3));
+        state.observe(None);
+        assert_eq!(
+            state.next(&mut epoch, now + Duration::from_secs(4)),
+            CaptureStep::Clear
+        );
+        assert_eq!(
+            state.next(&mut epoch, now + Duration::from_secs(5)),
+            CaptureStep::Wait
+        );
+    }
 
     #[test]
     fn a_drag_retires_in_flight_geometry_until_its_mouse_up_is_captured() {
