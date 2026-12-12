@@ -657,8 +657,9 @@ mod tests {
             "button in an unrelated window"
         );
         tap()?;
+        let key = observe(&mut input, Some(game))?;
         assert!(
-            poll(&mut input, Some(game))?,
+            key.released && key.key_released,
             "focused key with pointer outside"
         );
         point(child)?;

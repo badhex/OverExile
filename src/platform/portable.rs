@@ -413,9 +413,10 @@ mod tests {
         input.key(38, true);
         input.key(38, true);
         input.key(38, false);
-        assert!(input.take_activity().released);
+        let key = input.take_activity();
+        assert!(key.released && key.key_released);
         input.key(38, false);
-        assert!(!input.take_activity().released);
+        assert_eq!(input.take_activity(), ReleaseActivity::default());
         let at = [10., 20.];
         input.moved(at, true);
         assert!(!input.take_activity().drag_started);
@@ -434,7 +435,7 @@ mod tests {
         assert!(partial.dragging && !partial.released);
         input.release_buttons(2, false);
         let last = input.take_activity();
-        assert!(!last.dragging && last.released);
+        assert!(!last.dragging && last.released && !last.key_released);
         input.release_buttons(2, false);
         assert!(!input.take_activity().released);
 
