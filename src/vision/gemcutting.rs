@@ -7,8 +7,6 @@ pub struct GemcuttingPanel {
     pub left: f64,
     pub right: f64,
     pub top: f64,
-    /// Top-left of the Skills guide button, to the right of the gem search field.
-    pub launcher: [f64; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -24,10 +22,6 @@ impl Frame {
             left: ((self.center - 394. * self.unit) / f64::from(width)).clamp(0., 1.),
             right: ((self.center + 284. * self.unit) / f64::from(width)).clamp(0., 1.),
             top: (self.title_y / f64::from(height)).clamp(0., 1.),
-            launcher: [
-                ((self.center + 100. * self.unit) / f64::from(width)).clamp(0., 1.),
-                ((self.title_y + 583. * self.unit) / f64::from(height)).clamp(0., 1.),
-            ],
         }
     }
 
@@ -240,10 +234,8 @@ mod tests {
             let center = f64::from(w) / 2.;
             assert!((panel.left * f64::from(w) - (center - 394. * unit)).abs() < 12. * unit);
             assert!((panel.right * f64::from(w) - (center + 284. * unit)).abs() < 10. * unit);
-            let [x, y] = panel.launcher;
-            assert!((x * f64::from(w) - (center + 100. * unit)).abs() < 4. * unit);
             let title = f64::from(h) / 2. - 320. * unit;
-            assert!((y * f64::from(h) - (title + 583. * unit)).abs() < 12. * unit);
+            assert!((panel.top * f64::from(h) - title).abs() < 12. * unit);
             assert!(detect(&RgbImage::new(w, h), None).is_none());
         }
     }

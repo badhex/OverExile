@@ -33,11 +33,11 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     def test_id(name):
         return '[data-testid=' + json.dumps(name) + ']'
 
-    def state(mode, tree, kind=None):
+    def state(mode, tree, kind=None, *, timeout=8):
         def matching():
             body = snapshot()
             return body and body['mode'] == mode and body['tree'] is tree and body.get('game_panel') == kind
-        wait_until(matching, f'Expected mode={mode}, tree={tree}, game_panel={kind}')
+        wait_until(matching, f'Expected mode={mode}, tree={tree}, game_panel={kind}', timeout)
 
     def context(kind, opposite_edge=None, *, both=False, tree=False):
         edges = {'inventory': .65, 'skills': .35}
@@ -340,6 +340,21 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
         })()""")
 
     wait_until(stacked_skills, 'Skill groups must stack vertically at the width of the guide')
+    door = '#tabpanel-skills ' + test_id('skill-set-door')
+    original_top = rect(door)[1]
+    for stage, first_skill in [(2, 'Spark'), (1, 'Lightning Arrow')]:
+        checked_click(door)
+        checked_click(test_id(f'skillset-rail-{stage}'))
+        wait_until(lambda: evaluate("document.querySelector('#tabpanel-skills [data-head-skill]')?.textContent")
+                   == first_skill, f'The game guide did not switch to {first_skill}')
+        expected_id = 'Metadata/Items/Gems/SkillGem' + first_skill.replace(' ', '')
+        wait_until(lambda: ((snapshot().get('build') or {}).get('skills') or [{}])[0].get('id') == expected_id,
+                   f'The native Gemcutting export did not switch to {first_skill}', 25)
+        if stage == 1:
+            entangle = next(skill for skill in snapshot()['build']['skills']
+                            if skill['id'] == 'Metadata/Items/Gem/SkillGemEntangle')
+            assert 'Metadata/Items/Gems/SupportGemArcaneTempo' in entangle['support_skills']
+        assert rect(door)[1] == original_top, 'Switching skill sets moved the dropdown'
     # With just Skills open, the wider popup crosses the site's two-column
     # breakpoint. Check the actual cards and native regions at that width.
     evaluate("window.__overexile.setGamePanel({kind:'skills',anchor:[.341,.836],edge:.345})")
@@ -377,50 +392,38 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     passthrough(260, 540, 'Native skills panel')
     screenshot().save(root / 'qa-guide-skills.png')
 
-    for left, right, edge in ((.72, 1., .72), (0., .19, .19)):
-        anchor = [.58, .86]
-        picker = {'kind': 'skills', 'anchor': anchor, 'edge': edge,
-                  'gemcutting_space': [left, right]}
-        evaluate('window.__overexile.setGamePanel(' + json.dumps(picker) + ')')
-        launcher = 'button[data-overexile-guide-toggle="skills"]'
-        def footer_button():
-            bounds = rect(launcher)
-            return (bounds and abs(bounds[0] - anchor[0] * width) <= 2 and
-                    abs(bounds[1] - anchor[1] * height) <= 2 and visible_control(launcher))
-        wait_until(footer_button, 'Skills button does not sit beside the gem search box')
-        checked_click(launcher)
-        wait_until(lambda: attr(launcher, 'aria-expanded') == 'false' and not snapshot().get('guide_frame'),
-                   'Gemcutting button did not close the Skills guide')
-        passthrough(width // 2, round(.88 * height), 'Native gem search field')
-        checked_click(launcher)
-        def beside_picker():
-            frame = snapshot().get('guide_frame')
-            return (frame and frame['y'] < height / 2 and frame['x'] >= left * width - 1 and
-                    frame['x'] + frame['width'] <= right * width + 1)
-        wait_until(beside_picker, 'Skills guide overlaps the native Gemcutting window')
-        wait_until(stacked_skills, 'Gemcutting must show every skill group in planner order')
-        wait_until(lambda: visible_control(entangle), 'Gemcutting clipped the Entangle row')
-        assert evaluate("""(() => {
-            const list = document.querySelector('#tabpanel-skills [data-skills-list]');
-            const label = list.querySelector('[data-testid="skills-group-label-0"]');
-            const names = [...list.querySelectorAll('[data-head-skill], [data-gem-name]'), label];
-            return label.textContent.includes('clearing large packs') &&
-                names.every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 &&
-                                  el.scrollHeight <= el.clientHeight + 1) &&
-                list.parentElement.scrollWidth <= list.parentElement.clientWidth + 1;
-        })()"""), 'Gem names and group labels must fit without horizontal scrolling'
-        x, y, w, h = rect(launcher)
-        for field in ('rects', 'panel_rects'):
-            for r in snapshot()[field]:
-                beside = r['x'] >= left * width - 1 and r['x'] + r['width'] <= right * width + 1
-                on_button = (x-1 <= r['x'] and r['x']+r['width'] <= x+w+1 and
-                             y-1 <= r['y'] and r['y']+r['height'] <= y+h+1)
-                assert beside or on_button, 'Guide captures clicks or paints over Gemcutting'
-        passthrough(width // 2, height // 2, 'Gemcutting grid')
-        inspector(gem, 'Lightning Arrow', 'inspector-gem-level')
+    assert evaluate("""(() => {
+        const list = document.querySelector('#tabpanel-skills [data-skills-list]');
+        const label = list.querySelector('[data-testid="skills-group-label-0"]');
+        const names = [...list.querySelectorAll('[data-head-skill], [data-gem-name]'), label];
+        return label.textContent.includes('clearing large packs') &&
+            names.every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 &&
+                              el.scrollHeight <= el.clientHeight + 1) &&
+            list.parentElement.scrollWidth <= list.parentElement.clientWidth + 1;
+    })()"""), 'Gem names and group labels must fit inside the Skills guide'
 
+    # Opening Gemcutting alone clears an expanded Skills guide. The game owns
+    # both the grid and its search/filter controls.
+    context(None)
+    state('game', True)
+    wait_until(lambda: not rect(toggle) and not snapshot().get('guide_frame'),
+               'Gemcutting retained a guide from the Skills panel')
+    passthrough(width // 2, height // 2, 'Native Gemcutting grid')
+    passthrough(round(.58 * width), round(.86 * height), 'Native gem search controls')
+    assert any(s['id'] == 'Metadata/Items/Gem/SkillGemEntangle' for s in snapshot()['build']['skills'])
+
+    # Inventory can stay open beside the picker. Only its Items button remains.
+    picker = {'kind': 'inventory', 'anchor': [.72, .836], 'edge': .19, 'gemcutting_space': [0., .19]}
+    assert evaluate('window.__overexile.setGamePanel(' + json.dumps(picker) + ')')
+    state('guide', False, 'inventory')
+    assert rect(items_button) and not rect(skills_button)
+    open_guide('inventory')
+    def beside_picker():
+        frame = snapshot().get('guide_frame')
+        return frame and frame['x'] >= 0 and frame['x'] + frame['width'] <= .19 * width + 1
+    wait_until(beside_picker, 'The Items guide overlapped the Gemcutting grid')
+    passthrough(width // 2, height // 2, 'Gemcutting beside Inventory')
     context('skills', opposite_edge=.65)
-    click(toggle + '[aria-expanded=true]')
     closed('skills')
     context(None)
     state('game', True)
@@ -430,8 +433,10 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     # Preserve both the explicit full-planner preference and its previous
     # site tab when the native panel disappears while its guide is expanded.
     click('[data-overexile-mode-switch][aria-checked=true]')
+    state('planner', True)
     click('header:is([data-testid=desk-toolbar],.desk-toolbar) [data-desk-view=config]')
-    state('planner', False)
+    # The real site builds its full Config index on first entry.
+    state('planner', False, timeout=25)
     context('inventory')
     closed('inventory')
     open_guide('inventory')

@@ -213,6 +213,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub show_allocated: bool,
     #[serde(default)]
+    pub omit_allocated_passives: bool,
+    #[serde(default)]
     pub node_tooltips: NodeTooltips,
     #[serde(default)]
     pub highlight_colors: HighlightColors,
@@ -278,10 +280,12 @@ impl Snapshot {
 #[derive(Default)]
 pub struct SiteLayoutGate {
     established: bool,
+    refresh_requested: bool,
 }
 
 impl SiteLayoutGate {
     pub fn observe(&mut self, snapshot: &Snapshot) -> bool {
+        self.refresh_requested = false;
         self.established |= snapshot.tree
             || snapshot.mode == Mode::Collapsed
             || (matches!(snapshot.mode, Mode::Planner | Mode::Guide) && snapshot.interactive);
@@ -292,8 +296,25 @@ impl SiteLayoutGate {
         self.established
     }
 
+    /// Ask the browser to measure the current layout when its one-second heartbeat
+    /// is late. Keep only one outstanding request, even if the renderer is busy.
+    pub fn request_refresh(&mut self, age: Duration) -> bool {
+        if !self.established || self.refresh_requested || age < Duration::from_secs(2) {
+            return false;
+        }
+        self.refresh_requested = true;
+        true
+    }
+
+    pub fn heartbeat_fresh(&self, age: Duration, already_visible: bool) -> bool {
+        // A new layout still needs a recent measurement. A matching, visible
+        // layout can stay on screen through a slow SolvedExile recalculation.
+        age < Duration::from_secs(5)
+            || (already_visible && self.refresh_requested && age < Duration::from_secs(20))
+    }
+
     pub fn reset(&mut self) {
-        self.established = false;
+        *self = Self::default();
     }
 }
 
@@ -848,6 +869,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            omit_allocated_passives: false,
             node_tooltips: NodeTooltips::default(),
             highlight_colors: HighlightColors::default(),
             node_power: false,
@@ -874,6 +896,30 @@ mod tests {
         );
         gate.reset();
         assert!(!gate.observe(&snapshot(Mode::Planner, false)));
+    }
+
+    #[test]
+    fn an_open_panel_survives_a_slow_reply_and_requests_only_one_refresh() {
+        let skills: Snapshot = serde_json::from_value(serde_json::json!({
+            "mode":"guide", "game_panel":"skills", "tree":false, "interactive":true
+        }))
+        .unwrap();
+        let seconds = Duration::from_secs;
+        let mut gate = SiteLayoutGate::default();
+        assert!(!gate.request_refresh(seconds(7)));
+        assert!(gate.observe(&skills));
+        assert!(!gate.request_refresh(seconds(1)));
+        assert!(gate.request_refresh(seconds(2)));
+        assert!(!gate.request_refresh(seconds(7)));
+        assert!(gate.heartbeat_fresh(seconds(8), true));
+        assert!(!gate.heartbeat_fresh(seconds(8), false));
+        assert!(!gate.heartbeat_fresh(seconds(20), true));
+        gate.observe(&skills);
+        assert!(gate.heartbeat_fresh(Duration::ZERO, false));
+        assert!(gate.request_refresh(seconds(2)));
+        gate.reset();
+        assert!(!gate.heartbeat_fresh(seconds(8), true));
+        assert!(!gate.request_refresh(seconds(2)));
     }
 
     #[test]

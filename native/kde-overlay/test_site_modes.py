@@ -120,6 +120,40 @@ def click(label):
     assert result is True, f"Missing site control {label}"
 
 
+def check_delayed_panel_changes():
+    # Hold the renderer briefly while inventory, skills and finally the tree
+    # are opened. An already-dispatched layout may finish, then only the
+    # current screen should reach the bridge and become eligible to draw.
+    commands = [{"cmd": "script", "script":
+                 "(() => { const end = performance.now() + 200; while (performance.now() < end) {} })()"}]
+    last = 25
+    for context in range(1, last + 1):
+        kind = "inventory" if context % 2 else "skills"
+        anchor = .67 if kind == "inventory" else .34
+        panel = None if context == last else {"kind": kind, "anchor": [anchor, .83], "edge": anchor}
+        opening = 1 if panel is None else None
+        script = f"window.__overexile?.setGamePanel({json.dumps(panel)},{context},{json.dumps(opening)})"
+        commands.append({"cmd": "script", "latest": "game-panel", "script": script})
+    host.stdin.write("".join(json.dumps(command) + "\n" for command in commands))
+    host.stdin.flush()
+
+    seen = set()
+    deadline = time.monotonic() + 12
+    while True:
+        event = read_event(deadline)
+        if event.get("kind") != "website":
+            continue
+        body = json.loads(event["body"])
+        if body.get("type") != "snapshot" or not body.get("guide_context"):
+            continue
+        seen.add(body["guide_context"])
+        if body["guide_context"] == last:
+            assert body["mode"] == "game" and body["tree"] and not body.get("game_panel"), body["mode"]
+            break
+    assert seen <= {1, last}, f"Replayed obsolete panel layouts {sorted(seen)} before showing the tree"
+    print(f"SITE delayed panel changes reached the current tree via contexts {sorted(seen)}", flush=True)
+
+
 # Use the measured content viewport, away from floating controls/panels.
 box = None
 
@@ -233,6 +267,7 @@ try:
 
     click("Actual allocation")
     game_snapshot = wait_snapshot("game", tree=True, timeout=8)
+    check_delayed_panel_changes()
     game = screenshot("site-game")
     require_compact_sponsorship(game_snapshot, game)
     if os.getenv("OE_DIAGNOSE_ALPHA"):

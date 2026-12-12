@@ -332,6 +332,10 @@ capture = """(() => {
    hasColorKey:!!options.querySelector('[data-overexile-legend]'),
    colorFields:Object.fromEntries([...options.querySelectorAll('[data-overexile-color]')].map(e=>[e.dataset.overexileColor,e.value])),
    colorLabels:Object.fromEntries([...options.querySelectorAll('[data-overexile-color]')].map(e=>[e.dataset.overexileColor,e.labels[0]?.textContent.replace(/\\s+/g,' ')])),
+   omitAllocatedSwitch:(() => {
+     const b=options.querySelector('[data-overexile-omit-allocated]');
+     return b && [b.getAttribute('aria-checked'),!b.hidden];
+   })(),
    nodeTooltipSwitches:[...options.querySelectorAll('[role=switch][data-overexile-node-tooltip]')].map(e=>[
      e.dataset.overexileNodeTooltip,e.getAttribute('aria-checked')==='true',realHit(e)]),
    allocatedToggleVisible:!!allocatedToggle&&getComputedStyle(allocatedToggle).display!=='none'&&getComputedStyle(allocatedToggle).visibility!=='hidden',
@@ -1611,8 +1615,23 @@ def tooltip_options(values):
 def toggle_node_tip(key):
     return f"document.querySelector('[data-overexile-node-tooltip={key}]').click();"
 
+def native_passive_filter(enabled, visible=True):
+    def check(state):
+        assert state['omitAllocatedSwitch'] == [str(enabled).lower(),visible],state['omitAllocatedSwitch']
+        assert state['s']['omit_allocated_passives'] is (enabled and visible)
+    return check
+
 tooltip_checks += [
     ("Config offers four individually reachable passive tooltip switches",OPEN_CONFIG,tooltip_options([True,False,True,True])),
+    ("PoE2 keeps every planned passive in the native guide by default","",native_passive_filter(False)),
+    ("the native guide filter publishes and saves its independent setting",
+     "document.querySelector('[data-overexile-omit-allocated]').click()",native_passive_filter(True)),
+    ("PoE1 has no native guide filtering switch",
+     "history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');",native_passive_filter(False,False)),
+    ("returning to PoE2 restores the saved native guide setting",
+     "history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');",native_passive_filter(True)),
+    ("turning off the native guide filter restores the full export",
+     "document.querySelector('[data-overexile-omit-allocated]').click()",native_passive_filter(False)),
     ("disabling allocated planned tooltips preserves the other categories",toggle_node_tip("allocated_planned"),tooltip_options([False,False,True,True])),
     ("enabling unallocated unplanned tooltips preserves the other categories",toggle_node_tip("unallocated_unplanned"),tooltip_options([False,True,True,True])),
     ("disabling the remaining tooltip categories updates the settings snapshot",
@@ -2105,6 +2124,15 @@ def source_plan_unverified(state):
     game(state)
     assert state["s"]["build"] is None,state
 
+def gemcutting_cloud_plan(state, expected):
+    assert state["s"]["mode"] == "guide", state["s"]["mode"]
+    assert state["s"]["game_panel"] == "inventory", state["s"]["game_panel"]
+    build = state["s"]["build"]
+    if expected:
+        assert build and build["id"] == "b_cloud" and build["nodes"] == [11,19,42], build
+    else:
+        assert build is None, build
+
 source_selection_checks = [
     ("a visible current source-backed tab calculation exports its nodes without a saved library selection",SOURCE_PLAN_SETUP,source_plan_selected),
     ("a source-backed calculation cannot survive a changed live point counter",
@@ -2122,6 +2150,21 @@ source_selection_checks = [
      save.setAttribute('data-testid','desk-save');save.setAttribute('data-tone','quiet');
      save.setAttribute('aria-disabled','true');save.textContent='Saved';
      document.querySelector('header.desk-toolbar .desk-tb-l').append(save);
+    """,lambda s:saved_source_plan_selected(s,"b_cloud","Generated current skill title")),
+    ("the Items guide beside Gemcutting keeps the cloud build while the tree HUD and Saved button are hidden", """
+     const key='solved_exile_poe2_display_v1',display=JSON.parse(sessionStorage.getItem(key));
+     Object.assign(display.shown.view,{active_spec:0,specs:2});sessionStorage.setItem(key,JSON.stringify(display));
+     const select=document.createElement('select');select.dataset.testid='tree-spec-select';
+     select.setAttribute('data-source-plan-fixture','');
+     select.innerHTML='<option value="1">Act 1</option><option value="2">Act 2</option><option value="manage">Manage trees</option>';
+     document.querySelector('[data-testid=tree-hud-topleft]').append(select);
+     window.__overexile.setGamePanel({kind:'inventory',anchor:[.72,.836],edge:.19,gemcutting_space:[0,.19]});
+    """,lambda s:gemcutting_cloud_plan(s,True)),
+    ("a parked tree for a different spec cannot supply the current build's points",
+     "document.querySelector('[data-testid=tree-spec-select]').value='2'",lambda s:gemcutting_cloud_plan(s,False)),
+    ("return from Gemcutting to the verified cloud tree", """
+     document.querySelector('[data-testid=tree-spec-select]').value='1';
+     window.__overexile.setGamePanel(null);
     """,lambda s:saved_source_plan_selected(s,"b_cloud","Generated current skill title")),
     ("a new unnamed draft with matching counters must not inherit an older generated title's guide", """
      const save=document.querySelector('[data-testid=desk-save]');
@@ -2327,6 +2370,9 @@ const button=document.createElement('button');button.id='tab-skills';button.data
 button.setAttribute('role','tab');button.textContent='Skills';document.querySelector('nav[role=tablist]').append(button);
 const skills=document.createElement('div');skills.id='tabpanel-skills';skills.hidden=true;
 skills.innerHTML='<section data-testid="skills-group-0" style="width:180px;margin:32px"><button id="guide-skill" data-picker-anchor="0:0">Fixture skill</button></section>';
+const orrery=document.createElement('div');orrery.dataset.testid='skills-orrery';
+orrery.innerHTML='<header><button data-testid="skill-set-door">Act 1</button></header><div><div data-skills-list style="height:160px"></div></div>';
+orrery.querySelector('[data-skills-list]').append(skills.firstElementChild);skills.append(orrery);
 main.append(skills);
 const detail=document.createElement('div');detail.dataset.testid='inspector-gem';
 detail.innerHTML='<div style="height:42px"><button id="guide-gem-level">Gem level</button></div>';document.querySelector('.desk-insp').append(detail);
@@ -2435,6 +2481,13 @@ def guide_details(state):
     guide=state["gameGuide"]
     assert guide["back"] and guide["detail"]==[True,True] and guide["skill"]!=[True,True], guide
 
+def check_skill_anchor(measurements):
+    assert measurements["after"] > measurements["before"] and measurements["movement"] == 0, measurements
+    assert measurements["modeWrites"] == 0, measurements
+
+def check_skill_menu(measurements):
+    assert measurements == {"hit": True, "covered": True, "settled": True}, measurements
+
 DUAL_GUIDE = "{kind:'skills',anchor:[.32,.69],edge:.35,opposite_anchor:[.67,.835],opposite_edge:.65}"
 
 def both_guides(state, expanded=None, *, moved=False, tree=False, context=17):
@@ -2529,6 +2582,36 @@ game_guide_checks=[
     ("Skills fits in the middle while the inventory stays visible",
      "window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35,opposite_edge:.61})",
      lambda s:guide_between_panels(s,385,671,"skills")),
+    ("the Skills header stays under the pointer when a longer skill set is selected", """
+     const door=document.querySelector('#tabpanel-skills [data-testid=skill-set-door]');
+     window.skillHeaderTop=door.getBoundingClientRect().top;
+     const before=document.querySelector('[data-overexile-guide-frame]').offsetHeight;
+     const observe=new MutationObserver(()=>{});
+     observe.observe(document.documentElement,{attributes:true,attributeFilter:['data-overexile-mode']});
+     document.querySelector('#tabpanel-skills [data-skills-list]').style.height='390px';
+     window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35,opposite_edge:.61});
+     window.actionResult={before,after:document.querySelector('[data-overexile-guide-frame]').offsetHeight,
+       movement:door.getBoundingClientRect().top-window.skillHeaderTop,modeWrites:observe.takeRecords().length};
+     observe.disconnect();
+     """,lambda s:check_skill_anchor(s['actionResult'])),
+    ("a new skill-set dropdown publishes clickable options for its first paint", """
+     const style=document.createElement('style');
+     style.textContent='@keyframes guideMenuEnter{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}'+
+       '.se-setmenu-panel{animation:guideMenuEnter 200ms both}';
+     document.head.append(style);
+     const menu=document.createElement('div');menu.className='se-setmenu-panel';
+     menu.style.cssText='position:fixed;left:47vw;top:16px;width:130px;height:46px;z-index:99999';
+     menu.innerHTML='<button>Act 2</button>';
+     requestAnimationFrame(()=>{
+       const option=menu.firstElementChild,r=option.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+       const snapshot=window.messages.filter(m=>m.type==='snapshot').at(-1);
+       window.actionResult={hit:option.contains(document.elementFromPoint(x,y)),
+         covered:['rects','panel_rects'].every(key=>snapshot[key].some(b=>b.x<=x && x<b.x+b.width && b.y<=y && y<b.y+b.height)),
+         settled:Math.abs(menu.getBoundingClientRect().top-16)<1};
+       menu.remove();style.remove();
+     });
+     document.body.append(menu);
+     """,lambda s:check_skill_menu(s['actionResult'])),
     ("a selected gem opens its site Inspector inside the available width",
      "document.querySelector('#guide-skill').click()",guide_details),
     ("the Inspector Back button restores the gem list before a context change",
