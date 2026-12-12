@@ -39,6 +39,8 @@ OverExile can select its guide for your next PoE2 launch. It uses the sole chara
 
 Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
 
+To show only the passives you still need, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. The switch defaults to off. As you view the tree, OverExile removes confirmed allocations from the game file and restores refunded nodes. Solved Exile keeps your full plan.
+
 For release-triggered capture, launch OverExile with `--safe`. Dragging the tree hides OverExile’s colored marks until you release the mouse. Its planner windows stay visible.
 
 ### Build importer
@@ -61,7 +63,9 @@ Open **Inventory** and select **Items guide** at the panel’s lower-left edge. 
 
 In PoE1, open **Inventory** (default **I**) and select **Skills guide** directly below **Items guide**. In PoE2, open **Skills** and select **Skills guide** at the panel’s lower-right edge. Select a guide skill to inspect its gems and supports.
 
-In PoE2’s **Gemcutting** window, select **Skills guide** to the right of the gem search box. The guide opens on the side with more room so you can compare skills while choosing a gem. Skill groups stack vertically in both views.
+In PoE2’s **Gemcutting** window, open the **OverExile** tab to find the selected Solved Exile skill set’s gems. Open an Uncut Support Gem to see the supports linked to each skill. Switching skill sets updates the tab. PoE2’s native guide currently omits Meta gems. [PoE2 Build Planner format](https://www.pathofexile.com/developer/docs/game#buildplanner)
+
+For the full planner view, select **Skills guide** beside the Gemcutting search box. It opens on the side with more room so you can compare skills while choosing a gem. Skill groups stack vertically in both overlay views.
 
 ![Full-screen Path of Exile 2 with the character’s Skills panel on the left and the Act 4 Skills guide in the center.](docs/screenshots/overexile-skills-guide.png)
 

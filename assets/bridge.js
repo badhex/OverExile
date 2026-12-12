@@ -22,6 +22,7 @@
   const CAMERA_SYNC_TTL = 5000;
   const pendingImportKey = game => game==='poe1'?'overexile:poe1:initial-build-pending':'overexile:initial-build-pending';
   const SHOW_ALLOCATED_PREF = 'overexile:show-allocated';
+  const OMIT_ALLOCATED_PREF = 'overexile:poe2:omit-allocated-passives';
   const HIGHLIGHT_PREF = 'overexile:highlight-colors';
   const nodeTooltipsKey = game => 'overexile:'+game+':node-tooltips';
   const NODE_TOOLTIP_OPTIONS = [
@@ -237,7 +238,53 @@
     return {active, row};
   }
 
-  function readSelection(storage, ui = {}, tabStorage = null, pathname = '/poe2') {
+  // Calculation gem IDs index Solved Exile's display catalogue. Its gameId
+  // indexes the native BaseItemTypes selector, even for renamed support gems.
+  function nativeGemCatalogue(data) {
+    const entries = new Map();
+    const selectors = data?.native?.spaces?.['import/selector'];
+    if (data?.game !== 'poe2' || !Array.isArray(data.gems) || data.gems.length > 16384 ||
+        !Array.isArray(selectors) || selectors.length > 131072) return entries;
+    for (const gem of data.gems) {
+      if (!validNode(gem?.id) || !Number.isSafeInteger(gem.gameId) || typeof gem.support !== 'boolean' ||
+          gem.legacy || gem.tags?.meta) continue;
+      const id = selectors[gem.gameId];
+      if (typeof id !== 'string' || id.length > 160 ||
+          !/^Metadata\/Items\/Gems?\/(?:SkillGem|Support)[A-Za-z0-9_]+$/.test(id) ||
+          id.includes('/SkillGemPlayerDefault')) continue;
+      entries.set(gem.id, {id, support:gem.support});
+    }
+    return entries;
+  }
+
+  function nativeGuideSkills(view, catalogue) {
+    if (!catalogue || !Array.isArray(view.groups) || view.groups.length > 256 ||
+        !Array.isArray(view.gems) || view.gems.length > 2048) return [];
+    const skills = new Map();
+    for (const group of view.groups) {
+      if (!Array.isArray(group)) continue;
+      const [, start, count] = group;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) ||
+          start < 0 || count < 1 || count > 32 || start + count > view.gems.length) continue;
+      const gems = view.gems.slice(start, start + count).map(row => catalogue.get(row?.[0])).filter(Boolean);
+      const supports = gems.filter(gem => gem.support);
+      for (const gem of gems) {
+        if (gem.support) continue;
+        if (!skills.has(gem.id)) {
+          if (skills.size >= 64) continue;
+          skills.set(gem.id, new Set());
+        }
+        const linked = skills.get(gem.id);
+        for (const support of supports) {
+          if (linked.size >= 12) break;
+          linked.add(support.id);
+        }
+      }
+    }
+    return Array.from(skills, ([id, linked]) => linked.size ? {id, support_skills:[...linked]} : {id});
+  }
+
+  function readSelection(storage, ui = {}, tabStorage = null, pathname = '/poe2', gemCatalogue = null) {
     const game=routeGame(pathname,ui.game);
     if (ui.loading || !game || (ui.game && ui.game!==game)) return null;
     const prefix=realmPrefix(pathname,game);
@@ -341,9 +388,10 @@
     }
     const name = liveName || savedName;
     const nodes = ids(view.nodes, true);
+    const skills = game === 'poe2' ? nativeGuideSkills(view, gemCatalogue) : [];
     // PoE1 reports ordinary passive IDs and has no weapon-set allocations.
     const nodeModes=game==='poe1'?[]:view.node_modes;
-    if (!nodes || (!sourceLinked && !nodes.length) ||
+    if (!nodes || (!sourceLinked && !nodes.length && !skills.length) ||
         !Array.isArray(nodeModes) || nodeModes.length > MAX_NODES) return null;
 
     const planned = new Set(nodes);
@@ -371,6 +419,7 @@
       search_ids: ids(Array.isArray(ui.searchIds)?ui.searchIds.slice(0,MAX_NODES):ui.searchIds),
       selected_ids: ids(ui.selectedIds)
     };
+    if (skills.length) build.skills = skills;
     const query = boundedSearchQuery(ui.searchQuery);
     if (query) build.search_query = query;
     // The engine's class and ascendancy numbers are internal indexes.
@@ -605,7 +654,7 @@
   }
 
   if (typeof module === 'object' && module.exports) {
-    module.exports = {readSelection,readHighlightColors,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags};
+    module.exports = {readSelection,nativeGemCatalogue,loadNativeGemCatalogue,readHighlightColors,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags};
   }
 
   // This script is installed at document-start, including before app
@@ -883,19 +932,19 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   gap: 8px !important; padding: 0 4px !important; background: transparent !important;
   border: 0 !important; box-shadow: none !important;
 }
-:is([data-overexile-mode-switch],[data-overexile-node-tooltip]) .se-switch-glyph {
+:is([data-overexile-mode-switch],[data-overexile-node-tooltip],[data-overexile-omit-allocated]) .se-switch-glyph {
   flex: none; display: inline-block; position: relative; box-sizing: border-box;
   width: 34px; height: 18px; border: 1px solid var(--wb-line-hi, #384054);
   border-radius: var(--wb-r, 2px); background: var(--wb-toggle-off-track, #08090c);
 }
-:is([data-overexile-mode-switch],[data-overexile-node-tooltip]) .se-switch-glyph > span {
+:is([data-overexile-mode-switch],[data-overexile-node-tooltip],[data-overexile-omit-allocated]) .se-switch-glyph > span {
   position: absolute; inset: 2px auto auto 2px; width: 12px; height: 12px; border-radius: 1px;
   background: var(--wb-toggle-off-thumb, #6c7488);
 }
-:is([data-overexile-mode-switch],[data-overexile-node-tooltip])[aria-checked="true"] .se-switch-glyph {
+:is([data-overexile-mode-switch],[data-overexile-node-tooltip],[data-overexile-omit-allocated])[aria-checked="true"] .se-switch-glyph {
   border-color: var(--wb-accent, #7cb8f6); background: var(--wb-sel-bed, #1c2231);
 }
-:is([data-overexile-mode-switch],[data-overexile-node-tooltip])[aria-checked="true"] .se-switch-glyph > span {
+:is([data-overexile-mode-switch],[data-overexile-node-tooltip],[data-overexile-omit-allocated])[aria-checked="true"] .se-switch-glyph > span {
   transform: translateX(16px); background: var(--wb-accent, #7cb8f6);
 }
 [data-overexile-mode-switch]:focus-visible { outline: none !important; }
@@ -903,7 +952,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   outline: 2px solid var(--wb-accent, Highlight); outline-offset: 2px;
 }
 @media (prefers-reduced-motion: no-preference) {
-  html:not(.se-low-perf) :is([data-overexile-mode-switch],[data-overexile-node-tooltip]) .se-switch-glyph > span {
+  html:not(.se-low-perf) :is([data-overexile-mode-switch],[data-overexile-node-tooltip],[data-overexile-omit-allocated]) .se-switch-glyph > span {
     transition: transform 90ms, background-color 90ms;
   }
 }
@@ -929,7 +978,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
 }
 [data-overexile-actions] { display: flex; gap: 6px; flex-wrap: wrap; }
 [data-overexile-node-tooltips] { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(190px,100%),1fr)); gap: 6px 12px; }
-[data-overexile-control] button[data-overexile-node-tooltip] { display: flex; align-items: center; gap: 8px; text-align: start; white-space: normal; }
+[data-overexile-control] button:is([data-overexile-node-tooltip],[data-overexile-omit-allocated]:not([hidden])) { display: flex; align-items: center; gap: 8px; text-align: start; white-space: normal; }
 [data-overexile-colors] { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(200px,100%),1fr)); gap: 10px 18px; }
 [data-overexile-color-row] { display: grid; grid-template-columns: minmax(0,1fr) auto 78px; align-items: center; gap: 5px; }
 [data-overexile-color-row] input[type=text] {
@@ -1188,7 +1237,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   try { highlightColors = readHighlightColors(win.localStorage.getItem(HIGHLIGHT_PREF)); } catch (_) {}
   let toolbarFit = {header:null, width:0, overlapSince:0};
   let inspectorLayout = null;
-  let allocatedToggle;
+  let allocatedToggle, omitAllocatedToggle;
+  let omitAllocated = readOmitAllocated();
   const nodeTooltipSwitches = new Map();
   let nodeTooltips = readNodeTooltips(selectedGame);
   let ascendancyGuideSection, ascendancyGuide=null, ascendancyGuidePlanKey='', currentAscendancyPlanKey='';
@@ -1253,6 +1303,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     try { return win.localStorage; } catch (_) { return null; }
   }
 
+  function readOmitAllocated() {
+    try { return storage()?.getItem(OMIT_ALLOCATED_PREF)==='true'; } catch (_) { return false; }
+  }
+
   function readNodeTooltips(game) {
     let saved;
     try {
@@ -1263,10 +1317,66 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       [key,typeof saved?.[key]==='boolean'?saved[key]:defaultValue]));
   }
 
+  async function loadNativeGemCatalogue(browser, signal) {
+    const read = async (url, cache) => {
+      const response = await browser.fetch(url, {cache, signal, credentials:'omit', redirect:'error'});
+      const limit = 8 * 1024 * 1024;
+      if (!response.ok || Number(response.headers.get('Content-Length')) > limit)
+        throw new Error('Gem catalogue unavailable');
+      const body = await response.text();
+      if (body.length > limit) throw new Error('Gem catalogue is too large');
+      return JSON.parse(body);
+    };
+    // Use the immutable display file already loaded by this planner when
+    // possible. The public descriptor also works on a cold start.
+    const resources = browser.performance?.getEntriesByType('resource') || [];
+    const asset = /^\/e4\/([A-Za-z0-9_-]{1,80})\/poe2-display\.[a-f0-9]{64}\.json$/;
+    let pin, url;
+    for (let i = resources.length - 1; i >= 0; i--) {
+      const name = resources[i].name;
+      if (!name.startsWith(ORIGIN + '/e4/')) continue;
+      const match = asset.exec(name.slice(ORIGIN.length));
+      if (match) { pin = match[1]; url = name; break; }
+    }
+    if (!url) {
+      const manifest = await read(ORIGIN + '/data/poe2/e4-display.json', 'no-cache');
+      const path = '/e4/' + manifest.pin + '/' + manifest.filename;
+      if (manifest.game !== 'poe2' || !asset.test(path) ||
+          manifest.filename !== 'poe2-display.' + manifest.sha256 + '.json')
+        throw new Error('Invalid PoE2 gem catalogue descriptor');
+      pin = manifest.pin;
+      url = ORIGIN + path;
+    }
+    const data = await read(url, 'force-cache');
+    const catalogue = nativeGemCatalogue(data);
+    if (data.pin !== pin || !catalogue.size) throw new Error('Unrecognized PoE2 gem catalogue');
+    return catalogue;
+  }
+
+  const nativeGemCatalogues = new Map();
+  function requestNativeGems(realm) {
+    if (typeof win.fetch !== 'function') return;
+    const state = nativeGemCatalogues.get(realm) || {};
+    if (state.loading || state.gems || state.retryAfter > Date.now()) return;
+    nativeGemCatalogues.set(realm, state);
+    state.loading = true;
+    const controller = new AbortController();
+    const timeout = win.setTimeout(() => controller.abort(), 15000);
+    loadNativeGemCatalogue(win, controller.signal).then(gems => {
+      state.gems = gems;
+      schedule();
+    }).catch(() => { state.retryAfter = Date.now() + 60000; })
+      .finally(() => { state.loading = false; win.clearTimeout(timeout); });
+  }
+
   function readCurrentSelection(ui) {
     let tab = null;
     try { tab=win.sessionStorage; } catch (_) { /* Storage may be unavailable. */ }
-    return readSelection(storage(),ui,tab,win.location.pathname);
+    const path = win.location.pathname, realm = realmPrefix(path, selectedGame);
+    const gems = nativeGemCatalogues.get(realm)?.gems;
+    const build = readSelection(storage(), ui, tab, path, gems);
+    if (!gems && selectedGame === 'poe2' && !ui.loading && ui.name) requestNativeGems(realm);
+    return build;
   }
 
   function toolbarGame() {
@@ -3886,6 +3996,18 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       allocatedToggle.type='button';allocatedToggle.setAttribute('data-overexile-show-allocated','');
       allocatedToggle.textContent='Show allocated';allocatedToggle.title='Show matching nodes and connections';
       allocatedToggle.addEventListener('click',toggleAllocated);
+      omitAllocatedToggle=doc.createElement('button');
+      omitAllocatedToggle.type='button';
+      omitAllocatedToggle.setAttribute('role','switch');
+      omitAllocatedToggle.setAttribute('data-overexile-omit-allocated','');
+      omitAllocatedToggle.append(switchTrack(),'Hide allocated passives in the PoE2 in-game guide');
+      omitAllocatedToggle.title='Omit passives confirmed on the open game tree from OverExile.build. SolvedExile keeps the full plan.';
+      omitAllocatedToggle.addEventListener('click',()=>{
+        if (selectedGame!=='poe2') return;
+        omitAllocated=!omitAllocated;
+        try { storage()?.setItem(OMIT_ALLOCATED_PREF,String(omitAllocated)); } catch (_) {}
+        update();
+      });
       const colorsTitle=doc.createElement('h4');colorsTitle.textContent='Highlight colors';
       const colors=buildColorEditors();
       const tipsTitle=doc.createElement('h4');
@@ -3905,7 +4027,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       ascendancyGuideSection.hidden=true;
       ascendancyGuideSection.open=true;
       ascendancyGuideSection.addEventListener('toggle',schedule);
-      controls.append(brand,statusNode,colorsTitle,colors,actions,tipsTitle,tips,ascendancyGuideSection);
+      controls.append(brand,statusNode,colorsTitle,colors,actions,omitAllocatedToggle,tipsTitle,tips,ascendancyGuideSection);
       if (guideTracking) controls.append(guideTracking.settings());
       renderAscendancyGuide();
       refreshStatus();
@@ -4135,6 +4257,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (holdingCamera) setAttr(doc.documentElement,'data-overexile-camera-hold','');
     else doc.documentElement.removeAttribute('data-overexile-camera-hold');
     setAttr(allocatedToggle,'aria-pressed',String(showAllocated));
+    omitAllocatedToggle.toggleAttribute('hidden',selectedGame!=='poe2');
+    setAttr(omitAllocatedToggle,'aria-checked',String(selectedGame==='poe2' && omitAllocated));
     for (const [key,button] of nodeTooltipSwitches)
       setAttr(button,'aria-checked',String(nodeTooltips[key]));
 
@@ -4206,7 +4330,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       ...(guideContext?{guide_context:guideContext}:{}),
       ...(passiveButtons && !guide?{guide_buttons:passiveButtons.input}:{}),
       ...(guide?.editing?{guide_editing:true}:{}),
-      show_allocated:showAllocated, highlight_colors:highlightColors, node_tooltips:nodeTooltips,
+      show_allocated:showAllocated, omit_allocated_passives:selectedGame==='poe2' && omitAllocated, highlight_colors:highlightColors, node_tooltips:nodeTooltips,
       ...readNodePower(viewport),search_query,search_ids,planner_dirty,planner_game,planner_ptr,rects,panel_rects:inputPanels,build,viewport};
     const stateKey = JSON.stringify(state);
     if (stateKey !== lastStateKey) {
@@ -4342,6 +4466,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // until the next periodic poll or native evaluation.
     win.addEventListener('resize', refreshCameraLayout, {passive: true});
     win.addEventListener('storage',event=>{
+      if (event.key===OMIT_ALLOCATED_PREF || event.key===null) omitAllocated=readOmitAllocated();
       if (event.key===nodeTooltipsKey(selectedGame) || event.key===null)
         nodeTooltips=readNodeTooltips(selectedGame);
       if (event.key===HIGHLIGHT_PREF || event.key===null) {

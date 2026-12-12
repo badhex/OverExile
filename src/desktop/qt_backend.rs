@@ -328,6 +328,7 @@ pub(super) fn run(
     loop {
         let mut dirty = false;
         let mut outputs_changed = false;
+        let mut guide_needs_sync = false;
         while let Ok(event) = events.try_recv() {
             match event.get("kind").and_then(Value::as_str).unwrap_or("") {
                 "initialized" => updates.native_ready(startup_ack),
@@ -678,11 +679,7 @@ pub(super) fn run(
                                         && s.name.len() <= 512
                                         && s.id.len() <= 256
                                 });
-                            guide_sync.update(
-                                guide_dir.as_deref(),
-                                selection.as_ref(),
-                                trees.active.graph.as_deref(),
-                            );
+                            guide_needs_sync = true;
                             if selection.is_some()
                                 && !dom_diagnosed
                                 && std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some()
@@ -717,14 +714,21 @@ pub(super) fn run(
             helper.send(json!({"cmd":"request-reload"}))?;
         }
         if trees.follow(selection.as_ref(), &frames, &mut frame, &mut planning) {
-            guide_sync.update(
+            guide_needs_sync = true;
+            dirty = true;
+        }
+        let captured = take_frame(&frames);
+        if guide_needs_sync || captured.is_some() {
+            guide_sync.reconcile(
                 guide_dir.as_deref(),
                 selection.as_ref(),
                 trees.active.graph.as_deref(),
+                captured.as_ref().unwrap_or(&frame),
+                snapshot.as_ref(),
+                guide_needs_sync,
             );
-            dirty = true;
         }
-        if let Some(update) = take_frame(&frames) {
+        if let Some(update) = captured {
             frame = update;
             dirty = true;
         }

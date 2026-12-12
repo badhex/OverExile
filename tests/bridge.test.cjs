@@ -157,6 +157,60 @@ test('the injected script does not touch the wrong origin or embedded frames', (
   }
 });
 
+test('the active skill set exports native gem IDs and their linked supports without changing its passives', () => {
+  const {readSelection, nativeGemCatalogue} = load();
+  const dir='Metadata/Items/Gems/', entangle='Metadata/Items/Gem/SkillGemEntangle';
+  const rapid=dir+'SupportGemArcaneTempo', spark=dir+'SkillGemSpark';
+  const selectors=['',entangle,rapid,spark,dir+'SkillGemCastOnCritical',dir+'SkillGemPlayerDefaultBow'];
+  const gems=selectors.slice(1).map((_,i)=>({id:i+11,gameId:i+1,support:i===1,tags:i===3?{meta:true}:{}}));
+  const catalogue=nativeGemCatalogue({game:'poe2',gems,native:{spaces:{'import/selector':selectors}}});
+  const f=fixture(), view=f.values.display_v1.shown.view;
+  view.groups=[[1,0,3],[1,3,2],[1,5,1],[1,6,1],[1,7,1]];
+  view.gems=[[11],[12],[12],[11],[999],[14],[15],[12]];
+  const selected=()=>readSelection(f.storage,f.ui,null,'/poe2',catalogue);
+  const first=selected();
+  assert.deepEqual(first.skills,[{id:entangle,support_skills:[rapid]}]);
+  view.groups=[[1,0,1]];view.gems=[[13]];
+  assert.deepEqual(selected().skills,[{id:spark}]);
+  assert.deepEqual(selected().nodes,first.nodes);
+  delete f.values.active_build;
+  delete f.values.model_v1.savedSource;
+  view.nodes=[]; view.node_modes=[]; view.points_used=0; view.main_group=1;
+  Object.assign(f.ui,{draft:true,pointsUsed:0,level:view.level,skillGroup:1});
+  assert.deepEqual(selected().skills,[{id:spark}], 'a verified skill-only draft can guide Gemcutting');
+  view.groups=[[1,6,2]];
+  assert.equal(selected(),null);
+  f.values.display_v1.token='another-calculation';
+  view.groups=[[1,0,1]];
+  assert.equal(selected(),null);
+});
+
+test('native gem resolution uses the current public display file and retries from its descriptor on a cold start', async () => {
+  const {loadNativeGemCatalogue}=load();
+  const origin='https://app.solvedexile.com', hash='a'.repeat(64);
+  const filename='poe2-display.'+hash+'.json', pin='0123456789';
+  const manifestUrl=origin+'/data/poe2/e4-display.json', assetUrl=origin+'/e4/'+pin+'/'+filename;
+  const id='Metadata/Items/Gems/SkillGemSpark';
+  const display={game:'poe2',pin,gems:[{id:42,gameId:1,support:false}],native:{spaces:{'import/selector':['',id]}}};
+  const manifest={game:'poe2',pin,filename,sha256:hash};
+  const recent=[],requests=[];
+  const browser={performance:{getEntriesByType:()=>recent},fetch:async (url,opts)=>{
+    requests.push(url);
+    assert.equal(opts.credentials,'omit');
+    return new Response(JSON.stringify(url===manifestUrl?manifest:display));
+  }};
+  recent.push({name:'https://elsewhere.example/e4/'+pin+'/'+filename});
+  assert.equal((await loadNativeGemCatalogue(browser)).get(42).id,id);
+  assert.deepEqual(requests,[manifestUrl,assetUrl]);
+  recent.push({name:assetUrl}); requests.length=0;
+  assert.equal((await loadNativeGemCatalogue(browser)).get(42).id,id);
+  assert.deepEqual(requests,[assetUrl]);
+  display.pin='different';
+  await assert.rejects(loadNativeGemCatalogue(browser),/Unrecognized/);
+  recent.length=0; manifest.filename='../another-file.json';
+  await assert.rejects(loadNativeGemCatalogue(browser),/descriptor/);
+});
+
 test('selected build snapshot uses the linked calculation and weapon-set assignment, not attribute choice', () => {
   const {readSelection} = load();
   const f = fixture();

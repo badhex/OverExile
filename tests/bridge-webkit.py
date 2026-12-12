@@ -332,6 +332,10 @@ capture = """(() => {
    hasColorKey:!!options.querySelector('[data-overexile-legend]'),
    colorFields:Object.fromEntries([...options.querySelectorAll('[data-overexile-color]')].map(e=>[e.dataset.overexileColor,e.value])),
    colorLabels:Object.fromEntries([...options.querySelectorAll('[data-overexile-color]')].map(e=>[e.dataset.overexileColor,e.labels[0]?.textContent.replace(/\\s+/g,' ')])),
+   omitAllocatedSwitch:(() => {
+     const b=options.querySelector('[data-overexile-omit-allocated]');
+     return b && [b.getAttribute('aria-checked'),!b.hidden];
+   })(),
    nodeTooltipSwitches:[...options.querySelectorAll('[role=switch][data-overexile-node-tooltip]')].map(e=>[
      e.dataset.overexileNodeTooltip,e.getAttribute('aria-checked')==='true',realHit(e)]),
    allocatedToggleVisible:!!allocatedToggle&&getComputedStyle(allocatedToggle).display!=='none'&&getComputedStyle(allocatedToggle).visibility!=='hidden',
@@ -1611,8 +1615,23 @@ def tooltip_options(values):
 def toggle_node_tip(key):
     return f"document.querySelector('[data-overexile-node-tooltip={key}]').click();"
 
+def native_passive_filter(enabled, visible=True):
+    def check(state):
+        assert state['omitAllocatedSwitch'] == [str(enabled).lower(),visible],state['omitAllocatedSwitch']
+        assert state['s']['omit_allocated_passives'] is (enabled and visible)
+    return check
+
 tooltip_checks += [
     ("Config offers four individually reachable passive tooltip switches",OPEN_CONFIG,tooltip_options([True,False,True,True])),
+    ("PoE2 keeps every planned passive in the native guide by default","",native_passive_filter(False)),
+    ("the native guide filter publishes and saves its independent setting",
+     "document.querySelector('[data-overexile-omit-allocated]').click()",native_passive_filter(True)),
+    ("PoE1 has no native guide filtering switch",
+     "history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');",native_passive_filter(False,False)),
+    ("returning to PoE2 restores the saved native guide setting",
+     "history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');",native_passive_filter(True)),
+    ("turning off the native guide filter restores the full export",
+     "document.querySelector('[data-overexile-omit-allocated]').click()",native_passive_filter(False)),
     ("disabling allocated planned tooltips preserves the other categories",toggle_node_tip("allocated_planned"),tooltip_options([False,False,True,True])),
     ("enabling unallocated unplanned tooltips preserves the other categories",toggle_node_tip("unallocated_unplanned"),tooltip_options([False,True,True,True])),
     ("disabling the remaining tooltip categories updates the settings snapshot",

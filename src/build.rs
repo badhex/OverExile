@@ -84,6 +84,13 @@ pub struct WeaponSet {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuideSkill {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub support_skills: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildSelection {
     #[serde(default = "legacy_planner_game")]
     pub game: Game,
@@ -93,6 +100,8 @@ pub struct BuildSelection {
     pub nodes: Vec<u32>,
     #[serde(default)]
     pub weapon_sets: Vec<WeaponSet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<GuideSkill>,
     #[serde(default)]
     pub ascendancy: Option<String>,
     #[serde(default)]
@@ -1512,6 +1521,16 @@ fn read_limited(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
 /// Encode the documented native guide without writing anything. Invalid IDs,
 /// stale tree revisions and inconsistent weapon assignments fail closed.
 pub fn native_guide(selection: &BuildSelection, graph: &TreeGraph) -> Result<Value> {
+    native_guide_excluding(selection, graph, &BTreeSet::new())
+}
+
+/// Filter only the emitted passives. Class, ascendancy, replacements and weapon
+/// assignments are all resolved and validated against the complete planner build.
+pub fn native_guide_excluding(
+    selection: &BuildSelection,
+    graph: &TreeGraph,
+    allocated_slots: &BTreeSet<u32>,
+) -> Result<Value> {
     ensure!(
         graph.game == Game::Poe2
             && selection.game == graph.game
@@ -1592,13 +1611,57 @@ pub fn native_guide(selection: &BuildSelection, graph: &TreeGraph) -> Result<Val
             .or_else(|| replacements.get(&node.id).map(|(_, r)| *r))
             .map(|r| r.passive_id.as_str())
             .unwrap_or_else(|| node.passive_id.as_ref().unwrap());
-        passives.push(json!({"id":passive_id, "weapon_set":set}));
+        if !allocated_slots.contains(&node.id) {
+            passives.push(json!({"id":passive_id, "weapon_set":set}));
+        }
     }
     let mut guide = guide_document(Some(&selection.name), passives);
     if let Some(ascendancy) = context.ascendancy {
         guide["ascendancy"] = Value::String(ascendancy);
     }
+    let mut skills = Vec::new();
+    let mut emitted_skills = BTreeSet::new();
+    for skill in &selection.skills {
+        if !native_gem_id(&skill.id) || !emitted_skills.insert(&skill.id) {
+            continue;
+        }
+        let mut entry = json!({"id":skill.id});
+        let mut seen = BTreeSet::new();
+        let supports: Vec<_> = skill
+            .support_skills
+            .iter()
+            .filter(|id| native_gem_id(id) && seen.insert(*id))
+            .take(12)
+            .collect();
+        if !supports.is_empty() {
+            entry["support_skills"] = json!(supports);
+        }
+        skills.push(entry);
+        if skills.len() == 64 {
+            break;
+        }
+    }
+    if !skills.is_empty() {
+        guide["skills"] = Value::Array(skills);
+    }
     Ok(guide)
+}
+
+fn native_gem_id(id: &str) -> bool {
+    let Some(name) = id
+        .strip_prefix("Metadata/Items/Gems/")
+        .or_else(|| id.strip_prefix("Metadata/Items/Gem/"))
+    else {
+        return false;
+    };
+    let suffix = name
+        .strip_prefix("SkillGem")
+        .or_else(|| name.strip_prefix("Support"));
+    id.len() <= 160
+        && !name.starts_with("SkillGemPlayerDefault")
+        && suffix.is_some_and(|s| {
+            !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
 }
 
 fn guide_document(build_name: Option<&str>, passives: Vec<Value>) -> Value {
@@ -1830,7 +1893,19 @@ pub fn write_native_guide(
     selection: &BuildSelection,
     graph: &TreeGraph,
 ) -> Result<PathBuf> {
-    persist_guide(directory, Some(native_guide(selection, graph)?))
+    write_native_guide_excluding(directory, selection, graph, &BTreeSet::new())
+}
+
+pub fn write_native_guide_excluding(
+    directory: &Path,
+    selection: &BuildSelection,
+    graph: &TreeGraph,
+    allocated_slots: &BTreeSet<u32>,
+) -> Result<PathBuf> {
+    persist_guide(
+        directory,
+        Some(native_guide_excluding(selection, graph, allocated_slots)?),
+    )
 }
 
 /// Clear stale recommendations in place so PoE2 can keep this guide selected.
@@ -2656,6 +2731,15 @@ mod tests {
                 {"id":"alternate_titan130","weapon_set":0},
                 {"id":"alternate_titan131","weapon_set":0},
                 {"id":"titan32","weapon_set":0},
+                {"id":"melee17","weapon_set":2}
+            ])
+        );
+        let filtered = native_guide_excluding(&plan, &graph, &BTreeSet::from([10, 30])).unwrap();
+        assert_eq!(filtered["ascendancy"], alternate["ascendancy"]);
+        assert_eq!(
+            filtered["passives"],
+            json!([
+                {"id":"alternate_titan131","weapon_set":0}, {"id":"titan32","weapon_set":0},
                 {"id":"melee17","weapon_set":2}
             ])
         );

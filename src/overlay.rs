@@ -213,6 +213,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub show_allocated: bool,
     #[serde(default)]
+    pub omit_allocated_passives: bool,
+    #[serde(default)]
     pub node_tooltips: NodeTooltips,
     #[serde(default)]
     pub highlight_colors: HighlightColors,
@@ -867,6 +869,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            omit_allocated_passives: false,
             node_tooltips: NodeTooltips::default(),
             highlight_colors: HighlightColors::default(),
             node_power: false,

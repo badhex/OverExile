@@ -347,6 +347,13 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
         checked_click(test_id(f'skillset-rail-{stage}'))
         wait_until(lambda: evaluate("document.querySelector('#tabpanel-skills [data-head-skill]')?.textContent")
                    == first_skill, f'The game guide did not switch to {first_skill}')
+        expected_id = 'Metadata/Items/Gems/SkillGem' + first_skill.replace(' ', '')
+        wait_until(lambda: ((snapshot().get('build') or {}).get('skills') or [{}])[0].get('id') == expected_id,
+                   f'The native Gemcutting export did not switch to {first_skill}', 25)
+        if stage == 1:
+            entangle = next(skill for skill in snapshot()['build']['skills']
+                            if skill['id'] == 'Metadata/Items/Gem/SkillGemEntangle')
+            assert 'Metadata/Items/Gems/SupportGemArcaneTempo' in entangle['support_skills']
         assert rect(door)[1] == original_top, 'Switching skill sets moved the dropdown'
     # With just Skills open, the wider popup crosses the site's two-column
     # breakpoint. Check the actual cards and native regions at that width.
