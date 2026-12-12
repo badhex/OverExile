@@ -324,6 +324,9 @@ impl NativeSurface {
         {
             window.set_outer_position(PhysicalPosition::new(viewport.x, viewport.y));
             window.set_inner_size(PhysicalSize::new(viewport.width, viewport.height));
+            if let Err(error) = windows_overlay::refresh_input_bounds(window) {
+                eprintln!("{error:#}");
+            }
         }
         #[cfg(target_os = "macos")]
         {

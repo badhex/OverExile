@@ -68,6 +68,16 @@ pub(super) fn ignore_cursor(window: &Window, ignore: bool) -> Result<()> {
     set_flag(window.hwnd() as HWND, WS_EX_TRANSPARENT, ignore)
 }
 
+pub(super) fn refresh_input_bounds(window: &Window) -> Result<()> {
+    // WebView2 can paint the enlarged client while the layered HWND still hit-tests
+    // its original extent. Refresh the layer at full alpha after the game resize.
+    // WebView2 supplies per-pixel transparency; apply_input controls click-through.
+    if unsafe { SetLayeredWindowAttributes(window.hwnd() as HWND, 0, 255, LWA_ALPHA) } == 0 {
+        return Err(std::io::Error::last_os_error()).context("refresh Windows overlay input bounds");
+    }
+    Ok(())
+}
+
 pub(crate) fn focusable(window: &Window, focusable: bool) -> Result<()> {
     // Tao's general style setter also replaces the layering, visibility and
     // z-order flags. Only touch activation on this manually positioned host.
