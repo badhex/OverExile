@@ -86,7 +86,7 @@ Select **Tree** from another planner section to return to the game tree in Actua
 ### Other controls
 
 - **Ctrl+K:** open Solved Exile's search palette. The shortcut is active only when the expanded overlay is ready and the game or overlay has focus. It does not reach the game. OverExile leaves shortcuts already owned by another application unchanged.
-- **Panel opacity** adjusts the left and right panels, version bar, build toolbar, section tabs, and tree controls independently from 0% to 100%. Values persist in the planner profile.
+- **Panel opacity** adjusts the left and right panels, version bar, build toolbar, section tabs, and tree controls independently. At 50% the game shows through the panel in both Config and Game tree. At 0% the panel disappears. Your planner profile remembers each setting.
 - **Planned ascendancy:** view the selected guide's ascendancy locations. This diagram is a reference, not a comparison of the actual ascendancy wheel.
 - **Report bug:** open the [GitHub issue template](https://github.com/badhex/OverExile/issues/new?template=bug_report.md) in your browser. No logs or saved builds are submitted automatically.
 

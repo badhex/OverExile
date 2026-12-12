@@ -8,7 +8,7 @@ import threading
 import time
 import tomllib
 
-from PIL import Image
+from PIL import Image, ImageStat
 
 tmp = Path(os.environ["OE_TMP"])
 events = queue.Queue()
@@ -69,7 +69,7 @@ def evaluate(script):
             return e.get("value")
 
 
-def wait_snapshot(mode, tree=None, timeout=25):
+def wait_snapshot(mode, tree=None, timeout=25, matches=None):
     deadline = time.monotonic() + timeout
     recent = None
     try:
@@ -81,12 +81,15 @@ def wait_snapshot(mode, tree=None, timeout=25):
             if body.get("type") != "snapshot":
                 continue
             recent = (body.get("mode"), body.get("tree"), body.get("viewport"))
-            if body.get("mode") == mode and (tree is None or body.get("tree") is tree):
-                send("regions", rects=body.get("rects", []),
-                     visual_rects=body.get("panel_rects", body.get("rects", [])),
-                     mode=body.get("mode"))
-                print(f"SITE snapshot: {recent}; regions={len(body.get('rects', []))}", flush=True)
-                return body
+            if body.get("mode") != mode or (tree is not None and body.get("tree") is not tree):
+                continue
+            if matches and not matches(body):
+                continue
+            send("regions", rects=body.get("rects", []),
+                 visual_rects=body.get("panel_rects", body.get("rects", [])),
+                 panel_opacities=body.get("panel_opacities", []), mode=body["mode"])
+            print(f"SITE snapshot: {recent}; regions={len(body.get('rects', []))}", flush=True)
+            return body
     except TimeoutError:
         print("SITE did not reach snapshot", mode, tree, "last", recent, flush=True)
         print("SITE DOM diagnostic", evaluate(r"""(() => ({
@@ -181,6 +184,42 @@ def require_center(name, image, opaque):
         assert solid > .85, "Full planner's actual center was not visible"
     else:
         assert fraction < .02, "Opaque website center survived Actual allocation transition"
+
+
+def check_panel_opacity():
+    def select(selector, mode):
+        assert evaluate(f"""(() => {{
+            const el=[...document.querySelectorAll({json.dumps(selector)})].find(e=>e.getClientRects().length);
+            if (!el) return false;
+            el.click();return true;
+        }})()"""), selector
+        wait_snapshot(mode, timeout=8)
+
+    def panel_alpha(name):
+        area = evaluate("""(() => {
+            const r=document.getElementById('desk-side-pane').getBoundingClientRect();
+            return [r.left+r.width*.25,r.top+r.height*.3,r.left+r.width*.75,r.top+r.height*.8].map(Math.round);
+        })()""")
+        image = screenshot(name)
+        median = ImageStat.Stat(image.crop(tuple(area)).getchannel("A")).median[0]
+        print(f"SITE {name}: median left panel alpha={median}", flush=True)
+        require_center(name, image, opaque=name.startswith("config"))
+        return median
+
+    for percent, expected in [(50, 128), (0, 0), (100, 255)]:
+        select('[data-overexile-version]', "planner")
+        assert evaluate(f"""(() => {{
+            const slider=document.getElementById('overexile-opacity-left');
+            if (!slider) return false;
+            slider.value={percent};slider.dispatchEvent(new Event('input',{{bubbles:true}}));return true;
+        }})()""")
+        wait_snapshot("planner", tree=False, timeout=8,
+                      matches=lambda s: any(p["percent"] == percent for p in s.get("panel_opacities", []))
+                                         if percent < 100 else not s.get("panel_opacities"))
+        config = panel_alpha(f"config-left-{percent}")
+        select('[role="tab"][aria-controls="tabpanel-tree"]', "game")
+        game = panel_alpha(f"game-left-{percent}")
+        assert all(abs(alpha-expected) <= 2 for alpha in (config, game)), (percent, config, game)
 
 
 def require_compact_sponsorship(snapshot, image):
@@ -301,6 +340,7 @@ try:
         print("SITE diagnostic root compositing layer:", central_alpha(probe), flush=True)
         evaluate("""(()=>{document.documentElement.style.removeProperty('transform');return true})()""")
     require_center("actual-allocation", game, opaque=False)
+    check_panel_opacity()
 
     evaluate("window.__overexile.setMode('collapsed')")
     snapshot = wait_snapshot("collapsed", timeout=8)

@@ -402,6 +402,7 @@ Item {
         model: root.visualRects
         delegate: ShaderEffectSource {
             required property var modelData
+            opacity: modelData.opacity
             sourceItem: web
             hideSource: true
             live: true

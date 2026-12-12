@@ -664,7 +664,7 @@ private:
     });
 )JS");
         initialization += plannerOnly_ ? QStringLiteral("setHostReady(true);\n")
-                                       : QStringLiteral("setHostReady(false);\n");
+                                       : QStringLiteral("setHostReady(false);\nwindow.__overexileNativePanelOpacity=true;\n");
         // Native HTML select popups cannot reliably survive a layer-shell
         // parent on Qt Wayland. Adapt the site's real select options with
         // an in-document menu only in this host, not ordinary planners.
@@ -786,6 +786,7 @@ private:
                 cancelKeyboardFocus();
                 regions_ = {};
                 visualRegions_ = {};
+                panelOpacities_ = {};
                 guideButtons_ = {};
                 mode_.clear();
                 guideEditing_ = false;
@@ -811,7 +812,8 @@ private:
             const auto visuals = object.value("visual_rects");
             const auto visualRects = visuals.isArray() ? visuals.toArray() : rects;
             const auto cutouts = object.value("guide_cutouts").toArray();
-            if (rects.size() > MaxRegions || visualRects.size() > MaxRegions || cutouts.size() > MaxRegions) {
+            const auto fades = object.value("panel_opacities").toArray();
+            if (rects.size() > MaxRegions || visualRects.size() > MaxRegions || cutouts.size() > MaxRegions || fades.size() > MaxRegions) {
                 fail("too many native regions");
                 return;
             }
@@ -827,6 +829,7 @@ private:
             const bool wasEditing = guideEditing_;
             regions_ = rects;
             visualRegions_ = visualRects;
+            panelOpacities_ = fades;
             mode_ = mode;
             const auto buttons = object.value("guide_buttons").toArray();
             guideButtons_ = buttons.size() == 2 ? regionFromRects(buttons) : QRegion();
@@ -1149,6 +1152,7 @@ private:
             ready_ = false;
             regions_ = {};
             visualRegions_ = {};
+            panelOpacities_ = {};
             guideButtons_ = {};
             mode_.clear();
             guideEditing_ = false;
@@ -1245,14 +1249,33 @@ private:
             frameCrops = {};
             clearProjection();
         }
-        if (visual != lastVisualRegion_ || frame != lastGuideFrame_ || frameCrops != lastFrameCrops_ || !visualInitialized_) {
-            auto rectangles = [](const QRegion &region) {
+        if (visual != lastVisualRegion_ || frame != lastGuideFrame_ || frameCrops != lastFrameCrops_
+            || panelOpacities_ != lastPanelOpacities_ || !visualInitialized_) {
+            auto rectangles = [](const QRegion &region, int percent = 100) {
                 QVariantList list;
                 for (const QRect &r : region)
-                    list.append(QVariantMap{{"x", r.x()}, {"y", r.y()}, {"width", r.width()}, {"height", r.height()}});
+                    list.append(QVariantMap{{"x", r.x()}, {"y", r.y()}, {"width", r.width()}, {"height", r.height()},
+                                            {"opacity", percent / 100.0}});
                 return list;
             };
-            invokeBrowser("nativeRegions", QVariantMap{{"crops", rectangles(visual)}, {"frame", frame}, {"frameCrops", rectangles(frameCrops)}});
+            QRegion opaque = visual;
+            QVariantList crops;
+            for (const auto &fade : panelOpacities_) {
+                const int percent = fade.toObject().value("percent").toInt(-1);
+                if (percent < 0 || percent >= 100)
+                    continue;
+                const QRegion covered = opaque.intersected(regionFromRects(QJsonArray{fade}));
+                opaque -= covered;
+                if (percent > 0)
+                    crops.append(rectangles(covered, percent));
+            }
+            // Applying alpha to the final texture keeps old Chromium backing
+            // pixels from blending under a panel. Keep its input mask separate.
+            crops.append(rectangles(opaque));
+            if (crops.size() + frameCrops.rectCount() > MaxCrops)
+                crops = rectangles(visual);
+            invokeBrowser("nativeRegions", QVariantMap{{"crops", crops}, {"frame", frame}, {"frameCrops", rectangles(frameCrops)}});
+            lastPanelOpacities_ = panelOpacities_;
             lastFrameCrops_ = frameCrops;
             lastVisualRegion_ = visual;
             lastGuideFrame_ = frame;
@@ -1728,7 +1751,7 @@ private:
     std::vector<std::pair<quint64, QImage>> siteImages_;
     overexile::ProjectionMailbox projectionMailbox_;
     LayerShellQt::Window *shell_ = nullptr;
-    QJsonArray regions_, visualRegions_, guideCutouts_;
+    QJsonArray regions_, visualRegions_, guideCutouts_, panelOpacities_, lastPanelOpacities_;
     QJsonValue regionRevision_;
     QJsonValue guideFrame_;
     QRect lastGuideFrame_;
