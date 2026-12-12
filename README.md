@@ -10,7 +10,7 @@
 
 OverExile brings the live [Solved Exile planner](https://app.solvedexile.com/) into Path of Exile. See build calculations, notes, and passive-tree guidance alongside the game.
 
-OverExile 0.4.6 selects the Solved Exile planner and build Library for the active game. PoE1 uses OverExile’s planned-path highlights. PoE2 uses its in-game Build Planner.
+OverExile 0.4.7 selects the Solved Exile planner and build Library for the active game. PoE1 uses OverExile’s planned-path highlights. PoE2 uses its in-game Build Planner.
 
 **[Download](https://github.com/badhex/OverExile/releases)** · [User guide](docs/user-guide.md) · [Report a bug](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
 
@@ -39,7 +39,7 @@ OverExile can select its guide for your next PoE2 launch. It uses the sole chara
 
 Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
 
-To hide completed branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. The switch defaults to off. OverExile keeps the allocated nodes that connect unfinished paths in each weapon set and restores refunded nodes as you view the tree. Solved Exile keeps your full plan.
+To hide completed branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. The switch defaults to off. Each remaining branch keeps its first connection to the allocated tree. A longer allocated path stays highlighted only when it connects branches OverExile has seen are unfinished in the same weapon set. Refunded nodes return to the guide as you view the tree. Solved Exile keeps your full plan.
 
 For release-triggered capture, launch OverExile with `--safe`. Dragging the tree hides OverExile’s colored marks until you release the mouse. Its planner windows stay visible.
 

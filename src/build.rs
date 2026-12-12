@@ -3,7 +3,7 @@
 //! The embedded website remains the source of truth for calculated selections.
 //! This module never connects to the browser or game processes.
 
-use crate::{game::Game, geometry::CircularArc};
+use crate::{game::Game, geometry::CircularArc, vision::Allocation};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -1524,12 +1524,33 @@ pub fn native_guide(selection: &BuildSelection, graph: &TreeGraph) -> Result<Val
     native_guide_excluding(selection, graph, &BTreeSet::new())
 }
 
+/// A complete set of spent slots or the subset of states verified by the game camera.
+pub trait GuideAllocations {
+    fn state(&self, slot: u32) -> Allocation;
+}
+
+impl GuideAllocations for BTreeSet<u32> {
+    fn state(&self, slot: u32) -> Allocation {
+        if self.contains(&slot) {
+            Allocation::Allocated
+        } else {
+            Allocation::Unallocated
+        }
+    }
+}
+
+impl GuideAllocations for BTreeMap<u32, Allocation> {
+    fn state(&self, slot: u32) -> Allocation {
+        self.get(&slot).copied().unwrap_or(Allocation::Unknown)
+    }
+}
+
 /// Filter only the emitted passives. Class, ascendancy, replacements and weapon
 /// assignments are all resolved and validated against the complete planner build.
 pub fn native_guide_excluding(
     selection: &BuildSelection,
     graph: &TreeGraph,
-    allocated_slots: &BTreeSet<u32>,
+    allocations: &impl GuideAllocations,
 ) -> Result<Value> {
     ensure!(
         graph.game == Game::Poe2
@@ -1613,10 +1634,12 @@ pub fn native_guide_excluding(
             .unwrap_or_else(|| node.passive_id.as_ref().unwrap());
         planned_passives.push((node.id, passive_id, set));
     }
-    let connectors = allocated_guide_connectors(graph, &planned_passives, allocated_slots);
+    let connectors = allocated_guide_connectors(graph, &planned_passives, allocations);
     let passives = planned_passives
         .into_iter()
-        .filter(|(slot, _, _)| !allocated_slots.contains(slot) || connectors.contains(slot))
+        .filter(|(slot, _, _)| {
+            allocations.state(*slot) != Allocation::Allocated || connectors.contains(slot)
+        })
         .map(|(_, id, set)| json!({"id":id,"weapon_set":set}))
         .collect();
     let mut guide = guide_document(Some(&selection.name), passives);
@@ -1652,15 +1675,18 @@ pub fn native_guide_excluding(
 }
 
 /// The game draws a guide edge only when the file includes both endpoints.
-/// Keep the allocated end of each unfinished edge and a continuous route
-/// between those ends through each already allocated part of the planned tree.
+/// Keep an anchor where a remaining branch meets spent nodes. Only two verified
+/// unfinished branches justify drawing a route through the spent component.
 fn allocated_guide_connectors(
     graph: &TreeGraph,
     passives: &[(u32, &str, u8)],
-    allocated: &BTreeSet<u32>,
+    allocations: &impl GuideAllocations,
 ) -> BTreeSet<u32> {
     let mut connectors = BTreeSet::new();
-    if allocated.is_empty() {
+    if !passives
+        .iter()
+        .any(|&(slot, _, _)| allocations.state(slot) == Allocation::Allocated)
+    {
         return connectors;
     }
     let weapon_sets: &[u8] = if passives.iter().any(|&(_, _, set)| set != 0) {
@@ -1676,12 +1702,26 @@ fn allocated_guide_connectors(
             .collect();
         let mut parents = BTreeMap::new();
         let mut kept = BTreeSet::new();
-        for &end in planned.intersection(allocated) {
-            if !graph.nodes[&end]
+        for end in planned
+            .iter()
+            .copied()
+            .filter(|&slot| allocations.state(slot) == Allocation::Allocated)
+        {
+            let mut remaining = graph.nodes[&end]
                 .neighbors
                 .iter()
-                .any(|n| planned.contains(n) && !allocated.contains(n))
-            {
+                .copied()
+                .filter(|slot| {
+                    planned.contains(slot) && allocations.state(*slot) != Allocation::Allocated
+                })
+                .peekable();
+            if remaining.peek().is_none() {
+                continue;
+            }
+            // An unseen branch still gets its adjacent anchor. Keep it out
+            // of the traversal until a frame actually shows an unspent node.
+            connectors.insert(end);
+            if !remaining.any(|slot| allocations.state(slot) == Allocation::Unallocated) {
                 continue;
             }
             // Start at the first unfinished edge of this allocated component.
@@ -1692,7 +1732,9 @@ fn allocated_guide_connectors(
                 let mut queue = VecDeque::from([end]);
                 while let Some(slot) = queue.pop_front() {
                     for &next in &graph.nodes[&slot].neighbors {
-                        if planned.contains(&next) && allocated.contains(&next) {
+                        if planned.contains(&next)
+                            && allocations.state(next) == Allocation::Allocated
+                        {
                             if let Entry::Vacant(parent) = parents.entry(next) {
                                 parent.insert(slot);
                                 queue.push_back(next);
@@ -1964,11 +2006,11 @@ pub fn write_native_guide_excluding(
     directory: &Path,
     selection: &BuildSelection,
     graph: &TreeGraph,
-    allocated_slots: &BTreeSet<u32>,
+    allocations: &impl GuideAllocations,
 ) -> Result<PathBuf> {
     persist_guide(
         directory,
-        Some(native_guide_excluding(selection, graph, allocated_slots)?),
+        Some(native_guide_excluding(selection, graph, allocations)?),
     )
 }
 

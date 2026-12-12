@@ -1178,7 +1178,7 @@ fn start_capture(
 /// persisted state until the validated atomic write succeeds.
 struct GuideSync {
     applied: Option<Value>,
-    allocated: BTreeSet<u32>,
+    allocations: BTreeMap<u32, Allocation>,
     allocation_window: Option<(u64, u32)>,
     tree_opening: Option<u64>,
     current: bool,
@@ -1192,7 +1192,7 @@ impl GuideSync {
     fn new() -> Self {
         Self {
             applied: None,
-            allocated: BTreeSet::new(),
+            allocations: BTreeMap::new(),
             allocation_window: None,
             tree_opening: None,
             current: false,
@@ -1235,8 +1235,8 @@ impl GuideSync {
         // Keep observations while panning or closing the tree. A new opening
         // can belong to a different character in the same game window.
         if self.allocation_window != window || (opening.is_some() && opening != self.tree_opening) {
-            changed = !self.allocated.is_empty();
-            self.allocated.clear();
+            changed = !self.allocations.is_empty();
+            self.allocations.clear();
             self.allocation_window = window;
             self.tree_opening = opening;
         }
@@ -1248,11 +1248,10 @@ impl GuideSync {
             return changed;
         }
         for node in &frame.nodes {
-            changed |= match node.allocation {
-                Allocation::Allocated => self.allocated.insert(node.id),
-                Allocation::Unallocated => self.allocated.remove(&node.id),
-                Allocation::Unknown => false,
-            };
+            if node.allocation != Allocation::Unknown {
+                changed |=
+                    self.allocations.insert(node.id, node.allocation) != Some(node.allocation);
+            }
         }
         changed
     }
@@ -1270,7 +1269,7 @@ impl GuideSync {
         let now = Instant::now();
         let wanted = selection
             .zip(graph)
-            .and_then(|(s, g)| build::native_guide_excluding(s, g, &self.allocated).ok());
+            .and_then(|(s, g)| build::native_guide_excluding(s, g, &self.allocations).ok());
         self.current = wanted.is_some() && self.applied == wanted;
         if wanted.is_some() {
             self.invalid_since = None;
@@ -1291,7 +1290,7 @@ impl GuideSync {
             return;
         }
         let result = if let (Some(s), Some(g), Some(_)) = (selection, graph, wanted.as_ref()) {
-            build::write_native_guide_excluding(path, s, g, &self.allocated).map(|_| ())
+            build::write_native_guide_excluding(path, s, g, &self.allocations).map(|_| ())
         } else {
             build::clear_native_passives(path)
         };
@@ -2483,6 +2482,90 @@ mod tests {
             Duration::ZERO
         );
     }
+    #[test]
+    fn an_unseen_branch_cannot_restore_an_entire_allocated_path_to_the_game_guide() {
+        let graph = TreeGraph::from_json(
+            &serde_json::json!({
+                "tree":"Default",
+                "nodes":(1..=7).map(|id|(id.to_string(),serde_json::json!({
+                    "id":format!("passive{id}"),"skill":id,"name":format!("Passive {id}"),
+                    "x":id*10,"y":0
+                }))).collect::<serde_json::Map<_,_>>(),
+                "edges":(1..7).map(|id|serde_json::json!({"from":id,"to":id+1})).collect::<Vec<_>>()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let plan: BuildSelection = serde_json::from_value(serde_json::json!({
+            "id":"fixture","name":"Two branches","tree_version":5,"nodes":[1,2,3,4,5,6,7]
+        }))
+        .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut sync = GuideSync::new();
+        let mut frame = FrameUpdate::absent(false);
+        frame.target = Some(window_for_game(40, Game::Poe2));
+        frame.tree = true;
+        frame.tree_opening = Some(1);
+        frame.registration = Some(Registration {
+            scale: 1.,
+            tx: 0.,
+            ty: 0.,
+            confidence: 1.,
+        });
+        let mut export = |states: &[(u32, Allocation)]| {
+            frame.captured_at = Instant::now();
+            frame.nodes = states
+                .iter()
+                .map(|&(id, allocation)| VisibleNode {
+                    id,
+                    x: 10.,
+                    y: 10.,
+                    allocation,
+                })
+                .collect();
+            if sync.observe_allocations(true, &frame, Some(&graph)) {
+                sync.update(Some(directory.path()), Some(&plan), Some(&graph));
+            }
+            let guide: Value = serde_json::from_slice(
+                &fs::read(directory.path().join("OverExile.build")).unwrap(),
+            )
+            .unwrap();
+            guide["passives"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    row["id"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix("passive")
+                        .unwrap()
+                        .parse::<u32>()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        use Allocation::{Allocated, Unallocated, Unknown};
+        // One end is visibly unspent. The branch at 6--7 is outside the frame.
+        assert_eq!(
+            export(&[
+                (1, Unallocated),
+                (2, Allocated),
+                (3, Allocated),
+                (4, Allocated),
+                (5, Allocated)
+            ]),
+            [1, 2, 5, 6, 7]
+        );
+        assert_eq!(export(&[(6, Unknown)]), [1, 2, 5, 6, 7]);
+        // After panning, verified unfinished ends need their connecting line.
+        assert_eq!(export(&[(6, Unallocated)]), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(export(&[(6, Unknown)]), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(export(&[(6, Allocated)]), [1, 2, 6, 7]);
+        assert_eq!(export(&[(7, Allocated)]), [1, 2]);
+        assert_eq!(export(&[(4, Unallocated)]), [1, 2, 3, 4, 5]);
+    }
+
     #[test]
     fn native_guide_omits_observed_allocations_and_restores_refunds_without_editing_the_plan() {
         let directory = tempfile::tempdir().unwrap();
