@@ -275,12 +275,36 @@ mod tests {
             WindowBuilder::new()
                 .with_decorations(false)
                 .with_visible(false)
-                .with_inner_size(PhysicalSize::new(640, 360)),
+                .with_inner_size(tao::dpi::LogicalSize::new(640, 360)),
             &events,
         )
         .unwrap();
         let hwnd = window.hwnd() as HWND;
         let scale = window.scale_factor();
+        let covered = |points: &[(i32, i32)]| {
+            let mask = unsafe { CreateRectRgn(0, 0, 0, 0) };
+            assert!(!mask.is_null());
+            let shaped = unsafe { GetWindowRgn(hwnd, mask) };
+            // Windows may supply its own frame region after the custom clip is
+            // removed. Compare coverage of client pixels in either case.
+            let values: Vec<_> = points
+                .iter()
+                .map(|&(x, y)| {
+                    shaped == 0
+                        || unsafe {
+                            PtInRegion(
+                                mask,
+                                (f64::from(x) * scale) as i32,
+                                (f64::from(y) * scale) as i32,
+                            ) != 0
+                        }
+                })
+                .collect();
+            unsafe { DeleteObject(mask) };
+            values
+        };
+        let tree_points = [(16, 16), (624, 16), (320, 180), (16, 344), (624, 344)];
+        assert_eq!(covered(&tree_points), [true; 5]);
         let mut clip = GuideClip::default();
         for (kind, x) in [("inventory", 400), ("skills", 100), ("inventory", 400)] {
             let launcher = Rect::from([f64::from(x), 200., 80., 24.]);
@@ -297,36 +321,24 @@ mod tests {
             .unwrap();
             // Before reveal, Windows must already exclude stale WebView2 pixels
             // outside the new launcher, regardless of when Chromium paints.
-            let mask = unsafe { CreateRectRgn(0, 0, 0, 0) };
-            assert!(!mask.is_null());
-            let shaped = unsafe { GetWindowRgn(hwnd, mask) };
-            let contains = |x: i32, y: i32| unsafe {
-                PtInRegion(
-                    mask,
-                    (f64::from(x) * scale) as i32,
-                    (f64::from(y) * scale) as i32,
-                ) != 0
-            };
-            let launcher_only = shaped > 0
-                && contains(x + 10, 210)
-                && !contains(300, 100)
-                && !contains(if x == 400 { 110 } else { 410 }, 210)
-                && contains(215, 215)
-                && !contains(240, 215);
-            unsafe { DeleteObject(mask) };
-            assert!(
-                launcher_only,
+            let other_x = if x == 400 { 110 } else { 410 };
+            assert_eq!(
+                covered(&[
+                    (x + 10, 210),
+                    (300, 100),
+                    (other_x, 210),
+                    (215, 215),
+                    (240, 215)
+                ]),
+                [true, false, false, true, false],
                 "{kind} must clip the retained full-page surface before reveal"
             );
         }
         clip.apply(&window, None, &[]).unwrap();
-        let mask = unsafe { CreateRectRgn(0, 0, 0, 0) };
-        assert!(!mask.is_null());
-        let shaped = unsafe { GetWindowRgn(hwnd, mask) };
-        unsafe { DeleteObject(mask) };
         assert_eq!(
-            shaped, 0,
-            "returning to the tree must restore the full window"
+            covered(&tree_points),
+            [true; 5],
+            "the tree must regain the full window"
         );
     }
 
@@ -630,5 +642,23 @@ mod tests {
                 pixel(inside_x, inside_y) != background
             });
         }
+        native.set_ready(&overlay, false);
+        view.evaluate_script("window.__overexile.setGamePanel(null);window.__overexile.setMode('planner');document.body.style.setProperty('background','#bb2a1d','important')").unwrap();
+        until("bridge returns to the full planner", || {
+            snapshot
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.mode == Mode::Planner && s.game_panel.is_none())
+        });
+        clip.apply(&overlay, None, &[]).unwrap();
+        native.set_ready(&overlay, true);
+        until(
+            "the planner paints on both sides after closing the guide",
+            || {
+                [24, viewport.width / 2, viewport.width - 24]
+                    .into_iter()
+                    .all(|dx| pixel(viewport.x + dx as i32, y) == 0x001d2abb)
+            },
+        );
     }
 }
