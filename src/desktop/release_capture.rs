@@ -51,6 +51,7 @@ struct Schedule {
     last_opening: u64,
     game_dragging: bool,
     planner_dragging: bool,
+    corner_hidden: bool,
     camera_epoch: u64,
 }
 
@@ -67,6 +68,7 @@ impl Schedule {
         self.guide_positions = [None; 2];
         self.game_dragging = false;
         self.planner_dragging = false;
+        self.corner_hidden = false;
         self.camera_epoch = self.camera_epoch.wrapping_add(1);
     }
 
@@ -98,7 +100,7 @@ impl Schedule {
         self.game_dragging || self.planner_dragging
     }
 
-    fn start_drag(&mut self) {
+    fn invalidate_camera(&mut self) {
         self.camera_epoch = self.camera_epoch.wrapping_add(1);
         if self.tree_open {
             self.due = None;
@@ -106,9 +108,21 @@ impl Schedule {
         }
     }
 
+    fn resume_after_corner(&mut self, target: Target) {
+        if self.target == Some(target) && self.corner_hidden && !self.dragging() {
+            // A capture already in flight, or a cached tree reprojected by
+            // the planner, cannot reveal marks from before this new input.
+            self.invalidate_camera();
+            self.corner_hidden = false;
+        }
+    }
+
     fn game_input(&mut self, target: Target, activity: ReleaseActivity, now: Instant) {
         if self.target != Some(target) {
             return;
+        }
+        if self.tree_open && activity.entered_pan_corner {
+            self.corner_hidden = true;
         }
         if let Some(action) = activity.tree_action {
             let open = action.apply(self.tree_open);
@@ -117,6 +131,7 @@ impl Schedule {
             self.opening = None;
             self.reproject = false;
             self.tree_open = open;
+            self.corner_hidden = open && activity.in_pan_corner;
             if open {
                 self.last_opening = self.last_opening.wrapping_add(1);
             }
@@ -148,9 +163,12 @@ impl Schedule {
         }
         let ending_drag = self.game_dragging || activity.drag_started;
         if activity.drag_started || (activity.dragging && !self.game_dragging) {
-            self.start_drag();
+            self.invalidate_camera();
         }
         self.game_dragging = activity.dragging;
+        if (activity.released || activity.wheel) && !activity.corner_blocks_refresh {
+            self.resume_after_corner(target);
+        }
         // Either a key or a click can reopen a panel while the last frame
         // still shows the previous tree. Only a known tree pan can settle early.
         let settle_panel = activity.key_released || !ending_drag || !self.tree_open;
@@ -177,13 +195,13 @@ impl Schedule {
     fn planner_drag(&mut self, target: Target, active: bool) {
         if self.target == Some(target) {
             if active && !self.planner_dragging {
-                self.start_drag();
+                self.invalidate_camera();
             }
             self.planner_dragging = active;
         }
     }
 
-    fn hides_passives(&self, captured_camera_epoch: u64) -> bool {
+    fn stale_camera(&self, captured_camera_epoch: u64) -> bool {
         self.dragging() || self.camera_epoch != captured_camera_epoch
     }
 
@@ -217,7 +235,11 @@ impl Schedule {
                 };
             }
         }
-        if self.deadline().is_none() && !self.dragging() && std::mem::take(&mut self.reproject) {
+        if self.deadline().is_none()
+            && !self.dragging()
+            && !self.corner_hidden
+            && std::mem::take(&mut self.reproject)
+        {
             return CaptureStep::Reproject;
         }
         CaptureStep::Wait
@@ -264,9 +286,13 @@ impl ReleaseCapture {
                 }
                 let target = super::preload_target(&monitor, game);
                 let key = target.as_ref().map(|t| (t.id, t.viewport));
-                if releases.schedule.lock().unwrap().observe(key) {
-                    releases.changed.notify_one();
-                }
+                let pan_view = {
+                    let mut schedule = releases.schedule.lock().unwrap();
+                    if schedule.observe(key) {
+                        releases.changed.notify_one();
+                    }
+                    key.filter(|_| schedule.tree_open).map(|(_, view)| view)
+                };
                 let foreground = target.as_ref().filter(|t| t.focused);
                 let result = (|| -> anyhow::Result<()> {
                     if target.is_some() && input.is_none() && Instant::now() >= retry {
@@ -276,6 +302,7 @@ impl ReleaseCapture {
                         let activity = source.poll(
                             target.as_ref().map(|t| t.id),
                             bindings.current(Instant::now()),
+                            pan_view,
                         )?;
                         if let Some(key) = key {
                             let mut state = releases.schedule.lock().unwrap();
@@ -396,10 +423,10 @@ impl ReleaseCapture {
     }
 
     pub(super) fn request(&self, target: &GameTarget, wheel: bool) {
-        self.schedule
-            .lock()
-            .unwrap()
-            .release((target.id, target.viewport), Instant::now(), wheel);
+        let mut state = self.schedule.lock().unwrap();
+        let key = (target.id, target.viewport);
+        state.resume_after_corner(key);
+        state.release(key, Instant::now(), wheel);
         self.changed.notify_one();
     }
 
@@ -463,11 +490,19 @@ impl ReleaseCapture {
         self.changed.notify_one();
     }
 
+    pub(super) fn planner_corner(&self, target: &GameTarget) {
+        let mut state = self.schedule.lock().unwrap();
+        if state.target == Some((target.id, target.viewport)) {
+            state.corner_hidden |= state.tree_open;
+        }
+    }
+
     pub(super) fn hides_passives(&self, frame: &FrameUpdate) -> bool {
         frame.tree
-            && frame
-                .release_generation
-                .is_some_and(|generation| self.schedule.lock().unwrap().hides_passives(generation))
+            && frame.release_generation.is_some_and(|generation| {
+                let state = self.schedule.lock().unwrap();
+                frame.pan_corner || state.corner_hidden || state.stale_camera(generation)
+            })
     }
 
     pub(super) fn accept(&self, epoch: u64, frame: &FrameUpdate) -> bool {
@@ -482,7 +517,7 @@ impl ReleaseCapture {
             || ((frame.tree || state.tree_open)
                 && frame
                     .release_generation
-                    .is_some_and(|generation| state.hides_passives(generation)))
+                    .is_some_and(|generation| state.stale_camera(generation)))
         {
             return false;
         }
@@ -497,6 +532,7 @@ impl ReleaseCapture {
                 }
             }
             state.tree_open = frame.tree;
+            state.corner_hidden = frame.tree && (state.corner_hidden || frame.pan_corner);
             if let Some(opening) = frame.tree_opening {
                 state.last_opening = state.last_opening.max(opening);
             }
@@ -911,6 +947,89 @@ mod tests {
     }
 
     #[test]
+    fn corner_panning_waits_for_a_new_input_and_its_own_camera() {
+        let gate = ReleaseCapture::default();
+        let target = (
+            5,
+            Viewport {
+                x: -1920,
+                y: 120,
+                width: 1920,
+                height: 1080,
+            },
+        );
+        let now = Instant::now();
+        let mut epoch = 0;
+        let mut tree = FrameUpdate {
+            tree: true,
+            ..FrameUpdate::absent(false)
+        };
+        let activity = |event| gate.schedule.lock().unwrap().game_input(target, event, now);
+        let next = |epoch: &mut u64, delay| gate.schedule.lock().unwrap().next(epoch, now + delay);
+        let sample = |epoch: &mut u64, delay| match next(epoch, delay) {
+            CaptureStep::Sample { camera_epoch, .. } => Some(camera_epoch),
+            other => panic!("expected a released input to supply a camera, got {other:?}"),
+        };
+        gate.schedule.lock().unwrap().observe(Some(target));
+        assert_eq!(next(&mut epoch, Duration::ZERO), CaptureStep::Clear);
+        tree.release_generation = Some(gate.schedule.lock().unwrap().camera_epoch);
+        assert!(gate.accept(epoch, &tree));
+        let corner = ReleaseActivity {
+            entered_pan_corner: true,
+            in_pan_corner: true,
+            corner_blocks_refresh: true,
+            ..Default::default()
+        };
+        activity(corner);
+        assert!(gate.hides_passives(&tree));
+        assert!(
+            gate.accept(epoch, &tree),
+            "earlier capture can still report the open panel"
+        );
+        assert!(
+            gate.hides_passives(&tree),
+            "earlier capture cannot reveal its path"
+        );
+        gate.reproject_tree();
+        assert_eq!(next(&mut epoch, PANEL_OPEN_SETTLE), CaptureStep::Wait);
+        // A click at the corner can close the game panel. If it is still open,
+        // the sampled pointer position keeps its moving projection hidden.
+        activity(ReleaseActivity {
+            in_pan_corner: true,
+            released: true,
+            ..Default::default()
+        });
+        tree.release_generation = sample(&mut epoch, PANEL_OPEN_SETTLE);
+        tree.pan_corner = true;
+        assert!(gate.accept(epoch, &tree));
+        activity(ReleaseActivity::default());
+        assert_eq!(next(&mut epoch, PANEL_OPEN_SETTLE), CaptureStep::Wait);
+        assert!(gate.hides_passives(&tree), "leaving the corner alone");
+        activity(ReleaseActivity {
+            wheel: true,
+            ..Default::default()
+        });
+        assert!(
+            !gate.accept(epoch, &tree),
+            "late results from before the wheel"
+        );
+        assert!(gate.hides_passives(&tree), "waiting for zoom to settle");
+        tree.release_generation = sample(&mut epoch, ZOOM_SETTLE);
+        tree.pan_corner = false;
+        assert_eq!(next(&mut epoch, PANEL_OPEN_SETTLE), CaptureStep::Wait);
+        assert!(gate.accept(epoch, &tree));
+        assert!(!gate.hides_passives(&tree));
+        activity(corner);
+        tree.tree = false;
+        assert!(
+            gate.accept(epoch, &tree),
+            "a close at the corner still updates the UI"
+        );
+        assert!(!gate.hides_passives(&tree));
+        assert!(!gate.schedule.lock().unwrap().corner_hidden);
+    }
+
+    #[test]
     fn a_drag_retires_in_flight_geometry_until_its_mouse_up_is_captured() {
         let gate = ReleaseCapture::default();
         let target = (
@@ -973,7 +1092,7 @@ mod tests {
             else {
                 panic!("mouse-up must authorize a new screenshot");
             };
-            assert!(state.hides_passives(frame.release_generation.unwrap()));
+            assert!(state.stale_camera(frame.release_generation.unwrap()));
             frame.release_generation = Some(camera_epoch);
             // Another drag starts while the previous release is still registering.
             state.game_input(target, drag, now);
@@ -1083,7 +1202,7 @@ mod tests {
         let last = now + Duration::from_millis(35);
         state.game_input(target, wheel, last);
         state.release(target, last, false);
-        assert!(state.hides_passives(old));
+        assert!(state.stale_camera(old));
         assert_eq!(state.next(&mut epoch, now + ZOOM_SETTLE), CaptureStep::Wait);
         let sample = state.next(&mut epoch, last + ZOOM_SETTLE);
         assert_eq!(

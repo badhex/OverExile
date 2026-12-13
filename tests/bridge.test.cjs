@@ -114,6 +114,25 @@ test('only a drag starting on a tree surface hides highlights; mouse-up ends it 
   assert.deepEqual(sent.slice(3), ['hide','end']);
 });
 
+test('planner chrome reports native tree corners on trusted mouse crossings', () => {
+  const listeners = {}, seen = [];
+  const win = {innerWidth:1600, innerHeight:900, addEventListener(type, cb) { listeners[type]=cb; }};
+  let open=false;
+  load().listenForPanCorners(win, () => open, () => seen.push('corner'));
+  const move=(clientX,clientY,fields={})=>listeners.pointermove(
+    {clientX,clientY,isTrusted:true,pointerType:'mouse',...fields});
+  move(0,0);
+  open=true;
+  move(0,450); move(800,0); move(1600,0); move(-1,0);
+  move(0,0,{isTrusted:false}); move(0,0,{pointerType:'touch'});
+  assert.deepEqual(seen, []);
+  for (const [x,y] of [[0,0],[1599,0],[0,899],[1599,899]]) {
+    move(x,y); move(x,y);
+    listeners.pointerout({isTrusted:true,pointerType:'mouse',relatedTarget:null});
+  }
+  assert.deepEqual(seen, ['corner','corner','corner','corner']);
+});
+
 test('only valid saved highlight colors override their individual defaults', () => {
   const {readHighlightColors} = load();
   const defaults = {missing:'#00e5ff', incorrect:'#ff3545', completed:'#68b8c4', search:'#ff6767'};

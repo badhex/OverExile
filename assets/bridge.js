@@ -751,8 +751,32 @@
     win.addEventListener('pagehide', leave);
   }
 
+  function listenForPanCorners(win, treeOpen, notify) {
+    let inside=false;
+    const set=next=>{
+      if (next && !inside) notify();
+      inside=next;
+    };
+    const move=e=>{
+      if (!e.isTrusted || e.pointerType!=='mouse') return;
+      // Use the same fraction as the native game window at any display scale.
+      const w=win.innerWidth,h=win.innerHeight,margin=Math.min(w,h)*0.01;
+      const x=e.clientX,y=e.clientY;
+      set(!!treeOpen() && x>=0 && y>=0 && x<w && y<h &&
+        (x<margin || x>=w-margin) && (y<margin || y>=h-margin));
+    };
+    const options={capture:true,passive:true};
+    for (const type of ['pointerover','pointermove']) win.addEventListener(type,move,options);
+    win.addEventListener('pointerout',e=>{
+      if (e.isTrusted && e.pointerType==='mouse' && !e.relatedTarget) set(false);
+    },options);
+    for (const type of ['blur','pagehide']) win.addEventListener(type,e=>{
+      if (e.isTrusted && e.target===win) set(false);
+    },options);
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = {readSelection,nativeGemCatalogue,loadNativeGemCatalogue,readHighlightColors,panelOpacity,adjustPanelOpacity,tradeStats,tradeLeague,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags};
+    module.exports = {readSelection,nativeGemCatalogue,loadNativeGemCatalogue,readHighlightColors,panelOpacity,adjustPanelOpacity,tradeStats,tradeLeague,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags,listenForPanCorners};
   }
 
   // This script is installed at document-start, including before app
@@ -4838,6 +4862,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   if (releaseCapture) {
     // End the drag before reporting the mouse-up that authorizes the new frame.
     listenForTreeDrags(win, active => post({type:'tree-drag',active}));
+    listenForPanCorners(win, () => nativeTreeOpening, () => post({type:'pan-corner'}));
     win.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || !event.isTrusted || event.repeat || event.defaultPrevented ||
           event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !nativeTreeOpening ||

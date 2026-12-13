@@ -1,6 +1,7 @@
 use crate::platform::tree_shortcut::{Bindings, ALT, CTRL, SHIFT, SUPER};
-use crate::platform::ReleaseActivity;
+use crate::platform::{in_pan_corner, ReleaseActivity};
 use anyhow::{ensure, Context, Result};
+use overexile::overlay::Viewport;
 use std::collections::{HashMap, HashSet};
 use x11rb::{
     connection::Connection,
@@ -28,7 +29,12 @@ impl ReleaseInput {
         })
     }
 
-    pub fn poll(&mut self, game_window: Option<u64>, binding: Bindings) -> Result<ReleaseActivity> {
+    pub fn poll(
+        &mut self,
+        game_window: Option<u64>,
+        binding: Bindings,
+        pan_view: Option<Viewport>,
+    ) -> Result<ReleaseActivity> {
         let window = game_window.map(Window::try_from).transpose()?;
         if self.listener.as_ref().map(|l| l.window) != window {
             self.disarm();
@@ -37,7 +43,7 @@ impl ReleaseInput {
         let Some(listener) = &mut self.listener else {
             return Ok(ReleaseActivity::default());
         };
-        let result = listener.poll(&mut self.canceled, binding);
+        let result = listener.poll(&mut self.canceled, binding, pan_view);
         if result.is_err() {
             self.disarm();
         }
@@ -60,6 +66,7 @@ struct GameListener {
     focused: bool,
     armed: bool,
     pointer_inside: bool,
+    in_pan_corner: bool,
     held: HashSet<(xinput::DeviceId, u32)>,
     keys: HashSet<(xinput::DeviceId, u32)>,
     keymap: Vec<u32>,
@@ -243,6 +250,7 @@ impl GameListener {
             focused: focus == window,
             armed: false,
             pointer_inside: under_pointer == window,
+            in_pan_corner: false,
             held: HashSet::new(),
             keys: HashSet::new(),
             keymap,
@@ -287,14 +295,31 @@ impl GameListener {
         &mut self,
         canceled: &mut HashSet<(xinput::DeviceId, u32)>,
         binding: Bindings,
+        pan_view: Option<Viewport>,
     ) -> Result<ReleaseActivity> {
-        let mut activity = ReleaseActivity::default();
+        let mut activity = ReleaseActivity {
+            in_pan_corner: pan_view.is_some() && self.in_pan_corner,
+            ..Default::default()
+        };
         let mut devices_changed = false;
         let mut check_entry = None;
+        // The attached device reports the preceding master position. Resolve each
+        // move at the next one (or once at the end), preserving intervening releases.
+        let mut pending_motion: Option<bool> = None;
+        let resolve_position =
+            |activity: &mut ReleaseActivity, pending: &mut Option<bool>, view, x, y| {
+                let inside = in_pan_corner(view, f64::from(x) / 65536., f64::from(y) / 65536.);
+                activity.observe_pan_corner(inside);
+                if pending.take() == Some(true) {
+                    activity.corner_blocks_refresh = false;
+                }
+            };
         while let Some(event) = self.connection.poll_for_event()? {
             if event.response_type() & 0x80 != 0 {
                 continue;
             }
+            let mut released = false;
+            let mut wheel = false;
             match event {
                 Event::MappingNotify(_) => self.keymap = keysyms(&self.connection)?,
                 Event::XinputFocusIn(e) | Event::XinputFocusOut(e)
@@ -311,6 +336,7 @@ impl GameListener {
                     self.focused = e.event_type == xinput::FOCUS_IN_EVENT;
                     if !self.focused {
                         self.cancel(canceled, &mut activity);
+                        pending_motion = None;
                         check_entry = None;
                     }
                 }
@@ -318,7 +344,15 @@ impl GameListener {
                     if e.detail != xproto::NotifyDetail::INFERIOR =>
                 {
                     self.pointer_inside = e.response_type == xproto::ENTER_NOTIFY_EVENT;
+                    pending_motion = None;
                     let point = (i32::from(e.root_x), i32::from(e.root_y));
+                    activity.observe_pan_corner(
+                        self.focused
+                            && self.pointer_inside
+                            && pan_view.is_some_and(|view| {
+                                in_pan_corner(view, f64::from(e.root_x), f64::from(e.root_y))
+                            }),
+                    );
                     if self.pointer_inside {
                         // Motion outside the game was never selected. The next
                         // sample starts at this crossing, independent of old axes.
@@ -362,7 +396,7 @@ impl GameListener {
                     if !e.flags.contains(xinput::KeyEventFlags::KEY_REPEAT)
                         && self.keys.remove(&(e.sourceid, e.detail))
                     {
-                        activity.released = true;
+                        released = true;
                         activity.key_released = true;
                     }
                 }
@@ -374,7 +408,9 @@ impl GameListener {
                             .flags
                             .contains(xinput::PointerEventFlags::POINTER_EMULATED)
                     {
-                        activity.wheel |= self.focused && self.pointer_inside;
+                        if self.focused && self.pointer_inside {
+                            wheel = true;
+                        }
                     } else if mouse_button(e.detail, e.flags) {
                         canceled.remove(&(e.sourceid, e.detail));
                         self.held.insert((e.sourceid, e.detail));
@@ -382,14 +418,19 @@ impl GameListener {
                 }
                 Event::XinputRawButtonRelease(e) => {
                     if self.held.remove(&(e.sourceid, e.detail)) {
-                        activity.released |= self.focused;
+                        if self.focused {
+                            released = true;
+                        }
                         self.dragging &= !self.held.is_empty();
                     }
                 }
                 Event::XinputButtonRelease(e) if self.focused && self.pointer_inside => {
-                    activity.released |= mouse_button(e.detail, e.flags)
+                    if mouse_button(e.detail, e.flags)
                         && self.held.remove(&(e.sourceid, e.detail))
-                        && !canceled.contains(&(e.sourceid, e.detail));
+                        && !canceled.contains(&(e.sourceid, e.detail))
+                    {
+                        released = true;
+                    }
                     self.dragging &= !self.held.is_empty();
                     let point = (e.root_x >> 16, e.root_y >> 16);
                     if check_entry.take().is_some_and(|entry| entry != point) {
@@ -411,25 +452,39 @@ impl GameListener {
                         for (number, last) in &mut position.scroll_axes {
                             if let Some(value) = valuator(&e.valuator_mask, &e.axisvalues, *number)
                             {
-                                activity.wheel |= !entry_motion
+                                if !entry_motion
                                     && self.focused
                                     && self.pointer_inside
-                                    && *last != value;
+                                    && *last != value
+                                {
+                                    wheel = true;
+                                }
                                 *last = value;
                             }
                         }
-                        if !e.valuator_mask.first().is_some_and(|axes| axes & 3 != 0) {
-                            continue;
-                        }
-                        let moved = position_changed(&mut position.axes, &e);
-                        let entry = position.entered_at.take();
-                        if self.focused && !self.held.is_empty() && !self.dragging {
-                            if entry.is_some() {
-                                check_entry = entry;
-                            } else if moved {
-                                activity.drag_started = true;
-                                self.dragging = true;
-                                check_entry = None;
+                        if e.valuator_mask.first().is_some_and(|axes| axes & 3 != 0) {
+                            if let Some(view) =
+                                pan_view.filter(|_| self.focused && self.pointer_inside)
+                            {
+                                resolve_position(
+                                    &mut activity,
+                                    &mut pending_motion,
+                                    view,
+                                    e.root_x,
+                                    e.root_y,
+                                );
+                                pending_motion = Some(false);
+                            }
+                            let moved = position_changed(&mut position.axes, &e);
+                            let entry = position.entered_at.take();
+                            if self.focused && !self.held.is_empty() && !self.dragging {
+                                if entry.is_some() {
+                                    check_entry = entry;
+                                } else if moved {
+                                    activity.drag_started = true;
+                                    self.dragging = true;
+                                    check_entry = None;
+                                }
                             }
                         }
                     }
@@ -437,24 +492,43 @@ impl GameListener {
                 Event::UnmapNotify(_) | Event::DestroyNotify(_) => {
                     self.focused = false;
                     self.cancel(canceled, &mut activity);
+                    pending_motion = None;
                     check_entry = None;
                 }
                 Event::XinputHierarchy(_) => devices_changed = true,
                 _ => {}
+            }
+            if released {
+                activity.record_release();
+            }
+            if wheel {
+                activity.record_wheel();
+            }
+            if released || wheel {
+                if let Some(after_move) = pending_motion.as_mut() {
+                    *after_move = true;
+                }
             }
         }
         if devices_changed {
             self.cancel(canceled, &mut activity);
             *self = Self::open(self.window)?;
         } else {
-            if let Some(entry) = check_entry {
-                // An attached device can report its master's previous screen
-                // position on the very first move after entry.
+            if check_entry.is_some()
+                || (pending_motion.is_some() && self.focused && self.pointer_inside)
+            {
+                // Resolve the final master position once per motion batch. Idle
+                // iterations never query the pointer or read the screen.
                 let p = self
                     .connection
                     .xinput_xi_query_pointer(self.root, self.pointer)?
                     .reply()?;
-                if entry != (p.root_x >> 16, p.root_y >> 16) {
+                if let Some(view) = pan_view
+                    .filter(|_| pending_motion.is_some() && self.focused && self.pointer_inside)
+                {
+                    resolve_position(&mut activity, &mut pending_motion, view, p.root_x, p.root_y);
+                }
+                if check_entry.is_some_and(|entry| entry != (p.root_x >> 16, p.root_y >> 16)) {
                     activity.drag_started = true;
                     self.dragging = !self.held.is_empty();
                 }
@@ -462,6 +536,7 @@ impl GameListener {
             self.update_seat()?;
         }
         activity.dragging = self.dragging;
+        self.in_pan_corner = activity.in_pan_corner;
         Ok(activity)
     }
 }
@@ -648,6 +723,12 @@ mod tests {
                 input.poll(
                     window.map(u64::from),
                     Bindings::for_game(overexile::game::Game::Poe2),
+                    window.map(|id| Viewport {
+                        x: if id == game { 0 } else { 240 },
+                        y: 0,
+                        width: 160,
+                        height: 140,
+                    }),
                 )
             };
         let poll = |input: &mut ReleaseInput, window: Option<Window>| -> Result<bool> {
@@ -833,6 +914,37 @@ mod tests {
         };
         motion(40, 40)?;
         assert_eq!(observe(&mut input, Some(game))?, idle, "hover");
+        for (x, y) in [(0, 0), (159, 0), (0, 139), (159, 139)] {
+            motion(x, y)?;
+            let entry = observe(&mut input, Some(game))?;
+            assert!(
+                entry.entered_pan_corner && entry.in_pan_corner,
+                "corner {x},{y}: {entry:?}"
+            );
+            assert!(!entry.released && !entry.wheel && !entry.drag_started);
+            assert!(
+                !observe(&mut input, Some(game))?.entered_pan_corner,
+                "parked pointer"
+            );
+            motion(40, 40)?;
+            assert_eq!(observe(&mut input, Some(game))?, idle, "leaving a corner");
+        }
+        motion(159, 70)?;
+        assert_eq!(observe(&mut input, Some(game))?, idle, "middle of an edge");
+        motion(159, 139)?;
+        motion(40, 40)?;
+        let visit = observe(&mut input, Some(game))?;
+        assert!(visit.entered_pan_corner && !visit.in_pan_corner && !visit.released);
+        motion(159, 139)?;
+        motion(40, 40)?;
+        click(1)?;
+        let after = observe(&mut input, Some(game))?;
+        assert!(after.entered_pan_corner && after.released && !after.corner_blocks_refresh);
+        click(1)?;
+        motion(159, 139)?;
+        motion(40, 40)?;
+        let before = observe(&mut input, Some(game))?;
+        assert!(before.entered_pan_corner && before.released && before.corner_blocks_refresh);
         send(BUTTON_PRESS_EVENT, 1)?;
         motion(40, 40)?;
         assert_eq!(observe(&mut input, Some(game))?, idle, "stationary press");

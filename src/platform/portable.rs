@@ -28,6 +28,7 @@ pub(crate) mod windows_overlay;
 #[derive(Clone, Copy, Default)]
 struct GameInput {
     activity: ReleaseActivity,
+    pan_view: Option<Viewport>,
     buttons: u32,
     keys: [u64; 4],
     mouse_down_at: [f64; 2],
@@ -35,6 +36,15 @@ struct GameInput {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 impl GameInput {
+    fn watch_pan_corners(&mut self, view: Option<Viewport>) {
+        if self.pan_view != view {
+            self.pan_view = view;
+            self.activity.entered_pan_corner = false;
+            self.activity.in_pan_corner = false;
+            self.activity.corner_blocks_refresh = false;
+        }
+    }
+
     fn key(&mut self, code: u32, down: bool) -> bool {
         let Some(word) = self.keys.get_mut((code / 64) as usize) else {
             return false;
@@ -45,7 +55,7 @@ impl GameInput {
             *word |= mask;
         } else {
             if *word & mask != 0 {
-                self.activity.released = true;
+                self.activity.record_release();
                 self.activity.key_released = true;
             }
             *word &= !mask;
@@ -81,13 +91,15 @@ impl GameInput {
         self.clear_buttons(buttons);
         // The game keeps ownership of a drag until the last held button is up,
         // even if that up lands beyond its window.
-        self.activity.released |=
-            owned && (targets_game || (was_dragging && !self.activity.dragging));
+        if owned && (targets_game || (was_dragging && !self.activity.dragging)) {
+            self.activity.record_release();
+        }
     }
 
     fn take_activity(&mut self) -> ReleaseActivity {
         let current = std::mem::take(&mut self.activity);
         self.activity.dragging = current.dragging;
+        self.activity.in_pan_corner = current.in_pan_corner;
         current
     }
 }
@@ -107,6 +119,7 @@ impl ReleaseInput {
         &mut self,
         game_window: Option<u64>,
         binding: super::tree_shortcut::Bindings,
+        pan_view: Option<Viewport>,
     ) -> Result<ReleaseActivity> {
         if self.armed.as_ref().map(|(id, b, _)| (*id, *b)) != game_window.map(|id| (id, binding)) {
             self.armed = None;
@@ -115,7 +128,7 @@ impl ReleaseInput {
             }
         }
         match &self.armed {
-            Some((_, _, monitor)) => monitor.take_activity(),
+            Some((_, _, monitor)) => monitor.take_activity(pan_view),
             None => Ok(ReleaseActivity::default()),
         }
     }

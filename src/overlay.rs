@@ -350,6 +350,8 @@ pub enum Message {
     TreeDrag {
         active: bool,
     },
+    #[serde(rename = "pan-corner")]
+    PanCorner,
     #[serde(rename = "report-bug")]
     ReportBug,
     #[serde(rename = "item-trade")]

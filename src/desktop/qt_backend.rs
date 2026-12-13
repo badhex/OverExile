@@ -567,6 +567,13 @@ pub(super) fn run(
                                 }
                             }
                         }
+                        Message::PanCorner => {
+                            if visible && !authenticating && !native_dialog {
+                                if let Some(target) = frame.target.as_ref() {
+                                    releases.planner_corner(target);
+                                }
+                            }
+                        }
                         Message::Close => return Ok(SessionEnd::Quit),
                         Message::Reload => {
                             if visible && ready && !authenticating && !native_dialog {
@@ -948,7 +955,7 @@ pub(super) fn run(
             }
         }
         planning.set_native_guide_current(guide_sync.current);
-        planning.hide_for_drag(releases.hides_passives(frame));
+        planning.set_camera_hidden(releases.hides_passives(frame));
         let commands = planning.tick(
             snapshot.as_ref(),
             selection.as_ref(),
