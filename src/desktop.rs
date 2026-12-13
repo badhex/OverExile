@@ -1510,7 +1510,6 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
         }),
     );
 
-    let mut trees = PlannerTrees::open(&options, &dir, game, realm.is_ptr());
     let guide_dir = if game == Game::Poe1 || options.no_native_guide || options.planner_only {
         None
     } else {
@@ -1525,6 +1524,27 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             }
         }
     };
+    // Observe the game while native metadata, the browser and the website load.
+    // A first gesture during startup must survive until the host is ready.
+    let input = (!options.inspect && !options.planner_only).then(|| {
+        let monitor = start_target_monitor(
+            detected_window,
+            build::native_selection::GuidePreference::new(
+                guide_dir.as_deref(),
+                options.guide_character.as_deref(),
+            ),
+        );
+        let releases = ReleaseCapture::start(
+            game,
+            monitor.clone(),
+            platform::tree_shortcut::BindingSettings::new(
+                game,
+                options.planner_dir.as_deref().or(guide_dir.as_deref()),
+            ),
+        );
+        (monitor, releases)
+    });
+    let mut trees = PlannerTrees::open(&options, &dir, game, realm.is_ptr());
     if options.inspect {
         let capture = Capture::new()?;
         println!("Target: {:?}", capture.target()?);
@@ -1550,7 +1570,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
         if let Some(helper) = qt_backend::find_helper() {
             let result = qt_backend::run(
                 game,
-                detected_window,
+                input.expect("the Qt overlay observes game input"),
                 &options,
                 &dir,
                 helper,
@@ -1647,32 +1667,14 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     )?;
     let frames = new_frames(trees.active.clone());
     let mut planning = PlanningState::new(trees.active.world.clone());
-    let target_monitor = (!options.planner_only).then(|| {
-        start_target_monitor(
-            detected_window,
-            build::native_selection::GuidePreference::new(
-                guide_dir.as_deref(),
-                options.guide_character.as_deref(),
-            ),
-        )
-    });
-    let releases = target_monitor.as_ref().map(|monitor| {
-        ReleaseCapture::start(
-            game,
-            monitor.clone(),
-            platform::tree_shortcut::BindingSettings::new(
-                game,
-                options.planner_dir.as_deref().or(guide_dir.as_deref()),
-            ),
-        )
-    });
+    let (target_monitor, releases) = input.unzip();
     let mut game_switch = GameSwitch::default();
-    if !options.planner_only {
+    if let (Some(monitor), Some(releases)) = (&target_monitor, &releases) {
         start_capture(
             game,
             frames.clone(),
-            target_monitor.as_ref().unwrap().clone(),
-            Arc::clone(releases.as_ref().unwrap()),
+            monitor.clone(),
+            Arc::clone(releases),
             Some(event_loop.create_proxy()),
         );
     }

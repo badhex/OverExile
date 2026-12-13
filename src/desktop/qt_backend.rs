@@ -236,7 +236,7 @@ impl Drop for Helper {
 
 pub(super) fn run(
     game: Game,
-    previous: Option<GameWindow>,
+    (target_monitor, releases): (TargetMonitor, release_capture::ReleaseSession),
     options: &Options,
     dir: &Path,
     helper_path: PathBuf,
@@ -269,21 +269,6 @@ pub(super) fn run(
     helper.send(json!({"cmd":"init","data_dir":profile,"script":script,
         "url":realm.url_for(game),"planner_only":false}))?;
     let frames = new_frames(trees.active.clone());
-    let target_monitor = start_target_monitor(
-        previous,
-        build::native_selection::GuidePreference::new(
-            guide_dir.as_deref(),
-            options.guide_character.as_deref(),
-        ),
-    );
-    let releases = ReleaseCapture::start(
-        game,
-        target_monitor.clone(),
-        platform::tree_shortcut::BindingSettings::new(
-            game,
-            options.planner_dir.as_deref().or(guide_dir.as_deref()),
-        ),
-    );
     let mut game_switch = GameSwitch::default();
     let mut planning = PlanningState::new(trees.active.world.clone());
     start_capture(

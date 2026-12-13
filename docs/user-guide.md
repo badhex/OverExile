@@ -27,7 +27,7 @@ For build instructions and development tools, see the [development guide](develo
 ## Use the overlay
 
 1. Start OverExile and open either Path of Exile game.
-2. Press the game’s passive-tree shortcut (default **P**). OverExile reads your saved binding, including the active PoE2 WASD or mouse layout, and shows the preloaded Solved Exile **Tree** tab on key-down. Press the shortcut again or **Esc** to hide it. Opening the tree with the mouse shows the planner when the captured image identifies the tree. You can then choose another planner tab.
+2. Press the game’s passive-tree shortcut (default **P**). OverExile reads your saved binding, including the active PoE2 WASD or mouse layout, and shows the preloaded Solved Exile **Tree** tab on key-down. Press the shortcut again or **Esc** to hide it. Opening the tree with the mouse shows the planner when the captured image identifies the tree. If you open the tree while Solved Exile is still loading, the overlay appears as soon as the page is ready. You can then choose another planner tab.
 3. Select a build in Solved Exile's **Builds** menu.
 4. Use the tree toggle on the toolbar to switch between **Game tree** and **Planner**. The overlay starts on **Game tree**.
 5. In PoE2, open **Passive Skills → Build Planner** and check that **Active Build** shows **OverExile**.

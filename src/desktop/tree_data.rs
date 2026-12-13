@@ -109,7 +109,9 @@ impl PlannerTrees {
         // A first-run metadata download must not hold up the browser.
         let initial = match path {
             Some(path) => Some(read_tree(path, game)),
-            None if cache.join(export.filename).is_file() => Some(cached_tree(&cache, export)),
+            None if options.inspect || cache.join(export.filename).is_file() => {
+                Some(cached_tree(&cache, export))
+            }
             None => None,
         };
         // An invalid explicit override should continue to disable native highlighting.
