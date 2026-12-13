@@ -718,7 +718,7 @@ pub(super) fn run(
                 guide_dir.as_deref(),
                 selection.as_ref(),
                 trees.active.graph.as_deref(),
-                captured.as_ref().unwrap_or(&frame),
+                FrameUpdate::guide_capture(captured.as_ref(), &frame),
                 snapshot.as_ref(),
                 guide_needs_sync,
             );

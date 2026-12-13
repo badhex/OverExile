@@ -60,7 +60,7 @@ In PoE2, open **Passive Skills** and use the **Build Planner** button at the upp
 
 PoE2 saves each character’s guide choice on exit. Leave OverExile running in the tray, or start it before the game. Once its guide exists, OverExile sets **Active Build** for the next launch if exactly one character has a saved guide entry. For a new character or a profile with several entries, launch OverExile with `--guide-character "CharacterName"`. This targets that character and preserves the others. The in-game picker applies a choice immediately during a session.
 
-To show the remaining branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. This is off by default. OverExile checks the tree visible in the game, including when a saved build uses an older layout. A cyan outline around an upcoming path does not count as a spent point. Each remaining branch keeps its first connection to the allocated tree. OverExile keeps a longer allocated path when it has seen unfinished branches at both ends in the same weapon set. Solved Exile keeps the full tree.
+To show the remaining branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. This is off by default. OverExile checks the tree visible in the game, including when a saved build uses an older layout. A cyan outline around an upcoming path does not count as a spent point. Each remaining branch keeps its first connection to the allocated tree. OverExile keeps a longer allocated path when it has seen unfinished branches at both ends in the same weapon set. When you reopen the tree, OverExile waits for a registered view before updating the guide. It keeps previously confirmed spent nodes when the new view matches, and checks unfinished branches again. For an older build, a confirmed game layout supplies the connections and available passives. Solved Exile keeps the full tree.
 
 | Default highlight | Meaning |
 | --- | --- |
@@ -108,7 +108,7 @@ To import a public guide for the active game, open **Builds → Import → Impor
 
 For a single PoB share or exported build file you can use Solved Exile’s own **Paste a build** or **File** action. Use **Import a guide** to combine stages or track future guide updates.
 
-For PoE2, the importer accepts Mobalytics, Maxroll, PoE2 Vault, PoE Vault, PoEBuilds.cc and RaidDex guides, plus pobb.in and poe.ninja build shares. On PoE Vault and PoEBuilds.cc, choose a guide page that links a supported build or planner. For a PoE Vault article with only an embedded planner, use its export with Solved Exile’s file importer. PoE2 Vault’s suggested passive names appear in Notes when the author has only published recommendations.
+For PoE2, the importer accepts Mobalytics, Maxroll, PoE2 Vault, PoE Vault, PoEBuilds.cc and RaidDex guides, plus pobb.in and poe.ninja build shares. On PoE Vault and PoEBuilds.cc, choose a guide page that links a supported build or planner. For a PoE Vault article with only an embedded planner, open its planner and choose **Export .build**, then select **Paste a build → File → Open guide build** in Solved Exile. PoE2 Vault’s suggested passive names appear in Notes when the author has only published recommendations.
 
 For PoE1, use a public pobb.in or poe.ninja PoB share, or a supported PoE Vault or PoEBuilds.cc guide that links a PoE1 export. A full guide keeps the stages, equipment sets, skill groups and notes supplied by its author.
 

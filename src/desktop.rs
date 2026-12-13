@@ -269,6 +269,12 @@ impl FrameUpdate {
             .then_some(self.captured_at)
     }
 
+    // An accepted input frame may itself take longer than the presentation
+    // deadline to register. Process it once; cached frames still expire.
+    fn guide_capture<'a>(new: Option<&'a Self>, cached: &'a Self) -> Option<&'a Self> {
+        new.or_else(|| cached.fresh_for(overlay::FRAME_TTL).then_some(cached))
+    }
+
     fn fresh_for(&self, ttl: Duration) -> bool {
         self.live_timestamp().is_none_or(|at| at.elapsed() <= ttl)
     }
@@ -1167,6 +1173,7 @@ struct GuideSync {
     allocations: BTreeMap<u32, Allocation>,
     allocation_window: Option<(u64, u32)>,
     observed_revision: Option<u32>,
+    game_layout: Option<Arc<TreeGraph>>,
     tree_opening: Option<u64>,
     current: bool,
     initialized: bool,
@@ -1182,6 +1189,7 @@ impl GuideSync {
             allocations: BTreeMap::new(),
             allocation_window: None,
             observed_revision: None,
+            game_layout: None,
             tree_opening: None,
             current: false,
             initialized: false,
@@ -1208,14 +1216,29 @@ impl GuideSync {
         path: Option<&Path>,
         selection: Option<&BuildSelection>,
         graph: Option<&TreeGraph>,
-        frame: &FrameUpdate,
+        frame: Option<&FrameUpdate>,
         snapshot: Option<&Snapshot>,
         planner_changed: bool,
     ) {
         let enabled = path.is_some() && snapshot.is_some_and(|s| s.omit_allocated_passives);
-        if self.observe_allocations(enabled, frame, graph) || planner_changed {
+        let changed = match frame {
+            Some(frame) => self.observe_allocations(enabled, frame, graph),
+            None if !enabled => self.reset_observations(None),
+            None => false,
+        };
+        if changed || planner_changed {
             self.update(path, selection, graph);
         }
+    }
+
+    fn reset_observations(&mut self, window: Option<(u64, u32)>) -> bool {
+        let changed = !self.allocations.is_empty() || self.game_layout.is_some();
+        self.allocations.clear();
+        self.allocation_window = window;
+        self.tree_opening = None;
+        self.observed_revision = None;
+        self.game_layout = None;
+        changed
     }
 
     fn observe_allocations(
@@ -1234,24 +1257,25 @@ impl GuideSync {
             .map(|(target, graph)| (target.id, graph.tree_version));
         let opening = window.and(frame.tree_opening).filter(|_| frame.tree);
         let mut changed = false;
-        // Keep observations while panning or closing the tree. A new opening
-        // can belong to a different character in the same game window.
-        if self.allocation_window != window || (opening.is_some() && opening != self.tree_opening) {
-            changed = !self.allocations.is_empty();
-            self.allocations.clear();
-            self.allocation_window = window;
-            self.observed_revision = None;
-            self.tree_opening = opening;
+        if self.allocation_window != window {
+            changed = self.reset_observations(window);
         }
         if opening.is_none()
             || frame.registration.is_none()
             || frame.locked
-            || !frame.fresh_for(overlay::FRAME_TTL)
-            || (frame.guide_evidence.is_none() && frame.nodes.is_empty())
+            || frame
+                .guide_evidence
+                .as_ref()
+                .map_or(frame.nodes.is_empty(), |e| e.states.is_empty())
         {
             return changed;
         }
         let evidence = frame.guide_evidence.as_deref();
+        // A planner-only projection can arrive while the comparison worker
+        // is reloading. It cannot overturn a verified different game layout.
+        if evidence.is_none() && self.game_layout.is_some() {
+            return changed;
+        }
         let revision = match evidence {
             Some(e) => e.revision,
             None => graph.map(|g| g.tree_version),
@@ -1261,23 +1285,57 @@ impl GuideSync {
                 .observed_revision
                 .is_some_and(|previous| previous != revision)
             {
-                changed |= !self.allocations.is_empty();
                 self.allocations.clear();
+                changed = true;
+            }
+            if self.observed_revision != Some(revision) {
+                self.game_layout = evidence.and_then(|e| e.alternate_layout.clone());
+                changed |= self.game_layout.is_some();
             }
             self.observed_revision = Some(revision);
         }
-        let mut record = |id, allocation| {
+        let observations = evidence
+            .into_iter()
+            .flat_map(|e| e.states.iter().copied())
+            .chain(
+                frame
+                    .nodes
+                    .iter()
+                    .filter(|_| evidence.is_none())
+                    .map(|n| (n.id, n.allocation)),
+            );
+        if opening != self.tree_opening {
+            // Avoid writing the whole route between the opening and its first
+            // registered image. Carry spent points over only when the new
+            // view corroborates the previous tree, including a named passive.
+            // Recheck unfinished branches before keeping a bridge between them.
+            let mut matches = 0;
+            let mut matched_named = false;
+            let mut disagrees = false;
+            for (id, state) in observations.clone() {
+                if self.allocations.get(&id) == Some(&Allocation::Allocated) {
+                    if state == Allocation::Unallocated {
+                        disagrees = true;
+                        break;
+                    }
+                    if state == Allocation::Allocated {
+                        matches += 1;
+                        matched_named |= graph
+                            .and_then(|g| g.nodes.get(&id))
+                            .is_some_and(|n| n.is_notable || n.is_keystone);
+                    }
+                }
+            }
+            let same_tree = matches >= 4 && matched_named && !disagrees;
+            let before = self.allocations.len();
+            self.allocations
+                .retain(|_, s| same_tree && *s == Allocation::Allocated);
+            changed |= before != self.allocations.len();
+            self.tree_opening = opening;
+        }
+        for (id, allocation) in observations {
             if allocation != Allocation::Unknown {
                 changed |= self.allocations.insert(id, allocation) != Some(allocation);
-            }
-        };
-        if let Some(evidence) = evidence {
-            for &(id, state) in &evidence.states {
-                record(id, state);
-            }
-        } else {
-            for node in &frame.nodes {
-                record(node.id, node.allocation);
             }
         }
         changed
@@ -1294,9 +1352,10 @@ impl GuideSync {
             return;
         };
         let now = Instant::now();
-        let wanted = selection
-            .zip(graph)
-            .and_then(|(s, g)| build::NativeGuide::from_plan(s, g, &self.allocations).ok());
+        let wanted = selection.zip(graph).and_then(|(s, g)| {
+            build::NativeGuide::on_game_layout(s, g, self.game_layout.as_deref(), &self.allocations)
+                .ok()
+        });
         self.current = wanted.is_some() && self.applied == wanted;
         if wanted.is_some() {
             self.invalid_since = None;
@@ -1978,7 +2037,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 let captured = take_frame(&frames);
                 if guide_needs_sync || captured.is_some() {
                     guide_sync.reconcile(guide_dir.as_deref(), selection.as_ref(), trees.active.graph.as_deref(),
-                        captured.as_ref().unwrap_or(&frame), snapshot.as_ref(), guide_needs_sync);
+                        FrameUpdate::guide_capture(captured.as_ref(), &frame), snapshot.as_ref(), guide_needs_sync);
                     guide_needs_sync = false;
                 }
                 if let Some(update) = captured {
@@ -2716,7 +2775,7 @@ mod tests {
         assert_eq!(export(true, &frame), remaining);
         frame.tree = true;
         frame.tree_opening = Some(2);
-        assert_eq!(export(true, &frame), full["passives"]);
+        assert_eq!(export(true, &frame), remaining);
         frame.nodes = vec![node(1, Allocation::Allocated)];
         assert_eq!(export(true, &frame), remaining);
         assert_eq!(export(false, &frame), full["passives"]);
@@ -2738,6 +2797,53 @@ mod tests {
         sync.update(Some(directory.path()), Some(&empty), Some(&graph));
         let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(file.get("skills").is_none());
+    }
+
+    #[test]
+    fn a_registered_reopen_keeps_corroborated_spent_nodes_and_rechecks_unfinished_branches() {
+        let mut graph = TreeGraph::from_json(
+            &serde_json::json!({"tree":"Default","nodes":(1..=7)
+            .map(|i|(i.to_string(),serde_json::json!({"id":format!("p{i}"),"skill":i,
+                "name":format!("Passive {i}"),"x":i,"y":i}))).collect::<serde_json::Map<_,_>>()})
+            .to_string(),
+        )
+        .unwrap();
+        graph.nodes.get_mut(&1).unwrap().is_notable = true;
+        let mut frame = FrameUpdate::absent(false);
+        frame.target = Some(window_for_game(4, Game::Poe2));
+        frame.tree = true;
+        frame.tree_opening = Some(1);
+        frame.registration = Some(Registration {
+            scale: 1.,
+            tx: 0.,
+            ty: 0.,
+            confidence: 1.,
+        });
+        let node = |id, allocation| VisibleNode {
+            id,
+            x: 0.,
+            y: 0.,
+            allocation,
+        };
+        frame.nodes = (1..=6).map(|i| node(i, Allocation::Allocated)).collect();
+        frame.nodes.push(node(7, Allocation::Unallocated));
+        frame.captured_at = Instant::now() - overlay::FRAME_TTL - Duration::from_millis(5);
+        assert!(FrameUpdate::guide_capture(None, &frame).is_none());
+        assert!(FrameUpdate::guide_capture(Some(&frame), &frame).is_some());
+        let mut sync = GuideSync::new();
+        assert!(sync.observe_allocations(true, &frame, Some(&graph)));
+        frame.tree_opening = Some(2);
+        frame.nodes.clear();
+        assert!(!sync.observe_allocations(true, &frame, Some(&graph)));
+        frame.nodes = (1..=4).map(|i| node(i, Allocation::Allocated)).collect();
+        assert!(sync.observe_allocations(true, &frame, Some(&graph)));
+        assert_eq!(sync.allocations.get(&6), Some(&Allocation::Allocated));
+        assert!(!sync.allocations.contains_key(&7));
+        frame.tree_opening = Some(3);
+        frame.nodes[1].allocation = Allocation::Unallocated;
+        assert!(sync.observe_allocations(true, &frame, Some(&graph)));
+        assert!(!sync.allocations.contains_key(&6));
+        assert_eq!(sync.allocations.get(&2), Some(&Allocation::Unallocated));
     }
 
     #[test]
@@ -2766,6 +2872,7 @@ mod tests {
         assert!(sync.observe_allocations(true, &frame, Some(&graph)));
         frame.guide_evidence = Some(Arc::new(GuideEvidence {
             revision: Some(100),
+            alternate_layout: None,
             states: vec![(2, Allocation::Unallocated)],
         }));
         assert!(sync.observe_allocations(true, &frame, Some(&graph)));
@@ -2775,6 +2882,7 @@ mod tests {
         );
         frame.guide_evidence = Some(Arc::new(GuideEvidence {
             revision: None,
+            alternate_layout: None,
             states: vec![],
         }));
         assert!(!sync.observe_allocations(true, &frame, Some(&graph)));

@@ -1669,8 +1669,33 @@ pub fn native_guide_excluding(
     graph: &TreeGraph,
     allocations: &impl GuideAllocations,
 ) -> Result<Value> {
-    let plan = planned_passives(selection, graph)?;
-    let connectors = allocated_guide_connectors(graph, &plan.entries, allocations);
+    guide_for_layout(selection, graph, None, allocations)
+}
+
+fn guide_for_layout(
+    selection: &BuildSelection,
+    graph: &TreeGraph,
+    game_layout: Option<&TreeGraph>,
+    allocations: &impl GuideAllocations,
+) -> Result<Value> {
+    let mut plan = planned_passives(selection, graph)?;
+    let layout = game_layout.unwrap_or(graph);
+    if game_layout.is_some() {
+        // A converted plan can include retired passives or a reused numeric
+        // slot. Draw only the same native passive or its class replacement.
+        let replacements: BTreeSet<_> = layout
+            .overrides
+            .values()
+            .map(|r| (r.slot, r.passive_id.as_str()))
+            .collect();
+        plan.entries.retain(|&(slot, id, _)| {
+            layout.nodes.get(&slot).is_some_and(|n| {
+                n.is_playable()
+                    && (n.passive_id.as_deref() == Some(id) || replacements.contains(&(slot, id)))
+            })
+        });
+    }
+    let connectors = allocated_guide_connectors(layout, &plan.entries, allocations);
     let passives = plan
         .entries
         .into_iter()
@@ -2080,6 +2105,15 @@ impl NativeGuide {
         allocations: &impl GuideAllocations,
     ) -> Result<Self> {
         native_guide_excluding(selection, graph, allocations).map(Self)
+    }
+
+    pub fn on_game_layout(
+        selection: &BuildSelection,
+        planner: &TreeGraph,
+        game_layout: Option<&TreeGraph>,
+        allocations: &impl GuideAllocations,
+    ) -> Result<Self> {
+        guide_for_layout(selection, planner, game_layout, allocations).map(Self)
     }
 
     pub fn write_to(&self, directory: &Path) -> Result<PathBuf> {
@@ -2819,6 +2853,52 @@ mod tests {
                 {"id":"melee17", "weapon_set":2}
             ])
         );
+    }
+
+    #[test]
+    fn converted_guides_use_the_game_connections_and_drop_only_retired_or_reused_slots() {
+        let make = |ids: &[&str], edges: &[(u32, u32)]| {
+            TreeGraph::from_json(&json!({"tree":"Default",
+            "nodes": ids.iter().enumerate().map(|(i,id)|((i+1).to_string(),json!({"id":id,"skill":i+1,"name":id,"x":i+1,"y":0}))).collect::<serde_json::Map<_,_>>(),
+            "edges":edges.iter().map(|(a,b)|json!({"from":a,"to":b})).collect::<Vec<_>>()}).to_string()).unwrap()
+        };
+        let planner = make(
+            &["p1", "p2", "p3", "p4", "p5", "retired"],
+            &[(1, 2), (2, 3), (3, 4), (4, 5)],
+        );
+        let live = make(
+            &["p1", "p2", "p3", "p4", "replacement"],
+            &[(1, 2), (2, 4), (3, 4)],
+        );
+        let plan: BuildSelection = serde_json::from_value(
+            json!({"id":"old","name":"Old tree","tree_version":5,"nodes":[1,2,3,4,5,6]}),
+        )
+        .unwrap();
+        let spent = BTreeSet::from([2, 3]);
+        let ids = |v: &Value| {
+            v["passives"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&native_guide_excluding(&plan, &planner, &spent).unwrap()),
+            ["p1", "p2", "p3", "p4", "p5", "retired"]
+        );
+        // Node 3 still directly anchors node 4 in this graph. Disconnect it
+        // in the game layout and verify only the actual connector survives.
+        let cut = make(&["p1", "p2", "p3", "p4", "replacement"], &[(1, 2), (2, 4)]);
+        assert_eq!(
+            ids(&guide_for_layout(&plan, &planner, Some(&live), &spent).unwrap()),
+            ["p1", "p2", "p3", "p4"]
+        );
+        assert_eq!(
+            ids(&guide_for_layout(&plan, &planner, Some(&cut), &spent).unwrap()),
+            ["p1", "p2", "p4"]
+        );
+        assert_eq!(plan.nodes, [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
