@@ -409,7 +409,7 @@ pub(super) struct PlanningState {
     // Keep this state until sending a replacement or an explicit clear.
     projection_published: bool,
     native_guide_current: bool,
-    drag_hidden: bool,
+    camera_hidden: bool,
     rendered_signature: Option<(u64, u64, i64, i64, i64, u64, i64, i64)>,
     rendered_panels: Vec<Rect>,
     rendered_colors: overlay::HighlightColors,
@@ -449,7 +449,7 @@ impl PlanningState {
             last_tooltip_send: now,
             projection_published: false,
             native_guide_current: false,
-            drag_hidden: false,
+            camera_hidden: false,
             rendered_signature: None,
             rendered_panels: Vec::new(),
             rendered_colors: overlay::HighlightColors::default(),
@@ -786,7 +786,7 @@ impl PlanningState {
         let Some(s) = snapshot else {
             return;
         };
-        if self.drag_hidden
+        if self.camera_hidden
             || s.mode != Mode::Planning
             || s.revision != Some(revision)
             || self.revision != Some(revision)
@@ -1094,11 +1094,11 @@ impl PlanningState {
         }
     }
 
-    pub(super) fn hide_for_drag(&mut self, hidden: bool) {
-        if self.drag_hidden == hidden {
+    pub(super) fn set_camera_hidden(&mut self, hidden: bool) {
+        if self.camera_hidden == hidden {
             return;
         }
-        self.drag_hidden = hidden;
+        self.camera_hidden = hidden;
         if hidden {
             // Only retire marks tied to a game camera. The website, its crops,
             // focus, guide windows and source bitmap keep their existing state.
@@ -1118,8 +1118,12 @@ impl PlanningState {
             self.projection_published = false;
             self.rendered_signature = None;
             self.rendered_release = None;
-            if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
-                eprintln!("Safe mode hid passive projections for drag");
+        }
+        if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
+            if hidden {
+                eprintln!("Safe mode hid passive projections for camera movement");
+            } else {
+                eprintln!("Safe mode resumed passive projections");
             }
         }
     }
@@ -1140,7 +1144,7 @@ impl PlanningState {
         // game camera nor a registered ascendancy wheel.
         let projectable =
             self.update_planner_build(snapshot, selection, graph, ready, &mut commands);
-        if self.drag_hidden {
+        if self.camera_hidden {
             return commands;
         }
         let hover = snapshot
@@ -2386,6 +2390,7 @@ mod tests {
                     tree_opening: None,
                     guide_panels: Default::default(),
                     guide_cutouts: Vec::new(),
+                    pan_edge: false,
                     tooltip_pointer: None,
                     tooltip_node: None,
                     game_panel: None,
@@ -2532,6 +2537,7 @@ mod tests {
             tree_opening: None,
             guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
+            pan_edge: false,
             tooltip_pointer: None,
             tooltip_node: None,
             game_panel: None,
@@ -2699,6 +2705,7 @@ mod tests {
             tree_opening: None,
             guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
+            pan_edge: false,
             tooltip_pointer: None,
             tooltip_node: None,
             game_panel: None,
@@ -2775,6 +2782,7 @@ mod tests {
             tree_opening: None,
             guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
+            pan_edge: false,
             tooltip_pointer: None,
             tooltip_node: None,
             game_panel: None,
@@ -2851,11 +2859,11 @@ mod tests {
         assert_eq!(before["power_layer"], true);
         assert!(!before["nodes"].as_array().unwrap().is_empty());
         assert!(!before["paths"].as_array().unwrap().is_empty());
-        state.hide_for_drag(true);
+        state.set_camera_hidden(true);
         assert_eq!(projection(tick(&mut state, &frame)), Some(Value::Null));
         assert_eq!(state.revision, snapshot.revision);
         assert!(tick(&mut state, &frame).is_empty());
-        state.hide_for_drag(false);
+        state.set_camera_hidden(false);
         frame.release_generation = Some(2);
         frame.captured_at = Instant::now();
         frame.registration.as_mut().unwrap().tx += 30.;
@@ -4049,6 +4057,7 @@ mod tests {
             tree_opening: None,
             guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
+            pan_edge: false,
             tooltip_pointer: None,
             tooltip_node: None,
             game_panel: None,
@@ -4247,6 +4256,7 @@ mod tests {
             tree_opening: None,
             guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
+            pan_edge: false,
             tooltip_pointer: None,
             tooltip_node: None,
             game_panel: None,
@@ -4367,6 +4377,7 @@ mod tests {
             tree_opening: None,
             guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
+            pan_edge: false,
             tooltip_pointer: None,
             tooltip_node: None,
             game_panel: None,
@@ -4713,6 +4724,7 @@ mod tests {
             tree_opening: None,
             guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
+            pan_edge: false,
             tooltip_pointer: None,
             tooltip_node: None,
             game_panel: None,
@@ -4898,6 +4910,7 @@ mod tests {
             tree_opening: None,
             guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
+            pan_edge: false,
             tooltip_pointer: None,
             tooltip_node: None,
             game_panel: None,

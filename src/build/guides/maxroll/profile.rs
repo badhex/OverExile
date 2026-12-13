@@ -313,7 +313,8 @@ fn stage(
             let Some(id) = label(&gem["id"]) else {
                 continue;
             };
-            let Some(display) = game.name(id) else {
+            let Some(display) = super::super::supports::name_for_id(id).or_else(|| game.name(id))
+            else {
                 notes::section(&mut notes, "Unresolved gem", id);
                 continue;
             };

@@ -82,6 +82,17 @@ const UPPER: &[(f64, f64)] = &[
     (124., 169.),
     (179., 165.),
 ];
+// In the refund view Your Gold sits between Ascendancy Points and Search.
+const REFUND_SEARCH_BOTTOM: f64 = 204.;
+const REFUND_UPPER: &[(f64, f64)] = &[
+    UPPER[0],
+    UPPER[1],
+    UPPER[2],
+    UPPER[3],
+    UPPER[4],
+    (149., 169.),
+    (REFUND_SEARCH_BOTTOM, 165.),
+];
 const COMPACT_UPPER: &[(f64, f64)] = &[UPPER[0], UPPER[1], UPPER[2], UPPER[3], (96., 165.)];
 const WEAPON_SETS_UPPER: &[(f64, f64)] = &[
     UPPER[0],
@@ -96,6 +107,7 @@ const WEAPON_SETS_UPPER: &[(f64, f64)] = &[
 pub(super) enum PointLayout {
     #[default]
     Full,
+    Refund,
     SearchHidden,
     WeaponSets,
     Compact,
@@ -173,6 +185,7 @@ impl Hud {
         let (u, inset) = self.upper.units(w, h);
         let profile = match self.points {
             PointLayout::Full => UPPER,
+            PointLayout::Refund => REFUND_UPPER,
             PointLayout::SearchHidden => &UPPER[..UPPER.len() - 1],
             PointLayout::WeaponSets => WEAPON_SETS_UPPER,
             PointLayout::Compact => COMPACT_UPPER,
@@ -198,7 +211,7 @@ impl Hud {
             x >= l - pad && x < l + rw + pad && y >= t - pad && y < t + rh + pad
         };
         let (u, inset) = self.upper.units(w, h);
-        if y - pad < 179. * u
+        if y - pad < REFUND_SEARCH_BOTTOM * u
             && x + pad >= w - inset - 194. * u
             && self.upper_rects(w, h).any(intersects)
         {
@@ -323,6 +336,13 @@ fn point_controls(image: &RgbImage, lower: Anchor) -> (Anchor, PointLayout) {
             };
             let layout = if search_hidden {
                 PointLayout::SearchHidden
+            } else if row(133., warm) >= 8
+                && row(191., black) >= 9
+                && (row(164., black) >= 9 || row(175., black) >= 9)
+            {
+                // Gold counter and slider with a dark search field between them.
+                // Lettering can cover one edge of the field at low resolutions.
+                PointLayout::Refund
             } else {
                 PointLayout::Full
             };

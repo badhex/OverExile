@@ -15,6 +15,9 @@
   const MAX_SEARCH_QUERY_BYTES = 256;
   const MAX_REGIONS = 96;
   const MAX_MESSAGE = 256 * 1024;
+  const supportAliases = typeof poe2SupportAliases !== 'undefined' ? poe2SupportAliases :
+    (typeof module === 'object' && module.exports && typeof require === 'function' ? require('./poe2-support-aliases.json') : []);
+  const supportAliasesById = new Map(supportAliases.map(gem => [gem.gemId, gem]));
   const MAX_MARKERS = 4096;
   const MAX_CAPTURE_PIXELS = 16 * 1024 * 1024;
   const PLAN_TARGET_TTL = 1800;
@@ -310,6 +313,11 @@
     return {active, row};
   }
 
+  function supportNameKey(name) {
+    return name.trim().toLowerCase().replace(/’/g, "'").replace(/\s+/g, ' ')
+      .replace(/ support$/, '').replace(/ ([123])$/, (_, tier) => ' ' + 'i'.repeat(Number(tier)));
+  }
+
   // Calculation gem IDs index Solved Exile's display catalogue. Its gameId
   // indexes the native BaseItemTypes selector, even for renamed support gems.
   function nativeGemCatalogue(data) {
@@ -324,25 +332,76 @@
       if (typeof id !== 'string' || id.length > 160 ||
           !/^Metadata\/Items\/Gems?\/(?:SkillGem|Support)[A-Za-z0-9_]+$/.test(id) ||
           id.includes('/SkillGemPlayerDefault')) continue;
-      entries.set(gem.id, {id, support:gem.support, skillId:boundedText(gem.skillId,160)});
+      const entry={id, support:gem.support, skillId:boundedText(gem.skillId,160)};
+      entries.set(gem.id,entry);
+      const alias=gem.support && supportAliasesById.get(id);
+      if (alias && alias.skillId===entry.skillId && boundedText(gem.label,100)) {
+        for (const former of alias.formerNames) {
+          entries.set(supportNameKey(former),{...entry,label:gem.label,color:alias.color,former});
+        }
+      }
     }
     return entries;
   }
 
-  function nativeGroupGems(view, group, catalogue) {
+  // In older saved builds the engine marks an unresolved socket with gem ID
+  // zero. The PoB metadata retains its nameSpec and the original group label.
+  // Label IDs survive equipment-granted groups disappearing or moving.
+  function renamedSupportSockets(model,view,catalogue) {
+    const sockets=new Map();
+    if (!catalogue || !Array.isArray(view.gems) || view.gems.length>2048 ||
+        !view.gems.some(row=>row?.[0]===0) || !Array.isArray(view.groups) || view.groups.length>256) return sockets;
+    const meta=model.meta?.meta, rows=meta?._poe2?.skills;
+    const stage=Array.isArray(meta?.skill_sets) ? meta.skill_sets.findIndex(row=>row?.[0]===view.active_skill_set) : -1;
+    if (stage<0 || !Array.isArray(rows) || rows.length>32768) return sockets;
+    const labels=new Map(), activeGroups=new Map(), sourceLabels=new Set();
+    for (const [index,group] of view.groups.entries()) {
+      const label=Array.isArray(group) && group[7];
+      if (validNode(label)) activeGroups.set(label,activeGroups.has(label) ? null : index);
+    }
+    const saved=rows.filter(row=>Array.isArray(row) && Array.isArray(row[0]) && row[0][0]===stage);
+    for (const [location,field,value] of saved) {
+      if (location.length!==2 || field!=='label' || !validNode(value?.label)) continue;
+      if (sourceLabels.has(value.label)) activeGroups.delete(value.label);
+      sourceLabels.add(value.label);
+      labels.set(location[1],value.label);
+    }
+    for (const [location,field,value] of saved) {
+      if (field!=='nameSpec' || location.length!==3 || typeof value?.text!=='string' || value.text.length>160) continue;
+      const support=catalogue.get(supportNameKey(value.text)), group=activeGroups.get(labels.get(location[1])), slot=location[2];
+      if (!support?.former || !Number.isInteger(group) || !Number.isInteger(slot) || slot<1) continue;
+      const [,start,count]=view.groups[group];
+      if (!Number.isInteger(start) || start<0 || !Number.isInteger(count) || count>32 || slot>=count) continue;
+      const row=view.gems[start+slot];
+      // An unresolved imported name has a selector in column 11. An empty
+      // socket has none, even when older source metadata still mentions it.
+      if (row?.[0]===0 && validNode(row[11])) sockets.set(start+slot,{...support,group,slot});
+    }
+    return sockets;
+  }
+
+  let supportCache;
+  function currentRenamedSupports(model,view,catalogue) {
+    if (!catalogue) return null;
+    if (supportCache?.model!==model || supportCache.view!==view || supportCache.catalogue!==catalogue)
+      supportCache={model,view,catalogue,sockets:renamedSupportSockets(model,view,catalogue)};
+    return supportCache.sockets;
+  }
+
+  function nativeGroupGems(view, group, catalogue, renamed) {
     if (!catalogue || !Array.isArray(group) || !Array.isArray(view.gems) || view.gems.length > 2048) return [];
     const [, start, count] = group;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) ||
         start < 0 || count < 1 || count > 32 || start + count > view.gems.length) return [];
-    return view.gems.slice(start, start + count).map(row => catalogue.get(row?.[0])).filter(Boolean);
+    return view.gems.slice(start, start + count).map((row,i) => catalogue.get(row?.[0]) || renamed?.get(start+i)).filter(Boolean);
   }
 
-  function nativeGuideSkills(view, catalogue) {
+  function nativeGuideSkills(view, catalogue, renamed) {
     if (!catalogue || !Array.isArray(view.groups) || view.groups.length > 256 ||
         !Array.isArray(view.gems) || view.gems.length > 2048) return [];
     const skills = new Map();
     for (const group of view.groups) {
-      const gems = nativeGroupGems(view, group, catalogue);
+      const gems = nativeGroupGems(view, group, catalogue, renamed);
       const supports = gems.filter(gem => gem.support);
       for (const gem of gems) {
         if (gem.support) continue;
@@ -360,7 +419,7 @@
     return Array.from(skills, ([id, linked]) => linked.size ? {id, support_skills:[...linked]} : {id});
   }
 
-  function readSelection(storage, ui = {}, tabStorage = null, pathname = '/poe2', gemCatalogue = null) {
+  function readSelection(storage, ui = {}, tabStorage = null, pathname = '/poe2', gemCatalogue = null, guideView = null) {
     const game=routeGame(pathname,ui.game);
     if (ui.loading || !game || (ui.game && ui.game!==game)) return null;
     const prefix=realmPrefix(pathname,game);
@@ -483,7 +542,8 @@
     }
     const name = liveName || savedName;
     const nodes = ids(view.nodes, true);
-    const skills = game === 'poe2' ? nativeGuideSkills(view, gemCatalogue) : [];
+    const renamed = game === 'poe2' ? currentRenamedSupports(model,view,gemCatalogue) : null;
+    const skills = game === 'poe2' ? nativeGuideSkills(view, gemCatalogue, renamed) : [];
     // PoE1 reports ordinary passive IDs and has no weapon-set allocations.
     const nodeModes=game==='poe1'?[]:view.node_modes;
     if (!nodes || (!sourceLinked && !nodes.length && !skills.length) ||
@@ -515,6 +575,7 @@
       selected_ids: ids(ui.selectedIds)
     };
     if (skills.length) build.skills = skills;
+    if (guideView) guideView.renamed = renamed;
     const query = boundedSearchQuery(ui.searchQuery);
     if (query) build.search_query = query;
     // The engine's class and ascendancy numbers are internal indexes.
@@ -751,8 +812,32 @@
     win.addEventListener('pagehide', leave);
   }
 
+  function listenForPanEdges(win, treeOpen, notify) {
+    let inside=false;
+    const set=next=>{
+      if (next && !inside) notify();
+      inside=next;
+    };
+    const move=e=>{
+      if (!e.isTrusted || e.pointerType!=='mouse') return;
+      // Use the same fraction as the native game window at any display scale.
+      const w=win.innerWidth,h=win.innerHeight,margin=Math.min(w,h)*0.01;
+      const x=e.clientX,y=e.clientY;
+      set(!!treeOpen() && x>=0 && y>=0 && x<w && y<h &&
+        (x<margin || x>=w-margin || y<margin || y>=h-margin));
+    };
+    const options={capture:true,passive:true};
+    for (const type of ['pointerover','pointermove']) win.addEventListener(type,move,options);
+    win.addEventListener('pointerout',e=>{
+      if (e.isTrusted && e.pointerType==='mouse' && !e.relatedTarget) set(false);
+    },options);
+    for (const type of ['blur','pagehide']) win.addEventListener(type,e=>{
+      if (e.isTrusted && e.target===win) set(false);
+    },options);
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = {readSelection,nativeGemCatalogue,loadNativeGemCatalogue,readHighlightColors,panelOpacity,adjustPanelOpacity,tradeStats,tradeLeague,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags};
+    module.exports = {readSelection,nativeGemCatalogue,loadNativeGemCatalogue,readHighlightColors,panelOpacity,adjustPanelOpacity,tradeStats,tradeLeague,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags,listenForPanEdges};
   }
 
   // This script is installed at document-start, including before app
@@ -1255,6 +1340,13 @@ html[data-overexile-mode="guide"] body [data-overexile-guide-pane] ${ITEMS_SCROL
   display: flex !important; flex-direction: column; align-items: stretch; row-gap: 12px;
 }
 [data-overexile-guide-pane] [data-skills-cols] > [data-group-row] { flex: none; }
+[data-overexile-renamed-support="blue"] { --oe-support-color: var(--gem-blue, #6d86ff); }
+[data-overexile-renamed-support="green"] { --oe-support-color: var(--gem-green, #45b96f); }
+[data-overexile-renamed-support="red"] { --oe-support-color: var(--gem-red, #ff1f0e); }
+[data-overexile-support-name] { color: var(--oe-support-color); }
+[data-overexile-renamed-support] [data-gem-mark] .rotate-45 {
+  transform: none; rotate: none; border-radius: 50%; background: var(--oe-support-color) !important;
+}
 [data-overexile-guide-pane] [data-group-row] :is([data-head-skill], [data-gem-name], [data-gem-name] > span, [data-testid^="skills-group-label-"]) {
   min-width: 0 !important; max-width: 100%; white-space: normal !important; overflow-wrap: anywhere;
   text-overflow: clip !important;
@@ -1488,12 +1580,41 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       .finally(() => { state.loading = false; win.clearTimeout(timeout); });
   }
 
-  function readCurrentSelection(ui) {
+  const supportLabels=new Map();
+  function showRenamedSupports(renamed) {
+    if (!renamed?.size && !supportLabels.size) return;
+    const keep=new Set();
+    for (const gem of renamed?.values() || []) {
+      const button=doc.querySelector('button[data-picker-anchor="'+gem.group+':'+gem.slot+'"]');
+      const name=button?.querySelector('[data-gem-name=""]');
+      if (!name) continue;
+      let label=supportLabels.get(button);
+      if (!label || label.parentElement!==name) {
+        label?.remove();
+        label=doc.createElement('span');
+        label.setAttribute('data-overexile-support-name','');
+        name.appendChild(label);
+        supportLabels.set(button,label);
+      }
+      keep.add(button);
+      if (label.textContent!==gem.label) label.textContent=gem.label;
+      setAttr(label,'title',gem.former+' is now '+gem.label);
+      setAttr(button,'data-overexile-renamed-support',gem.color);
+    }
+    for (const [button,label] of supportLabels) {
+      if (keep.has(button)) continue;
+      label.remove();
+      button.removeAttribute('data-overexile-renamed-support');
+      supportLabels.delete(button);
+    }
+  }
+
+  function readCurrentSelection(ui,guideView=null) {
     let tab = null;
     try { tab=win.sessionStorage; } catch (_) { /* Storage may be unavailable. */ }
     const path = win.location.pathname, realm = realmPrefix(path, selectedGame);
     const gems = nativeGemCatalogues.get(realm)?.gems;
-    const build = readSelection(storage(), ui, tab, path, gems);
+    const build = readSelection(storage(), ui, tab, path, gems,guideView);
     if (!gems && selectedGame === 'poe2' && !ui.loading && ui.name) requestNativeGems(realm);
     return build;
   }
@@ -4636,7 +4757,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       transparentMode(preferredMode)&&layout.atlasSelected&&!layout.dialog ? 'Atlas planner · Select Passives for Actual allocation' : '';
     if (notice!==layoutNotice) {layoutNotice=notice;refreshStatus();}
     const ui=liveRoute()?readUi(viewport):null;
-    const build=ui?readCurrentSelection(ui):null;
+    const guideView={};
+    const build=ui?readCurrentSelection(ui,guideView):null;
+    showRenamedSupports(guideView.renamed);
     currentAscendancyPlanKey=ascendancyPlanKey(build);
     if (ascendancyGuide&&ascendancyGuidePlanKey!==currentAscendancyPlanKey) clearAscendancyGuide();
     const full = [{x: 0, y: 0, width: viewport[0], height: viewport[1]}];
@@ -4838,6 +4961,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   if (releaseCapture) {
     // End the drag before reporting the mouse-up that authorizes the new frame.
     listenForTreeDrags(win, active => post({type:'tree-drag',active}));
+    listenForPanEdges(win, () => nativeTreeOpening, () => post({type:'pan-edge'}));
     win.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || !event.isTrusted || event.repeat || event.defaultPrevented ||
           event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !nativeTreeOpening ||

@@ -1,4 +1,5 @@
-use super::{GameInput, ReleaseActivity};
+use super::{GameInput, ReleaseActivity, Viewport};
+use crate::platform::at_pan_edge;
 use crate::platform::tree_shortcut::{Bindings, ALT, CTRL, SHIFT, SUPER};
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -109,12 +110,23 @@ impl MouseAction {
     }
 
     fn note(self, game: HWND, input: &mut GameInput, point: POINT) {
-        if matches!(self, Self::Move) && input.buttons == 0 {
-            return;
-        }
         // The press that activates the game can arrive before the foreground
         // notification. Keep its origin so the very first movement counts.
         let position = [f64::from(point.x), f64::from(point.y)];
+        if matches!(self, Self::Move) {
+            // Check window ownership at the edge so only game-owned motion
+            // retires the projection here. The bridge handles planner controls.
+            input.activity.observe_pan_edge(
+                input
+                    .pan_view
+                    .is_some_and(|view| at_pan_edge(view, position[0], position[1]))
+                    && unsafe { GetForegroundWindow() } == game
+                    && mouse_targets_game(game, point),
+            );
+            if input.buttons == 0 {
+                return;
+            }
+        }
         match self {
             Self::Down(buttons) => {
                 if mouse_targets_game(game, point) {
@@ -125,7 +137,11 @@ impl MouseAction {
             }
             _ if unsafe { GetForegroundWindow() } != game => *input = GameInput::default(),
             Self::Move => input.moved(position, false),
-            Self::Wheel => input.activity.wheel |= mouse_targets_game(game, point),
+            Self::Wheel => {
+                if mouse_targets_game(game, point) {
+                    input.activity.record_wheel();
+                }
+            }
             Self::Up(buttons) => input.release_buttons(buttons, mouse_targets_game(game, point)),
         }
     }
@@ -227,7 +243,7 @@ impl Monitor {
         })
     }
 
-    pub(super) fn take_activity(&self) -> Result<ReleaseActivity> {
+    pub(super) fn take_activity(&self, pan_view: Option<Viewport>) -> Result<ReleaseActivity> {
         ensure!(
             self.worker
                 .as_ref()
@@ -239,6 +255,7 @@ impl Monitor {
             .lock()
             .ok()
             .context("Windows input observer stopped")?;
+        input.watch_pan_edges(pan_view);
         if (input.activity.tree_action.is_some()
             || input.activity.last_guide.is_some()
             || input.activity.dragging

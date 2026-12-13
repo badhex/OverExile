@@ -27,7 +27,7 @@ For build instructions and development tools, see the [development guide](develo
 ## Use the overlay
 
 1. Start OverExile and open either Path of Exile game.
-2. Press the game’s passive-tree shortcut (default **P**). OverExile reads your saved binding, including the active PoE2 WASD or mouse layout. Opening the tree by shortcut or mouse shows the preloaded Solved Exile **Tree** tab after the image matches **Passive Skills** in PoE2 or **Skills** in PoE1. Press the shortcut again or **Esc** to hide it. If you open the tree while Solved Exile is still loading, the overlay appears as soon as the page is ready. You can then choose another planner tab.
+2. Press the game’s passive-tree shortcut (default **P**). OverExile reads your saved binding, including the active PoE2 WASD or mouse layout. Opening the tree by shortcut or mouse shows the preloaded Solved Exile **Tree** tab when the header reads **Passive Skills** or **Refund Passives** in PoE2, or **Skills** in PoE1. Press the shortcut again or **Esc** to hide it. If you open the tree while Solved Exile is still loading, the overlay appears as soon as the page is ready. You can then choose another planner tab.
 3. Select a build in Solved Exile's **Builds** menu.
 4. Use the tree toggle on the toolbar to switch between **Game tree** and **Planner**. The overlay starts on **Game tree**.
 5. In PoE2, open **Passive Skills → Build Planner** and check that **Active Build** shows **OverExile**.
@@ -40,13 +40,15 @@ In PoE1, open **Inventory** (default **I**). The lower-left edge has **Items gui
 
 In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just below the gold total at the panel’s left edge. In **Skills**, select **Skills guide** at the same height on the panel’s right edge. The selected section opens near the middle of the game window. Browsing the guide keeps keyboard focus in PoE2. Select a text field to type into the guide.
 
+OverExile recognizes former PoE2 support gem names across supported guide sites. For example, **Accelerated Growth II** imports as **Malignant Growth**, **Brutality III** as **Pure Brutality**, and **Scattershot** as **Multishot I**. Full-guide imports, individual variants, and tracked updates use the current names and gem IDs in every skill set. Older saved builds also show the resolved supports in the Skills guide and the PoE2 Gemcutting filter.
+
 In PoE2, open an Uncut Skill Gem and select **OverExile** in **Gemcutting** to see the active Solved Exile skill set. Open an Uncut Support Gem to see its linked supports. Switching skill sets updates the in-game filter. For the full skill list, select **Skills guide** beside the Gemcutting window or in the Skills panel. The guide fits on the side with more room.
 
-OverExile reads your Inventory and Skills bindings from the active keyboard scheme (PoE2 defaults to **I** and **G**). Pressing a bound key shows or hides its guide button immediately. Opening a panel with the mouse requires its **Inventory**, **Skills**, or **Gemcutting** title to be visible. Once the panel is identified, other landmarks keep its button in place under a tooltip.
+OverExile reads your Inventory and Skills bindings from the active keyboard scheme (PoE2 defaults to **I** and **G**). Pressing a bound key shows or hides its guide button immediately. Opening a panel with the mouse requires its **Inventory**, **Skills**, or **Gemcutting** title to be visible. The Items guide follows the **Inventory** title even when a tooltip covers the inventory grid or equipment. Skills and Gemcutting can also use other landmarks after opening.
 
 Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 
-Select an item and use **Trade** beside **Copy** to search for it on the official website. Unique items use their name and base. Other items use their base, rarity, and matching affixes from Solved Exile’s catalogue. **Trade → Search options → League** controls the destination for each game. With no league selected, OverExile looks up the current softcore trade league on poe.ninja.
+Select an item and use **Trade** beside **Copy** to search in-person and instant-buyout listings on the official website. Unique items use their name and base. Other items use their base, rarity, and matching affixes from Solved Exile’s catalogue. **Trade → Search options → League** controls the destination for each game. With no league selected, OverExile looks up the current softcore trade league on poe.ninja.
 
 The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.
 
@@ -207,7 +209,7 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 | `--no-native-guide` | Use OverExile’s highlights for planned PoE2 passives and skip native guide updates. |
 | `--planner-only` | Open the full planner in a regular window. |
 | `--focus-only` | Hide the overlay when neither the game nor the overlay has focus. |
-| `--safe` | Accepted for compatibility. Every launch uses input-triggered capture. A key or mouse-button release or vertical wheel turn in the game or overlay authorizes one read of the game window for Passives, Items, and Skills. The first reveal requires the native title text in that capture. Panel openings allow 650 ms for the game to draw, including time spent holding the passive-tree shortcut. Pixel-based node highlights follow camera verification. During a tree drag, colored marks hide and redraw shortly after mouse-up. A burst of wheel turns redraws once when zoom settles. Hovering and idle time take no screenshots. |
+| `--safe` | Accepted for compatibility. Every launch uses input-triggered capture. A key or mouse-button release or vertical wheel turn in the game or overlay authorizes one read of the game window for Passives, Items, and Skills. The first reveal requires the native title text in that capture. Panel openings allow 650 ms for the game to draw, including time spent holding the passive-tree shortcut. Pixel-based node highlights follow camera verification. During a tree drag, colored marks hide and redraw shortly after mouse-up. Moving the pointer anywhere along the top, bottom, left, or right edge of the game window hides the path and Node Power while the planner panels stay visible. After moving back inside, the next key release, mouse-button release, or vertical wheel turn refreshes the marks. A burst of wheel turns redraws once when zoom settles. Hovering and idle time take no screenshots. |
 | `--backend qt` / `--backend gtk` | Select the Linux KDE or GTK backend. |
 | `--planner-realm live\|ptr` | Override the last opened planner realm. |
 | `--no-auto-update` | Disable automatic checks and restarts for this run. Manual checks remain available. |

@@ -271,8 +271,8 @@ fn fraction(image: &RgbImage, rect: [f64; 4], step: u32, classify: fn(&[u8; 3]) 
     f64::from(matched) / f64::from(total.max(1))
 }
 
-/// Identify the actual small-cap "Passive Skills" lettering when it is the
-/// only exposed landmark. Its printed width also measures the native UI scale.
+/// Read the small-cap title on either PoE2 passive screen. Each title's
+/// printed width gives the same native UI scale for the surrounding controls.
 fn passive_title_scale(image: &RgbImage, tooltip: Option<[f64; 4]>) -> Option<f64> {
     const PASSIVE_SKILLS: &[u8; 160] = b"\
         6154304335345270427410530553217270170254\
@@ -285,24 +285,30 @@ fn passive_title_scale(image: &RgbImage, tooltip: Option<[f64; 4]>) -> Option<f6
         7321550441625326222730055283007171071162\
         7102471163275306512610017586107171071028\
         7005144233347403502930113572518295395335";
+    const REFUND_PASSIVES: &[u8; 160] = b"\
+        6333738361557075654053606135454654348455\
+        7423728261457464416054317335263525318364\
+        8833527161444584416053036505346507417229\
+        6474838034435175733052051734446705319547";
     let h = f64::from(image.height());
     let middle = f64::from(image.width()) / 2.;
-    UI_SCALES.into_iter().find_map(|scale| {
+    let match_title = |scale: f64, printed_width: f64, templates: &[&[u8; 160]]| {
         let u = h * scale;
-        let x0 = (middle - 0.080 * u) as u32;
-        let x1 = (middle + 0.080 * u) as u32;
+        let radius = (printed_width * 0.5 + 0.017) * u;
+        let x0 = (middle - radius) as u32;
+        let x1 = (middle + radius) as u32;
         let ys = (0.025 * u) as u32..=(0.034 * u) as u32;
         let mut letters = (x0..=x1).filter(|&x| ys.clone().any(|y| image.get_pixel(x, y)[0] < 110));
         let left = letters.next()?;
         let right = letters.next_back().unwrap_or(left) + 1;
         let width = f64::from(right - left);
-        if !(0.104 * u..=0.143 * u).contains(&width)
+        if !((printed_width - 0.022) * u..=(printed_width + 0.017) * u).contains(&width)
             || (0.5 * f64::from(left + right) - middle).abs() > 0.005 * u
         {
             return None;
         }
         // Measure the height of the small capitals, excluding the few serifs
-        // from the initial P and S that extend past the common baseline.
+        // of the full capitals that extend past the common baseline.
         let needed = ((width * 0.10) as usize).max(2);
         let text_row = |y| {
             (left..right)
@@ -334,10 +340,14 @@ fn passive_title_scale(image: &RgbImage, tooltip: Option<[f64; 4]>) -> Option<f6
         let ink = image::GrayImage::from_fn(right - left, end - top, |x, y| {
             image::Luma([183u8.saturating_sub(image.get_pixel(left + x, top + y)[0])])
         });
-        [PASSIVE_SKILLS, PASSIVE_SKILLS_WIDE]
-            .into_iter()
-            .any(|glyphs| super::panels::matches_title_ink(&ink, glyphs, 0.65))
-            .then_some(width / (0.126 * h))
+        templates
+            .iter()
+            .any(|&glyphs| super::panels::matches_title_ink(&ink, glyphs, 0.65))
+            .then_some(width / (printed_width * h))
+    };
+    UI_SCALES.into_iter().find_map(|scale| {
+        match_title(scale, 0.126, &[PASSIVE_SKILLS, PASSIVE_SKILLS_WIDE])
+            .or_else(|| match_title(scale, 0.158, &[REFUND_PASSIVES]))
     })
 }
 

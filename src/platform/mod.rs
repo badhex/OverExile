@@ -30,6 +30,41 @@ pub struct ReleaseActivity {
     /// Includes a drag that started and ended between polls.
     pub drag_started: bool,
     pub dragging: bool,
+    /// Keep a brief visit to a panning edge even if the pointer has already left.
+    pub entered_pan_edge: bool,
+    pub at_pan_edge: bool,
+    /// A release batched before reaching the edge cannot restore the path.
+    pub edge_blocks_refresh: bool,
+}
+
+impl ReleaseActivity {
+    fn observe_pan_edge(&mut self, inside: bool) {
+        if inside && !self.at_pan_edge {
+            self.entered_pan_edge = true;
+            self.edge_blocks_refresh = true;
+        }
+        self.at_pan_edge = inside;
+    }
+
+    fn record_release(&mut self) {
+        self.released = true;
+        self.edge_blocks_refresh = false;
+    }
+
+    fn record_wheel(&mut self) {
+        self.wheel = true;
+        self.edge_blocks_refresh = false;
+    }
+}
+
+/// The inner strip along all four sides of the game window, in screen coordinates.
+pub(crate) fn at_pan_edge(view: Viewport, x: f64, y: f64) -> bool {
+    let (x, y) = (x - f64::from(view.x), y - f64::from(view.y));
+    let (width, height) = (f64::from(view.width), f64::from(view.height));
+    let margin = width.min(height) * 0.01;
+    (0. ..width).contains(&x)
+        && (0. ..height).contains(&y)
+        && (x < margin || x >= width - margin || y < margin || y >= height - margin)
 }
 
 impl GameTarget {
@@ -150,6 +185,43 @@ pub fn cursor_in_regions(window: &Window, regions: &[Rect]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panning_covers_the_full_game_perimeter_on_an_offset_display() {
+        let view = Viewport {
+            x: -1920,
+            y: 120,
+            width: 1920,
+            height: 1080,
+        };
+        for x in -1920..0 {
+            for y in [120., 130., 1190., 1199.] {
+                assert!(
+                    at_pan_edge(view, f64::from(x), y),
+                    "horizontal edge at {x}, {y}"
+                );
+            }
+        }
+        for y in 120..1200 {
+            for x in [-1920., -1910., -10., -1.] {
+                assert!(
+                    at_pan_edge(view, x, f64::from(y)),
+                    "vertical edge at {x}, {y}"
+                );
+            }
+        }
+        for (x, y) in [
+            (-1909., 131.),
+            (-11., 1189.),
+            (-1921., 660.),
+            (0., 660.),
+            (-960., 119.),
+            (-960., 1200.),
+            (-900., 600.),
+        ] {
+            assert!(!at_pan_edge(view, x, y));
+        }
+    }
 
     #[test]
     fn half_size_guide_capture_preserves_one_pixel_lines_and_odd_edges() {

@@ -4368,15 +4368,16 @@ mod tests {
     fn paint_title_ink(im: &mut RgbImage, ink: &image::GrayImage) {
         use image::imageops::{resize, FilterType};
         // The fixture contains only the silhouetted letters. Give every title
-        // the same centered gold plate, size, and surrounding frame.
-        let ink = resize(ink, 94, 12, FilterType::Triangle);
+        // the same centered gold plate and surrounding frame at half scale.
+        let ink = resize(ink, ink.width().div_ceil(2), 12, FilterType::Triangle);
+        let left = (im.width() - ink.width()).div_ceil(2);
         for y in 8..29 {
             for x in 560..720 {
                 im.put_pixel(x, y, Rgb([224, 190, 128]));
             }
         }
         for (x, y, p) in ink.enumerate_pixels() {
-            let paper = im.get_pixel_mut(593 + x, 15 + y);
+            let paper = im.get_pixel_mut(left + x, 15 + y);
             paper.0 = paper
                 .0
                 .map(|v| (u16::from(v) * u16::from(255 - p[0]) / 255) as u8);
@@ -4536,6 +4537,39 @@ mod tests {
             opening(&im).is_none(),
             "occluded controls cannot establish a fresh opening"
         );
+    }
+
+    #[test]
+    fn refund_passives_opens_the_poe2_planner_only_with_the_complete_title() {
+        let ink = image::load_from_memory(include_bytes!(
+            "../tests/fixtures/refund-passives-title-ink.png"
+        ))
+        .unwrap()
+        .into_luma8();
+        let mut im = scene(1280, 720);
+        let opening = |im: &RgbImage| {
+            passive_tree_opening_surface(im, GuidePanels::default(), crate::game::Game::Poe2)
+        };
+        paint_title_ink(&mut im, &ink);
+        assert!(opening(&im)
+            .expect("Refund Passives opens the tree")
+            .can_project());
+        assert!(passive_tree_surface(&im).unwrap().can_project());
+
+        let reversed = image::imageops::flip_horizontal(&ink);
+        paint_title_ink(&mut im, &reversed);
+        assert!(opening(&im).is_none(), "wrong lettering on the same plaque");
+        for keep_refund in [true, false] {
+            let one_word = image::GrayImage::from_fn(ink.width(), ink.height(), |x, y| {
+                if (x < ink.width() / 2) == keep_refund {
+                    *ink.get_pixel(x, y)
+                } else {
+                    image::Luma([0])
+                }
+            });
+            paint_title_ink(&mut im, &one_word);
+            assert!(opening(&im).is_none(), "one word cannot open the planner");
+        }
     }
 
     #[test]
@@ -5444,7 +5478,7 @@ mod tests {
     fn upper_right_controls_follow_the_weapon_rows_and_visible_search_frame() {
         let (w, h) = (1280, 720);
         for scale in [0.8, 1.2] {
-            for search in [true, false] {
+            for (search, refund) in [(true, false), (false, false), (true, true)] {
                 let mut image = scene(w, h);
                 for y in 0..250 {
                     for x in w - 260..w {
@@ -5462,7 +5496,12 @@ mod tests {
                 panel(42., 58., 163., [4, 4, 4]);
                 panel(69., 85., 163., [4, 4, 4]);
                 panel(91., 118., 168., [81, 64, 41]);
-                if search {
+                if refund {
+                    panel(124., 148., 168., [81, 64, 41]);
+                    panel(150., 203., 163., [49, 45, 40]);
+                    panel(160., 177., 159., [4, 4, 4]);
+                    panel(187., 195., 159., [4, 4, 4]);
+                } else if search {
                     panel(124., 178., 163., [49, 45, 40]);
                 }
                 let surface = passive_tree_surface(&image).expect("visible scaled controls");
@@ -5471,15 +5510,17 @@ mod tests {
                     (174., 48., true),
                     (153., 48., false),
                     (65., 150., !search),
-                    (65., 184., true),
+                    (65., 193., !refund),
+                    (65., 209., true),
                 ] {
                     let (x, y) = (f64::from(w) - inward * scale, down * scale);
+                    assert_eq!(surface.contains(x, y, w.into(), h.into(), 0.), visible);
                     assert_eq!(
                         regions
                             .iter()
                             .any(|&[l, t, rw, rh]| x >= l && x < l + rw && y >= t && y < t + rh),
                         visible,
-                        "scaled upper-right control at ({x}, {y}), search={search}"
+                        "scaled upper-right control at ({x}, {y}), search={search}, refund={refund}"
                     );
                 }
             }

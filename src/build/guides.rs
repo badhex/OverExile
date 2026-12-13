@@ -15,6 +15,7 @@ mod linked;
 mod maxroll;
 mod pob;
 mod raiddex;
+mod supports;
 mod tracking_notes;
 mod vault;
 pub(crate) use mobalytics::sets::{from_stages, Stage};
@@ -107,6 +108,11 @@ impl Variant {
     fn author_content(&self, game: Game, guide_title: &str) -> Result<(xmltree::Element, String)> {
         let mut document = mobalytics::author::document_for(game, &self.code)?;
         tracking_notes::remove(game, &mut document);
+        if game == Game::Poe2 {
+            if let Some(skills) = document.get_mut_child("Skills") {
+                supports::identify(skills);
+            }
+        }
         let mut hash = Sha256::new();
         for name in [guide_title, self.name.as_str()] {
             hash.update((name.len() as u64).to_be_bytes());
@@ -252,6 +258,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guide_exports_identify_renamed_poe2_supports_in_each_skill_set() {
+        let mut skills = xmltree::Element::parse(br#"<Skills>
+          <SkillSet id="1"><Skill><Gem nameSpec="accelerated  growth 2 Support" enabled="false"/></Skill></SkillSet>
+          <SkillSet id="2"><Skill><Gem nameSpec="Brutality III" gemId="Metadata/Items/Gems/SkillGemBrutalitySupportThree" level="2"/></Skill></SkillSet>
+          <Skill><Gem nameSpec="Brutality III" gemId="AuthorSpecifiedGem"/></Skill>
+          <Skill><Gem nameSpec="Empowered Sparks II" gemId="Metadata/Items/Gems/SupportGemEmpoweredSparksTwo" skillId="SupportEmpoweredSparksPlayer"/></Skill>
+          <Skill><Gem nameSpec="Empowered Sparks II" skillId="SupportEmpoweredSparksPlayer"/></Skill>
+          <Skill><Gem nameSpec="Ambush" skillId="SupportDifferentGem"/></Skill>
+          <Skill><Gem gemId="Metadata/Items/Gems/SkillGemMultipleProjectilesSupport"/></Skill>
+          <Skill><Gem nameSpec="Brutality IV"/></Skill>
+        </Skills>"#.as_slice()).unwrap();
+        supports::identify(&mut skills);
+        let attrs: Vec<_> = skills
+            .children
+            .iter()
+            .filter_map(xmltree::XMLNode::as_element)
+            .map(|set| {
+                &set.get_child("Skill")
+                    .unwrap_or(set)
+                    .get_child("Gem")
+                    .unwrap()
+                    .attributes
+            })
+            .collect();
+        assert_eq!(
+            attrs[0]["gemId"],
+            "Metadata/Items/Gems/SupportGemExplosiveGrowthTwo"
+        );
+        assert_eq!(attrs[0]["enabled"], "false");
+        assert_eq!(attrs[0]["nameSpec"], "Malignant Growth");
+        assert_eq!(attrs[1]["skillId"], "SupportBrutalityPlayerThree");
+        assert_eq!(attrs[1]["nameSpec"], "Pure Brutality");
+        assert_eq!(attrs[1]["level"], "2");
+        assert_eq!(attrs[2]["gemId"], "AuthorSpecifiedGem");
+        assert!(!attrs[2].contains_key("skillId"));
+        assert_eq!(attrs[3]["nameSpec"], "Polar Sparks");
+        assert_eq!(attrs[3]["skillId"], "SupportEmpoweredSparksPlayerTwo");
+        assert_eq!(attrs[4]["skillId"], "SupportEmpoweredSparksPlayer");
+        assert!(!attrs[4].contains_key("gemId"));
+        assert_eq!(attrs[5]["nameSpec"], "Ambush");
+        assert_eq!(attrs[6]["nameSpec"], "Multishot I");
+        assert_eq!(attrs[7].len(), 1);
+    }
+
+    #[test]
     fn revisions_follow_importable_content_in_both_games_across_encodings() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         use flate2::{write::ZlibEncoder, Compression};
@@ -262,7 +313,9 @@ mod tests {
             (Game::Poe2, "PathOfBuilding2"),
         ] {
             let export = |attributes: &str, note: &str, compression| {
-                let xml = format!("<{root}><Build {attributes}/><Notes>{note}</Notes></{root}>");
+                let xml = format!(
+                    r#"<{root}><Build {attributes}/><Skills><Skill><Gem nameSpec="Blind I"/></Skill></Skills><Notes>{note}</Notes></{root}>"#
+                );
                 let mut encoder = ZlibEncoder::new(Vec::new(), compression);
                 encoder.write_all(xml.as_bytes()).unwrap();
                 Variant {
@@ -292,6 +345,26 @@ mod tests {
                 Compression::fast(),
             );
             let hash = first.revision(game, "Guide").unwrap();
+            let (doc, _) = first.author_content(game, "Guide").unwrap();
+            let socket = doc
+                .get_child("Skills")
+                .unwrap()
+                .get_child("Skill")
+                .unwrap()
+                .get_child("Gem")
+                .unwrap();
+            assert_eq!(
+                socket.attributes["nameSpec"],
+                if game == Game::Poe2 {
+                    "Surprise Attack"
+                } else {
+                    "Blind I"
+                }
+            );
+            assert_eq!(
+                socket.attributes.contains_key("skillId"),
+                game == Game::Poe2
+            );
             assert_eq!(hash.len(), 64);
             assert_ne!(first.code, same.code);
             assert_eq!(hash, same.revision(game, "Guide").unwrap());

@@ -1,4 +1,5 @@
-use super::{GameInput, ReleaseActivity};
+use super::{GameInput, ReleaseActivity, Viewport};
+use crate::platform::at_pan_edge;
 use crate::platform::tree_shortcut::{Bindings, ALT, CTRL, SHIFT, SUPER};
 use anyhow::{ensure, Context, Result};
 use objc2_app_kit::NSRunningApplication;
@@ -13,6 +14,7 @@ use std::{cell::Cell, ffi::c_void, ptr::NonNull, rc::Rc};
 
 const GAME_EVENTS: u64 = (1 << CGEventType::KeyDown.0)
     | (1 << CGEventType::KeyUp.0)
+    | (1 << CGEventType::MouseMoved.0)
     | (1 << CGEventType::LeftMouseDown.0)
     | (1 << CGEventType::RightMouseDown.0)
     | (1 << CGEventType::OtherMouseDown.0)
@@ -118,7 +120,7 @@ impl TapState {
         let previous = self.held.replace(held);
         if previous & !held != 0 && held & !previous == 0 {
             let mut input = self.input.get();
-            input.activity.released = true;
+            input.activity.record_release();
             input.activity.key_released = true;
             self.input.set(input);
         }
@@ -126,6 +128,19 @@ impl TapState {
 
     fn note_mouse(&self, kind: CGEventType, event: &CGEvent) {
         let mut input = self.input.get();
+        if kind == CGEventType::MouseMoved && input.pan_view.is_none() {
+            return;
+        }
+        let p = CGEvent::location(Some(event));
+        input.activity.observe_pan_edge(
+            input
+                .pan_view
+                .is_some_and(|view| at_pan_edge(view, p.x, p.y)),
+        );
+        self.input.set(input);
+        if kind == CGEventType::MouseMoved {
+            return;
+        }
         if matches!(
             kind,
             CGEventType::LeftMouseDragged
@@ -147,7 +162,9 @@ impl TapState {
             ]
             .into_iter()
             .any(|field| CGEvent::double_value_field(event, field) != 0.);
-            input.activity.wheel |= manual && vertical;
+            if manual && vertical {
+                input.activity.record_wheel();
+            }
             self.input.set(input);
             return;
         }
@@ -157,7 +174,6 @@ impl TapState {
             .ok()
             .and_then(|n| 1u32.checked_shl(n))
             .unwrap_or(0);
-        let p = CGEvent::location(Some(event));
         match kind {
             CGEventType::LeftMouseDown
             | CGEventType::RightMouseDown
@@ -293,7 +309,10 @@ impl Monitor {
         })
     }
 
-    pub(super) fn take_activity(&self) -> Result<ReleaseActivity> {
+    pub(super) fn take_activity(&self, pan_view: Option<Viewport>) -> Result<ReleaseActivity> {
+        let mut input = self.state.input.get();
+        input.watch_pan_edges(pan_view);
+        self.state.input.set(input);
         while CFRunLoop::run_in_mode(Some(&self.mode), 0.0, true)
             == CFRunLoopRunResult::HandledSource
         {}
@@ -307,6 +326,7 @@ impl Monitor {
             || input.activity.released
             || input.activity.wheel
             || input.activity.drag_started
+            || input.activity.entered_pan_edge
         {
             self.window.is_focused()?
         } else if input.buttons == 0 {

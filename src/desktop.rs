@@ -57,6 +57,8 @@ const PLANNER_BRIDGE: &str = concat!(
     "(() => {\n",
     "const guideSources = ",
     include_str!("../assets/guide-sources.json"),
+    ";\nconst poe2SupportAliases = ",
+    include_str!("../assets/poe2-support-aliases.json"),
     ";\n",
     include_str!("../assets/guide-tracking.js"),
     "\n",
@@ -193,6 +195,8 @@ struct FrameUpdate {
     guide_cutouts: Vec<Rect>,
     captured_at: Instant,
     release_generation: Option<u64>,
+    // The game can continue panning while the pointer rests here after a release.
+    pan_edge: bool,
     size: (u32, u32),
     surface: TreeSurface,
     // Fraction of the game window, sampled only while a native tree tooltip is visible.
@@ -220,6 +224,7 @@ impl FrameUpdate {
             guide_cutouts: Vec::new(),
             captured_at: Instant::now(),
             release_generation: None,
+            pan_edge: false,
             size: (0, 0),
             surface: TreeSurface::default(),
             tooltip_pointer: None,
@@ -938,11 +943,17 @@ fn sample_game(
     } else {
         Vec::new()
     };
-    let pointer = if tree && frame.target.focused && surface.tooltip_bounds(1., 1.).is_some() {
-        c.pointer_in_game(&frame.target)
-    } else {
-        None
-    };
+    let pointer = tree.then(|| c.pointer_in_game(&frame.target)).flatten();
+    let view = frame.target.viewport;
+    let pan_edge = pointer.is_some_and(|[x, y]| {
+        platform::at_pan_edge(
+            view,
+            f64::from(view.x) + x * f64::from(view.width),
+            f64::from(view.y) + y * f64::from(view.height),
+        )
+    });
+    let tooltip_pointer =
+        pointer.filter(|_| frame.target.focused && surface.tooltip_bounds(1., 1.).is_some());
     let size = frame.image.dimensions();
     let update = FrameUpdate {
         target: Some(frame.target),
@@ -954,7 +965,8 @@ fn sample_game(
         captured_at: now,
         size,
         surface,
-        tooltip_pointer: pointer,
+        tooltip_pointer,
+        pan_edge,
         release_generation: Some(camera_epoch),
         ..FrameUpdate::absent(false)
     };
@@ -1974,6 +1986,13 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     }
                 }
             }
+            Event::UserEvent(UserEvent::Website(Message::PanEdge)) => {
+                if visible && authentication.is_none() {
+                    if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
+                        gate.planner_pan_edge(target);
+                    }
+                }
+            }
             Event::UserEvent(UserEvent::Website(Message::InstallUpdate { token })) => {
                 let activity = Activity {
                     game_screen_open: frame.screen_open(),
@@ -2360,7 +2379,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     }
                 }
                 planning.set_native_guide_current(guide_sync.current);
-                planning.hide_for_drag(releases.as_ref().is_some_and(|r| r.hides_passives(frame)));
+                planning.set_camera_hidden(releases.as_ref().is_some_and(|r| r.hides_passives(frame)));
                 let commands=planning.tick(snapshot.as_ref(),selection.as_ref(),trees.active.graph.as_deref(),
                     frame,dims,visible&&page_ready&&!options.planner_only,frame_dirty);
                 for command in commands {

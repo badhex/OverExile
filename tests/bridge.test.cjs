@@ -114,6 +114,31 @@ test('only a drag starting on a tree surface hides highlights; mouse-up ends it 
   assert.deepEqual(sent.slice(3), ['hide','end']);
 });
 
+test('planner chrome reports trusted entry anywhere along the four game edges', () => {
+  const listeners = {};
+  const win = {innerWidth:1600, innerHeight:900, addEventListener(type, cb) { listeners[type]=cb; }};
+  let open=false, entries=0;
+  load().listenForPanEdges(win, () => open, () => { entries++; });
+  const move=(clientX,clientY,fields={})=>listeners.pointermove(
+    {clientX,clientY,isTrusted:true,pointerType:'mouse',...fields});
+  move(0,450);
+  open=true;
+  move(9,450); move(800,9); move(1590,450); move(800,890);
+  move(1600,450); move(-1,450); move(800,900); move(800,-1);
+  move(0,450,{isTrusted:false}); move(800,0,{pointerType:'touch'});
+  assert.equal(entries,0);
+  for (const [x,y] of [[8,450],[800,8],[1591,450],[800,891],[0,0],[1599,0],[0,899],[1599,899]]) {
+    move(x,y); move(x,y); move(800,450);
+  }
+  assert.equal(entries,8);
+  // Sliding along an edge or around a corner is still the same visit.
+  move(0,450); move(0,899); move(800,899);
+  assert.equal(entries,9);
+  listeners.pointerout({isTrusted:true,pointerType:'mouse',relatedTarget:null});
+  move(1599,450);
+  assert.equal(entries,10);
+});
+
 test('only valid saved highlight colors override their individual defaults', () => {
   const {readHighlightColors} = load();
   const defaults = {missing:'#00e5ff', incorrect:'#ff3545', completed:'#68b8c4', search:'#ff6767'};
@@ -203,6 +228,33 @@ test('the injected script does not touch the wrong origin or embedded frames', (
     vm.runInNewContext(source, {window});
     assert.equal(window.__overexile, undefined);
   }
+});
+
+test('saved Act 5&6 guide resolves renamed supports after granted groups move', () => {
+  const {readSelection,nativeGemCatalogue}=load();
+  const aliases=['Malignant Growth','Pure Brutality'].map(name=>
+    require('../assets/poe2-support-aliases.json').find(gem=>gem.name===name));
+  const dir='Metadata/Items/Gems/', entangle=dir+'SkillGemEntangle', bone=dir+'SkillGemBoneProjectile';
+  const selectors=['',entangle,bone,...aliases.map(a=>a.gemId)];
+  const catalogue=nativeGemCatalogue({game:'poe2',native:{spaces:{'import/selector':selectors}},gems:[
+    {id:10,gameId:1,support:false},{id:11,gameId:2,support:false},
+    ...aliases.map((a,i)=>({id:i+20,gameId:i+3,skillId:a.skillId,support:true,label:a.name}))]});
+  const f=fixture(),view=f.values.display_v1.shown.view, result={};
+  f.values.model_v1.meta={meta:{skill_sets:[[1,'Earlier'],[6,'Act 5&6']],_poe2:{skills:[
+    [[0,0],'label',{label:33}],[[0,0,1],'nameSpec',{text:'Brutality III'}],
+    [[1,0],'label',{label:33}],[[1,0,1],'nameSpec',{text:'Accelerated  Growth 2 Support'}],
+    [[1,6],'label',{label:39}],[[1,6,1],'nameSpec',{text:'Brutality III'}]]}}};
+  const unresolved=selector=>Object.assign([0],{11:selector});
+  Object.assign(view,{active_skill_set:6,groups:[[1,0,2,0,0,1,1,33],[1,2,2,0,0,1,1,39]],gems:[[10],unresolved(6173),[11],unresolved(5932)]});
+  const select=()=>readSelection(f.storage,f.ui,null,'/poe2',catalogue,result);
+  assert.deepEqual(select().skills,[{id:entangle,support_skills:[aliases[0].gemId]},{id:bone,support_skills:[aliases[1].gemId]}]);
+  assert.deepEqual([...result.renamed.values()].map(g=>[g.group,g.slot,g.label]),[[0,1,'Malignant Growth'],[1,1,'Pure Brutality']]);
+  view.gems[1]=[21];
+  assert.deepEqual(select().skills[0].support_skills,[aliases[1].gemId],'keep an edited socket');
+  view.gems[1]=[0];
+  assert.deepEqual(select().skills[0],{id:entangle},'keep a cleared socket empty');
+  view.active_skill_set=1;
+  assert.deepEqual(select().skills[1],{id:bone},'a different stage cannot fill a missing support');
 });
 
 test('the active skill set exports native gem IDs and their linked supports without changing its passives', () => {

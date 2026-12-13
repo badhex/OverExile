@@ -1,0 +1,1352 @@
+[
+  {
+    "name": "Acute Affliction",
+    "formerNames": ["Swift Affliction III"],
+    "gemId": "Metadata/Items/Gem/SupportGemSwiftAfflictionThree",
+    "skillId": "SupportSwiftAfflictionPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemSwiftAfflictionSupportThree"],
+    "color": "green"
+  },
+  {
+    "name": "Adhesive Grenades I",
+    "formerNames": ["Adhere"],
+    "gemId": "Metadata/Items/Gem/SupportGemAdhere",
+    "skillId": "SupportAdhesiveGrenadesPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAdhereSupport", "Metadata/Items/Gems/SkillGemAdhesiveGrenadesSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportAdherePlayer"]
+  },
+  {
+    "name": "Aftershock I",
+    "formerNames": ["Aftershock"],
+    "gemId": "Metadata/Items/Gems/SupportGemAftershock",
+    "skillId": "SupportAftershockChancePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAftershockChanceSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Alignment I",
+    "formerNames": ["Alignment"],
+    "gemId": "Metadata/Items/Gem/SupportGemAlignment",
+    "skillId": "SupportAlignmentPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAlignmentSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Ambrosia I",
+    "formerNames": ["Ambrosia"],
+    "gemId": "Metadata/Items/Gem/SupportGemAmbrosia",
+    "skillId": "SupportAmbrosiaPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAmbrosiaSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Ammo Conservation I",
+    "formerNames": ["Ammo Conservation"],
+    "gemId": "Metadata/Items/Gem/SupportGemAmmoConservation",
+    "skillId": "SupportAmmoConservationPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAmmoConservationSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Ancestral Call I",
+    "formerNames": ["Ancestral Call"],
+    "gemId": "Metadata/Items/Gem/SupportGemAncestralCall",
+    "skillId": "SupportAncestralCallPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAncestralCallSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Ancestral Crescendo",
+    "formerNames": ["Crescendo III"],
+    "gemId": "Metadata/Items/Gems/SupportGemCrescendoThree",
+    "skillId": "SupportCrescendoPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCrescendoSupportThree"],
+    "color": "blue"
+  },
+  {
+    "name": "Armour Break",
+    "formerNames": ["Armour Break I", "Splinter"],
+    "gemId": "Metadata/Items/Gems/SupportGemSplinter",
+    "skillId": "SupportArmourBreakPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemArmourBreakSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Armour Demolisher I",
+    "formerNames": ["Demolisher"],
+    "gemId": "Metadata/Items/Gems/SupportGemDemolisher",
+    "skillId": "SupportArmourDemolisherPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemArmourDemolisherSupport", "Metadata/Items/Gems/SkillGemIncreasedArmourBreakSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportIncreasedArmourBreakPlayer"]
+  },
+  {
+    "name": "Avowed Inexorable Critical",
+    "formerNames": ["Inexorable Critical II"],
+    "gemId": "Metadata/Items/Gems/SupportGemInevitableCriticalTwo",
+    "skillId": "SupportInevitableCriticalsPlayerTwo",
+    "pobIds": ["Metadata/Items/Gems/SkillGemInevitableCriticalsSupportTwo"],
+    "color": "blue"
+  },
+  {
+    "name": "Ballistics",
+    "formerNames": ["Projectile Acceleration III"],
+    "gemId": "Metadata/Items/Gems/SupportGemAccelerationThree",
+    "skillId": "SupportProjectileAccelerationPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemProjectileAccelerationSupportThree"],
+    "color": "green"
+  },
+  {
+    "name": "Barbs I",
+    "formerNames": ["Barbs"],
+    "gemId": "Metadata/Items/Gem/SupportGemBarbs",
+    "skillId": "SupportBarbsPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBarbsSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Behead I",
+    "formerNames": ["Behead"],
+    "gemId": "Metadata/Items/Gems/SupportGemBehead",
+    "skillId": "SupportBeheadPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBeheadSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Bidding I",
+    "formerNames": ["Bidding"],
+    "gemId": "Metadata/Items/Gem/SupportGemBidding",
+    "skillId": "SupportBiddingPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBiddingSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Biting Frost I",
+    "formerNames": ["Biting Frost"],
+    "gemId": "Metadata/Items/Gems/SupportGemBitingFrost",
+    "skillId": "SupportBitingFrostPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBitingFrostSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Bleed I",
+    "formerNames": ["Lacerate"],
+    "gemId": "Metadata/Items/Gems/SupportGemLacerate",
+    "skillId": "SupportBleedPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBleedSupport", "Metadata/Items/Gems/SkillGemChanceToBleedSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportChanceToBleedPlayer"]
+  },
+  {
+    "name": "Blinding Potency",
+    "formerNames": ["Blind II"],
+    "gemId": "Metadata/Items/Gems/SupportGemBlindTwo",
+    "skillId": "SupportBlindPlayerTwo",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBlindSupportTwo"],
+    "color": "green"
+  },
+  {
+    "name": "Boundless Energy I",
+    "formerNames": ["Impetus"],
+    "gemId": "Metadata/Items/Gem/SupportGemImpetus",
+    "skillId": "SupportBoundlessEnergyPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBoundlessEnergySupport", "Metadata/Items/Gems/SkillGemImpetusSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportImpetusPlayer"]
+  },
+  {
+    "name": "Bounty",
+    "formerNames": ["Bounty I"],
+    "gemId": "Metadata/Items/Gems/SupportGemBounty",
+    "skillId": "SupportBountyPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBountySupport"],
+    "color": "green"
+  },
+  {
+    "name": "Brink I",
+    "formerNames": ["Brink"],
+    "gemId": "Metadata/Items/Gem/SupportGemBrink",
+    "skillId": "SupportBrinkPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBrinkSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Brutality I",
+    "formerNames": ["Brutality"],
+    "gemId": "Metadata/Items/Gems/SupportGemBrutality",
+    "skillId": "SupportBrutalityPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBrutalitySupport"],
+    "color": "red"
+  },
+  {
+    "name": "Burgeon I",
+    "formerNames": ["Burgeon"],
+    "gemId": "Metadata/Items/Gem/SupportGemBurgeon",
+    "skillId": "SupportBurgeonPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBurgeonSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Burst Nova",
+    "formerNames": ["Nova Projectiles II"],
+    "gemId": "Metadata/Items/Gems/SupportGemNovaProjectilesTwo",
+    "skillId": "SupportNovaProjectilesTwoPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemNovaProjectilesTwoSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Cannibalism I",
+    "formerNames": ["Cannibalism"],
+    "gemId": "Metadata/Items/Gems/SupportGemCannibalism",
+    "skillId": "SupportCannibalismPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCannibalismSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Chain I",
+    "formerNames": ["Chain"],
+    "gemId": "Metadata/Items/Gems/SupportGemChain",
+    "skillId": "SupportChainPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemChainSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Chaos Attunement",
+    "formerNames": ["Chaos Infusion"],
+    "gemId": "Metadata/Items/Gems/SupportGemChaosInfusion",
+    "skillId": "SupportAddedChaosDamagePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAddedChaosDamageSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Charge Inhibitor",
+    "formerNames": ["Inhibitor"],
+    "gemId": "Metadata/Items/Gem/SupportGemInhibitor",
+    "skillId": "SupportChargeInhibitionPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemChargeInhibitionSupport", "Metadata/Items/Gems/SkillGemInhibitorSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportInhibitorPlayer"]
+  },
+  {
+    "name": "Charge Profusion I",
+    "formerNames": ["Profusion"],
+    "gemId": "Metadata/Items/Gems/SupportGemProfusion",
+    "skillId": "SupportChargeProfusionPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemChargeProfusionSupport", "Metadata/Items/Gems/SkillGemMultipleChargesSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportMultipleChargesPlayer"]
+  },
+  {
+    "name": "Charged Shots I",
+    "formerNames": ["Charged Shots"],
+    "gemId": "Metadata/Items/Gem/SupportGemChargedShots",
+    "skillId": "SupportChargedShotsPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemChargedShotsSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Charged Sparks",
+    "formerNames": ["Empowered Sparks I"],
+    "gemId": "Metadata/Items/Gems/SupportGemEmpoweredSparks",
+    "skillId": "SupportEmpoweredSparksPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemEmpoweredSparksSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Cirel's Cultivation",
+    "formerNames": ["Greatwood", "Greatwood I"],
+    "gemId": "Metadata/Items/Gem/SupportGemGreatwood",
+    "skillId": "SupportCirelsCultivationPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCirelsCultivationSupport", "Metadata/Items/Gems/SkillGemGreatwoodSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportGreatwoodPlayer"]
+  },
+  {
+    "name": "Clarity I",
+    "formerNames": ["Clarity"],
+    "gemId": "Metadata/Items/Gems/SupportGemClarity",
+    "skillId": "SupportClarityPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemClaritySupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Close Combat I",
+    "formerNames": ["Close Combat"],
+    "gemId": "Metadata/Items/Gems/SupportGemCloseCombat",
+    "skillId": "SupportCloseCombatPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCloseCombatSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Cold Attunement",
+    "formerNames": ["Cold Infusion"],
+    "gemId": "Metadata/Items/Gems/SupportGemColdInfusion",
+    "skillId": "SupportAddedColdDamagePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAddedColdDamageSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Combo Finisher I",
+    "formerNames": ["Combo Finisher"],
+    "gemId": "Metadata/Items/Gems/SupportGemComboFinisher",
+    "skillId": "SupportComboFinisherPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemComboFinisherSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Compound Fracture",
+    "formerNames": ["Rupture"],
+    "gemId": "Metadata/Items/Gem/SupportGemRupture",
+    "skillId": "SupportRupturePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemRuptureSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Compressed Duration I",
+    "formerNames": ["Fast Forward"],
+    "gemId": "Metadata/Items/Gems/SupportGemFastForward",
+    "skillId": "CompressedDurationSupportPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCompressedDurationSupport", "Metadata/Items/Gems/SkillGemLessDurationSupport"],
+    "color": "red",
+    "formerSkillIds": ["LessDurationSupportPlayer"]
+  },
+  {
+    "name": "Concentrated Area",
+    "formerNames": ["Concentrated Effect"],
+    "gemId": "Metadata/Items/Gems/SupportGemConcentratedEffect",
+    "skillId": "SupportConcentratedAreaPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemConcentratedAreaSupport", "Metadata/Items/Gems/SkillGemConcentratedEffectSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportConcentratedEffectPlayer"]
+  },
+  {
+    "name": "Concoct I",
+    "formerNames": ["Concoct"],
+    "gemId": "Metadata/Items/Gem/SupportGemConcoct",
+    "skillId": "SupportConcoctPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemConcoctSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Cooldown Recovery I",
+    "formerNames": ["Ingenuity"],
+    "gemId": "Metadata/Items/Gems/SupportGemIngenuity",
+    "skillId": "SupportCooldownRecoveryPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCooldownRecoverySupport", "Metadata/Items/Gems/SkillGemCooldownReductionSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportCooldownReductionPlayer"]
+  },
+  {
+    "name": "Corrupting Cry I",
+    "formerNames": ["Corrupting Cry"],
+    "gemId": "Metadata/Items/Gems/SupportGemCorruptingCry",
+    "skillId": "SupportCorruptingCryPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCorruptingCrySupport"],
+    "color": "red"
+  },
+  {
+    "name": "Crescendo I",
+    "formerNames": ["Crescendo"],
+    "gemId": "Metadata/Items/Gems/SupportGemCrescendo",
+    "skillId": "SupportCrescendoPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCrescendoSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Culling Strike I",
+    "formerNames": ["Culling Strike"],
+    "gemId": "Metadata/Items/Gem/SupportGemCullingStrike",
+    "skillId": "SupportCullingStrikePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCullingStrikeSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Culmination I",
+    "formerNames": ["Culmination"],
+    "gemId": "Metadata/Items/Gem/SupportGemCulmination",
+    "skillId": "SupportCulminationPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCulminationSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Daze",
+    "formerNames": ["Discombobulate"],
+    "gemId": "Metadata/Items/Gems/SupportGemDiscombobulate",
+    "skillId": "SupportDazePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemDazeSupport", "Metadata/Items/Gems/SkillGemDazingSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportDazingPlayer"]
+  },
+  {
+    "name": "Deadly Poison I",
+    "formerNames": ["Deadly Poison"],
+    "gemId": "Metadata/Items/Gems/SupportGemDeadlyPoison",
+    "skillId": "SupportDeadlyPoisonPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemDeadlyPoisonSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Deep Cuts I",
+    "formerNames": ["Deep Cuts"],
+    "gemId": "Metadata/Items/Gems/SupportGemDeepCuts",
+    "skillId": "SupportDeepCutsPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemDeepCutsSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Defy I",
+    "formerNames": ["Defy"],
+    "gemId": "Metadata/Items/Gem/SupportGemDefy",
+    "skillId": "SupportDefyPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemDefySupport"],
+    "color": "red"
+  },
+  {
+    "name": "Direstrike I",
+    "formerNames": ["Direstrike"],
+    "gemId": "Metadata/Items/Gem/SupportGemDireStrike",
+    "skillId": "SupportDirestrikePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemDirestrikeSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Dominus' Grasp",
+    "formerNames": ["Piety's Mercy"],
+    "gemId": "Metadata/Items/Gem/SupportGemPietysMercy",
+    "skillId": "SupportPietysMercyPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemPietysMercySupport"],
+    "color": "green"
+  },
+  {
+    "name": "Double Barrel I",
+    "formerNames": ["Double Barrel"],
+    "gemId": "Metadata/Items/Gem/SupportGemDoubleBarrel",
+    "skillId": "SupportDoubleBarrelPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemDoubleBarrelSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Durability I",
+    "formerNames": ["Durability"],
+    "gemId": "Metadata/Items/Gem/SupportGemDurability",
+    "skillId": "SupportDurabilityPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemDurabilitySupport"],
+    "color": "green"
+  },
+  {
+    "name": "Efficiency I",
+    "formerNames": ["Inspiration"],
+    "gemId": "Metadata/Items/Gems/SupportGemInspiration",
+    "skillId": "SupportEfficiencyPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemEfficiencySupport", "Metadata/Items/Gems/SkillGemInspirationSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportInspirationPlayer"]
+  },
+  {
+    "name": "Elemental Armament I",
+    "formerNames": ["Primal Armament"],
+    "gemId": "Metadata/Items/Gems/SupportGemPrimalArmament",
+    "skillId": "SupportElementalArmamentPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemElementalArmamentSupport", "Metadata/Items/Gems/SkillGemWeaponElementalDamageSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportWeaponElementalDamagePlayer"]
+  },
+  {
+    "name": "Elemental Confluence",
+    "formerNames": ["Elemental Armament III"],
+    "gemId": "Metadata/Items/Gems/SupportGemPrimalArmamentThree",
+    "skillId": "SupportElementalArmamentPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemElementalArmamentSupportThree"],
+    "color": "red"
+  },
+  {
+    "name": "Encroaching Ground",
+    "formerNames": ["Suffuse"],
+    "gemId": "Metadata/Items/Gem/SupportGemSuffuse",
+    "skillId": "SupportEncroachingGroundPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemEncroachingGroundSupport", "Metadata/Items/Gems/SkillGemSuffuseSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportSuffusePlayer"]
+  },
+  {
+    "name": "Energy Capacitor",
+    "formerNames": ["Capacitor"],
+    "gemId": "Metadata/Items/Gem/SupportGemCapacitor",
+    "skillId": "SupportEnergyCapacitorPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCapacitorSupport", "Metadata/Items/Gems/SkillGemEnergyCapacitorSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportCapacitorPlayer"]
+  },
+  {
+    "name": "Enraged Warcry I",
+    "formerNames": ["Enraged Warcry"],
+    "gemId": "Metadata/Items/Gems/SupportGemEnragedWarcry",
+    "skillId": "SupportEnragedWarcryPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemEnragedWarcrySupport"],
+    "color": "red"
+  },
+  {
+    "name": "Escalating Poison",
+    "formerNames": ["Comorbidity"],
+    "gemId": "Metadata/Items/Gems/SupportGemComorbidity",
+    "skillId": "SupportEscalatingPoisonPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemEscalatingPoisonSupport", "Metadata/Items/Gems/SkillGemMultiplePoisonSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportMultiplePoisonPlayer"]
+  },
+  {
+    "name": "Eternal Flame I",
+    "formerNames": ["Eternal Flame"],
+    "gemId": "Metadata/Items/Gems/SupportGemEternalFlame",
+    "skillId": "SupportIgniteDurationPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemIgniteDurationSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Execute I",
+    "formerNames": ["Execute"],
+    "gemId": "Metadata/Items/Gems/SupportGemExecute",
+    "skillId": "SupportExecutePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemExecuteSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Fan The Flames I",
+    "formerNames": ["Fan The Flames"],
+    "gemId": "Metadata/Items/Gems/SupportGemFanTheFlames",
+    "skillId": "SupportFanTheFlamesPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFanTheFlamesSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Feeding Frenzy I",
+    "formerNames": ["Feeding Frenzy"],
+    "gemId": "Metadata/Items/Gems/SupportGemFeedingFrenzy",
+    "skillId": "SupportFeedingFrenzyPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFeedingFrenzySupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Find Weakness",
+    "formerNames": ["Ambush"],
+    "gemId": "Metadata/Items/Gems/SupportGemAmbush",
+    "skillId": "SupportAmbushPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAmbushSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Fire Attunement",
+    "formerNames": ["Fire Infusion"],
+    "gemId": "Metadata/Items/Gems/SupportGemFireInfusion",
+    "skillId": "SupportAddedFireDamagePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAddedFireDamageSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Fist of War I",
+    "formerNames": ["Fist of War"],
+    "gemId": "Metadata/Items/Gems/SupportGemFistOfWar",
+    "skillId": "FistOfWarSupportPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFistOfWarSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Fortress I",
+    "formerNames": ["Fortress"],
+    "gemId": "Metadata/Items/Gems/SupportGemFortress",
+    "skillId": "SupportWallFortressPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemWallFortress"],
+    "color": "blue"
+  },
+  {
+    "name": "Frantic Rapid Attacks",
+    "formerNames": ["Rapid Attacks III"],
+    "gemId": "Metadata/Items/Gems/SupportGemMartialTempoThree",
+    "skillId": "SupportRapidAttacksPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemRapidAttacksSupportThree"],
+    "color": "green"
+  },
+  {
+    "name": "Freeze",
+    "formerNames": ["Glaciation"],
+    "gemId": "Metadata/Items/Gems/SupportGemGlaciation",
+    "skillId": "SupportFreezePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFreezeSupport", "Metadata/Items/Gems/SkillGemGlaciationSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportGlaciationPlayer"]
+  },
+  {
+    "name": "Frenzied Riposte",
+    "formerNames": ["Retort"],
+    "gemId": "Metadata/Items/Gem/SupportGemRetort",
+    "skillId": "SupportFrenziedRipostePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFrenziedRiposteSupport", "Metadata/Items/Gems/SkillGemRetortSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportRetortPlayer"]
+  },
+  {
+    "name": "Fresh Clip",
+    "formerNames": ["Fresh Clip I"],
+    "gemId": "Metadata/Items/Gem/SupportGemFreshClip",
+    "skillId": "SupportFreshClipPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFreshClipSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Harmonic Remnants I",
+    "formerNames": ["Dissipate"],
+    "gemId": "Metadata/Items/Gem/SupportGemDissipate",
+    "skillId": "SupportFleetingRemnantsPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemDissipateSupport", "Metadata/Items/Gems/SkillGemFleetingRemnantsSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportDissipatePlayer"]
+  },
+  {
+    "name": "Heavy Projectiles I",
+    "formerNames": ["Deceleration", "Projectile Deceleration I"],
+    "gemId": "Metadata/Items/Gems/SupportGemDeceleration",
+    "skillId": "SupportProjectileDecelerationPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemProjectileDecelerationSupport", "Metadata/Items/Gems/SkillGemSlowerProjectilesSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportSlowerProjectilesPlayer"]
+  },
+  {
+    "name": "Heavy Projectiles II",
+    "formerNames": ["Projectile Deceleration II"],
+    "gemId": "Metadata/Items/Gems/SupportGemDecelerationTwo",
+    "skillId": "SupportProjectileDecelerationPlayerTwo",
+    "pobIds": ["Metadata/Items/Gems/SkillGemProjectileDecelerationSupportTwo"],
+    "color": "green"
+  },
+  {
+    "name": "Heightened Accuracy I",
+    "formerNames": ["Bullseye"],
+    "gemId": "Metadata/Items/Gems/SupportGemBullseye",
+    "skillId": "SupportHeightenedAccuracyPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAdditionalAccuracySupport", "Metadata/Items/Gems/SkillGemHeightenedAccuracySupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportAdditionalAccuracyPlayer"]
+  },
+  {
+    "name": "Heightened Charges",
+    "formerNames": ["Twofold"],
+    "gemId": "Metadata/Items/Gem/SupportGemTwofold",
+    "skillId": "SupportHeightenedChargesPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemHeightenedChargesSupport", "Metadata/Items/Gems/SkillGemTwofoldSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportTwofoldPlayer"]
+  },
+  {
+    "name": "Herbalism I",
+    "formerNames": ["Herbalism"],
+    "gemId": "Metadata/Items/Gems/SupportGemHerbalism",
+    "skillId": "SupportHerbalismPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemHerbalismSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Hulking Minions",
+    "formerNames": ["Enormity"],
+    "gemId": "Metadata/Items/Gem/SupportGemEnormity",
+    "skillId": "SupportHulkingMinionsPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemEnormitySupport", "Metadata/Items/Gems/SkillGemHulkingMinionsSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportEnormityPlayer"]
+  },
+  {
+    "name": "Ice Bite I",
+    "formerNames": ["Ice Bite"],
+    "gemId": "Metadata/Items/Gems/SupportGemIceBite",
+    "skillId": "SupportIceBitePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemIceBiteSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Ignite I",
+    "formerNames": ["Ignition"],
+    "gemId": "Metadata/Items/Gems/SupportGemIgnition",
+    "skillId": "SupportIgnitePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemChanceToIgniteSupport", "Metadata/Items/Gems/SkillGemIgniteSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportChanceToIgnitePlayer"]
+  },
+  {
+    "name": "Inexorable Critical",
+    "formerNames": ["Inevitable Critical", "Inexorable Critical I"],
+    "gemId": "Metadata/Items/Gems/SupportGemInevitableCritical",
+    "skillId": "SupportInevitableCriticalsPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemInevitableCriticalsSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Infernal Legion I",
+    "formerNames": ["Infernal Legion"],
+    "gemId": "Metadata/Items/Gems/SupportGemInfernalLegion",
+    "skillId": "SupportInfernalLegionPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemInfernalLegionSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Inferno",
+    "formerNames": ["Eternal Flame III"],
+    "gemId": "Metadata/Items/Gems/SupportGemEternalFlameThree",
+    "skillId": "SupportIgniteDurationPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemIgniteDurationSupportThree"],
+    "color": "red"
+  },
+  {
+    "name": "Innocence's Ambition",
+    "formerNames": ["Flamepierce"],
+    "gemId": "Metadata/Items/Gem/SupportGemFlamepierce",
+    "skillId": "SupportFlamepiercePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFlamepierceSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Jagged Ground",
+    "formerNames": ["Jagged Ground I"],
+    "gemId": "Metadata/Items/Gems/SupportGemJaggedGround",
+    "skillId": "SupportJaggedGroundPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemJaggedGroundSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Knockback",
+    "formerNames": ["Bludgeon"],
+    "gemId": "Metadata/Items/Gems/SupportGemBludgeon",
+    "skillId": "SupportKnockbackPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemKnockbackSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Life Leech I",
+    "formerNames": ["Life Thief"],
+    "gemId": "Metadata/Items/Gems/SupportGemLifeThief",
+    "skillId": "SupportLifeLeechPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemLifeLeechSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Lightning Attunement",
+    "formerNames": ["Lightning Infusion"],
+    "gemId": "Metadata/Items/Gems/SupportGemLightningInfusion",
+    "skillId": "SupportAddedLightningDamagePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAddedLightningDamageSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Living Lightning I",
+    "formerNames": ["Living Lightning"],
+    "gemId": "Metadata/Items/Gem/SupportGemLivingLightning",
+    "skillId": "SupportLivingLightningPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemLivingLightningSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Long Fuse I",
+    "formerNames": ["Long Fuse"],
+    "gemId": "Metadata/Items/Gem/SupportGemLongFuse",
+    "skillId": "SupportLongFusePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemLongFuseSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Longshot I",
+    "formerNames": ["Longshot"],
+    "gemId": "Metadata/Items/Gems/SupportGemLongshot",
+    "skillId": "SupportFarCombatPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFarCombatSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Magnetic Remnants",
+    "formerNames": ["Magnetism"],
+    "gemId": "Metadata/Items/Gem/SupportGemMagnetism",
+    "skillId": "SupportMagneticRemnantsPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemMagneticRemnantsSupport", "Metadata/Items/Gems/SkillGemMagnetismSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportMagnetismPlayer"]
+  },
+  {
+    "name": "Magnified Area I",
+    "formerNames": ["Magnified Effect"],
+    "gemId": "Metadata/Items/Gems/SupportGemMagnifiedEffect",
+    "skillId": "SupportMagnifiedAreaPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemIncreasedAreaOfEffectSupport", "Metadata/Items/Gems/SkillGemMagnifiedAreaSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportIncreasedAreaOfEffectPlayer"]
+  },
+  {
+    "name": "Malignant Growth",
+    "formerNames": ["Accelerated Growth II"],
+    "gemId": "Metadata/Items/Gems/SupportGemExplosiveGrowthTwo",
+    "skillId": "SupportExplosiveGrowthPlayerTwo",
+    "pobIds": ["Metadata/Items/Gems/SkillGemExplosiveGrowthSupportTwo"],
+    "color": "blue"
+  },
+  {
+    "name": "Mana Leech",
+    "formerNames": ["Soul Thief"],
+    "gemId": "Metadata/Items/Gems/SupportGemSoulThief",
+    "skillId": "SupportManaLeechPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemManaLeechSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Mark for Death I",
+    "formerNames": ["Mark for Death", "Single Out"],
+    "gemId": "Metadata/Items/Gem/SupportGemSingleOut",
+    "skillId": "SupportMarkForDeathPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemMarkForDeathSupport", "Metadata/Items/Gems/SkillGemSingleOutSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportSingleOutPlayer"]
+  },
+  {
+    "name": "Mark of Siphoning I",
+    "formerNames": ["Mark of Siphoning"],
+    "gemId": "Metadata/Items/Gems/SupportGemMarkOfSiphoning",
+    "skillId": "SupportMarkOfSiphoningPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemMarkOfSiphoningSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Master's Will",
+    "formerNames": ["Bidding III"],
+    "gemId": "Metadata/Items/Gem/SupportGemBiddingThree",
+    "skillId": "SupportBiddingPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBiddingSupportThree"],
+    "color": "blue"
+  },
+  {
+    "name": "Measured Ammo Conservation",
+    "formerNames": ["Ammo Conservation III"],
+    "gemId": "Metadata/Items/Gem/SupportGemAmmoConservationThree",
+    "skillId": "SupportAmmoConservationPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAmmoConservationSupportThree"],
+    "color": "green"
+  },
+  {
+    "name": "Meat Shield I",
+    "formerNames": ["Meat Shield"],
+    "gemId": "Metadata/Items/Gems/SupportGemMeatShield",
+    "skillId": "SupportMeatShieldPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemMeatShieldSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Minion Pact I",
+    "formerNames": ["Minion Pact"],
+    "gemId": "Metadata/Items/Gem/SupportGemMinionPact",
+    "skillId": "SupportMinionPactPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemMinionPactSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Multishot I",
+    "formerNames": ["Scattershot"],
+    "gemId": "Metadata/Items/Gems/SupportGemScattershot",
+    "skillId": "SupportMultishotPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemMultipleProjectilesSupport", "Metadata/Items/Gems/SkillGemMultishotSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportMultipleProjectilesPlayer"]
+  },
+  {
+    "name": "Mysticism I",
+    "formerNames": ["Mysticism"],
+    "gemId": "Metadata/Items/Gem/SupportGemMysticism",
+    "skillId": "SupportMysticismPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemMysticismSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Nova Projectiles",
+    "formerNames": ["Nova Projectiles I"],
+    "gemId": "Metadata/Items/Gems/SupportGemNovaProjectiles",
+    "skillId": "SupportNovaProjectilesPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemNovaProjectilesSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Overabundance I",
+    "formerNames": ["Overabundance"],
+    "gemId": "Metadata/Items/Gems/SupportGemOverabundance",
+    "skillId": "SupportIncreaseLimitPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemIncreaseLimitSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Overamplification",
+    "formerNames": ["Overcharge"],
+    "gemId": "Metadata/Items/Gems/SupportGemOvercharge",
+    "skillId": "SupportOverchargePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemOverchargeSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Overreach",
+    "formerNames": ["Reach"],
+    "gemId": "Metadata/Items/Gem/SupportGemReach",
+    "skillId": "SupportOverreachPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemOverreachSupport", "Metadata/Items/Gems/SkillGemReachSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportReachPlayer"]
+  },
+  {
+    "name": "Persistent Ground I",
+    "formerNames": ["Domain"],
+    "gemId": "Metadata/Items/Gem/SupportGemDomain",
+    "skillId": "SupportPersistentGroundPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemDomainSupport", "Metadata/Items/Gems/SkillGemPersistentGroundSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportDomainPlayer"]
+  },
+  {
+    "name": "Pervasive Profanity",
+    "formerNames": ["Profanity II"],
+    "gemId": "Metadata/Items/Gem/SupportGemProfanityTwo",
+    "skillId": "SupportProfanityPlayerTwo",
+    "pobIds": ["Metadata/Items/Gems/SkillGemProfanitySupportTwo"],
+    "color": "blue"
+  },
+  {
+    "name": "Phasing",
+    "formerNames": ["Projectile Acceleration II"],
+    "gemId": "Metadata/Items/Gems/SupportGemAccelerationTwo",
+    "skillId": "SupportProjectileAccelerationPlayerTwo",
+    "pobIds": ["Metadata/Items/Gems/SkillGemProjectileAccelerationSupportTwo"],
+    "color": "green"
+  },
+  {
+    "name": "Pierce I",
+    "formerNames": ["Pierce"],
+    "gemId": "Metadata/Items/Gems/SupportGemPierce",
+    "skillId": "SupportPiercePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemPierceSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Pin",
+    "formerNames": ["Pin I"],
+    "gemId": "Metadata/Items/Gems/SupportGemPin",
+    "skillId": "SupportPinPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemPinSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Poison I",
+    "formerNames": ["Envenom"],
+    "gemId": "Metadata/Items/Gems/SupportGemEnvenom",
+    "skillId": "SupportPoisonPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemChanceToPoisonSupport", "Metadata/Items/Gems/SkillGemPoisonSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportChanceToPoisonPlayer"]
+  },
+  {
+    "name": "Polar Sparks",
+    "formerNames": ["Empowered Sparks II"],
+    "gemId": "Metadata/Items/Gems/SupportGemEmpoweredSparksTwo",
+    "skillId": "SupportEmpoweredSparksPlayerTwo",
+    "pobIds": ["Metadata/Items/Gems/SkillGemEmpoweredSparksSupportTwo"],
+    "color": "blue",
+    "formerSkillIds": ["SupportEmpoweredSparksPlayer"]
+  },
+  {
+    "name": "Potent Exposure",
+    "formerNames": ["Strip Away"],
+    "gemId": "Metadata/Items/Gem/SupportGemStripAway",
+    "skillId": "SupportPotentExposurePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemPotentExposureSupport", "Metadata/Items/Gems/SkillGemStripAwaySupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportStripAwayPlayer"]
+  },
+  {
+    "name": "Practical Magic",
+    "formerNames": ["Practical Magic I"],
+    "gemId": "Metadata/Items/Gems/SupportGemPracticalMagic",
+    "skillId": "SupportPracticalMagicPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemPracticalMagicSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Precision I",
+    "formerNames": ["Precision"],
+    "gemId": "Metadata/Items/Gems/SupportGemPrecision",
+    "skillId": "SupportPrecisionPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemPrecisionSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Profanity",
+    "formerNames": ["Profanity I"],
+    "gemId": "Metadata/Items/Gem/SupportGemProfanity",
+    "skillId": "SupportProfanityPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemProfanitySupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Projectile Acceleration",
+    "formerNames": ["Acceleration", "Projectile Acceleration I"],
+    "gemId": "Metadata/Items/Gems/SupportGemAcceleration",
+    "skillId": "SupportProjectileAccelerationPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFasterProjectilesSupport", "Metadata/Items/Gems/SkillGemProjectileAccelerationSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportFasterProjectilesPlayer"]
+  },
+  {
+    "name": "Prolonged Duration I",
+    "formerNames": ["Persistence"],
+    "gemId": "Metadata/Items/Gems/SupportGemPersistence",
+    "skillId": "ProlongedDurationSupportPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemMoreDurationSupport", "Metadata/Items/Gems/SkillGemProlongedDurationSupport"],
+    "color": "red",
+    "formerSkillIds": ["MoreDurationSupportPlayer"]
+  },
+  {
+    "name": "Pure Brutality",
+    "formerNames": ["Brutality III"],
+    "gemId": "Metadata/Items/Gems/SupportGemBrutalityThree",
+    "skillId": "SupportBrutalityPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBrutalitySupportThree"],
+    "color": "red"
+  },
+  {
+    "name": "Pursuit I",
+    "formerNames": ["Pursuit"],
+    "gemId": "Metadata/Items/Gem/SupportGemPursuit",
+    "skillId": "SupportPursuitPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemPursuitSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Rage I",
+    "formerNames": ["Rage"],
+    "gemId": "Metadata/Items/Gems/SupportGemRage",
+    "skillId": "SupportRagePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemRageSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Rageforged I",
+    "formerNames": ["Rageforged"],
+    "gemId": "Metadata/Items/Gem/SupportGemRageforged",
+    "skillId": "SupportRageforgedPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemRageforgedSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Rapid Attacks I",
+    "formerNames": ["Martial Tempo"],
+    "gemId": "Metadata/Items/Gems/SupportGemMartialTempo",
+    "skillId": "SupportRapidAttacksPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFasterAttackSupport", "Metadata/Items/Gems/SkillGemRapidAttacksSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportFasterAttackPlayer"]
+  },
+  {
+    "name": "Rapid Casting I",
+    "formerNames": ["Arcane Tempo"],
+    "gemId": "Metadata/Items/Gems/SupportGemArcaneTempo",
+    "skillId": "SupportRapidCastingPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFasterCastSupport", "Metadata/Items/Gems/SkillGemRapidCastingSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportFasterCastPlayer"]
+  },
+  {
+    "name": "Rapid Clip",
+    "formerNames": ["Fresh Clip II"],
+    "gemId": "Metadata/Items/Gem/SupportGemFreshClipTwo",
+    "skillId": "SupportFreshClipPlayerTwo",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFreshClipSupportTwo"],
+    "color": "red"
+  },
+  {
+    "name": "Rearm I",
+    "formerNames": ["Rearm"],
+    "gemId": "Metadata/Items/Gem/SupportGemRearm",
+    "skillId": "SupportRearmPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemRearmSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Refraction I",
+    "formerNames": ["Refraction"],
+    "gemId": "Metadata/Items/Gem/SupportGemRefraction",
+    "skillId": "SupportRefractionPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemRefractionSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Reinforced Totems I",
+    "formerNames": ["Ironwood"],
+    "gemId": "Metadata/Items/Gem/SupportGemIronwood",
+    "skillId": "SupportReinforcedTotemsPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemIronwoodSupport", "Metadata/Items/Gems/SkillGemReinforcedTotemsSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportIronwoodPlayer"]
+  },
+  {
+    "name": "Relentless Stun",
+    "formerNames": ["Stun III"],
+    "gemId": "Metadata/Items/Gems/SupportGemOverpowerThree",
+    "skillId": "SupportStunPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemStunSupportThree"],
+    "color": "red"
+  },
+  {
+    "name": "Remnant Potency",
+    "formerNames": ["Interlude", "Remnant Potency I"],
+    "gemId": "Metadata/Items/Gem/SupportGemInterlude",
+    "skillId": "SupportInterludePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemInterludeSupport", "Metadata/Items/Gems/SkillGemRemnantPotencySupport"],
+    "color": "red"
+  },
+  {
+    "name": "Remnant Resonance",
+    "formerNames": ["Remnant Potency II"],
+    "gemId": "Metadata/Items/Gem/SupportGemInterludeTwo",
+    "skillId": "SupportInterludePlayerTwo",
+    "pobIds": ["Metadata/Items/Gems/SkillGemRemnantPotencySupportTwo"],
+    "color": "red"
+  },
+  {
+    "name": "Retaliate I",
+    "formerNames": ["Retaliate"],
+    "gemId": "Metadata/Items/Gem/SupportGemRetaliate",
+    "skillId": "SupportRetaliatePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemRetaliateSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Retreat I",
+    "formerNames": ["Retreat"],
+    "gemId": "Metadata/Items/Gem/SupportGemRetreat",
+    "skillId": "SupportRetreatPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemRetreatSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Ricochet I",
+    "formerNames": ["Ricochet"],
+    "gemId": "Metadata/Items/Gem/SupportGemRicochet",
+    "skillId": "SupportRicochetPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemTerrainChainSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Sacrificial Offering",
+    "formerNames": ["Ablation"],
+    "gemId": "Metadata/Items/Gem/SupportGemAblation",
+    "skillId": "SupportSacrificalOfferingPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemAblationSupport", "Metadata/Items/Gems/SkillGemSacrificialOfferingSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportAblationPlayer"]
+  },
+  {
+    "name": "Searing Flame I",
+    "formerNames": ["Searing Flame"],
+    "gemId": "Metadata/Items/Gems/SupportGemSearingFlame",
+    "skillId": "SupportDeadlyIgnitesPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemDeadlyIgnitesSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Second Wind I",
+    "formerNames": ["Second Wind"],
+    "gemId": "Metadata/Items/Gems/SupportGemSecondWind",
+    "skillId": "SupportSecondWindPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemSecondWindSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Seismic Upheaval",
+    "formerNames": ["Upheaval II"],
+    "gemId": "Metadata/Items/Gem/SupportGemUpheavalTwo",
+    "skillId": "SupportUpheavalPlayerTwo",
+    "pobIds": ["Metadata/Items/Gems/SkillGemUpheavalSupportTwo"],
+    "color": "red"
+  },
+  {
+    "name": "Selfless Remnants",
+    "formerNames": ["Figurehead"],
+    "gemId": "Metadata/Items/Gem/SupportGemFigurehead",
+    "skillId": "SupportSelflessRemnantsPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFigureheadSupport", "Metadata/Items/Gems/SkillGemSelflessRemnantsSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportFigureheadPlayer"]
+  },
+  {
+    "name": "Shifting Rapid Casting",
+    "formerNames": ["Rapid Casting III"],
+    "gemId": "Metadata/Items/Gems/SupportGemArcaneTempoThree",
+    "skillId": "SupportRapidCastingPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemRapidCastingSupportThree"],
+    "color": "blue"
+  },
+  {
+    "name": "Shock",
+    "formerNames": ["Conduction"],
+    "gemId": "Metadata/Items/Gems/SupportGemConduction",
+    "skillId": "SupportShockPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemChanceToShockSupport", "Metadata/Items/Gems/SkillGemShockSupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportChanceToShockPlayer"]
+  },
+  {
+    "name": "Shock Conduction I",
+    "formerNames": ["Shock Conduction"],
+    "gemId": "Metadata/Items/Gems/SupportGemCoursingCurrent",
+    "skillId": "SupportShockConductionPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemCoursingCurrentSupport", "Metadata/Items/Gems/SkillGemShockConductionSupport"],
+    "color": "blue",
+    "formerSkillIds": ["SupportCoursingCurrentPlayer"]
+  },
+  {
+    "name": "Short Fuse I",
+    "formerNames": ["Expedite"],
+    "gemId": "Metadata/Items/Gem/SupportGemExpedite",
+    "skillId": "SupportShortFusePlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemExpediteSupport", "Metadata/Items/Gems/SkillGemShortFuseSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportExpeditePlayer"]
+  },
+  {
+    "name": "Sin's Lament",
+    "formerNames": ["Freezefork"],
+    "gemId": "Metadata/Items/Gem/SupportGemFreezefork",
+    "skillId": "SupportFreezeforkPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemFreezeForkSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Slow Potency",
+    "formerNames": ["Encumbrance"],
+    "gemId": "Metadata/Items/Gems/SupportGemEncumbrance",
+    "skillId": "SupportSlowPotencyPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemEncumberanceSupport", "Metadata/Items/Gems/SkillGemSlowPotencySupport"],
+    "color": "green",
+    "formerSkillIds": ["SupportEncumberancePlayer"]
+  },
+  {
+    "name": "Steadfast I",
+    "formerNames": ["Steadfast"],
+    "gemId": "Metadata/Items/Gem/SupportGemSteadfast",
+    "skillId": "SupportSteadfastPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemSteadfastSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Stun I",
+    "formerNames": ["Overpower"],
+    "gemId": "Metadata/Items/Gems/SupportGemOverpower",
+    "skillId": "SupportStunPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemOverpowerSupport", "Metadata/Items/Gems/SkillGemStunSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportOverpowerPlayer"]
+  },
+  {
+    "name": "Subjugation",
+    "formerNames": ["Refraction III"],
+    "gemId": "Metadata/Items/Gem/SupportGemRefractionThree",
+    "skillId": "SupportRefractionPlayerThree",
+    "pobIds": ["Metadata/Items/Gems/SkillGemRefractionSupportThree"],
+    "color": "red"
+  },
+  {
+    "name": "Surprise Attack",
+    "formerNames": ["Blind", "Blind I"],
+    "gemId": "Metadata/Items/Gems/SupportGemBlind",
+    "skillId": "SupportBlindPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemBlindSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Swift Affliction I",
+    "formerNames": ["Swift Affliction"],
+    "gemId": "Metadata/Items/Gem/SupportGemSwiftAffliction",
+    "skillId": "SupportSwiftAfflictionPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemSwiftAfflictionSupport"],
+    "color": "green"
+  },
+  {
+    "name": "Tectonic Ground",
+    "formerNames": ["Jagged Ground II"],
+    "gemId": "Metadata/Items/Gems/SupportGemJaggedGroundTwo",
+    "skillId": "SupportJaggedGroundPlayerTwo",
+    "pobIds": ["Metadata/Items/Gems/SkillGemJaggedGroundSupportTwo"],
+    "color": "red"
+  },
+  {
+    "name": "Thornskin I",
+    "formerNames": ["Thornskin"],
+    "gemId": "Metadata/Items/Gem/SupportGemThornskin",
+    "skillId": "SupportThornskinPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemThornskinSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Thrill of the Kill I",
+    "formerNames": ["Thrill of the Kill"],
+    "gemId": "Metadata/Items/Gems/SupportGemThrillOfTheKill",
+    "skillId": "SupportThrillOfTheKillPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemThrillOfTheKillSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Upheaval",
+    "formerNames": ["Upheaval I"],
+    "gemId": "Metadata/Items/Gem/SupportGemUpheaval",
+    "skillId": "SupportUpheavalPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemUpheavalSupport"],
+    "color": "red"
+  },
+  {
+    "name": "Upwelling I",
+    "formerNames": ["Upwelling"],
+    "gemId": "Metadata/Items/Gem/SupportGemUpwelling",
+    "skillId": "SupportUpwellingPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemUpwellingSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Urgent Totems I",
+    "formerNames": ["Ancestral Urgency"],
+    "gemId": "Metadata/Items/Gem/SupportGemAncestralUrgency",
+    "skillId": "SupportUrgentTotemsPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemTotemPlacementSpeedSupport", "Metadata/Items/Gems/SkillGemUrgentTotemsSupport"],
+    "color": "red",
+    "formerSkillIds": ["SupportAncestralUrgencyPlayer"]
+  },
+  {
+    "name": "Vitality I",
+    "formerNames": ["Vitality"],
+    "gemId": "Metadata/Items/Gems/SupportGemVitality",
+    "skillId": "SupportVitalityPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemVitalitySupport"],
+    "color": "red"
+  },
+  {
+    "name": "Wildshards I",
+    "formerNames": ["Wildshards"],
+    "gemId": "Metadata/Items/Gem/SupportGemWildshards",
+    "skillId": "SupportWildshardsPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemWildshardsSupport"],
+    "color": "blue"
+  },
+  {
+    "name": "Window of Opportunity I",
+    "formerNames": ["Window of Opportunity"],
+    "gemId": "Metadata/Items/Gems/SupportGemWindowOfOpportunity",
+    "skillId": "SupportWindowOfOpportunityPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemWindowOfOpportunitySupport"],
+    "color": "green"
+  },
+  {
+    "name": "Zenith I",
+    "formerNames": ["Zenith"],
+    "gemId": "Metadata/Items/Gem/SupportGemZenith",
+    "skillId": "SupportZenithPlayer",
+    "pobIds": ["Metadata/Items/Gems/SkillGemZenithSupport"],
+    "color": "blue"
+  }
+]

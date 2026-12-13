@@ -82,7 +82,7 @@ impl ItemSearch {
     }
 
     fn url_for(&self, game: Game, league: &str) -> Result<Url> {
-        let mut query = json!({"status":{"option":"online"},
+        let mut query = json!({"status":{"option":"available"},
             "filters":{"type_filters":{"filters":{"rarity":{"option":self.rarity}}}},
             "stats":[{"type":"and","filters":self.stats}]});
         if !self.base.is_empty() {
@@ -189,6 +189,7 @@ mod tests {
             .read_to_end(&mut data)
             .unwrap();
         let query: Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(query["status"]["option"], "available");
         assert_eq!(query["type"], "Gold Ring");
         assert!(query.get("name").is_none());
         assert_eq!(query["stats"][0]["filters"][0]["value"]["min"], 40.);
@@ -196,6 +197,7 @@ mod tests {
         item.name = Some("Andvarius".into());
         let poe1 = item.url(Game::Poe1).unwrap();
         let payload: Value = serde_json::from_str(&poe1.query_pairs().next().unwrap().1).unwrap();
+        assert_eq!(payload["query"]["status"]["option"], "available");
         assert_eq!(payload["query"]["name"], "Andvarius");
         assert_eq!(
             payload["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
