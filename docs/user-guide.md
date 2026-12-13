@@ -40,7 +40,9 @@ In PoE1, open **Inventory** (default **I**). The lower-left edge has **Items gui
 
 In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just below the gold total at the panel’s left edge. In **Skills**, select **Skills guide** at the same height on the panel’s right edge. The selected section opens near the middle of the game window. Browsing the guide keeps keyboard focus in PoE2. Select a text field to type into the guide.
 
-In PoE2, open an Uncut Skill Gem and select **OverExile** in **Gemcutting** to see the active Solved Exile skill set. Open an Uncut Support Gem to see its linked supports. Switching skill sets updates the in-game filter. For the full list with group labels, open **Skills → Skills guide**.
+In PoE2, open an Uncut Skill Gem and select **OverExile** in **Gemcutting** to see the active Solved Exile skill set. Open an Uncut Support Gem to see its linked supports. Switching skill sets updates the in-game filter. For the full skill list, select **Skills guide** beside the Gemcutting window or in the Skills panel. The guide fits on the side with more room.
+
+OverExile reads your Inventory and Skills bindings from the active keyboard scheme (PoE2 defaults to **I** and **G**). Pressing a bound key shows or hides its guide button immediately. Opening a panel with the mouse requires its **Inventory**, **Skills**, or **Gemcutting** title to be visible. Once the panel is identified, other landmarks keep its button in place under a tooltip.
 
 Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 
@@ -86,7 +88,7 @@ Select **Tree** from another planner section to return to the game tree in Actua
 ### Other controls
 
 - **Ctrl+K:** open Solved Exile's search palette. The shortcut is active only when the expanded overlay is ready and the game or overlay has focus. It does not reach the game. OverExile leaves shortcuts already owned by another application unchanged.
-- **Panel opacity** adjusts the left and right panels, version bar, build toolbar, section tabs, and tree controls independently. At 50% the game shows through the panel in both Config and Game tree. At 0% the panel disappears. Your planner profile remembers each setting.
+- **Panel opacity** includes a **Global opacity** slider and individual sliders for the side panels, toolbars, planner sections, guides, menus, tooltips, notifications, and footer. Each global step shifts every individual slider by one percentage point, within 0–100%. Lowering global opacity by 10 moves panels at 55% and 74% to 45% and 64%. At 0% the game shows through completely. Your profile saves each value. Choose **Reset overlay opacity** in the system tray to restore all areas to 100%.
 - **Planned ascendancy:** view the selected guide's ascendancy locations. This diagram is a reference, not a comparison of the actual ascendancy wheel.
 - **Report bug:** open the [GitHub issue template](https://github.com/badhex/OverExile/issues/new?template=bug_report.md) in your browser. No logs or saved builds are submitted automatically.
 
@@ -104,7 +106,9 @@ To open a planner build file, select **File** in the planner's import panel. Cho
 
 To import a public guide for the active game, open **Builds → Import → Import a guide**. The **?** lists supported sites and link types. Paste the URL and select **Load guide**. Select **Import full guide as one build** to keep all published stages together, or choose a **Build variant** and select **Import selected variant**. Use Solved Exile’s **Save** to keep the new build. Switch stages with the build’s loadout selector. The build’s **Notes** include guide-wide advice and notes labeled by stage.
 
-For PoE2, the importer accepts Mobalytics, Maxroll, PoE2 Vault, PoE Vault, PoEBuilds.cc and RaidDex guides, plus pobb.in and poe.ninja build shares. On PoE Vault and PoEBuilds.cc, choose a guide page that links a supported build or planner. PoE2 Vault’s suggested passive names appear in Notes when the author has only published recommendations.
+For a single PoB share or exported build file you can use Solved Exile’s own **Paste a build** or **File** action. Use **Import a guide** to combine stages or track future guide updates.
+
+For PoE2, the importer accepts Mobalytics, Maxroll, PoE2 Vault, PoE Vault, PoEBuilds.cc and RaidDex guides, plus pobb.in and poe.ninja build shares. On PoE Vault and PoEBuilds.cc, choose a guide page that links a supported build or planner. For a PoE Vault article with only an embedded planner, use its export with Solved Exile’s file importer. PoE2 Vault’s suggested passive names appear in Notes when the author has only published recommendations.
 
 For PoE1, use a public pobb.in or poe.ninja PoB share, or a supported PoE Vault or PoEBuilds.cc guide that links a PoE1 export. A full guide keeps the stages, equipment sets, skill groups and notes supplied by its author.
 

@@ -94,7 +94,7 @@ impl GameInput {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub struct ReleaseInput {
-    armed: Option<(u64, Option<super::tree_shortcut::Binding>, release::Monitor)>,
+    armed: Option<(u64, super::tree_shortcut::Bindings, release::Monitor)>,
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -106,7 +106,7 @@ impl ReleaseInput {
     pub fn poll(
         &mut self,
         game_window: Option<u64>,
-        binding: Option<super::tree_shortcut::Binding>,
+        binding: super::tree_shortcut::Bindings,
     ) -> Result<ReleaseActivity> {
         if self.armed.as_ref().map(|(id, b, _)| (*id, *b)) != game_window.map(|id| (id, binding)) {
             self.armed = None;

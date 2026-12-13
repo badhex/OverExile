@@ -2384,6 +2384,7 @@ mod tests {
                 let frame = FrameUpdate {
                     release_generation: None,
                     tree_opening: None,
+                    guide_panels: Default::default(),
                     guide_cutouts: Vec::new(),
                     tooltip_pointer: None,
                     tooltip_node: None,
@@ -2529,6 +2530,7 @@ mod tests {
         let mut frame = FrameUpdate {
             release_generation: None,
             tree_opening: None,
+            guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             tooltip_node: None,
@@ -2695,6 +2697,7 @@ mod tests {
         let frame = FrameUpdate {
             release_generation: None,
             tree_opening: None,
+            guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             tooltip_node: None,
@@ -2770,6 +2773,7 @@ mod tests {
         let frame = FrameUpdate {
             release_generation: None,
             tree_opening: None,
+            guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             tooltip_node: None,
@@ -4043,6 +4047,7 @@ mod tests {
         let mut frame = FrameUpdate {
             release_generation: None,
             tree_opening: None,
+            guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             tooltip_node: None,
@@ -4240,6 +4245,7 @@ mod tests {
         let frame = FrameUpdate {
             release_generation: None,
             tree_opening: None,
+            guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             tooltip_node: None,
@@ -4358,6 +4364,7 @@ mod tests {
         let frame = FrameUpdate {
             release_generation: None,
             tree_opening: None,
+            guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             tooltip_node: None,
@@ -4702,6 +4709,7 @@ mod tests {
         let frame = FrameUpdate {
             release_generation: None,
             tree_opening: None,
+            guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             tooltip_node: None,
@@ -4885,6 +4893,7 @@ mod tests {
         let frame = FrameUpdate {
             release_generation: None,
             tree_opening: None,
+            guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
             tooltip_pointer: None,
             tooltip_node: None,

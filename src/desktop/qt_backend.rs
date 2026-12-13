@@ -797,6 +797,9 @@ pub(super) fn run(
                         }
                         dirty = true;
                     }
+                    TrayControl::ResetOpacity => {
+                        helper.script("window.__overexile?.resetOpacity()".into())?
+                    }
                     TrayControl::Pause => {
                         gate.pause();
                         activity.paused = true;

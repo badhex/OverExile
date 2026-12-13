@@ -10,11 +10,18 @@ const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
 test('panel opacity is independent, bounded and defaults to full opacity for older profiles', () => {
-  const {panelOpacity}=load();
-  const defaults={left:100,right:100,version:100,build:100,tabs:100,tree:100};
+  const {panelOpacity,adjustPanelOpacity}=load();
+  const defaults=panelOpacity(null);
+  assert.ok(Object.keys(defaults).length>=20 && Object.values(defaults).every(v=>v===100));
   for (const raw of [null,'{}','null','[]','broken']) assert.deepEqual(panelOpacity(raw),defaults);
   assert.deepEqual(panelOpacity('{"left":-3,"right":28.7,"tabs":140,"build":"10","other":0}'),
     {...defaults,left:0,right:29});
+  const saved=panelOpacity('{"left":35,"right":8,"config":88}');
+  const down=adjustPanelOpacity(saved,'global',90);
+  assert.deepEqual([down.left,down.right,down.config,down.global],[25,0,78,90]);
+  const up=adjustPanelOpacity(adjustPanelOpacity(down,'left',99),'global',92);
+  assert.deepEqual([up.left,up.right,up.config,up.global],[100,2,80,92]);
+  assert.deepEqual(panelOpacity(JSON.stringify(up)),up);
 });
 
 test('item trade uses the selected game league and only unambiguous catalogue affixes', () => {

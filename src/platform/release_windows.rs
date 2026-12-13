@@ -1,5 +1,5 @@
 use super::{GameInput, ReleaseActivity};
-use crate::platform::tree_shortcut::{Binding, TreeAction, ALT, CTRL, SHIFT, SUPER};
+use crate::platform::tree_shortcut::{Bindings, ALT, CTRL, SHIFT, SUPER};
 use anyhow::{ensure, Context, Result};
 use std::{
     cell::OnceCell,
@@ -20,10 +20,10 @@ use windows_sys::Win32::{
 
 // Both low-level callbacks execute on the thread that installed them.
 thread_local! {
-    static WATCH: OnceCell<(HWND, Option<Binding>, Arc<Mutex<GameInput>>)> = const { OnceCell::new() };
+    static WATCH: OnceCell<(HWND, Bindings, Arc<Mutex<GameInput>>)> = const { OnceCell::new() };
 }
 
-fn with_input(note: impl FnOnce(HWND, Option<Binding>, &mut GameInput)) {
+fn with_input(note: impl FnOnce(HWND, Bindings, &mut GameInput)) {
     WATCH.with(|watch| {
         if let Some((game, binding, input)) = watch.get() {
             if let Ok(mut input) = input.lock() {
@@ -64,7 +64,7 @@ unsafe extern "system" fn keyboard(code: i32, message: WPARAM, data: LPARAM) -> 
                 if GetForegroundWindow() == game {
                     let key = (*(data as *const KBDLLHOOKSTRUCT)).vkCode;
                     if input.key(key, matches!(message as u32, WM_KEYDOWN | WM_SYSKEYDOWN))
-                        && (key == 27 || binding.is_some_and(|b| u32::from(b.key) == key))
+                        && binding.watches(key as u16)
                     {
                         use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
                         let held = |vk| GetAsyncKeyState(i32::from(vk)) < 0;
@@ -72,12 +72,7 @@ unsafe extern "system" fn keyboard(code: i32, message: WPARAM, data: LPARAM) -> 
                             | u8::from(held(VK_CONTROL)) * CTRL
                             | u8::from(held(VK_MENU)) * ALT
                             | u8::from(held(VK_LWIN) || held(VK_RWIN)) * SUPER;
-                        TreeAction::record(
-                            &mut input.activity.tree_action,
-                            key as u16,
-                            modifiers,
-                            binding,
-                        );
+                        binding.record(&mut input.activity, key as u16, modifiers);
                     }
                 } else {
                     *input = GameInput::default();
@@ -175,7 +170,7 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
-    pub(super) fn new(game: u64, binding: Option<Binding>) -> Result<Self> {
+    pub(super) fn new(game: u64, binding: Bindings) -> Result<Self> {
         let stop = unsafe { CreateEventW(null(), 1, 0, null()) };
         if stop.is_null() {
             return Err(io::Error::last_os_error().into());
@@ -245,6 +240,7 @@ impl Monitor {
             .ok()
             .context("Windows input observer stopped")?;
         if (input.activity.tree_action.is_some()
+            || input.activity.last_guide.is_some()
             || input.activity.dragging
             || input.activity.released
             || input.activity.wheel

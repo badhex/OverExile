@@ -20,6 +20,8 @@ pub struct GameTarget {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReleaseActivity {
     pub(crate) tree_action: Option<tree_shortcut::TreeAction>,
+    pub(crate) guide_actions: [Option<tree_shortcut::TreeAction>; 2],
+    pub(crate) last_guide: Option<usize>,
     pub released: bool,
     /// A game-owned key release can close or reopen a panel regardless of the last frame.
     pub key_released: bool,

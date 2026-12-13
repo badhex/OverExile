@@ -36,6 +36,21 @@ impl Frame {
             .map_or([0; 3], |p| p.0)
     }
 
+    pub(super) fn printed_title(self, image: &RgbImage) -> bool {
+        const GEMCUTTING: &[u8] = b"\
+            42244411010112312356346341114125\
+            50018426162411634647148195428513\
+            70268426453610533536037194359605\
+            55468534544341233136026195226358";
+        super::printed_panel_title(
+            image,
+            self.center,
+            self.title_y + 4. * self.unit,
+            self.unit * 472.,
+            GEMCUTTING,
+        )
+    }
+
     fn title(self, image: &RgbImage) -> bool {
         // The dark lettering sits between two exposed gold shoulders.
         if ![-1., 1.].into_iter().all(|side| {
@@ -221,6 +236,48 @@ mod tests {
             };
             Rgb(color)
         })
+    }
+
+    #[test]
+    fn opening_gemcutting_by_mouse_requires_the_printed_word() {
+        use super::super::GuidePanelTracker;
+        use crate::game::Game;
+        use image::imageops::{resize, FilterType};
+        let wrong = screen(1280, 720, 1.);
+        let mut titled = wrong.clone();
+        let glyphs = image::load_from_memory(include_bytes!(
+            "../../tests/fixtures/gemcutting-title-ink.png"
+        ))
+        .unwrap()
+        .to_luma8();
+        for y in 32..50 {
+            for x in 564..717 {
+                titled.put_pixel(x, y, Rgb([220, 184, 111]));
+            }
+        }
+        for (x, y, ink) in resize(&glyphs, 79, 10, FilterType::Triangle).enumerate_pixels() {
+            titled.put_pixel(601+x,37+y,Rgb([220u8,184,111].map(|v|(u16::from(v)*u16::from(255-ink[0])/255) as u8)));
+        }
+        let mut tracker = GuidePanelTracker::default();
+        let closed = RgbImage::new(1280, 720);
+        for _ in 0..3 {
+            assert!(tracker
+                .detect_presented(&wrong, Game::Poe2)
+                .gemcutting
+                .is_none());
+            assert!(tracker
+                .detect_presented(&titled, Game::Poe2)
+                .gemcutting
+                .is_some());
+            assert!(tracker
+                .detect_presented(&wrong, Game::Poe2)
+                .gemcutting
+                .is_some());
+            assert!(tracker
+                .detect_presented(&closed, Game::Poe2)
+                .gemcutting
+                .is_none());
+        }
     }
 
     #[test]

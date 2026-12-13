@@ -1,4 +1,4 @@
-//! Only the foreground game's configured passive-tree shortcut and Escape produce a presentation hint.
+//! Keyboard shortcuts that open game panels, in the player's active movement scheme.
 use overexile::{build::game_settings_directories, game::Game};
 use std::{
     fs,
@@ -23,6 +23,50 @@ impl Default for Binding {
         Self {
             key: u16::from(b'P'),
             modifiers: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Bindings {
+    tree: Option<Binding>,
+    guides: [Option<Binding>; 2],
+}
+
+impl Bindings {
+    pub(super) fn for_game(game: Game) -> Self {
+        let key = |key: u8| {
+            Some(Binding {
+                key: u16::from(key),
+                modifiers: 0,
+            })
+        };
+        Self {
+            tree: key(b'P'),
+            guides: [key(b'I'), if game == Game::Poe2 { key(b'G') } else { None }],
+        }
+    }
+
+    pub(super) fn watches(self, key: u16) -> bool {
+        key == 27
+            || self
+                .guides
+                .into_iter()
+                .chain([self.tree])
+                .flatten()
+                .any(|b| b.key == key)
+    }
+
+    pub(super) fn record(self, activity: &mut super::ReleaseActivity, key: u16, modifiers: u8) {
+        if (key == 27 && modifiers == 0) || self.tree == Some(Binding { key, modifiers }) {
+            activity.last_guide = None;
+        }
+        TreeAction::record(&mut activity.tree_action, key, modifiers, self.tree);
+        for (i, binding) in self.guides.into_iter().enumerate() {
+            TreeAction::record(&mut activity.guide_actions[i], key, modifiers, binding);
+            if binding == Some(Binding { key, modifiers }) {
+                activity.last_guide = Some(i);
+            }
         }
     }
 }
@@ -74,10 +118,10 @@ fn parse_binding(value: &str) -> Option<Binding> {
     ((8..=254).contains(&key) && words.next().is_none()).then_some(Binding { key, modifiers })
 }
 
-fn parse(text: &str) -> Option<Binding> {
+fn parse(game: Game, text: &str) -> Bindings {
     let mut section = "";
-    let mut standard = Some(Binding::default());
-    let mut wasd = None;
+    let mut standard = Bindings::for_game(game);
+    let mut wasd = [None; 3];
     let mut input_mode = "";
     let mut last_keyboard_mode = "";
     let mut legacy_wasd = false;
@@ -90,11 +134,25 @@ fn parse(text: &str) -> Option<Binding> {
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
-        if key.eq_ignore_ascii_case("open_passive_skills_panel") {
+        if let Some(index) = [
+            "open_passive_skills_panel",
+            "open_inventory_panel",
+            "open_skill_panel",
+        ]
+        .iter()
+        .position(|name| key.eq_ignore_ascii_case(name))
+        {
+            if index == 2 && game != Game::Poe2 {
+                continue;
+            }
             if section.eq_ignore_ascii_case("[ACTION_KEYS]") {
-                standard = parse_binding(value);
+                if index == 0 {
+                    standard.tree = parse_binding(value);
+                } else {
+                    standard.guides[index - 1] = parse_binding(value);
+                }
             } else if section.eq_ignore_ascii_case("[WASD_ACTION_KEYS]") {
-                wasd = Some(parse_binding(value));
+                wasd[index] = Some(parse_binding(value));
             }
         } else if section.eq_ignore_ascii_case("[GENERAL]") {
             if key.eq_ignore_ascii_case("user_input_mode") {
@@ -119,7 +177,13 @@ fn parse(text: &str) -> Option<Binding> {
         input_mode
     };
     if keyboard_mode.eq_ignore_ascii_case("wasd") || (keyboard_mode.is_empty() && legacy_wasd) {
-        wasd.unwrap_or(standard)
+        Bindings {
+            tree: wasd[0].unwrap_or(standard.tree),
+            guides: [
+                wasd[1].unwrap_or(standard.guides[0]),
+                wasd[2].unwrap_or(standard.guides[1]),
+            ],
+        }
     } else {
         standard
     }
@@ -129,7 +193,8 @@ pub(crate) struct BindingSettings {
     paths: Vec<PathBuf>,
     stamp: Option<(usize, Option<SystemTime>, u64)>,
     next: Instant,
-    binding: Option<Binding>,
+    binding: Bindings,
+    game: Game,
 }
 
 impl BindingSettings {
@@ -150,10 +215,11 @@ impl BindingSettings {
             paths,
             stamp: None,
             next: Instant::now(),
-            binding: Some(Binding::default()),
+            binding: Bindings::for_game(game),
+            game,
         }
     }
-    pub(crate) fn current(&mut self, now: Instant) -> Option<Binding> {
+    pub(crate) fn current(&mut self, now: Instant) -> Bindings {
         if now >= self.next {
             self.next = now + Duration::from_secs(2);
             let stamp = self.paths.iter().enumerate().find_map(|(i, p)| {
@@ -162,16 +228,17 @@ impl BindingSettings {
             });
             if stamp != self.stamp {
                 self.binding = match stamp {
-                    None => Some(Binding::default()),
+                    None => Bindings::for_game(self.game),
                     Some((i, _, len)) if len <= 2 * 1024 * 1024 => {
                         let mut contents = String::new();
                         fs::File::open(&self.paths[i])
                             .and_then(|f| f.take(2 * 1024 * 1024 + 1).read_to_string(&mut contents))
                             .ok()
                             .filter(|&len| len <= 2 * 1024 * 1024)
-                            .and_then(|_| parse(&contents))
+                            .map(|_| parse(self.game, &contents))
+                            .unwrap_or_default()
                     }
-                    _ => None,
+                    _ => Bindings::default(),
                 };
                 self.stamp = stamp;
             }
@@ -183,6 +250,33 @@ impl BindingSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn parse(text: &str) -> Option<Binding> {
+        super::parse(Game::Poe2, text).tree
+    }
+    #[test]
+    fn remapped_guides_follow_the_active_scheme_and_latest_physical_press() {
+        let bindings=super::parse(Game::Poe2,"[ACTION_KEYS]\nopen_inventory_panel=73\nopen_skill_panel=71\n[WASD_ACTION_KEYS]\nopen_inventory_panel=117 2\nopen_skill_panel=118\n[GENERAL]\nuser_input_mode=wasd");
+        let mut input = crate::platform::ReleaseActivity::default();
+        for key in [73, 71, 117] {
+            bindings.record(&mut input, key, 0);
+        }
+        assert_eq!(input.last_guide, None);
+        bindings.record(&mut input, 117, CTRL);
+        bindings.record(&mut input, 118, 0);
+        assert_eq!(input.guide_actions, [Some(TreeAction::Toggle); 2]);
+        assert_eq!(input.last_guide, Some(1));
+        bindings.record(&mut input, 27, 0);
+        assert_eq!(input.last_guide, None);
+        assert_eq!(input.guide_actions, [Some(TreeAction::Close); 2]);
+        bindings.record(&mut input, 117, CTRL);
+        assert_eq!(
+            input.guide_actions,
+            [Some(TreeAction::Open), Some(TreeAction::Close)]
+        );
+        assert!(!super::parse(Game::Poe1, "").watches(71));
+        assert!(!super::parse(Game::Poe2, "[ACTION_KEYS]\nopen_skill_panel=0").watches(71));
+    }
+
     #[test]
     fn poe2_uses_the_active_keyboard_scheme_including_its_own_unbound_setting() {
         let settings = "[ACTION_KEYS]\nopen_passive_skills_panel=80\n[WASD_ACTION_KEYS]\nopen_passive_skills_panel=118 2\n";
@@ -217,11 +311,12 @@ mod tests {
             paths: vec![path.clone()],
             stamp: None,
             next: now,
-            binding: None,
+            binding: Bindings::default(),
+            game: Game::Poe2,
         };
-        assert_eq!(settings.current(now), Some(Binding::default()));
+        assert_eq!(settings.current(now).tree, Some(Binding::default()));
         fs::write(&path, "[ACTION_KEYS]\nopen_passive_skills_panel=118 2\n").unwrap();
-        let binding = settings.current(now + Duration::from_secs(3));
+        let binding = settings.current(now + Duration::from_secs(3)).tree;
         let mut action = None;
         TreeAction::record(&mut action, 80, 0, binding);
         TreeAction::record(&mut action, 118, 0, binding);

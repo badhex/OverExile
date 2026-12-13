@@ -1,4 +1,4 @@
-use crate::platform::tree_shortcut::{Binding, TreeAction, ALT, CTRL, SHIFT, SUPER};
+use crate::platform::tree_shortcut::{Bindings, ALT, CTRL, SHIFT, SUPER};
 use crate::platform::ReleaseActivity;
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -28,11 +28,7 @@ impl ReleaseInput {
         })
     }
 
-    pub fn poll(
-        &mut self,
-        game_window: Option<u64>,
-        binding: Option<Binding>,
-    ) -> Result<ReleaseActivity> {
+    pub fn poll(&mut self, game_window: Option<u64>, binding: Bindings) -> Result<ReleaseActivity> {
         let window = game_window.map(Window::try_from).transpose()?;
         if self.listener.as_ref().map(|l| l.window) != window {
             self.disarm();
@@ -290,7 +286,7 @@ impl GameListener {
     fn poll(
         &mut self,
         canceled: &mut HashSet<(xinput::DeviceId, u32)>,
-        binding: Option<Binding>,
+        binding: Bindings,
     ) -> Result<ReleaseActivity> {
         let mut activity = ReleaseActivity::default();
         let mut devices_changed = false;
@@ -343,7 +339,7 @@ impl GameListener {
                             .get(e.detail as usize)
                             .copied()
                             .and_then(game_key)
-                            .filter(|key| *key == 27 || binding.is_some_and(|b| b.key == *key))
+                            .filter(|key| binding.watches(*key))
                         {
                             let modifiers = self
                                 .keys
@@ -358,7 +354,7 @@ impl GameListener {
                                         _ => 0,
                                     }
                                 });
-                            TreeAction::record(&mut activity.tree_action, key, modifiers, binding);
+                            binding.record(&mut activity, key, modifiers);
                         }
                     }
                 }
@@ -649,7 +645,10 @@ mod tests {
                 if let Some(listener) = &input.listener {
                     listener.connection.sync()?;
                 }
-                input.poll(window.map(u64::from), Some(Binding::default()))
+                input.poll(
+                    window.map(u64::from),
+                    Bindings::for_game(overexile::game::Game::Poe2),
+                )
             };
         let poll = |input: &mut ReleaseInput, window: Option<Window>| -> Result<bool> {
             Ok(observe(input, window)?.released)
@@ -697,7 +696,7 @@ mod tests {
         send(KEY_PRESS_EVENT, p_key)?;
         assert_eq!(
             observe(&mut input, Some(game))?.tree_action,
-            Some(TreeAction::Toggle)
+            Some(crate::platform::tree_shortcut::TreeAction::Toggle)
         );
         send(KEY_RELEASE_EVENT, p_key)?;
         assert!(observe(&mut input, Some(game))?.key_released);
@@ -709,7 +708,7 @@ mod tests {
         send(KEY_PRESS_EVENT, esc)?;
         assert_eq!(
             observe(&mut input, Some(game))?.tree_action,
-            Some(TreeAction::Close)
+            Some(crate::platform::tree_shortcut::TreeAction::Close)
         );
         send(KEY_RELEASE_EVENT, esc)?;
         observe(&mut input, Some(game))?;

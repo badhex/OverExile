@@ -1844,6 +1844,10 @@ panel_opacity_checks = [
      }""", panel_pixels((19,101,130),(10,127,167))),
     ("Game tree preserves the same panel blend", "document.querySelector('#tab-tree').click();window.__overexile.setMode('game')",
      panel_pixels((19,101,130),(10,127,167))),
+    ("a ten-point global adjustment preserves the panel offset on the game", """
+     document.querySelector('#overexile-opacity-global').value=90;
+     document.querySelector('#overexile-opacity-global').dispatchEvent(new Event('input',{bubbles:true}));
+     """, panel_pixels((15,111,145),(6,138,182))),
     ("clearing the preferences restores fully opaque panels", """
      localStorage.removeItem('overexile:panel-opacity');
      window.dispatchEvent(new StorageEvent('storage',{key:'overexile:panel-opacity'}));

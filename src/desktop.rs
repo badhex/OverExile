@@ -188,6 +188,7 @@ struct FrameUpdate {
     tree: bool,
     tree_opening: Option<u64>,
     game_panel: Option<GamePanel>,
+    guide_panels: vision::GuidePanels,
     // Normalized rectangles measured on this game frame, independent of the website layout.
     guide_cutouts: Vec<Rect>,
     captured_at: Instant,
@@ -215,6 +216,7 @@ impl FrameUpdate {
             tree: false,
             tree_opening: None,
             game_panel: None,
+            guide_panels: Default::default(),
             guide_cutouts: Vec::new(),
             captured_at: Instant::now(),
             release_generation: None,
@@ -688,6 +690,7 @@ enum TrayControl {
     None,
     Resume,
     Pause,
+    ResetOpacity,
     Quit,
 }
 
@@ -698,6 +701,7 @@ fn handle_tray_action(
 ) -> TrayControl {
     match action {
         TrayAction::Resume => TrayControl::Resume,
+        TrayAction::ResetOpacity => TrayControl::ResetOpacity,
         TrayAction::Pause => TrayControl::Pause,
         TrayAction::Quit => TrayControl::Quit,
         TrayAction::CheckUpdates => {
@@ -916,7 +920,7 @@ fn sample_game(
         eprintln!("Safe mode sampled game frame");
     }
     let now = Instant::now();
-    let detected_panels = panels.detect_for(&frame.image, game);
+    let detected_panels = panels.detect_presented(&frame.image, game);
     let detected = if continuing_tree {
         vision::passive_tree_surface_with_panels_for(&frame.image, detected_panels, game)
     } else {
@@ -940,6 +944,7 @@ fn sample_game(
         tree,
         tree_opening: screens.foreground_tree_opening(),
         game_panel,
+        guide_panels: detected_panels,
         guide_cutouts,
         captured_at: now,
         size,
@@ -967,6 +972,7 @@ fn start_capture(
         let mut cached_tree: Option<(FrameUpdate, Arc<image::RgbImage>)> = None;
         let mut screens = ScreenHistory::new(game);
         let mut panels = vision::GuidePanelTracker::default();
+        let mut guide_transitions = [0; 2];
         let workers = |tree: &TreeGeometry| {
             let positions: HashMap<_, _> = tree.world.iter().map(|n| (n.id, (n.x, n.y))).collect();
             let comparison = motion::ComparisonWorker::new(
@@ -1047,6 +1053,11 @@ fn start_capture(
                         capture = Some(Capture::new()?);
                     }
                     let c = capture.as_ref().unwrap();
+                    releases.reset_changed_guides(
+                        camera_epoch,
+                        &mut guide_transitions,
+                        &mut panels,
+                    );
                     let continuing = releases.continuing_tree(camera_epoch, &mut screens);
                     let sampled = sample_game(
                         c,
@@ -1428,7 +1439,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
         let game = target.game;
         let frame = capture.capture(target)?;
         frame.image.save(output)?;
-        let panels = vision::guide_panels_for(&frame.image, game);
+        let panels = vision::GuidePanelTracker::default().detect_presented(&frame.image, game);
         println!(
             "Captured {} {}×{}; passive tree: {}",
             game.as_str(),
@@ -2016,6 +2027,9 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                                     }
                                 }
                                 frame_dirty = true;
+                            }
+                            TrayControl::ResetOpacity => {
+                                let _ = view.evaluate_script("window.__overexile?.resetOpacity()");
                             }
                             TrayControl::Pause => {
                                 visibility.pause();

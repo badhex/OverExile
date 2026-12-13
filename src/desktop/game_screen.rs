@@ -29,10 +29,10 @@ pub(super) struct GamePanel {
 }
 
 impl GamePanel {
-    fn for_gemcutting(gems: GemcuttingPanel, panels: GuidePanels) -> Option<Self> {
-        let inventory = panels.inventory?;
+    fn for_gemcutting(gems: GemcuttingPanel, panels: GuidePanels) -> Self {
+        let inventory = panels.inventory;
         let mut left = [panels.skills.map_or(0., |p| p.edge), gems.left];
-        let mut right = [gems.right, inventory.edge];
+        let mut right = [gems.right, inventory.map_or(1., |p| p.edge)];
         // With a side panel on both sides the picker can overlap both.
         // Still keep the whole category list and gem grid accessible.
         if left[0] >= left[1] && right[0] >= right[1] {
@@ -44,16 +44,17 @@ impl GamePanel {
         } else {
             (left, gems.left)
         };
-        Some(Self {
-            kind: GuideKind::Inventory,
-            anchor: [inventory.anchor[0].max(gems.right), inventory.anchor[1]],
+        Self {
+            kind: GuideKind::Skills,
+            // Anchor to the outside edge, leaving the gem grid and filter free.
+            anchor: [edge, gems.top],
             edge,
             opposite_edge: None,
-            opposite_anchor: None,
+            opposite_anchor: inventory.map(|p| [p.anchor[0].max(gems.right), p.anchor[1]]),
             inventory_skills: false,
             gemcutting_space: Some(space),
             tree: false,
-        })
+        }
     }
 
     fn moved_from(self, previous: Self, viewport: [f64; 2]) -> bool {
@@ -166,7 +167,7 @@ impl ScreenHistory {
             }
         }
         if let Some(gems) = panels.gemcutting {
-            return (false, GamePanel::for_gemcutting(gems, panels));
+            return (false, Some(GamePanel::for_gemcutting(gems, panels)));
         }
         let tree = self.open.last() == Some(&Passives);
         let classic = self.game == Game::Poe1;
@@ -305,7 +306,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gemcutting_uses_the_native_filter_and_preserves_only_visible_inventory() {
+    fn gemcutting_shows_skills_beside_the_picker_and_preserves_visible_inventory() {
         use overexile::vision::{GemcuttingPanel, GuidePanelPosition};
         let gemcutting = Some(GemcuttingPanel {
             left: 0.19,
@@ -324,18 +325,25 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert_eq!(history.observe(true, picker), (false, None));
+        assert_eq!(
+            history.observe(true, picker).1.unwrap().kind,
+            GuideKind::Skills
+        );
         let skills_guide = history.observe(false, skills);
         assert_eq!(skills_guide.1.unwrap().kind, GuideKind::Skills);
         assert_eq!(
-            history.observe(
-                false,
-                GuidePanels {
-                    gemcutting,
-                    ..skills
-                }
-            ),
-            (false, None)
+            history
+                .observe(
+                    false,
+                    GuidePanels {
+                        gemcutting,
+                        ..skills
+                    }
+                )
+                .1
+                .unwrap()
+                .kind,
+            GuideKind::Skills
         );
         assert_eq!(history.observe(false, skills), skills_guide);
 
@@ -349,18 +357,18 @@ mod tests {
             skills: None,
         };
         let guide = history.observe(false, panels).1.unwrap();
-        assert_eq!(guide.kind, GuideKind::Inventory);
+        assert_eq!(guide.kind, GuideKind::Skills);
         assert_eq!(guide.gemcutting_space, Some([0., 0.19]));
-        assert_eq!(guide.anchor, [0.72, 0.84]);
-        assert_eq!(guide.opposite_anchor, None);
+        assert_eq!(guide.anchor, [0.19, 0.055]);
+        assert_eq!(guide.opposite_anchor, Some([0.72, 0.84]));
         let both = GuidePanels {
             inventory,
             gemcutting,
             ..skills
         };
         let guide = history.observe(true, both).1.unwrap();
-        assert_eq!(guide.kind, GuideKind::Inventory);
-        assert_eq!(guide.opposite_anchor, None);
+        assert_eq!(guide.kind, GuideKind::Skills);
+        assert_eq!(guide.opposite_anchor, Some([0.72, 0.84]));
 
         let inventory_only = GuidePanels {
             inventory,

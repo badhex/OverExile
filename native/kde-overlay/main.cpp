@@ -23,6 +23,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QPainter>
 #include <QPointerEvent>
 #include <QQmlContext>
@@ -1273,22 +1274,34 @@ private:
                 return list;
             };
             QRegion opaque = visual;
-            QVariantList crops;
+            QRegion frameBase = frameCrops;
+            QMap<int, QRegion> cropRegions, frameRegions;
             for (const auto &fade : panelOpacities_) {
                 const int percent = fade.toObject().value("percent").toInt(-1);
                 if (percent < 0 || percent >= 100)
                     continue;
-                const QRegion covered = opaque.intersected(regionFromRects(QJsonArray{fade}));
+                const auto bounds = regionFromRects(QJsonArray{fade});
+                const QRegion covered = opaque.intersected(bounds);
+                const auto framePart = frameBase.intersected(bounds);
+                frameBase -= framePart;
+                // A guide row already contains its backing. Drawing another
+                // faded frame under that row would raise its final alpha.
+                if (percent > 0)
+                    frameRegions[percent] |= framePart - visual;
                 opaque -= covered;
                 if (percent > 0)
-                    crops.append(rectangles(covered, percent));
+                    cropRegions[percent] |= covered;
             }
             // Applying alpha to the final texture keeps old Chromium backing
             // pixels from blending under a panel. Keep its input mask separate.
-            crops.append(rectangles(opaque));
-            if (crops.size() + frameCrops.rectCount() > MaxCrops)
-                crops = rectangles(visual);
-            invokeBrowser("nativeRegions", QVariantMap{{"crops", crops}, {"frame", frame}, {"frameCrops", rectangles(frameCrops)}});
+            cropRegions[100] = opaque;
+            frameRegions[100] = frameBase;
+            QVariantList crops, framePieces;
+            for (auto i = cropRegions.cbegin(); i != cropRegions.cend(); ++i)
+                crops.append(rectangles(i.value(), i.key()));
+            for (auto i = frameRegions.cbegin(); i != frameRegions.cend(); ++i)
+                framePieces.append(rectangles(i.value(), i.key()));
+            invokeBrowser("nativeRegions", QVariantMap{{"crops", crops}, {"frame", frame}, {"frameCrops", framePieces}});
             lastPanelOpacities_ = panelOpacities_;
             lastFrameCrops_ = frameCrops;
             lastVisualRegion_ = visual;

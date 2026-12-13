@@ -1,5 +1,5 @@
 use super::{GameInput, ReleaseActivity};
-use crate::platform::tree_shortcut::{Binding, TreeAction, ALT, CTRL, SHIFT, SUPER};
+use crate::platform::tree_shortcut::{Bindings, ALT, CTRL, SHIFT, SUPER};
 use anyhow::{ensure, Context, Result};
 use objc2_app_kit::NSRunningApplication;
 use objc2_core_foundation::{
@@ -107,7 +107,7 @@ fn game_key(code: u32) -> Option<u16> {
 }
 
 struct TapState {
-    binding: Option<Binding>,
+    binding: Bindings,
     held: Cell<u64>,
     input: Cell<GameInput>,
 }
@@ -224,12 +224,7 @@ unsafe extern "C-unwind" fn observe(
                             | has(CGEventFlags::MaskControl) * CTRL
                             | has(CGEventFlags::MaskAlternate) * ALT
                             | has(CGEventFlags::MaskCommand) * SUPER;
-                        TreeAction::record(
-                            &mut input.activity.tree_action,
-                            vk,
-                            modifiers,
-                            state.binding,
-                        );
+                        state.binding.record(&mut input.activity, vk, modifiers);
                     }
                 }
             }
@@ -251,7 +246,7 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
-    pub(super) fn new(game: u64, binding: Option<Binding>) -> Result<Self> {
+    pub(super) fn new(game: u64, binding: Bindings) -> Result<Self> {
         ensure!(
             CGPreflightListenEventAccess(),
             "macOS Input Monitoring access is unavailable"
@@ -308,6 +303,7 @@ impl Monitor {
         );
         let mut input = self.state.input.get();
         let focused = if input.activity.tree_action.is_some()
+            || input.activity.last_guide.is_some()
             || input.activity.released
             || input.activity.wheel
             || input.activity.drag_started
@@ -358,7 +354,7 @@ mod tests {
     #[test]
     fn modifier_releases_survive_chords_and_ignore_the_caps_lock_toggle() {
         let state = TapState {
-            binding: Some(Binding::default()),
+            binding: Bindings::for_game(overexile::game::Game::Poe2),
             held: Cell::new(0),
             input: Cell::default(),
         };

@@ -10,6 +10,7 @@ use tray_icon::{
 pub enum TrayAction {
     Resume,
     Pause,
+    ResetOpacity,
     CheckUpdates,
     ToggleAutoUpdate,
     InstallUpdate,
@@ -145,6 +146,7 @@ struct TrayMenu {
     update_status: MenuItem,
     resume: MenuItem,
     pause: MenuItem,
+    reset_opacity: MenuItem,
     check: MenuItem,
     automatic: CheckMenuItem,
     install: MenuItem,
@@ -169,6 +171,7 @@ impl TrayMenu {
         let update_status = MenuItem::new("Updates: Starting", false, None);
         let resume = MenuItem::new("Show / resume", true, None);
         let pause = MenuItem::new("Pause overlay", true, None);
+        let reset_opacity = MenuItem::new("Reset overlay opacity", true, None);
         let check = MenuItem::new("Check for updates", false, None);
         let automatic = CheckMenuItem::new("Automatic updates", false, false, None);
         let install = MenuItem::new("Install update and restart", false, None);
@@ -179,6 +182,7 @@ impl TrayMenu {
             &overlay_status,
             &resume,
             &pause,
+            &reset_opacity,
             &PredefinedMenuItem::separator(),
             &update_status,
             &check,
@@ -195,6 +199,7 @@ impl TrayMenu {
             update_status,
             resume,
             pause,
+            reset_opacity,
             check,
             automatic,
             install,
@@ -251,6 +256,7 @@ impl TrayMenu {
         match id {
             id if id == self.resume.id() => Some(TrayAction::Resume),
             id if id == self.pause.id() && !self.state.paused => Some(TrayAction::Pause),
+            id if id == self.reset_opacity.id() => Some(TrayAction::ResetOpacity),
             id if id == self.check.id() && self.state.can_check => Some(TrayAction::CheckUpdates),
             id if id == self.automatic.id() && self.state.auto_supported => {
                 Some(TrayAction::ToggleAutoUpdate)
@@ -383,6 +389,7 @@ mod tests {
             (menu.automatic.id(), TrayAction::ToggleAutoUpdate),
             (menu.install.id(), TrayAction::InstallUpdate),
             (menu.releases.id(), TrayAction::OpenReleases),
+            (menu.reset_opacity.id(), TrayAction::ResetOpacity),
             (menu.quit.id(), TrayAction::Quit),
         ];
         for (id, expected) in cases {
@@ -659,7 +666,7 @@ mod tests {
                     TrayAction::OpenReleases => {
                         state.update_status = "Release page requested".into();
                     }
-                    TrayAction::Quit => {}
+                    TrayAction::Quit | TrayAction::ResetOpacity => {}
                 }
                 tray.refresh(&state);
             }
