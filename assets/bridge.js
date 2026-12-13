@@ -17,6 +17,7 @@
   const MAX_MESSAGE = 256 * 1024;
   const supportAliases = typeof poe2SupportAliases !== 'undefined' ? poe2SupportAliases :
     (typeof module === 'object' && module.exports && typeof require === 'function' ? require('./poe2-support-aliases.json') : []);
+  const supportAliasesById = new Map(supportAliases.map(gem => [gem.gemId, gem]));
   const MAX_MARKERS = 4096;
   const MAX_CAPTURE_PIXELS = 16 * 1024 * 1024;
   const PLAN_TARGET_TTL = 1800;
@@ -312,6 +313,11 @@
     return {active, row};
   }
 
+  function supportNameKey(name) {
+    return name.trim().toLowerCase().replace(/’/g, "'").replace(/\s+/g, ' ')
+      .replace(/ support$/, '').replace(/ ([123])$/, (_, tier) => ' ' + 'i'.repeat(Number(tier)));
+  }
+
   // Calculation gem IDs index Solved Exile's display catalogue. Its gameId
   // indexes the native BaseItemTypes selector, even for renamed support gems.
   function nativeGemCatalogue(data) {
@@ -328,9 +334,11 @@
           id.includes('/SkillGemPlayerDefault')) continue;
       const entry={id, support:gem.support, skillId:boundedText(gem.skillId,160)};
       entries.set(gem.id,entry);
-      const alias=gem.support && supportAliases.find(a=>a.gemId===id && a.skillId===entry.skillId);
-      if (alias && boundedText(gem.label,100)) {
-        entries.set(alias.name,{...entry,label:gem.label,color:alias.color,former:alias.name});
+      const alias=gem.support && supportAliasesById.get(id);
+      if (alias && alias.skillId===entry.skillId && boundedText(gem.label,100)) {
+        for (const former of alias.formerNames) {
+          entries.set(supportNameKey(former),{...entry,label:gem.label,color:alias.color,former});
+        }
       }
     }
     return entries;
@@ -359,8 +367,8 @@
       labels.set(location[1],value.label);
     }
     for (const [location,field,value] of saved) {
-      if (field!=='nameSpec' || location.length!==3 || typeof value?.text!=='string') continue;
-      const support=catalogue.get(value.text), group=activeGroups.get(labels.get(location[1])), slot=location[2];
+      if (field!=='nameSpec' || location.length!==3 || typeof value?.text!=='string' || value.text.length>160) continue;
+      const support=catalogue.get(supportNameKey(value.text)), group=activeGroups.get(labels.get(location[1])), slot=location[2];
       if (!support?.former || !Number.isInteger(group) || !Number.isInteger(slot) || slot<1) continue;
       const [,start,count]=view.groups[group];
       if (!Number.isInteger(start) || start<0 || !Number.isInteger(count) || count>32 || slot>=count) continue;
@@ -1333,6 +1341,7 @@ html[data-overexile-mode="guide"] body [data-overexile-guide-pane] ${ITEMS_SCROL
 }
 [data-overexile-guide-pane] [data-skills-cols] > [data-group-row] { flex: none; }
 [data-overexile-renamed-support="blue"] { --oe-support-color: var(--gem-blue, #6d86ff); }
+[data-overexile-renamed-support="green"] { --oe-support-color: var(--gem-green, #45b96f); }
 [data-overexile-renamed-support="red"] { --oe-support-color: var(--gem-red, #ff1f0e); }
 [data-overexile-support-name] { color: var(--oe-support-color); }
 [data-overexile-renamed-support] [data-gem-mark] .rotate-45 {

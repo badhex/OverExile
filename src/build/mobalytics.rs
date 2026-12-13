@@ -847,15 +847,15 @@ fn append_skills(xml: &mut String, skills: &Value, notes: &mut String) -> Result
             "The guide contains too many linked gems."
         );
         for support in supports {
-            let Some(slug) = text(&support["gemSlug"]) else {
-                continue;
-            };
-            let display = match names.get(slug) {
-                Some(label) => (*label).to_owned(),
-                None => {
+            let slug = text(&support["gemSlug"]);
+            let label = title(&support["name"]).or_else(|| names.get(slug?).copied());
+            let display = match (label, slug) {
+                (Some(label), _) => label.to_owned(),
+                (None, Some(slug)) => {
                     writeln!(notes, "\n{name} linked gem — {slug}")?;
                     display_slug(slug)
                 }
+                (None, None) => continue,
             };
             write!(
                 xml,
@@ -1244,8 +1244,8 @@ mod tests {
             json!([{"name":"Item Level","value":"45"}]);
         row["equipment"]["mainHand"]["set1"]["commonItem"]["prefixes"] =
             json!([{"slug":"SpellDamage1","mustHave":true}]);
-        row["skillGems"]["gems"][0]["subSkills"] =
-            json!([{"gemSlug":"upheaval-i"},{"gemSlug":"bone-cage","gemType":"ACTIVE"}]);
+        row["skillGems"]["gems"][0]["subSkills"] = json!([{"gemSlug":"upheaval-i"},{"gemSlug":"bone-cage","gemType":"ACTIVE"},
+                   {"name":"Accelerated Growth II"},{"gemSlug":"older-label","name":"Blind II"}]);
         let g = convert(&Link::parse(GUIDE).unwrap(), &response, None).unwrap();
         let out = xml(&g.full_guide.unwrap().code);
         for expected in [
@@ -1256,6 +1256,8 @@ mod tests {
             "Suffix: JewelCastSpeed",
             "Skill enabled=",
             "nameSpec=\"Bone Cage\"",
+            "nameSpec=\"Accelerated Growth II\"",
+            "nameSpec=\"Blind II\"",
             "Item Level: 45\nSockets: S S\nRune: Iron Rune\nRune: Greater Iron Rune",
         ] {
             assert!(out.contains(expected), "{expected}");

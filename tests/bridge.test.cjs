@@ -232,16 +232,17 @@ test('the injected script does not touch the wrong origin or embedded frames', (
 
 test('saved Act 5&6 guide resolves renamed supports after granted groups move', () => {
   const {readSelection,nativeGemCatalogue}=load();
-  const aliases=require('../assets/poe2-support-aliases.json');
+  const aliases=['Malignant Growth','Pure Brutality'].map(name=>
+    require('../assets/poe2-support-aliases.json').find(gem=>gem.name===name));
   const dir='Metadata/Items/Gems/', entangle=dir+'SkillGemEntangle', bone=dir+'SkillGemBoneProjectile';
   const selectors=['',entangle,bone,...aliases.map(a=>a.gemId)];
   const catalogue=nativeGemCatalogue({game:'poe2',native:{spaces:{'import/selector':selectors}},gems:[
     {id:10,gameId:1,support:false},{id:11,gameId:2,support:false},
-    ...aliases.map((a,i)=>({id:i+20,gameId:i+3,skillId:a.skillId,support:true,label:['Malignant Growth','Pure Brutality'][i]}))]});
+    ...aliases.map((a,i)=>({id:i+20,gameId:i+3,skillId:a.skillId,support:true,label:a.name}))]});
   const f=fixture(),view=f.values.display_v1.shown.view, result={};
   f.values.model_v1.meta={meta:{skill_sets:[[1,'Earlier'],[6,'Act 5&6']],_poe2:{skills:[
     [[0,0],'label',{label:33}],[[0,0,1],'nameSpec',{text:'Brutality III'}],
-    [[1,0],'label',{label:33}],[[1,0,1],'nameSpec',{text:'Accelerated Growth II'}],
+    [[1,0],'label',{label:33}],[[1,0,1],'nameSpec',{text:'Accelerated  Growth 2 Support'}],
     [[1,6],'label',{label:39}],[[1,6,1],'nameSpec',{text:'Brutality III'}]]}}};
   const unresolved=selector=>Object.assign([0],{11:selector});
   Object.assign(view,{active_skill_set:6,groups:[[1,0,2,0,0,1,1,33],[1,2,2,0,0,1,1,39]],gems:[[10],unresolved(6173),[11],unresolved(5932)]});

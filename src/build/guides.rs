@@ -15,6 +15,7 @@ mod linked;
 mod maxroll;
 mod pob;
 mod raiddex;
+mod supports;
 mod tracking_notes;
 mod vault;
 pub(crate) use mobalytics::sets::{from_stages, Stage};
@@ -109,7 +110,7 @@ impl Variant {
         tracking_notes::remove(game, &mut document);
         if game == Game::Poe2 {
             if let Some(skills) = document.get_mut_child("Skills") {
-                identify_renamed_supports(skills);
+                supports::identify(skills);
             }
         }
         let mut hash = Sha256::new();
@@ -124,52 +125,6 @@ impl Variant {
                 .cdata_to_characters(true),
         )?;
         Ok((document, format!("{:x}", hash.finalize())))
-    }
-}
-
-/// Name-only guide exports can predate a rename. The site's importer accepts
-/// the stable gem and skill IDs in both versions of the catalogue.
-fn identify_renamed_supports(skills: &mut xmltree::Element) {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Alias {
-        name: String,
-        gem_id: String,
-        skill_id: String,
-    }
-    static ALIASES: OnceLock<Vec<Alias>> = OnceLock::new();
-    let aliases = ALIASES.get_or_init(|| {
-        serde_json::from_str(include_str!("../../assets/poe2-support-aliases.json"))
-            .expect("bundled PoE2 support aliases")
-    });
-    for node in skills
-        .children
-        .iter_mut()
-        .filter_map(xmltree::XMLNode::as_mut_element)
-    {
-        match node.name.as_str() {
-            "SkillSet" | "Skill" => identify_renamed_supports(node),
-            "Gem" => {
-                let attrs = &mut node.attributes;
-                let Some(alias) = aliases
-                    .iter()
-                    .find(|a| attrs.get("nameSpec") == Some(&a.name))
-                else {
-                    continue;
-                };
-                if attrs
-                    .get("gemId")
-                    .is_none_or(|id| id.is_empty() || id == &alias.gem_id)
-                    && attrs
-                        .get("skillId")
-                        .is_none_or(|id| id.is_empty() || id == &alias.skill_id)
-                {
-                    attrs.insert("gemId".into(), alias.gem_id.clone());
-                    attrs.insert("skillId".into(), alias.skill_id.clone());
-                }
-            }
-            _ => {}
-        }
     }
 }
 
@@ -305,11 +260,16 @@ mod tests {
     #[test]
     fn guide_exports_identify_renamed_poe2_supports_in_each_skill_set() {
         let mut skills = xmltree::Element::parse(br#"<Skills>
-          <SkillSet id="1"><Skill><Gem nameSpec="Accelerated Growth II" enabled="false"/></Skill></SkillSet>
-          <SkillSet id="2"><Skill><Gem nameSpec="Brutality III" level="2"/></Skill></SkillSet>
+          <SkillSet id="1"><Skill><Gem nameSpec="accelerated  growth 2 Support" enabled="false"/></Skill></SkillSet>
+          <SkillSet id="2"><Skill><Gem nameSpec="Brutality III" gemId="Metadata/Items/Gems/SkillGemBrutalitySupportThree" level="2"/></Skill></SkillSet>
           <Skill><Gem nameSpec="Brutality III" gemId="AuthorSpecifiedGem"/></Skill>
+          <Skill><Gem nameSpec="Empowered Sparks II" gemId="Metadata/Items/Gems/SupportGemEmpoweredSparksTwo" skillId="SupportEmpoweredSparksPlayer"/></Skill>
+          <Skill><Gem nameSpec="Empowered Sparks II" skillId="SupportEmpoweredSparksPlayer"/></Skill>
+          <Skill><Gem nameSpec="Ambush" skillId="SupportDifferentGem"/></Skill>
+          <Skill><Gem gemId="Metadata/Items/Gems/SkillGemMultipleProjectilesSupport"/></Skill>
+          <Skill><Gem nameSpec="Brutality IV"/></Skill>
         </Skills>"#.as_slice()).unwrap();
-        identify_renamed_supports(&mut skills);
+        supports::identify(&mut skills);
         let attrs: Vec<_> = skills
             .children
             .iter()
@@ -327,10 +287,19 @@ mod tests {
             "Metadata/Items/Gems/SupportGemExplosiveGrowthTwo"
         );
         assert_eq!(attrs[0]["enabled"], "false");
+        assert_eq!(attrs[0]["nameSpec"], "Malignant Growth");
         assert_eq!(attrs[1]["skillId"], "SupportBrutalityPlayerThree");
+        assert_eq!(attrs[1]["nameSpec"], "Pure Brutality");
         assert_eq!(attrs[1]["level"], "2");
         assert_eq!(attrs[2]["gemId"], "AuthorSpecifiedGem");
         assert!(!attrs[2].contains_key("skillId"));
+        assert_eq!(attrs[3]["nameSpec"], "Polar Sparks");
+        assert_eq!(attrs[3]["skillId"], "SupportEmpoweredSparksPlayerTwo");
+        assert_eq!(attrs[4]["skillId"], "SupportEmpoweredSparksPlayer");
+        assert!(!attrs[4].contains_key("gemId"));
+        assert_eq!(attrs[5]["nameSpec"], "Ambush");
+        assert_eq!(attrs[6]["nameSpec"], "Multishot I");
+        assert_eq!(attrs[7].len(), 1);
     }
 
     #[test]
@@ -344,7 +313,9 @@ mod tests {
             (Game::Poe2, "PathOfBuilding2"),
         ] {
             let export = |attributes: &str, note: &str, compression| {
-                let xml = format!("<{root}><Build {attributes}/><Notes>{note}</Notes></{root}>");
+                let xml = format!(
+                    r#"<{root}><Build {attributes}/><Skills><Skill><Gem nameSpec="Blind I"/></Skill></Skills><Notes>{note}</Notes></{root}>"#
+                );
                 let mut encoder = ZlibEncoder::new(Vec::new(), compression);
                 encoder.write_all(xml.as_bytes()).unwrap();
                 Variant {
@@ -374,6 +345,26 @@ mod tests {
                 Compression::fast(),
             );
             let hash = first.revision(game, "Guide").unwrap();
+            let (doc, _) = first.author_content(game, "Guide").unwrap();
+            let socket = doc
+                .get_child("Skills")
+                .unwrap()
+                .get_child("Skill")
+                .unwrap()
+                .get_child("Gem")
+                .unwrap();
+            assert_eq!(
+                socket.attributes["nameSpec"],
+                if game == Game::Poe2 {
+                    "Surprise Attack"
+                } else {
+                    "Blind I"
+                }
+            );
+            assert_eq!(
+                socket.attributes.contains_key("skillId"),
+                game == Game::Poe2
+            );
             assert_eq!(hash.len(), 64);
             assert_ne!(first.code, same.code);
             assert_eq!(hash, same.revision(game, "Guide").unwrap());

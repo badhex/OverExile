@@ -322,7 +322,14 @@ mod tests {
         let apply = guide_result(Game::Poe2, url, guide(), Some(&request)).unwrap();
         assert_eq!(apply["code"], imported["variants"][0]["code"]);
         assert_eq!(apply["revision"], checked["revision"]);
-        for entry in [&imported["fullGuide"], &imported["variants"][0], &apply] {
+        let applied_full = guide_result(Game::Poe2, url, guide(), Some(&tracking(true))).unwrap();
+        assert_eq!(applied_full["code"], imported["fullGuide"]["code"]);
+        for entry in [
+            &imported["fullGuide"],
+            &imported["variants"][0],
+            &apply,
+            &applied_full,
+        ] {
             let compressed = URL_SAFE.decode(entry["code"].as_str().unwrap()).unwrap();
             let doc =
                 xmltree::Element::parse(flate2::read::ZlibDecoder::new(compressed.as_slice()))
@@ -333,6 +340,26 @@ mod tests {
                 .get_text()
                 .unwrap()
                 .starts_with(&format!("{url}\n\nFull guide memo")));
+            let skills = doc.get_child("Skills").unwrap();
+            for set in skills
+                .children
+                .iter()
+                .filter_map(xmltree::XMLNode::as_element)
+            {
+                let group = set.get_child("Skill").unwrap();
+                let socket = group
+                    .children
+                    .iter()
+                    .filter_map(xmltree::XMLNode::as_element)
+                    .nth(1)
+                    .unwrap();
+                assert_eq!(socket.attributes["nameSpec"], "Multishot I");
+                assert_eq!(
+                    socket.attributes["gemId"],
+                    "Metadata/Items/Gems/SupportGemScattershot"
+                );
+                assert_eq!(socket.attributes["skillId"], "SupportMultishotPlayer");
+            }
         }
     }
 

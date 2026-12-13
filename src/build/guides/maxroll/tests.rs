@@ -27,7 +27,7 @@ fn matching_author_steps_preserve_swaps_links_removals_and_notes() {
     let data = json!({"activeProfile":0,"items":{"0":{"base":"bow","rarity":"rare","name":"Test Bow","stats":{"explicit":{"life":9}}}},
         "profiles":[{"id":"A","name":"Campaign","class":"IntFour","ascendancy":"Witch2","level":16,
             "equipment":{"active":0,"variants":[{"name":"Start","items":{}},{"name":"Act 2","items":{"Weapon2":0}}]},
-            "skills":{"step":0,"steps":[{"name":"Start","skills":[]},{"name":"Act 2","skills":[{"gems":[{"id":"gem","level":4},{"id":"support","quality":5}]}]}]},
+            "skills":{"step":0,"steps":[{"name":"Start","skills":[]},{"name":"Act 2","skills":[{"gems":[{"id":"gem","level":4},{"id":"support","quality":5},{"id":"Metadata/Items/Gems/SupportGemBlindTwo"}]}]}]},
             "passives":{"active":0,"variants":[{"name":"Start","history":[2]},{"name":"Act 2","history":[2,3,{"remove":[3]},{"add":[{"id":5,"set":2},7]}]}]},
             "widgetNotes":{"skills":{"root":{"children":[{"type":"paragraph","children":[{"type":"text","text":"Aim at the ground."}]}]}}}}]});
     let p = Planner {
@@ -43,6 +43,7 @@ fn matching_author_steps_preserve_swaps_links_removals_and_notes() {
     assert_eq!(second.items[0].0, "Weapon 1 Swap");
     assert!(second.items[0].1.contains("+9 to maximum Life"));
     assert!(second.skill_groups.contains("Rapid Attacks I"));
+    assert!(second.skill_groups.contains("Blinding Potency"));
     assert!(second.skill_groups.contains("quality=\"5\""));
     assert!(second.notes.contains("Aim at the ground."));
 }

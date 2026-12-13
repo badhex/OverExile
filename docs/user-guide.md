@@ -40,7 +40,7 @@ In PoE1, open **Inventory** (default **I**). The lower-left edge has **Items gui
 
 In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just below the gold total at the panel’s left edge. In **Skills**, select **Skills guide** at the same height on the panel’s right edge. The selected section opens near the middle of the game window. Browsing the guide keeps keyboard focus in PoE2. Select a text field to type into the guide.
 
-PoE2 guides written before 1.0 can call **Malignant Growth** “Accelerated Growth II” and **Pure Brutality** “Brutality III.” OverExile shows the current names in saved Skills guides and includes the supports in Gemcutting. Importing or applying a guide update also gives Solved Exile the gem IDs it needs for damage calculations.
+OverExile recognizes former PoE2 support gem names across supported guide sites. For example, **Accelerated Growth II** imports as **Malignant Growth**, **Brutality III** as **Pure Brutality**, and **Scattershot** as **Multishot I**. Full-guide imports, individual variants, and tracked updates use the current names and gem IDs in every skill set. Older saved builds also show the resolved supports in the Skills guide and the PoE2 Gemcutting filter.
 
 In PoE2, open an Uncut Skill Gem and select **OverExile** in **Gemcutting** to see the active Solved Exile skill set. Open an Uncut Support Gem to see its linked supports. Switching skill sets updates the in-game filter. For the full skill list, select **Skills guide** beside the Gemcutting window or in the Skills panel. The guide fits on the side with more room.
 
