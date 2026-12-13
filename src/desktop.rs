@@ -284,6 +284,7 @@ struct FrameSlot {
     current: Option<FrameUpdate>,
     tree: TreeGeometry,
     guide_reference: Option<TreeGeometry>,
+    filter_native_guide: bool,
     generation: u64,
 }
 #[derive(Default)]
@@ -301,8 +302,9 @@ impl LatestFrame {
         slot.current = None;
     }
 
-    fn set_guide_reference(&self, reference: Option<&TreeGeometry>) {
+    fn set_guide_reference(&self, reference: Option<&TreeGeometry>, enabled: bool) {
         let mut slot = self.slot.lock().unwrap();
+        slot.filter_native_guide = enabled;
         if reference.map(|t| Arc::as_ptr(&t.world))
             != slot.guide_reference.as_ref().map(|t| Arc::as_ptr(&t.world))
         {
@@ -312,9 +314,9 @@ impl LatestFrame {
         }
     }
 
-    fn tree(&self) -> (u64, TreeGeometry) {
+    fn tree(&self) -> (u64, TreeGeometry, bool) {
         let slot = self.slot.lock().unwrap();
-        (slot.generation, slot.tree.clone())
+        (slot.generation, slot.tree.clone(), slot.filter_native_guide)
     }
 }
 fn new_frames(tree: TreeGeometry) -> FrameMailbox {
@@ -908,10 +910,10 @@ fn sample_game(
     c: &Capture,
     target: GameTarget,
     continuing_tree: bool,
+    filter_native_guide: bool,
     screens: &mut ScreenHistory,
     panels: &mut vision::GuidePanelTracker,
     camera_epoch: u64,
-    debug: bool,
 ) -> Result<(FrameUpdate, Arc<image::RgbImage>)> {
     let game = target.game;
     let sample = if target.viewport.width >= 1920 && target.viewport.height >= 1000 {
@@ -921,10 +923,7 @@ fn sample_game(
     };
     // The manual input authorizes one game image. All detectors and
     // camera recovery operate on these same pixels, including zoom.
-    let frame = c.capture_sampled(target, sample)?;
-    if debug {
-        eprintln!("Safe mode sampled game frame");
-    }
+    let frame = c.capture_sampled(target, sample, filter_native_guide)?;
     let now = Instant::now();
     let detected_panels = panels.detect_presented(&frame.image, game);
     let detected = if continuing_tree {
@@ -988,7 +987,7 @@ fn start_capture(
             );
             (positions, comparison)
         };
-        let (mut generation, initial) = mailbox.tree();
+        let (mut generation, initial, _) = mailbox.tree();
         let (mut positions, mut comparison) = workers(&initial);
         let mut release_epoch = 0;
         let mut last_error = Instant::now() - Duration::from_secs(10);
@@ -998,7 +997,7 @@ fn start_capture(
             if step == CaptureStep::Closed {
                 break;
             }
-            let (requested, geometry) = mailbox.tree();
+            let (requested, geometry, filter_native_guide) = mailbox.tree();
             if requested != generation {
                 generation = requested;
                 (positions, comparison) = workers(&geometry);
@@ -1069,11 +1068,14 @@ fn start_capture(
                         c,
                         target,
                         continuing,
+                        filter_native_guide,
                         &mut screens,
                         &mut panels,
                         camera_epoch,
-                        debug,
                     )?;
+                    if debug {
+                        eprintln!("Safe mode sampled game frame");
+                    }
                     cached_tree = sampled.0.tree.then(|| sampled.clone());
                     sampled
                 };

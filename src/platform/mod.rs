@@ -74,6 +74,29 @@ pub struct GameFrame {
     pub image: RgbImage,
 }
 
+// Average each physical 2×2 block so thin gold cores and cyan borders survive
+// capture at either pixel alignment. An odd final row or column repeats its edge.
+fn average_half<P: image::Pixel<Subpixel = u8> + 'static>(
+    source: &image::ImageBuffer<P, Vec<u8>>,
+) -> RgbImage {
+    let (w, h) = source.dimensions();
+    RgbImage::from_fn(w.div_ceil(2), h.div_ceil(2), |x, y| {
+        let (x, y) = (x * 2, y * 2);
+        let (right, below) = ((x + 1).min(w - 1), (y + 1).min(h - 1));
+        let block = [
+            source.get_pixel(x, y),
+            source.get_pixel(right, y),
+            source.get_pixel(x, below),
+            source.get_pixel(right, below),
+        ]
+        .map(|pixel| pixel.to_rgb().0);
+        image::Rgb([0, 1, 2].map(|channel| {
+            let sum: u16 = block.iter().map(|pixel| u16::from(pixel[channel])).sum();
+            ((sum + 2) / 4) as u8
+        }))
+    })
+}
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -127,6 +150,25 @@ pub fn cursor_in_regions(window: &Window, regions: &[Rect]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_size_guide_capture_preserves_one_pixel_lines_and_odd_edges() {
+        for line_y in [0, 1] {
+            let frame = image::RgbaImage::from_fn(3, 3, |x, y| {
+                image::Rgba([
+                    if y == line_y { 200 } else { 0 },
+                    if x == 2 { 100 } else { 0 },
+                    9,
+                    0,
+                ])
+            });
+            let small = average_half(&frame);
+            assert_eq!(small.dimensions(), (2, 2));
+            assert_eq!(small.get_pixel(0, 0).0, [100, 0, 9]);
+            assert_eq!(small.get_pixel(1, 0).0, [100, 100, 9]);
+            assert_eq!(small.get_pixel(1, 1).0, [0, 100, 9]);
+        }
+    }
 
     #[test]
     fn retains_the_last_game_only_while_its_window_and_identity_are_present() {

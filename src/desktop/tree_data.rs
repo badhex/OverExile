@@ -219,7 +219,10 @@ impl PlannerTrees {
         if let Some(version) = reference.filter(|v| !self.loaded.contains_key(v)) {
             self.request(version);
         }
-        frames.set_guide_reference(reference.and_then(|v| self.loaded.get(&v)));
+        frames.set_guide_reference(
+            reference.and_then(|v| self.loaded.get(&v)),
+            enabled && self.game == Game::Poe2,
+        );
     }
 
     fn request(&mut self, version: u32) {
@@ -317,7 +320,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .can_project_selection(&build));
-        let (new, geometry) = frames.tree();
+        let (new, geometry, _) = frames.tree();
         assert!(geometry.world.iter().any(|n| n.id == 20));
         assert!(frame.tree);
         assert_eq!(frame.release_generation, Some(2));

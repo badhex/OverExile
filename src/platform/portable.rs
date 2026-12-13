@@ -216,9 +216,14 @@ impl Capture {
     }
 
     pub fn capture(&self, target: GameTarget) -> Result<GameFrame> {
-        self.capture_sampled(target, 1)
+        self.capture_sampled(target, 1, false)
     }
-    pub fn capture_sampled(&self, target: GameTarget, sample: u32) -> Result<GameFrame> {
+    pub fn capture_sampled(
+        &self,
+        target: GameTarget,
+        sample: u32,
+        average: bool,
+    ) -> Result<GameFrame> {
         let window = xcap::Window::all()?
             .into_iter()
             .find(|w| w.id().ok().map(u64::from) == Some(target.id))
@@ -228,7 +233,11 @@ impl Capture {
         let (w, h) = captured.dimensions();
         let rgba =
             RgbaImage::from_raw(w, h, captured.into_raw()).context("invalid capture buffer")?;
-        let image = sampled_image(rgba, sample);
+        let image = if average && sample == 2 {
+            super::average_half(&rgba)
+        } else {
+            sampled_image(rgba, sample)
+        };
         Ok(GameFrame { target, image })
     }
 }
