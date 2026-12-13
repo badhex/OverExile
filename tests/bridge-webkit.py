@@ -324,6 +324,8 @@ capture = """(() => {
    layoutTest:window.layoutTest??null,
    consentChoices:window.consentChoices,
    consentControls:[...document.querySelectorAll('[data-consent-toast] :is(button,a)')].map(e=>[r(e),realHit(e)]),
+   popupButtons:[...document.querySelectorAll('[data-fixture-popup] button')].map(e=>[e.textContent,r(e),realHit(e)]),
+   popupActions:window.popupActions,
    toolsRect:r(treeTools),leftHudRect:r(treeLeftHud),treeSearchHit:realHit(treeSearch),treePowerHit:realHit(treePower),
    hudSearchClicks:window.hudSearchClicks,hudPowerClicks:window.hudPowerClicks,
    stageRect:r(treeSurface),inspectorRect:r(inspector),inspectorExpanded:document.querySelector('.desk-shell').getAttribute('data-insp')==='true',
@@ -1607,6 +1609,72 @@ consent_checks = [
       document.querySelector('[data-se-toasts]').remove();
       document.querySelector('.desk-shell').dataset.insp='true';""", game),
 ]
+
+def popup_regions(state, active, actions):
+    snapshot = state["s"]
+    assert snapshot["mode"] == "game" and state["popupActions"] == actions
+    assert snapshot["revision"] == state["oldRevision"]
+    assert {name for name, _, hit in state["popupButtons"] if hit} == set(active)
+    for name, bounds, hit in state["popupButtons"]:
+        for rects in (snapshot["rects"], snapshot["panel_rects"]):
+            assert covers(rects, *rect_center(bounds)) == hit, (name, bounds, rects)
+    for rects in (snapshot["rects"], snapshot["panel_rects"]):
+        assert covers(rects, 460, 670) == ("Convert" in active)
+        assert covers(rects, 460, 580) == ("Retry" in active)
+    for x, y in [(300, 680), (890, 680), (530, 400)]:
+        assert not covers(snapshot["rects"], x, y), "empty popup space belongs to the game"
+
+
+popup_checks = [
+    ("nested Convert, dismiss and retry cards accept input through a pointerless shelf", """
+      window.oldRevision=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+      window.popupActions=[];
+      const shelf=document.createElement('div');
+      shelf.dataset.seToasts='';shelf.id='fixture-shelf';
+      shelf.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:245';
+      const host=document.createElement('div');host.style.display='contents';shelf.append(host);
+      const add=(parent,x,y,html)=>{
+        const card=document.createElement('div');card.dataset.fixturePopup='';
+        card.style.cssText='position:absolute;left:'+x+'px;top:'+y+'px;background:#222;padding:6px;pointer-events:auto';
+        card.innerHTML=html;parent.append(card);return card;
+      };
+      add(host,450,660,'A newer passive tree is available. <button>Convert</button><button>Dismiss</button>').dataset.testid='toast';
+      add(host,450,570,'<button>Retry</button>').id='fixture-retry';
+      add(host,700,520,'<button>Expired</button>').inert=true;
+      shelf.addEventListener('click',e=>{
+        if(!e.isTrusted||!e.target.matches('button'))return;
+        window.popupActions.push(e.target.textContent);
+        e.target.closest('[data-fixture-popup]').remove();
+      });
+      document.body.append(shelf);
+    """,lambda s:popup_regions(s,["Convert","Dismiss","Retry"],[])),
+    ("dismiss releases the notification while the other card still works", "@popup-dismiss",
+     lambda s:popup_regions(s,["Retry"],["Dismiss"])),
+    ("a second popup action releases its own input region", "@popup-retry",
+     lambda s:popup_regions(s,[],["Dismiss","Retry"])),
+    ("an open HTML popover nested in the planner owns just its action area", """
+      document.getElementById('fixture-shelf').remove();
+      const pop=document.createElement('div');pop.id='fixture-native-pop';pop.popover='manual';
+      pop.dataset.fixturePopup='';pop.innerHTML='<button>Apply</button>';
+      pop.style.cssText='position:fixed;inset:auto;left:450px;top:530px;margin:0';
+      document.querySelector('[data-build-root]').append(pop);pop.showPopover();
+    """,lambda s:popup_regions(s,["Apply"],["Dismiss","Retry"])),
+    ("an announcement mounted inside the app exposes its action without claiming the game", """
+      document.getElementById('fixture-native-pop').remove();
+      const notice=document.createElement('div');notice.id='fixture-status';notice.setAttribute('role','status');
+      notice.dataset.fixturePopup='';notice.style.cssText='position:fixed;inset:0;pointer-events:none';
+      notice.innerHTML='<button style="position:absolute;top:515px;left:465px;pointer-events:auto">Undo</button>';
+      document.querySelector('[data-build-root]').append(notice);
+    """,lambda s:popup_regions(s,["Undo"],["Dismiss","Retry"])),
+    ("a nested alert dialog can receive its confirmation over the hidden passive canvas", """
+      document.getElementById('fixture-status').remove();
+      const dialog=document.createElement('div');dialog.id='fixture-alert';dialog.setAttribute('role','alertdialog');
+      dialog.style.cssText='position:absolute;top:170px;left:120px';dialog.innerHTML='<button>Confirm</button>';
+      document.querySelector('#tabpanel-tree').append(dialog);
+    """,planner),
+    ("dismissing the confirmation restores game input", "document.getElementById('fixture-alert').remove()",game),
+]
+
 
 def skill_menu_open(state):
     painted(state)
@@ -3343,7 +3411,7 @@ elif "--mobalytics-only" in sys.argv:
 elif "--game-guides-only" in sys.argv:
     checks=game_guide_checks
 elif "--consent-only" in sys.argv:
-    checks=consent_checks
+    checks=consent_checks+popup_checks
 elif "--edge-clip-only" in sys.argv:
     checks=edge_clip_checks
 elif "--source-selection-only" in sys.argv:
@@ -3386,7 +3454,7 @@ elif "--passive-shortcut-only" in sys.argv:
 elif "--native-tree-only" in sys.argv:
     checks=native_tree_checks
 else:
-    checks.extend(consent_checks+native_tree_checks)
+    checks.extend(consent_checks+popup_checks+native_tree_checks)
     checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+panel_opacity_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
 
 # The live server renders a loading shell before React mounts the planner.
@@ -3529,7 +3597,7 @@ def check(index):
     if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width", "@update-wide"):
         app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":UPDATE_TEST_WIDTH,"@update-wide":1440}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click","@consent-decline","@consent-allow") or action.startswith("@guide-url:"):
+    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click","@consent-decline","@consent-allow","@popup-dismiss","@popup-retry") or action.startswith("@guide-url:"):
         setup=""
         if action.startswith("@guide-url:"):
             setup="const url=document.querySelector('#overexile-guide-url');url.value="+json.dumps(action.removeprefix("@guide-url:"))+";url.dispatchEvent(new Event('input',{bubbles:true}));"
@@ -3538,7 +3606,8 @@ def check(index):
                   "@moba-load":"[data-overexile-guide-load]","@moba-full":"[data-overexile-guide-full]","@moba-single":"[data-overexile-guide-create]",
                   "@items-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-items]",
                   "@skills-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-skills]",
-                  "@consent-decline":"[data-consent-toast] button:first-child","@consent-allow":"[data-consent-toast] button:last-child"}[action]
+                  "@consent-decline":"[data-consent-toast] button:first-child","@consent-allow":"[data-consent-toast] button:last-child",
+                  "@popup-dismiss":"[data-fixture-popup][data-testid=toast] button:last-child","@popup-retry":"#fixture-retry button"}[action]
         def located(v,result):
             try:
                 point=json.loads(v.evaluate_javascript_finish(result).to_string())
