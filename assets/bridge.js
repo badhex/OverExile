@@ -31,7 +31,7 @@
     compare:'Compare',gear:'Workstation gear',stash:'Workstation stash',lab:'Lab',credits:'Credits',
     party:'Party',import:'Import',history:'History panel',notes:'Notes panel',workspace:'Other workspace areas',footer:'Footer and community cards',
     dialogs:'Dialogs and settings',menus:'Dropdowns and menus',tips:'Tooltips',notices:'Notifications',
-    buttons:'Guide buttons',itemGuide:'Items guide',skillGuide:'Skills guide'};
+    buttons:'Guide buttons',projection:'Game tree highlights and Node Power',itemGuide:'Items guide',skillGuide:'Skills guide'};
   const clampOpacity=value=>Math.max(0,Math.min(100,Math.round(value)));
   function panelOpacity(raw) {
     let saved;
@@ -910,6 +910,7 @@ html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) main.desk
   visibility: hidden !important; opacity: 0 !important; pointer-events: none !important;
 }
 [data-overexile-markers] {
+  opacity: var(--oe-projection-opacity,1) !important;
   position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
   margin: 0 !important; padding: 0 !important; border: 0 !important;
   background: transparent !important; pointer-events: none !important; z-index: -4 !important;
@@ -4087,6 +4088,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   function applyPanelOpacity() {
     const root=doc.documentElement;
+    setCss(root,'--oe-projection-opacity',String(opacity.projection/100));
     for (const [key,value] of Object.entries(opacity)) {
       if (key in PANEL_SURFACES) root.toggleAttribute('data-oe-zero-'+key,value===0);
       const pair=opacityEditors.get(key);
@@ -4773,6 +4775,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const nativeFades=win.__overexileNativePanelOpacity===true && fades.length<=MAX_REGIONS;
     maskPagePanels(nativeFades?[]:fades);
     const message = {type: 'snapshot', ...state, panel_rects:visiblePanels, revision,
+      projection_opacity:opacity.projection,
       ...(nativeFades && fades.length?{panel_opacities:fades}:{}),
       ...(cameraSync&&!cameraSync.awaitingTree&&mode==='game'?{camera_sync:cameraSync.id}:{})};
     const serialized = JSON.stringify(message);

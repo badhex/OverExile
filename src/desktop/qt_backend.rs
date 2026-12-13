@@ -34,6 +34,7 @@ struct BrowserRegions {
     input: Vec<Rect>,
     visual: Vec<Rect>,
     panel_opacities: Vec<overlay::PanelOpacity>,
+    projection_opacity: Option<u8>,
     mode: Option<Mode>,
     revision: Option<u64>,
     guide_frame: Option<Rect>,
@@ -162,6 +163,7 @@ impl Helper {
         self.send(json!({
             "cmd": "regions", "rects": layout.input, "visual_rects": layout.visual,
             "panel_opacities": layout.panel_opacities,
+            "projection_opacity": layout.projection_opacity,
             "mode": layout.mode, "revision": layout.revision, "guide_frame": layout.guide_frame, "guide_editing": layout.guide_editing,
             "guide_buttons": layout.guide_buttons, "guide_cutouts": layout.guide_cutouts
         }))
@@ -904,6 +906,7 @@ pub(super) fn run(
                     input: s.regions(dims.0, dims.1),
                     visual: s.panel_regions(dims.0, dims.1),
                     panel_opacities: s.panel_opacities.clone(),
+                    projection_opacity: Some(s.projection_opacity),
                     mode: Some(s.mode),
                     revision: s.revision,
                     guide_frame,

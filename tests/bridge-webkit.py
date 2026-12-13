@@ -287,6 +287,7 @@ capture = """(() => {
    htmlBg:getComputedStyle(document.documentElement).backgroundColor,
    canvasVisibility:getComputedStyle(document.querySelector('.se-tree-bleed-canvas')).visibility,
    toolbarVisibility:getComputedStyle(header).visibility,
+   markerOpacity:getComputedStyle(document.querySelector('[data-overexile-markers]')).opacity,
    markerPointer:getComputedStyle(document.querySelector('[data-overexile-markers]')).pointerEvents,
    markerDisplay:getComputedStyle(cv).display,
    edgeClipPixels:window.edgeClipPoints?.map(([x,y])=>at(x,y))??null,
@@ -1833,6 +1834,9 @@ def panel_pixels(left, right):
 
 # The WebView's blue backing represents scenery beneath both dark side panels.
 # Sample the actual Xvfb window after each UI transition.
+def require_marker_opacity(state, percent):
+    assert abs(float(state["markerOpacity"])*100-percent)<.01 and state["s"]["projection_opacity"]==percent
+
 panel_opacity_checks = [
     ("Config blends both panels independently with the scenery", OPEN_CONFIG + """;
      window.__overexile.refreshLayout();
@@ -1848,6 +1852,8 @@ panel_opacity_checks = [
      document.querySelector('#overexile-opacity-global').value=90;
      document.querySelector('#overexile-opacity-global').dispatchEvent(new Event('input',{bubbles:true}));
      """, panel_pixels((15,111,145),(6,138,182))),
+    ("the global opacity reaches the projected tree marks without moving the camera", "",
+     lambda state: require_marker_opacity(state,90)),
     ("clearing the preferences restores fully opaque panels", """
      localStorage.removeItem('overexile:panel-opacity');
      window.dispatchEvent(new StorageEvent('storage',{key:'overexile:panel-opacity'}));

@@ -323,6 +323,14 @@ public:
         resize(target);
     }
 
+    void setProjectionOpacity(int percent)
+    {
+        if (percent < 0 || percent > 100 || percent == projectionOpacity_)
+            return;
+        projectionOpacity_ = percent;
+        renderNow();
+    }
+
     void clearFrame()
     {
         if (!raster_.image().isNull()) {
@@ -422,6 +430,12 @@ private:
                 painter.fillRect(target, Qt::transparent);
                 if (!image.isNull()) painter.drawImage(QRectF(target),image);
             }
+            if (projectionOpacity_ < 100) {
+                painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+                const QColor alpha(0, 0, 0, qRound(255.0 * projectionOpacity_ / 100));
+                for (const auto &rect : dirty)
+                    painter.fillRect(rect, alpha);
+            }
         }
         backing_->endPaint();
         backing_->flush(dirty, this);
@@ -431,6 +445,7 @@ private:
 
     std::unique_ptr<QBackingStore> backing_;
     LayerShellQt::Window *layer_ = nullptr;
+    int projectionOpacity_ = 100;
     overexile::ProjectionRaster raster_;
     QSize renderedViewport_,damageViewport_;
     QRegion previousDamage_;
@@ -833,6 +848,8 @@ private:
             regions_ = rects;
             visualRegions_ = visualRects;
             panelOpacities_ = fades;
+            if (projection_)
+                projection_->setProjectionOpacity(object.value("projection_opacity").toInt(100));
             mode_ = mode;
             const auto buttons = object.value("guide_buttons").toArray();
             guideButtons_ = buttons.size() == 2 ? regionFromRects(buttons) : QRegion();

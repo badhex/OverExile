@@ -241,6 +241,8 @@ pub struct Snapshot {
     /// Final opacity of measured panel pixels, independent of input and tree registration.
     #[serde(default)]
     pub panel_opacities: Vec<PanelOpacity>,
+    #[serde(default = "full_opacity")]
+    pub projection_opacity: u8,
     #[serde(default)]
     pub build: Option<serde_json::Value>,
     #[serde(default)]
@@ -254,6 +256,10 @@ pub struct PanelOpacity {
     #[serde(flatten)]
     pub rect: Rect,
     pub percent: u8,
+}
+
+const fn full_opacity() -> u8 {
+    100
 }
 
 impl Snapshot {
@@ -452,6 +458,7 @@ fn decode_message(body: &str) -> Option<Message> {
         }
         if s.rects.len() > MAX_REGIONS
             || s.panel_rects.len() > MAX_REGIONS
+            || s.projection_opacity > 100
             || s.panel_opacities.len() > MAX_REGIONS
             || s.panel_opacities.iter().any(|p| p.percent > 100)
         {
@@ -949,6 +956,7 @@ mod tests {
             rects: vec![],
             panel_rects: vec![],
             panel_opacities: vec![],
+            projection_opacity: 100,
             guide_frame: None,
             guide_editing: false,
             build: None,
