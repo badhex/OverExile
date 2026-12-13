@@ -2116,6 +2116,32 @@ impl NativeGuide {
         guide_for_layout(selection, planner, game_layout, allocations).map(Self)
     }
 
+    /// Keep an already filtered managed file until the first measured tree.
+    /// All guide metadata and each retained passive's weapon set must match.
+    pub fn filtered_copy_at(&self, directory: &Path) -> Result<Option<Self>> {
+        let Some(bytes) = existing_guide(&directory.join(GUIDE_FILENAME))? else {
+            return Ok(None);
+        };
+        let saved: Value = serde_json::from_slice(&bytes)?;
+        let (Some(stored), Some(full)) = (saved.as_object(), self.0.as_object()) else {
+            return Ok(None);
+        };
+        let same_build = stored.len() == full.len()
+            && full
+                .iter()
+                .all(|(k, v)| k == "passives" || stored.get(k) == Some(v));
+        let (Some(points), Some(plan)) =
+            (saved["passives"].as_array(), self.0["passives"].as_array())
+        else {
+            return Ok(None);
+        };
+        let mut planned = plan.iter();
+        Ok((same_build
+            && points.len() < plan.len()
+            && points.iter().all(|p| planned.any(|expected| expected == p)))
+        .then_some(Self(saved)))
+    }
+
     pub fn write_to(&self, directory: &Path) -> Result<PathBuf> {
         persist_guide(directory, Some(&self.0))
     }

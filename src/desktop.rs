@@ -1170,6 +1170,7 @@ fn start_capture(
 /// persisted state until the validated atomic write succeeds.
 struct GuideSync {
     applied: Option<build::NativeGuide>,
+    startup_plan: Option<build::NativeGuide>,
     allocations: BTreeMap<u32, Allocation>,
     allocation_window: Option<(u64, u32)>,
     observed_revision: Option<u32>,
@@ -1186,6 +1187,7 @@ impl GuideSync {
     fn new() -> Self {
         Self {
             applied: None,
+            startup_plan: None,
             allocations: BTreeMap::new(),
             allocation_window: None,
             observed_revision: None,
@@ -1227,7 +1229,12 @@ impl GuideSync {
             None => false,
         };
         if changed || planner_changed {
-            self.update(path, selection, graph);
+            self.update(
+                path,
+                selection,
+                graph,
+                enabled && self.tree_opening.is_none(),
+            );
         }
     }
 
@@ -1346,6 +1353,7 @@ impl GuideSync {
         path: Option<&Path>,
         selection: Option<&BuildSelection>,
         graph: Option<&TreeGraph>,
+        await_first_tree: bool,
     ) {
         self.current = false;
         let Some(path) = path else {
@@ -1356,6 +1364,25 @@ impl GuideSync {
             build::NativeGuide::on_game_layout(s, g, self.game_layout.as_deref(), &self.allocations)
                 .ok()
         });
+        if await_first_tree {
+            if let Some(full) = wanted.as_ref() {
+                if self.startup_plan.as_ref() == Some(full) {
+                    self.current = true;
+                    return;
+                }
+                if self.applied.is_none() {
+                    if let Ok(Some(saved)) = full.filtered_copy_at(path) {
+                        self.startup_plan = wanted;
+                        self.applied = Some(saved);
+                        self.initialized = true;
+                        self.current = true;
+                        self.invalid_since = None;
+                        return;
+                    }
+                }
+            }
+        }
+        self.startup_plan = None;
         self.current = wanted.is_some() && self.applied == wanted;
         if wanted.is_some() {
             self.invalid_since = None;
@@ -2666,7 +2693,7 @@ mod tests {
                 })
                 .collect();
             if sync.observe_allocations(true, &frame, Some(&graph)) {
-                sync.update(Some(directory.path()), Some(&plan), Some(&graph));
+                sync.update(Some(directory.path()), Some(&plan), Some(&graph), false);
             }
             let guide: Value = serde_json::from_slice(
                 &fs::read(directory.path().join("OverExile.build")).unwrap(),
@@ -2747,7 +2774,7 @@ mod tests {
         frame.nodes = vec![node(1, Allocation::Allocated), node(2, Allocation::Unknown)];
         let mut export = |enabled, frame: &FrameUpdate| {
             sync.observe_allocations(enabled, frame, Some(&graph));
-            sync.update(Some(directory.path()), Some(&plan), Some(&graph));
+            sync.update(Some(directory.path()), Some(&plan), Some(&graph), false);
             let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             assert_eq!(file["description"], full["description"]);
             assert_eq!(
@@ -2785,7 +2812,7 @@ mod tests {
         next["skills"] = serde_json::json!([{"id":"Metadata/Items/Gems/SkillGemSpark"},
             {"id":"Metadata/Items/Gems/../SomethingElse"}]);
         let next: BuildSelection = serde_json::from_value(next).unwrap();
-        sync.update(Some(directory.path()), Some(&next), Some(&graph));
+        sync.update(Some(directory.path()), Some(&next), Some(&graph), false);
         let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             file["skills"],
@@ -2794,9 +2821,44 @@ mod tests {
         assert_eq!(file["passives"], full["passives"]);
         let mut empty = next;
         empty.skills.clear();
-        sync.update(Some(directory.path()), Some(&empty), Some(&graph));
+        sync.update(Some(directory.path()), Some(&empty), Some(&graph), false);
         let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(file.get("skills").is_none());
+    }
+
+    #[test]
+    fn restarting_with_a_matching_filtered_build_waits_for_a_registered_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("OverExile.build");
+        let graph=TreeGraph::from_json(r#"{"tree":"Default","nodes":{"1":{"id":"p1","name":"One","x":5,"y":5},"2":{"id":"p2","name":"Two","x":10,"y":10}}}"#).unwrap();
+        let plan: BuildSelection =
+            serde_json::from_value(serde_json::json!({"id":"plan","name":"Current tree",
+            "tree_version":5,"nodes":[1,2],"weapon_sets":[{"id":2,"set":1}]}))
+            .unwrap();
+        let full = build::NativeGuide::from_plan(&plan, &graph, &BTreeSet::new()).unwrap();
+        let spent = BTreeSet::from([1u32]);
+        let saved = build::NativeGuide::from_plan(&plan, &graph, &spent).unwrap();
+        saved.write_to(dir.path()).unwrap();
+        let read = || std::fs::read(&path).unwrap();
+        let before = read();
+        let mut sync = GuideSync::new();
+        for _ in 0..3 {
+            sync.update(Some(dir.path()), Some(&plan), Some(&graph), true);
+            assert!(sync.current);
+            assert_eq!(read(), before);
+        }
+        // Turning the preference off before any capture restores the full route.
+        sync.update(Some(dir.path()), Some(&plan), Some(&graph), false);
+        assert_ne!(read(), before);
+        assert!(full.filtered_copy_at(dir.path()).unwrap().is_none());
+        saved.write_to(dir.path()).unwrap();
+        let mut changed = plan.clone();
+        changed.weapon_sets[0].set = 2;
+        sync = GuideSync::new();
+        sync.update(Some(dir.path()), Some(&changed), Some(&graph), true);
+        let current: Value = serde_json::from_slice(&read()).unwrap();
+        assert_eq!(current["passives"].as_array().unwrap().len(), 2);
+        assert_eq!(current["passives"][1]["weapon_set"], 2);
     }
 
     #[test]
@@ -2903,7 +2965,12 @@ mod tests {
         let path = directory.path().join("OverExile.build");
         fs::write(&path, "unowned").unwrap();
         let mut sync = GuideSync::new();
-        sync.update(Some(directory.path()), Some(&selection), Some(&graph));
+        sync.update(
+            Some(directory.path()),
+            Some(&selection),
+            Some(&graph),
+            false,
+        );
         assert!(sync.applied.is_none() && !sync.initialized && !sync.current);
         let snapshot: Snapshot =
             serde_json::from_value(serde_json::json!({"mode":"game","tree":true})).unwrap();
@@ -2911,7 +2978,12 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "unowned");
         fs::remove_file(&path).unwrap(); // disposable test collision
         sync.retry_after = Instant::now() - Duration::from_secs(1);
-        sync.update(Some(directory.path()), Some(&selection), Some(&graph));
+        sync.update(
+            Some(directory.path()),
+            Some(&selection),
+            Some(&graph),
+            false,
+        );
         assert!(sync.current && path.is_file());
         assert!(!sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
         assert!(sync.needs_snapshot_update(Some(&snapshot), &snapshot, true));
@@ -2919,12 +2991,12 @@ mod tests {
         filtered.omit_allocated_passives = true;
         assert!(sync.needs_snapshot_update(Some(&snapshot), &filtered, false));
         let first = fs::read(&path).unwrap();
-        sync.update(Some(directory.path()), None, Some(&graph));
+        sync.update(Some(directory.path()), None, Some(&graph), false);
         assert!(!sync.current);
         assert!(sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
         assert_eq!(fs::read(&path).unwrap(), first);
         sync.invalid_since = Some(Instant::now() - Duration::from_secs(2));
-        sync.update(Some(directory.path()), None, Some(&graph));
+        sync.update(Some(directory.path()), None, Some(&graph), false);
         let cleared: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(cleared["name"], "OverExile");
         assert_eq!(cleared["passives"], serde_json::json!([]));
@@ -2932,7 +3004,7 @@ mod tests {
         let mut next = selection.clone();
         next.id = "next".into();
         next.name = "Next build".into();
-        sync.update(Some(directory.path()), Some(&next), Some(&graph));
+        sync.update(Some(directory.path()), Some(&next), Some(&graph), false);
         assert!(sync.current);
         let replaced: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(replaced["name"], "OverExile");
@@ -2945,7 +3017,7 @@ mod tests {
             .unwrap()
             .contains("Next build"));
         next.nodes.clear();
-        sync.update(Some(directory.path()), Some(&next), Some(&graph));
+        sync.update(Some(directory.path()), Some(&next), Some(&graph), false);
         assert!(sync.current);
         let stage: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(stage["name"], replaced["name"]);
