@@ -2094,7 +2094,10 @@ update_checks=[
      lambda s:update_ready(s,[UPDATE_REQUEST],"0.3.1")),
     ("keyboard activation of Reload installs only the current offer", "@button-enter",
      lambda s:update_ready(s,[UPDATE_REQUEST,REPLACEMENT_REQUEST],"0.3.1")),
-    ("clearing a replacement offer restores the ordinary reload button",UPDATE_CLEAR,
+    ("clearing a replacement offer restores the ordinary reload button",UPDATE_CLEAR+"""
+     const header=document.querySelector('header.desk-toolbar');
+     header.querySelector('nav.desk-seg').style.removeProperty('flex');
+     header.querySelector('.desk-tb-r').style.removeProperty('flex');""",
      lambda s:(update_absent(s,[UPDATE_REQUEST,REPLACEMENT_REQUEST]),reload_location(s))),
 ]
 
