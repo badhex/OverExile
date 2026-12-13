@@ -704,7 +704,10 @@ fn printed_panel_title(image: &RgbImage, cx: f64, cy: f64, width: f64, letters: 
     let (w, h) = image.dimensions();
     let x = |fraction| in_bounds(cx + width * fraction, w);
     let y = |fraction| in_bounds(cy + width * fraction, h);
-    let dark = |x, y| image.get_pixel(x, y)[0] < 105;
+    // At small UI scales the capitals are six or seven pixels tall. Blended
+    // edge pixels still carry letter shapes against the bright gold plaque.
+    let (dark_limit, ink_ceiling): (u8, u8) = if width < 400. { (155, 184) } else { (105, 118) };
+    let dark = |x, y| image.get_pixel(x, y)[0] < dark_limit;
     for dy in [0., -0.005, 0.005, -0.010, 0.010, -0.016, 0.016] {
         let mid = y(dy);
         if [-0.124, -0.114, 0.114, 0.124]
@@ -746,7 +749,7 @@ fn printed_panel_title(image: &RgbImage, cx: f64, cy: f64, width: f64, letters: 
             continue;
         }
         let ink = image::GrayImage::from_fn(word_width, height, |dx, dy| {
-            image::Luma([118u8.saturating_sub(image.get_pixel(left + dx, top + dy)[0])])
+            image::Luma([ink_ceiling.saturating_sub(image.get_pixel(left + dx, top + dy)[0])])
         });
         if matches_title_ink(&ink, letters, 0.50) {
             return true;
@@ -1439,6 +1442,35 @@ mod tests {
         for (step, dx, dy) in SAMPLING {
             let panels = guide_panels(&sampled(&frame, step, dx, dy));
             check_position(panels.skills, frame.dimensions(), [325., 453.], 333., 5.);
+        }
+    }
+
+    #[test]
+    fn small_inventory_caption_matches_its_blended_letters() {
+        use image::imageops::{crop_imm, resize, FilterType};
+        let glyphs = image::load_from_memory(include_bytes!(
+            "../../tests/fixtures/panel-title-glyphs.png"
+        ))
+        .unwrap()
+        .to_luma8();
+        let frame = Frame {
+            left: 0.,
+            width: 334.,
+            close_y: 39.,
+        };
+        // The small title is six pixels high after downsampling. Its strokes
+        // blend with the plaque even at the darkest point of a letter.
+        for (row, expected) in [(2, true), (3, false)] {
+            let mut image = RgbImage::from_pixel(334, 80, Rgb([218, 182, 117]));
+            let source = crop_imm(&glyphs, 0, row * 25, 180, 25).to_image();
+            for (x, y, ink) in resize(&source, 68, 10, FilterType::Triangle).enumerate_pixels() {
+                let pixel = image.get_pixel_mut(133 + x, 35 + y);
+                let shade = (255 - ink[0]).max(134);
+                pixel.0 = pixel
+                    .0
+                    .map(|v| (u16::from(v) * u16::from(shade) / 255) as u8);
+            }
+            assert_eq!(inventory_title(&image, frame), expected);
         }
     }
 
