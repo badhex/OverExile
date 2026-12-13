@@ -249,7 +249,8 @@ capture = """(() => {
  const versionButton=document.querySelector('[data-overexile-version]');
  const reload=document.querySelector('[data-overexile-reload]');
  const versionBanner=document.querySelector('[data-testid=ptr-promo-banner],[data-testid=ptr-active-banner]');
- const reportBug=document.querySelector('[data-overexile-report-bug]');
+ const reportBug=document.querySelector('[data-overexile-control] [data-overexile-report-bug]');
+ const toolbarBug=document.querySelector('[data-overexile-version-controls] [data-overexile-report-bug]');
  const header=document.querySelector('header[data-testid="desk-toolbar"],header.desk-toolbar');
  const importInput=document.querySelector('[data-testid="build-import-textarea"]');
  const importOther=document.querySelector('#fixture-import-other');
@@ -379,6 +380,10 @@ capture = """(() => {
    reloadZone:reload?.closest('[data-testid=pob-character-controls]')?'nostalgia':versionButton?.dataset.overexileVersion,
    updateRequests:window.messages.filter(m=>m.type==='install-update'),
    reportBug:{visible:realVisible(reportBug),hit:realHit(reportBug),rect:r(reportBug),type:reportBug?.type},
+   toolbarBug:{adjacent:!!toolbarBug&&reload?.nextElementSibling===toolbarBug,hit:realHit(toolbarBug),rect:r(toolbarBug),
+     iconOnly:!!toolbarBug?.querySelector('svg[aria-hidden="true"]') && !toolbarBug.textContent.trim(),
+     name:toolbarBug?.getAttribute('aria-label'),title:toolbarBug?.title,
+     actions:window.messages.slice(window.bugStart).filter(m=>['report-bug','reload','install-update'].includes(m.type))},
    reportBugRequests:window.messages.filter(m=>m.type==='report-bug'),
    updateLeaks:['b'.repeat(64),'c'.repeat(64)].some(token=>
      (document.documentElement.outerHTML+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)).includes(token)),
@@ -506,7 +511,8 @@ def parked_items(state):
 OPEN_CONFIG="document.querySelector('[data-overexile-version]').click()"
 TREE_TOGGLE="document.querySelector('[data-overexile-mode-switch]').click()"
 
-REPORT_BUG_SELECTOR="[data-overexile-report-bug]"
+REPORT_BUG_SELECTOR="[data-overexile-control] [data-overexile-report-bug]"
+TOOLBAR_BUG_SELECTOR="[data-overexile-version-controls] [data-overexile-report-bug]"
 REPORT_BUG_BUTTON="document.querySelector("+json.dumps(REPORT_BUG_SELECTOR)+")"
 REPORT_BUG_REQUEST={"type":"report-bug","channel":"a"*64}
 
@@ -1794,6 +1800,7 @@ def update_absent(state, requests=()):
     assert state["updateRequests"]==list(requests) and not state["updateLeaks"],state
 
 def update_ready(state, requests=(), version="0.2.0"):
+    toolbar_bug_location(state)
     assert state["updateCount"]==1 and state["updateVisible"] and state["updateHit"],state
     assert state["updateIsReload"],"The ready offer belongs inside the Reload button beside the version"
     assert state["updateType"]=="button" and state["updateRole"] is None and state["updateDeskView"] is None,state
@@ -1873,6 +1880,19 @@ def reload_location(state):
     assert button["name"]=="Reload OverExile",button
     x,y,w,h=button["rect"]
     assert 16<=w<=32 and covers(state["s"]["rects"],x+w/2,y+h/2) and covers(state["s"]["panel_rects"],x+w/2,y+h/2),button
+    toolbar_bug_location(state)
+
+def toolbar_bug_location(state):
+    bug=state["toolbarBug"]
+    assert bug["adjacent"] and bug["iconOnly"] and bug["hit"],bug
+    assert bug["name"]=="Report an OverExile bug" and bug["title"],bug
+    x,y,w,h=bug["rect"]
+    assert 16<=w<=32 and 0<=x and x+w<=state["s"]["viewport"][0]+1,bug
+    assert all(covers(state["s"][key],x+w/2,y+h/2) for key in ("rects","panel_rects")),bug
+
+def expect_toolbar_reports(state, count):
+    toolbar_bug_location(state)
+    assert state["toolbarBug"]["actions"]==[REPORT_BUG_REQUEST]*count,state["toolbarBug"]
 
 def version_location(state, collapsed=False):
     reload_location(state)
@@ -1947,6 +1967,15 @@ version_checks=[
      localStorage.removeItem('overexile:panel-opacity');
      window.dispatchEvent(new StorageEvent('storage',{key:'overexile:panel-opacity'}));
     """,version_location),
+    ("a scripted bug-icon click leaves the external browser closed",
+     "window.bugStart=window.messages.length;document.querySelector("+json.dumps(TOOLBAR_BUG_SELECTOR)+").click()",
+     lambda s:expect_toolbar_reports(s,0)),
+    ("clicking the bug icon requests one report independently of Reload",
+     "@toolbar-bug-click",lambda s:expect_toolbar_reports(s,1)),
+    ("the keyboard can focus the bug shortcut",
+     "document.querySelector("+json.dumps(TOOLBAR_BUG_SELECTOR)+").focus()",lambda s:expect_toolbar_reports(s,1)),
+    ("Enter on the bug icon requests the same report",
+     "@button-enter",lambda s:expect_toolbar_reports(s,2)),
     ("a synthetic reload click leaves the overlay running",
      "document.querySelector('[data-overexile-reload]').click()",lambda s:expect_reload(s,0)),
     ("a user click beside the version requests one native reload", "@reload-click",lambda s:expect_reload(s,1)),
@@ -2063,7 +2092,7 @@ update_checks=[
      const reload=document.querySelector('[data-overexile-reload]');
      window.__overexile.setUpdateReady('0.2.0','b'.repeat(64));window.__overexile.setUpdateReady('0.3.1','c'.repeat(64));reload.focus()""",
      lambda s:update_ready(s,[UPDATE_REQUEST],"0.3.1")),
-    ("keyboard activation of Reload installs only the current offer", "@reload-enter",
+    ("keyboard activation of Reload installs only the current offer", "@button-enter",
      lambda s:update_ready(s,[UPDATE_REQUEST,REPLACEMENT_REQUEST],"0.3.1")),
     ("clearing a replacement offer restores the ordinary reload button",UPDATE_CLEAR,
      lambda s:(update_absent(s,[UPDATE_REQUEST,REPLACEMENT_REQUEST]),reload_location(s))),
@@ -3538,7 +3567,7 @@ def trusted_input(action,point=None):
     xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
     x11.XFlush.argtypes=[ctypes.c_void_p]
     x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
-    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@reload-enter"):
+    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@button-enter"):
         x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
         x11.XKeysymToKeycode.restype=ctypes.c_uint
         xtst.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
@@ -3553,7 +3582,7 @@ def trusted_input(action,point=None):
                 assert xtst.XTestFakeKeyEvent(dpy,code,pressed,0)
         else:
             view.grab_focus()
-            keysym={"@reload-enter":0xff0d,"@guide-help-key":0xff0d,"@escape":0xff1b,"@guide-help-escape":0xff1b}.get(action,0xFFC5)
+            keysym={"@button-enter":0xff0d,"@guide-help-key":0xff0d,"@escape":0xff1b,"@guide-help-escape":0xff1b}.get(action,0xFFC5)
             key=x11.XKeysymToKeycode(dpy,keysym)
             assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
             assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
@@ -3597,12 +3626,12 @@ def check(index):
     if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width", "@update-wide"):
         app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":UPDATE_TEST_WIDTH,"@update-wide":1440}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@import-toggle-click","@report-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click","@consent-decline","@consent-allow","@popup-dismiss","@popup-retry") or action.startswith("@guide-url:"):
+    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@import-toggle-click","@report-bug-click","@toolbar-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click","@consent-decline","@consent-allow","@popup-dismiss","@popup-retry") or action.startswith("@guide-url:"):
         setup=""
         if action.startswith("@guide-url:"):
             setup="const url=document.querySelector('#overexile-guide-url');url.value="+json.dumps(action.removeprefix("@guide-url:"))+";url.dispatchEvent(new Event('input',{bubbles:true}));"
             action="@moba-load"
-        selector={"@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,
+        selector={"@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,"@toolbar-bug-click":TOOLBAR_BUG_SELECTOR,
                   "@moba-load":"[data-overexile-guide-load]","@moba-full":"[data-overexile-guide-full]","@moba-single":"[data-overexile-guide-create]",
                   "@items-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-items]",
                   "@skills-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-skills]",
@@ -3629,7 +3658,7 @@ def check(index):
             except Exception as exc:
                 return fail(exc)
         view.evaluate_javascript("(()=>{const p=e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]};return JSON.stringify([p(document.querySelector("+json.dumps(IMPORT_TOGGLE)+")),p(document.querySelector('#fixture-import-other'))]);})()",-1,None,None,None,located)
-    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@reload-enter"):
+    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@button-enter"):
         trusted_input(action)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
     else:

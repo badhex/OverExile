@@ -1044,7 +1044,7 @@ html[data-overexile-camera-hold] [data-overexile-plan-piece] { cursor: wait !imp
   font: 12px/1.35 system-ui, sans-serif !important; pointer-events: auto !important;
 }
 html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: block !important; }
-[data-overexile-mode-switch], [data-overexile-version], [data-overexile-reload], [data-overexile-restore], [data-overexile-control] button {
+[data-overexile-mode-switch], [data-overexile-version], [data-overexile-reload], [data-overexile-report-bug], [data-overexile-restore], [data-overexile-control] button {
   box-sizing: border-box !important; margin: 0 !important; white-space: nowrap !important;
   color: var(--se-ink-2, var(--color-ink-secondary, ButtonText)) !important;
   background: var(--se-surface-solid, var(--panel-solid, ButtonFace)) !important;
@@ -1067,7 +1067,7 @@ html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: blo
 [data-overexile-version-controls] {
   display: inline-flex; flex: none; align-items: center; gap: 3px;
 }
-[data-overexile-reload] {
+[data-overexile-reload], [data-overexile-version-controls] > [data-overexile-report-bug] {
   display: inline-grid; place-items: center; flex: none; width: 24px; height: 22px;
   padding: 0; font: 16px/1 system-ui, sans-serif !important;
 }
@@ -1109,7 +1109,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   order: 1 !important; flex: 1 0 100% !important; justify-content: center !important;
   background: transparent !important; border-color: transparent !important;
 }
-[data-overexile-version]:hover, [data-overexile-reload]:hover, [data-overexile-control] button:hover {
+:is([data-overexile-version],[data-overexile-reload],[data-overexile-report-bug]):hover, [data-overexile-control] button:hover {
   background: var(--bg-hover, var(--se-surface-raised, ButtonFace)) !important;
 }
 [data-overexile-control] button[aria-pressed="true"] {
@@ -1117,7 +1117,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   border-color: var(--accent, var(--se-accent-ink, Highlight)) !important;
   color: var(--se-selected-ink, var(--color-ink, ButtonText)) !important;
 }
-[data-overexile-version]:focus-visible, [data-overexile-reload]:focus-visible, [data-overexile-control] button:focus-visible,
+:is([data-overexile-version],[data-overexile-reload],[data-overexile-report-bug]):focus-visible, [data-overexile-control] button:focus-visible,
 [data-overexile-restore]:focus-visible {
   outline: 2px solid var(--accent, Highlight) !important; outline-offset: 2px !important;
 }
@@ -2919,6 +2919,18 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     }
   }
 
+  function reportBugButton() {
+    const button=doc.createElement('button');
+    button.type='button';
+    button.setAttribute('data-overexile-report-bug','');
+    button.title='Open the OverExile bug-report form in your browser';
+    button.addEventListener('click',event=>{
+      event.stopPropagation();
+      if (event.isTrusted && visible(button,[win.innerWidth,win.innerHeight],true)) post({type:'report-bug'});
+    });
+    return button;
+  }
+
   function refreshReloadButton() {
     if (!reloadButton) return;
     if (reloadButton.hasAttribute('data-overexile-update-ready')!==!!readyUpdate) {
@@ -2970,7 +2982,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     compactVersionStrip=compact;
     if (compact) {
       // The entire collapsed revision strip is a site button. Reserve
-      // space for the two adjacent overlay buttons without nesting them in the site button.
+      // space for our controls alongside the site's button.
       if (compact.nextElementSibling!==versionControls) {
         reloadButton.removeAttribute('data-overexile-update-compact');
         compact.after(versionControls);
@@ -3006,7 +3018,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       setCss(notice,'--oe-notice-top',Math.max(12,(rawRect(layout.header)?.bottom || 0) + 6) + 'px');
     }
     if (readyUpdate && reloadButton?.isConnected) {
-      const r=rawRect(reloadButton);
+      const r=rawRect(versionControls);
       if (r && (r.left<0 || r.right>viewport[0]))
         setAttr(reloadButton,'data-overexile-update-compact','');
     }
@@ -3078,6 +3090,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       build.tree_version,build.ascendancy||'',build.nodes,build.weapon_sets]) : '';
   }
 
+  function svg(tag,attributes={}) {
+    const element=doc.createElementNS('http://www.w3.org/2000/svg',tag);
+    for (const [key,value] of Object.entries(attributes)) element.setAttribute(key,String(value));
+    return element;
+  }
+
   function renderAscendancyGuide() {
     if (!ascendancyGuideSection) return;
     const guide=ascendancyGuide;
@@ -3091,11 +3109,6 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const warning=doc.createElement('div');
     warning.setAttribute('data-overexile-ascendancy-warning','');
     warning.textContent='Reference only — the in-game ascendancy is not matched. Other ascendancies can have different passives and bonuses.';
-    const svg=(tag,attributes={})=>{
-      const element=doc.createElementNS('http://www.w3.org/2000/svg',tag);
-      for (const [key,value] of Object.entries(attributes)) element.setAttribute(key,String(value));
-      return element;
-    };
     const map=svg('svg',{viewBox:'0 0 100 100',role:'img','aria-label':'Planned ascendancy locations, not actual allocations'});
     for (const path of guide.paths) {
       map.append(svg('polyline',{
@@ -4484,11 +4497,19 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
             !visible(reloadButton,[win.innerWidth,win.innerHeight],true)) return;
         post(readyUpdate ? {type:'install-update',token:readyUpdate.token} : {type:'reload'});
       });
-      reloadButton.addEventListener('keydown',event=>{
+      const bug=reportBugButton();
+      bug.setAttribute('aria-label','Report an OverExile bug');
+      const icon=svg('svg',{viewBox:'0 0 24 24',width:15,height:15,fill:'none',stroke:'currentColor',
+        'stroke-width':2,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':true,focusable:false});
+      icon.append(svg('path',{d:'M7 3l2 3 M17 3l-2 3 M8 10V9a4 4 0 0 1 8 0v1 '+
+        'M7 10h10v5a5 5 0 0 1-10 0z M12 10v10 '+
+        'M3 8l4 3 M3 14h4 M3 20l4-3 M21 8l-4 3 M21 14h-4 M21 20l-4-3'}));
+      bug.append(icon);
+      versionControls.addEventListener('keydown',event=>{
         if (['Enter',' ','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key))
           event.stopPropagation();
       });
-      versionControls.append(versionButton,reloadButton);
+      versionControls.append(versionButton,reloadButton,bug);
     }
     if (!modeSwitch) {
       modeSwitch=doc.createElement('button');
@@ -4527,12 +4548,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       configLink.setAttribute('aria-controls',controls.id);
       configLink.addEventListener('click',openConfig);
       configOption=new win.Option('OverExile','overexile');
-      const reportBug=doc.createElement('button');
-      reportBug.type='button';reportBug.setAttribute('data-overexile-report-bug','');
-      reportBug.textContent='Report bug';reportBug.title='Open the OverExile bug-report template in your browser';
-      reportBug.addEventListener('click',event=>{
-        if (event.isTrusted && visible(reportBug,[win.innerWidth,win.innerHeight],true)) post({type:'report-bug'});
-      });
+      const reportBug=reportBugButton();
+      reportBug.textContent='Report bug';
       allocatedToggle=doc.createElement('button');
       allocatedToggle.type='button';allocatedToggle.setAttribute('data-overexile-show-allocated','');
       allocatedToggle.textContent='Show allocated';allocatedToggle.title='Show matching nodes and connections';
