@@ -51,7 +51,7 @@ struct Schedule {
     last_opening: u64,
     game_dragging: bool,
     planner_dragging: bool,
-    corner_hidden: bool,
+    edge_pan_hidden: bool,
     camera_epoch: u64,
 }
 
@@ -68,7 +68,7 @@ impl Schedule {
         self.guide_positions = [None; 2];
         self.game_dragging = false;
         self.planner_dragging = false;
-        self.corner_hidden = false;
+        self.edge_pan_hidden = false;
         self.camera_epoch = self.camera_epoch.wrapping_add(1);
     }
 
@@ -108,12 +108,12 @@ impl Schedule {
         }
     }
 
-    fn resume_after_corner(&mut self, target: Target) {
-        if self.target == Some(target) && self.corner_hidden && !self.dragging() {
+    fn resume_after_edge_pan(&mut self, target: Target) {
+        if self.target == Some(target) && self.edge_pan_hidden && !self.dragging() {
             // A capture already in flight, or a cached tree reprojected by
             // the planner, cannot reveal marks from before this new input.
             self.invalidate_camera();
-            self.corner_hidden = false;
+            self.edge_pan_hidden = false;
         }
     }
 
@@ -121,8 +121,8 @@ impl Schedule {
         if self.target != Some(target) {
             return;
         }
-        if self.tree_open && activity.entered_pan_corner {
-            self.corner_hidden = true;
+        if self.tree_open && activity.entered_pan_edge {
+            self.edge_pan_hidden = true;
         }
         if let Some(action) = activity.tree_action {
             let open = action.apply(self.tree_open);
@@ -131,7 +131,7 @@ impl Schedule {
             self.opening = None;
             self.reproject = false;
             self.tree_open = open;
-            self.corner_hidden = open && activity.in_pan_corner;
+            self.edge_pan_hidden = open && activity.at_pan_edge;
             if open {
                 self.last_opening = self.last_opening.wrapping_add(1);
             }
@@ -166,8 +166,8 @@ impl Schedule {
             self.invalidate_camera();
         }
         self.game_dragging = activity.dragging;
-        if (activity.released || activity.wheel) && !activity.corner_blocks_refresh {
-            self.resume_after_corner(target);
+        if (activity.released || activity.wheel) && !activity.edge_blocks_refresh {
+            self.resume_after_edge_pan(target);
         }
         // Either a key or a click can reopen a panel while the last frame
         // still shows the previous tree. Only a known tree pan can settle early.
@@ -237,7 +237,7 @@ impl Schedule {
         }
         if self.deadline().is_none()
             && !self.dragging()
-            && !self.corner_hidden
+            && !self.edge_pan_hidden
             && std::mem::take(&mut self.reproject)
         {
             return CaptureStep::Reproject;
@@ -425,7 +425,7 @@ impl ReleaseCapture {
     pub(super) fn request(&self, target: &GameTarget, wheel: bool) {
         let mut state = self.schedule.lock().unwrap();
         let key = (target.id, target.viewport);
-        state.resume_after_corner(key);
+        state.resume_after_edge_pan(key);
         state.release(key, Instant::now(), wheel);
         self.changed.notify_one();
     }
@@ -490,10 +490,10 @@ impl ReleaseCapture {
         self.changed.notify_one();
     }
 
-    pub(super) fn planner_corner(&self, target: &GameTarget) {
+    pub(super) fn planner_pan_edge(&self, target: &GameTarget) {
         let mut state = self.schedule.lock().unwrap();
         if state.target == Some((target.id, target.viewport)) {
-            state.corner_hidden |= state.tree_open;
+            state.edge_pan_hidden |= state.tree_open;
         }
     }
 
@@ -501,7 +501,7 @@ impl ReleaseCapture {
         frame.tree
             && frame.release_generation.is_some_and(|generation| {
                 let state = self.schedule.lock().unwrap();
-                frame.pan_corner || state.corner_hidden || state.stale_camera(generation)
+                frame.pan_edge || state.edge_pan_hidden || state.stale_camera(generation)
             })
     }
 
@@ -532,7 +532,7 @@ impl ReleaseCapture {
                 }
             }
             state.tree_open = frame.tree;
-            state.corner_hidden = frame.tree && (state.corner_hidden || frame.pan_corner);
+            state.edge_pan_hidden = frame.tree && (state.edge_pan_hidden || frame.pan_edge);
             if let Some(opening) = frame.tree_opening {
                 state.last_opening = state.last_opening.max(opening);
             }
@@ -947,7 +947,7 @@ mod tests {
     }
 
     #[test]
-    fn corner_panning_waits_for_a_new_input_and_its_own_camera() {
+    fn edge_panning_waits_for_a_new_input_and_its_own_camera() {
         let gate = ReleaseCapture::default();
         let target = (
             5,
@@ -974,13 +974,13 @@ mod tests {
         assert_eq!(next(&mut epoch, Duration::ZERO), CaptureStep::Clear);
         tree.release_generation = Some(gate.schedule.lock().unwrap().camera_epoch);
         assert!(gate.accept(epoch, &tree));
-        let corner = ReleaseActivity {
-            entered_pan_corner: true,
-            in_pan_corner: true,
-            corner_blocks_refresh: true,
+        let edge = ReleaseActivity {
+            entered_pan_edge: true,
+            at_pan_edge: true,
+            edge_blocks_refresh: true,
             ..Default::default()
         };
-        activity(corner);
+        activity(edge);
         assert!(gate.hides_passives(&tree));
         assert!(
             gate.accept(epoch, &tree),
@@ -992,19 +992,19 @@ mod tests {
         );
         gate.reproject_tree();
         assert_eq!(next(&mut epoch, PANEL_OPEN_SETTLE), CaptureStep::Wait);
-        // A click at the corner can close the game panel. If it is still open,
+        // A click at the edge can close the game panel. If it is still open,
         // the sampled pointer position keeps its moving projection hidden.
         activity(ReleaseActivity {
-            in_pan_corner: true,
+            at_pan_edge: true,
             released: true,
             ..Default::default()
         });
         tree.release_generation = sample(&mut epoch, PANEL_OPEN_SETTLE);
-        tree.pan_corner = true;
+        tree.pan_edge = true;
         assert!(gate.accept(epoch, &tree));
         activity(ReleaseActivity::default());
         assert_eq!(next(&mut epoch, PANEL_OPEN_SETTLE), CaptureStep::Wait);
-        assert!(gate.hides_passives(&tree), "leaving the corner alone");
+        assert!(gate.hides_passives(&tree), "leaving the edge alone");
         activity(ReleaseActivity {
             wheel: true,
             ..Default::default()
@@ -1015,18 +1015,18 @@ mod tests {
         );
         assert!(gate.hides_passives(&tree), "waiting for zoom to settle");
         tree.release_generation = sample(&mut epoch, ZOOM_SETTLE);
-        tree.pan_corner = false;
+        tree.pan_edge = false;
         assert_eq!(next(&mut epoch, PANEL_OPEN_SETTLE), CaptureStep::Wait);
         assert!(gate.accept(epoch, &tree));
         assert!(!gate.hides_passives(&tree));
-        activity(corner);
+        activity(edge);
         tree.tree = false;
         assert!(
             gate.accept(epoch, &tree),
-            "a close at the corner still updates the UI"
+            "a close at the edge still updates the UI"
         );
         assert!(!gate.hides_passives(&tree));
-        assert!(!gate.schedule.lock().unwrap().corner_hidden);
+        assert!(!gate.schedule.lock().unwrap().edge_pan_hidden);
     }
 
     #[test]

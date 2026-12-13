@@ -1,5 +1,5 @@
 use super::{GameInput, ReleaseActivity, Viewport};
-use crate::platform::in_pan_corner;
+use crate::platform::at_pan_edge;
 use crate::platform::tree_shortcut::{Bindings, ALT, CTRL, SHIFT, SUPER};
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -114,12 +114,12 @@ impl MouseAction {
         // notification. Keep its origin so the very first movement counts.
         let position = [f64::from(point.x), f64::from(point.y)];
         if matches!(self, Self::Move) {
-            // Ordinary hover needs only the coordinate test. Consult window
-            // ownership at a corner so another app or a web control cannot pan.
-            input.activity.observe_pan_corner(
+            // Check window ownership at the edge so only game-owned motion
+            // retires the projection here. The bridge handles planner controls.
+            input.activity.observe_pan_edge(
                 input
                     .pan_view
-                    .is_some_and(|view| in_pan_corner(view, position[0], position[1]))
+                    .is_some_and(|view| at_pan_edge(view, position[0], position[1]))
                     && unsafe { GetForegroundWindow() } == game
                     && mouse_targets_game(game, point),
             );
@@ -255,7 +255,7 @@ impl Monitor {
             .lock()
             .ok()
             .context("Windows input observer stopped")?;
-        input.watch_pan_corners(pan_view);
+        input.watch_pan_edges(pan_view);
         if (input.activity.tree_action.is_some()
             || input.activity.last_guide.is_some()
             || input.activity.dragging

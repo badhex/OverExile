@@ -36,12 +36,12 @@ struct GameInput {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 impl GameInput {
-    fn watch_pan_corners(&mut self, view: Option<Viewport>) {
+    fn watch_pan_edges(&mut self, view: Option<Viewport>) {
         if self.pan_view != view {
             self.pan_view = view;
-            self.activity.entered_pan_corner = false;
-            self.activity.in_pan_corner = false;
-            self.activity.corner_blocks_refresh = false;
+            self.activity.entered_pan_edge = false;
+            self.activity.at_pan_edge = false;
+            self.activity.edge_blocks_refresh = false;
         }
     }
 
@@ -99,7 +99,7 @@ impl GameInput {
     fn take_activity(&mut self) -> ReleaseActivity {
         let current = std::mem::take(&mut self.activity);
         self.activity.dragging = current.dragging;
-        self.activity.in_pan_corner = current.in_pan_corner;
+        self.activity.at_pan_edge = current.at_pan_edge;
         current
     }
 }

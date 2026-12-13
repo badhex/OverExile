@@ -1,5 +1,5 @@
 use crate::platform::tree_shortcut::{Bindings, ALT, CTRL, SHIFT, SUPER};
-use crate::platform::{in_pan_corner, ReleaseActivity};
+use crate::platform::{at_pan_edge, ReleaseActivity};
 use anyhow::{ensure, Context, Result};
 use overexile::overlay::Viewport;
 use std::collections::{HashMap, HashSet};
@@ -66,7 +66,7 @@ struct GameListener {
     focused: bool,
     armed: bool,
     pointer_inside: bool,
-    in_pan_corner: bool,
+    at_pan_edge: bool,
     held: HashSet<(xinput::DeviceId, u32)>,
     keys: HashSet<(xinput::DeviceId, u32)>,
     keymap: Vec<u32>,
@@ -250,7 +250,7 @@ impl GameListener {
             focused: focus == window,
             armed: false,
             pointer_inside: under_pointer == window,
-            in_pan_corner: false,
+            at_pan_edge: false,
             held: HashSet::new(),
             keys: HashSet::new(),
             keymap,
@@ -298,7 +298,7 @@ impl GameListener {
         pan_view: Option<Viewport>,
     ) -> Result<ReleaseActivity> {
         let mut activity = ReleaseActivity {
-            in_pan_corner: pan_view.is_some() && self.in_pan_corner,
+            at_pan_edge: pan_view.is_some() && self.at_pan_edge,
             ..Default::default()
         };
         let mut devices_changed = false;
@@ -308,10 +308,10 @@ impl GameListener {
         let mut pending_motion: Option<bool> = None;
         let resolve_position =
             |activity: &mut ReleaseActivity, pending: &mut Option<bool>, view, x, y| {
-                let inside = in_pan_corner(view, f64::from(x) / 65536., f64::from(y) / 65536.);
-                activity.observe_pan_corner(inside);
+                let inside = at_pan_edge(view, f64::from(x) / 65536., f64::from(y) / 65536.);
+                activity.observe_pan_edge(inside);
                 if pending.take() == Some(true) {
-                    activity.corner_blocks_refresh = false;
+                    activity.edge_blocks_refresh = false;
                 }
             };
         while let Some(event) = self.connection.poll_for_event()? {
@@ -346,11 +346,11 @@ impl GameListener {
                     self.pointer_inside = e.response_type == xproto::ENTER_NOTIFY_EVENT;
                     pending_motion = None;
                     let point = (i32::from(e.root_x), i32::from(e.root_y));
-                    activity.observe_pan_corner(
+                    activity.observe_pan_edge(
                         self.focused
                             && self.pointer_inside
                             && pan_view.is_some_and(|view| {
-                                in_pan_corner(view, f64::from(e.root_x), f64::from(e.root_y))
+                                at_pan_edge(view, f64::from(e.root_x), f64::from(e.root_y))
                             }),
                     );
                     if self.pointer_inside {
@@ -536,7 +536,7 @@ impl GameListener {
             self.update_seat()?;
         }
         activity.dragging = self.dragging;
-        self.in_pan_corner = activity.in_pan_corner;
+        self.at_pan_edge = activity.at_pan_edge;
         Ok(activity)
     }
 }
@@ -914,37 +914,44 @@ mod tests {
         };
         motion(40, 40)?;
         assert_eq!(observe(&mut input, Some(game))?, idle, "hover");
-        for (x, y) in [(0, 0), (159, 0), (0, 139), (159, 139)] {
+        for (x, y) in [
+            (0, 70),
+            (80, 0),
+            (159, 70),
+            (80, 139),
+            (0, 0),
+            (159, 0),
+            (0, 139),
+            (159, 139),
+        ] {
             motion(x, y)?;
             let entry = observe(&mut input, Some(game))?;
             assert!(
-                entry.entered_pan_corner && entry.in_pan_corner,
-                "corner {x},{y}: {entry:?}"
+                entry.entered_pan_edge && entry.at_pan_edge,
+                "edge {x},{y}: {entry:?}"
             );
             assert!(!entry.released && !entry.wheel && !entry.drag_started);
             assert!(
-                !observe(&mut input, Some(game))?.entered_pan_corner,
+                !observe(&mut input, Some(game))?.entered_pan_edge,
                 "parked pointer"
             );
             motion(40, 40)?;
-            assert_eq!(observe(&mut input, Some(game))?, idle, "leaving a corner");
+            assert_eq!(observe(&mut input, Some(game))?, idle, "leaving an edge");
         }
         motion(159, 70)?;
-        assert_eq!(observe(&mut input, Some(game))?, idle, "middle of an edge");
-        motion(159, 139)?;
         motion(40, 40)?;
         let visit = observe(&mut input, Some(game))?;
-        assert!(visit.entered_pan_corner && !visit.in_pan_corner && !visit.released);
-        motion(159, 139)?;
+        assert!(visit.entered_pan_edge && !visit.at_pan_edge && !visit.released);
+        motion(80, 139)?;
         motion(40, 40)?;
         click(1)?;
         let after = observe(&mut input, Some(game))?;
-        assert!(after.entered_pan_corner && after.released && !after.corner_blocks_refresh);
+        assert!(after.entered_pan_edge && after.released && !after.edge_blocks_refresh);
         click(1)?;
-        motion(159, 139)?;
+        motion(0, 70)?;
         motion(40, 40)?;
         let before = observe(&mut input, Some(game))?;
-        assert!(before.entered_pan_corner && before.released && before.corner_blocks_refresh);
+        assert!(before.entered_pan_edge && before.released && before.edge_blocks_refresh);
         send(BUTTON_PRESS_EVENT, 1)?;
         motion(40, 40)?;
         assert_eq!(observe(&mut input, Some(game))?, idle, "stationary press");

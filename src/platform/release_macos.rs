@@ -1,5 +1,5 @@
 use super::{GameInput, ReleaseActivity, Viewport};
-use crate::platform::in_pan_corner;
+use crate::platform::at_pan_edge;
 use crate::platform::tree_shortcut::{Bindings, ALT, CTRL, SHIFT, SUPER};
 use anyhow::{ensure, Context, Result};
 use objc2_app_kit::NSRunningApplication;
@@ -132,10 +132,10 @@ impl TapState {
             return;
         }
         let p = CGEvent::location(Some(event));
-        input.activity.observe_pan_corner(
+        input.activity.observe_pan_edge(
             input
                 .pan_view
-                .is_some_and(|view| in_pan_corner(view, p.x, p.y)),
+                .is_some_and(|view| at_pan_edge(view, p.x, p.y)),
         );
         self.input.set(input);
         if kind == CGEventType::MouseMoved {
@@ -311,7 +311,7 @@ impl Monitor {
 
     pub(super) fn take_activity(&self, pan_view: Option<Viewport>) -> Result<ReleaseActivity> {
         let mut input = self.state.input.get();
-        input.watch_pan_corners(pan_view);
+        input.watch_pan_edges(pan_view);
         self.state.input.set(input);
         while CFRunLoop::run_in_mode(Some(&self.mode), 0.0, true)
             == CFRunLoopRunResult::HandledSource
@@ -326,7 +326,7 @@ impl Monitor {
             || input.activity.released
             || input.activity.wheel
             || input.activity.drag_started
-            || input.activity.entered_pan_corner
+            || input.activity.entered_pan_edge
         {
             self.window.is_focused()?
         } else if input.buttons == 0 {

@@ -567,10 +567,10 @@ pub(super) fn run(
                                 }
                             }
                         }
-                        Message::PanCorner => {
+                        Message::PanEdge => {
                             if visible && !authenticating && !native_dialog {
                                 if let Some(target) = frame.target.as_ref() {
-                                    releases.planner_corner(target);
+                                    releases.planner_pan_edge(target);
                                 }
                             }
                         }

@@ -194,7 +194,7 @@ struct FrameUpdate {
     captured_at: Instant,
     release_generation: Option<u64>,
     // The game can continue panning while the pointer rests here after a release.
-    pan_corner: bool,
+    pan_edge: bool,
     size: (u32, u32),
     surface: TreeSurface,
     // Fraction of the game window, sampled only while a native tree tooltip is visible.
@@ -222,7 +222,7 @@ impl FrameUpdate {
             guide_cutouts: Vec::new(),
             captured_at: Instant::now(),
             release_generation: None,
-            pan_corner: false,
+            pan_edge: false,
             size: (0, 0),
             surface: TreeSurface::default(),
             tooltip_pointer: None,
@@ -943,8 +943,8 @@ fn sample_game(
     };
     let pointer = tree.then(|| c.pointer_in_game(&frame.target)).flatten();
     let view = frame.target.viewport;
-    let pan_corner = pointer.is_some_and(|[x, y]| {
-        platform::in_pan_corner(
+    let pan_edge = pointer.is_some_and(|[x, y]| {
+        platform::at_pan_edge(
             view,
             f64::from(view.x) + x * f64::from(view.width),
             f64::from(view.y) + y * f64::from(view.height),
@@ -964,7 +964,7 @@ fn sample_game(
         size,
         surface,
         tooltip_pointer,
-        pan_corner,
+        pan_edge,
         release_generation: Some(camera_epoch),
         ..FrameUpdate::absent(false)
     };
@@ -1984,10 +1984,10 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     }
                 }
             }
-            Event::UserEvent(UserEvent::Website(Message::PanCorner)) => {
+            Event::UserEvent(UserEvent::Website(Message::PanEdge)) => {
                 if visible && authentication.is_none() {
                     if let Some((gate, target)) = releases.as_ref().zip(frame.target.as_ref()) {
-                        gate.planner_corner(target);
+                        gate.planner_pan_edge(target);
                     }
                 }
             }

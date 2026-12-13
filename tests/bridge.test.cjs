@@ -114,23 +114,29 @@ test('only a drag starting on a tree surface hides highlights; mouse-up ends it 
   assert.deepEqual(sent.slice(3), ['hide','end']);
 });
 
-test('planner chrome reports native tree corners on trusted mouse crossings', () => {
-  const listeners = {}, seen = [];
+test('planner chrome reports trusted entry anywhere along the four game edges', () => {
+  const listeners = {};
   const win = {innerWidth:1600, innerHeight:900, addEventListener(type, cb) { listeners[type]=cb; }};
-  let open=false;
-  load().listenForPanCorners(win, () => open, () => seen.push('corner'));
+  let open=false, entries=0;
+  load().listenForPanEdges(win, () => open, () => { entries++; });
   const move=(clientX,clientY,fields={})=>listeners.pointermove(
     {clientX,clientY,isTrusted:true,pointerType:'mouse',...fields});
-  move(0,0);
+  move(0,450);
   open=true;
-  move(0,450); move(800,0); move(1600,0); move(-1,0);
-  move(0,0,{isTrusted:false}); move(0,0,{pointerType:'touch'});
-  assert.deepEqual(seen, []);
-  for (const [x,y] of [[0,0],[1599,0],[0,899],[1599,899]]) {
-    move(x,y); move(x,y);
-    listeners.pointerout({isTrusted:true,pointerType:'mouse',relatedTarget:null});
+  move(9,450); move(800,9); move(1590,450); move(800,890);
+  move(1600,450); move(-1,450); move(800,900); move(800,-1);
+  move(0,450,{isTrusted:false}); move(800,0,{pointerType:'touch'});
+  assert.equal(entries,0);
+  for (const [x,y] of [[8,450],[800,8],[1591,450],[800,891],[0,0],[1599,0],[0,899],[1599,899]]) {
+    move(x,y); move(x,y); move(800,450);
   }
-  assert.deepEqual(seen, ['corner','corner','corner','corner']);
+  assert.equal(entries,8);
+  // Sliding along an edge or around a corner is still the same visit.
+  move(0,450); move(0,899); move(800,899);
+  assert.equal(entries,9);
+  listeners.pointerout({isTrusted:true,pointerType:'mouse',relatedTarget:null});
+  move(1599,450);
+  assert.equal(entries,10);
 });
 
 test('only valid saved highlight colors override their individual defaults', () => {
