@@ -1,5 +1,5 @@
 use super::{platform, FrameUpdate, Game, GameTarget, TargetMonitor, Viewport};
-use platform::ReleaseActivity;
+use platform::{tree_shortcut::BindingSettings, ReleaseActivity};
 use std::{
     sync::{Arc, Condvar, Mutex},
     thread,
@@ -23,6 +23,14 @@ pub(super) enum CaptureStep {
     Sample { target: Target, camera_epoch: u64 },
 }
 
+#[derive(Clone, Copy)]
+struct TreeHint {
+    open: bool,
+    generation: u64,
+    opening: u64,
+    at: Instant,
+}
+
 #[derive(Default)]
 struct Schedule {
     closed: bool,
@@ -34,6 +42,8 @@ struct Schedule {
     // Holding the first deadline keeps repeated input from postponing it forever.
     opening: Option<(Instant, Instant)>,
     tree_open: bool,
+    hint: Option<TreeHint>,
+    last_opening: u64,
     game_dragging: bool,
     planner_dragging: bool,
     camera_epoch: u64,
@@ -46,6 +56,7 @@ impl Schedule {
         self.opening = None;
         self.reproject = false;
         self.tree_open = false;
+        self.hint = None;
         self.game_dragging = false;
         self.planner_dragging = false;
         self.camera_epoch = self.camera_epoch.wrapping_add(1);
@@ -90,6 +101,23 @@ impl Schedule {
     fn game_input(&mut self, target: Target, activity: ReleaseActivity, now: Instant) {
         if self.target != Some(target) {
             return;
+        }
+        if let Some(action) = activity.tree_action {
+            let open = action.apply(self.tree_open);
+            self.camera_epoch = self.camera_epoch.wrapping_add(1);
+            self.due = None;
+            self.opening = None;
+            self.reproject = false;
+            self.tree_open = open;
+            if open {
+                self.last_opening = self.last_opening.wrapping_add(1);
+            }
+            self.hint = Some(TreeHint {
+                open,
+                generation: self.camera_epoch,
+                opening: self.last_opening,
+                at: now,
+            });
         }
         let ending_drag = self.game_dragging || activity.drag_started;
         if activity.drag_started || (activity.dragging && !self.game_dragging) {
@@ -183,7 +211,11 @@ impl Drop for ReleaseSession {
 }
 
 impl ReleaseCapture {
-    pub(super) fn start(game: Game, monitor: TargetMonitor) -> ReleaseSession {
+    pub(super) fn start(
+        game: Game,
+        monitor: TargetMonitor,
+        mut bindings: BindingSettings,
+    ) -> ReleaseSession {
         eprintln!("Input-triggered capture enabled. Release a key or mouse button, or turn the wheel in the game or overlay, to refresh the guides.");
         let releases = Arc::new(Self::default());
         let owner = Arc::downgrade(&releases);
@@ -195,12 +227,7 @@ impl ReleaseCapture {
                 if releases.schedule.lock().unwrap().closed {
                     break;
                 }
-                let target = monitor.lock().ok().and_then(|m| {
-                    if m.locked || m.observed_at.elapsed() >= Duration::from_millis(550) {
-                        return None;
-                    }
-                    m.target.as_ref().filter(|t| t.game == game).cloned()
-                });
+                let target = super::preload_target(&monitor, game);
                 let key = target.as_ref().map(|t| (t.id, t.viewport));
                 if releases.schedule.lock().unwrap().observe(key) {
                     releases.changed.notify_one();
@@ -211,12 +238,16 @@ impl ReleaseCapture {
                         input = Some(platform::ReleaseInput::new()?);
                     }
                     if let Some(source) = input.as_mut() {
-                        let activity = source.poll(target.as_ref().map(|t| t.id))?;
+                        let activity = source.poll(
+                            target.as_ref().map(|t| t.id),
+                            bindings.current(Instant::now()),
+                        )?;
                         if let Some(key) = key {
                             let mut state = releases.schedule.lock().unwrap();
                             let was_dragging = state.game_dragging;
                             state.game_input(key, activity, Instant::now());
-                            if activity.released
+                            if activity.tree_action.is_some()
+                                || activity.released
                                 || activity.wheel
                                 || activity.drag_started
                                 || was_dragging != activity.dragging
@@ -248,12 +279,49 @@ impl ReleaseCapture {
         ReleaseSession(releases)
     }
 
+    /// Show the prepared browser on key-down. Only measured frames carry camera,
+    /// allocation or tooltip evidence. The corresponding sample settles the hint.
+    pub(super) fn preview(
+        &self,
+        target: Option<&GameTarget>,
+        measured: &FrameUpdate,
+    ) -> Option<FrameUpdate> {
+        let mut state = self.schedule.lock().unwrap();
+        let hint = state.hint?;
+        if measured
+            .release_generation
+            .is_some_and(|g| g >= hint.generation)
+            && measured.captured_at >= hint.at
+        {
+            state.hint = None;
+            return None;
+        }
+        let target = target.filter(|t| state.target == Some((t.id, t.viewport)))?;
+        Some(FrameUpdate {
+            target: Some(target.clone()),
+            tree: hint.open,
+            tree_opening: hint.open.then_some(hint.opening),
+            captured_at: hint.at,
+            release_generation: Some(hint.generation),
+            ..FrameUpdate::absent(false)
+        })
+    }
+
     pub(super) fn request(&self, target: &GameTarget, wheel: bool) {
         self.schedule
             .lock()
             .unwrap()
             .release((target.id, target.viewport), Instant::now(), wheel);
         self.changed.notify_one();
+    }
+
+    pub(super) fn expected_opening(&self, generation: u64) -> Option<u64> {
+        self.schedule
+            .lock()
+            .unwrap()
+            .hint
+            .filter(|h| h.open && h.generation == generation)
+            .map(|h| h.opening)
     }
 
     pub(super) fn reproject_tree(&self) {
@@ -284,6 +352,9 @@ impl ReleaseCapture {
     pub(super) fn accept(&self, epoch: u64, frame: &FrameUpdate) -> bool {
         let mut state = self.schedule.lock().unwrap();
         if state.epoch != epoch
+            || state
+                .hint
+                .is_some_and(|h| frame.release_generation.is_some_and(|g| g < h.generation))
             || ((frame.tree || state.tree_open)
                 && frame
                     .release_generation
@@ -291,7 +362,12 @@ impl ReleaseCapture {
         {
             return false;
         }
-        state.tree_open = frame.tree;
+        if frame.release_generation.is_some() || state.hint.is_none() {
+            state.tree_open = frame.tree;
+            if let Some(opening) = frame.tree_opening {
+                state.last_opening = state.last_opening.max(opening);
+            }
+        }
         true
     }
 
@@ -318,6 +394,89 @@ impl ReleaseCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortcut_presents_warm_panels_before_key_up_and_escape_discards_the_old_camera() {
+        use platform::tree_shortcut::TreeAction;
+        let gate = ReleaseCapture::default();
+        let target = GameTarget {
+            id: 14,
+            game: Game::Poe2,
+            focused: true,
+            viewport: Viewport {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
+        };
+        let key = (target.id, target.viewport);
+        let now = Instant::now();
+        let mut measured = FrameUpdate::absent(false);
+        let mut epoch = 0;
+        let press = |action| ReleaseActivity {
+            tree_action: Some(action),
+            ..Default::default()
+        };
+        {
+            let mut s = gate.schedule.lock().unwrap();
+            s.observe(Some(key));
+            assert_eq!(s.next(&mut epoch, now), CaptureStep::Clear);
+            s.game_input(key, press(TreeAction::Toggle), now);
+            assert_eq!(s.next(&mut epoch, now), CaptureStep::Wait);
+        }
+        let open = gate.preview(Some(&target), &measured).unwrap();
+        assert!(open.tree && open.registration.is_none() && open.nodes.is_empty());
+        assert!(gate.preview(None, &measured).is_none());
+        gate.schedule
+            .lock()
+            .unwrap()
+            .game_input(key, press(TreeAction::Close), now);
+        assert!(!gate.preview(Some(&target), &measured).unwrap().tree);
+        assert!(!gate.accept(epoch, &open));
+        gate.schedule
+            .lock()
+            .unwrap()
+            .game_input(key, press(TreeAction::Toggle), now);
+        let reopened = gate.preview(Some(&target), &measured).unwrap();
+        assert!(reopened.tree_opening > open.tree_opening);
+        let mut state = gate.schedule.lock().unwrap();
+        state.game_input(
+            key,
+            ReleaseActivity {
+                released: true,
+                key_released: true,
+                ..Default::default()
+            },
+            now,
+        );
+        let CaptureStep::Sample { camera_epoch, .. } =
+            state.next(&mut epoch, now + PANEL_OPEN_SETTLE)
+        else {
+            panic!("single release capture")
+        };
+        assert_eq!(
+            state.next(&mut epoch, now + PANEL_OPEN_SETTLE),
+            CaptureStep::Wait
+        );
+        drop(state);
+        measured.release_generation = Some(camera_epoch);
+        measured.captured_at = now + PANEL_OPEN_SETTLE;
+        assert!(gate.accept(epoch, &measured));
+        assert!(gate.preview(Some(&target), &measured).is_none());
+        gate.schedule.lock().unwrap().game_input(
+            key,
+            ReleaseActivity {
+                released: true,
+                ..Default::default()
+            },
+            Instant::now(),
+        );
+        assert!(
+            gate.preview(Some(&target), &measured).is_none(),
+            "mouse needs pixels"
+        );
+    }
 
     #[test]
     fn opening_the_tree_waits_for_a_slow_panel_and_spends_only_the_released_input() {

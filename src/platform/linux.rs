@@ -734,6 +734,15 @@ impl NativeSurface {
         window.set_min_inner_size(Some(size));
         window.set_max_inner_size(Some(size));
         window.set_inner_size(size);
+        // GTK defers normal child allocations until map. Size the realized
+        // browser container while hidden so WebKit can measure the first layout.
+        if !window.gtk_window().is_mapped() {
+            if let Some(container) = window.default_vbox() {
+                container.show_all();
+                let logical = size.to_logical::<i32>(window.scale_factor());
+                container.size_allocate(&gtk::Allocation::new(0, 0, logical.width, logical.height));
+            }
+        }
     }
     pub fn apply_input(&self, window: &Window, regions: &[Rect]) {
         let Some(native) = window.gtk_window().window() else {

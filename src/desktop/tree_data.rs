@@ -85,6 +85,7 @@ fn cached_tree(cache: &Path, export: &TreeExport) -> Result<TreeGraph> {
 
 pub(super) struct PlannerTrees {
     game: Game,
+    default_revision: u32,
     cache: PathBuf,
     loaded: BTreeMap<u32, TreeGeometry>,
     pending: Option<(u32, mpsc::Receiver<Result<TreeGraph>>)>,
@@ -105,14 +106,17 @@ impl PlannerTrees {
             .iter()
             .find(|e| e.game == game && e.revision == revision)
             .expect("each planner has a pinned default tree");
+        // A first-run metadata download must not hold up the browser.
         let initial = match path {
-            Some(path) => read_tree(path, game),
-            None => cached_tree(&cache, export),
+            Some(path) => Some(read_tree(path, game)),
+            None if cache.join(export.filename).is_file() => Some(cached_tree(&cache, export)),
+            None => None,
         };
         // An invalid explicit override should continue to disable native highlighting.
-        let fetch = path.is_none() || initial.is_ok();
+        let fetch = path.is_none() || initial.as_ref().is_some_and(Result::is_ok);
         let mut trees = Self {
             game,
+            default_revision: revision,
             cache,
             loaded: BTreeMap::new(),
             pending: None,
@@ -121,7 +125,8 @@ impl PlannerTrees {
             active: TreeGeometry::default(),
         };
         match initial {
-            Ok(graph) => {
+            None => trees.request(revision),
+            Some(Ok(graph)) => {
                 eprintln!(
                     "Loaded public tree: {} nodes, version {}.",
                     graph.nodes.len(),
@@ -131,7 +136,7 @@ impl PlannerTrees {
                 trees.active = TreeGeometry::new(graph);
                 trees.loaded.insert(version, trees.active.clone());
             }
-            Err(error) => {
+            Some(Err(error)) => {
                 eprintln!("Tree highlighting unavailable: {error:#}");
                 trees
                     .retry
@@ -168,10 +173,12 @@ impl PlannerTrees {
                 }
             }
         }
-        let Some(build) = selection.filter(|s| s.game == self.game) else {
-            return false;
+        let build = selection.filter(|s| s.game == self.game);
+        let version = match build {
+            Some(build) => build.tree_version,
+            None if self.active.graph.is_none() => self.default_revision,
+            None => return false,
         };
-        let version = build.tree_version;
         if self
             .active
             .graph
@@ -187,7 +194,7 @@ impl PlannerTrees {
             frame.clear_tree_geometry();
             eprintln!(
                 "Using planner tree revision {version} ({} planned nodes).",
-                build.nodes.len()
+                build.map_or(0, |s| s.nodes.len())
             );
             return true;
         }
@@ -249,11 +256,35 @@ mod tests {
     }
 
     #[test]
+    fn first_download_can_finish_before_a_build_is_selected() {
+        let (send, receive) = mpsc::channel();
+        let mut trees = PlannerTrees {
+            game: Game::Poe2,
+            default_revision: 5,
+            cache: PathBuf::new(),
+            loaded: BTreeMap::new(),
+            active: TreeGeometry::default(),
+            fetch: false,
+            pending: Some((5, receive)),
+            retry: BTreeMap::new(),
+        };
+        let frames = new_frames(trees.active.clone());
+        let mut frame = FrameUpdate::absent(false);
+        let mut planning = PlanningState::new(trees.active.world.clone());
+        assert!(!trees.follow(None, &frames, &mut frame, &mut planning));
+        send.send(Ok(graph(5, 10))).unwrap();
+        assert!(trees.follow(None, &frames, &mut frame, &mut planning));
+        assert_eq!(frames.tree().1.world[0].id, 10);
+        assert!(!trees.follow(None, &frames, &mut frame, &mut planning));
+    }
+
+    #[test]
     fn converted_draft_switches_capture_and_discards_late_frames() {
         let legacy = TreeGeometry::new(graph(5, 10));
         let (send, receive) = mpsc::channel();
         let mut trees = PlannerTrees {
             game: Game::Poe2,
+            default_revision: 5,
             cache: PathBuf::new(),
             loaded: BTreeMap::from([(5, legacy.clone())]),
             active: legacy.clone(),

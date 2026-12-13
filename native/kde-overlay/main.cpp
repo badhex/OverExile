@@ -246,6 +246,8 @@ public:
         format.setAlphaBufferSize(8);
         setFormat(format);
         setColor(overlay ? QColor(Qt::transparent) : QColor(12, 15, 21));
+        if (overlay)
+            setProperty("_q_showWithoutActivating", true); // QWindow equivalent of WA_ShowWithoutActivating on X11.
         setTitle(QStringLiteral("OverExile"));
         setMinimumSize(QSize(1, 1));
         setResizeMode(QQuickView::SizeRootObjectToView);
@@ -1175,14 +1177,26 @@ private:
         // layer surfaces mapped with no pixels, pointer input, keyboard or
         // global hotkey. This avoids KWin window-add/remove animations and
         // Chromium/scenegraph recreation on every tree/focus transition.
-        // Ordinary (non-layer) windows retain their normal visibility.
-        const bool mapped = shell_ ? configured_ : (visible_ && !authenticationActive_);
+        const bool show = visible_ && !authenticationActive_ && !focusResetPending_;
+        // Chromium on X11 has a zero-size viewport until its first expose.
+        // A transparent, unmanaged warm-up surface can render the hidden page
+        // without entering the taskbar, taking focus or receiving game input.
+        const bool warm = !shell_ && !plannerOnly_ && configured_ && !show && !focusResetPending_;
+        if (warm != warmingBrowser_) {
+            window_->hide();
+            const auto flags = Qt::FramelessWindowHint | Qt::Window;
+            window_->setFlags(warm ? flags | Qt::BypassWindowManagerHint | Qt::WindowDoesNotAcceptFocus
+                                          | Qt::WindowTransparentForInput : flags);
+            window_->setOpacity(warm ? 0.0 : 1.0);
+            warmingBrowser_ = warm;
+        }
+        const bool mapped = shell_ ? configured_ : show;
         if (projection_) {
             if (!ready_ || !visible_ || interactionBlocked())
                 clearProjection();
             projection_->setVisible(mapped);
         }
-        window_->setVisible(mapped && !focusResetPending_);
+        window_->setVisible((mapped || warm) && !focusResetPending_);
         invokeBrowser("nativeKeepActive");
         applyRegions();
         publishFocus();
@@ -1759,6 +1773,7 @@ private:
     QRegion lastVisualRegion_, lastFrameCrops_;
     bool visualInitialized_ = false;
     bool initialized_ = false, configured_ = false, stopping_ = false, plannerOnly_ = false;
+    bool warmingBrowser_ = false;
     bool outputCheckQueued_ = false;
     bool authenticationActive_ = false, navigationPending_ = false;
     bool nativeDialogActive_ = false, nativeDialogCheckQueued_ = false;

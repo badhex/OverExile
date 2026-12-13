@@ -4720,7 +4720,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   function schedule() {
     if (scheduled) return;
     scheduled = true;
-    win.requestAnimationFrame(update);
+    // A hidden native host may suspend animation frames while the planner hydrates.
+    if (doc.hidden) win.setTimeout(update, 50);
+    else win.requestAnimationFrame(update);
   }
 
   Object.defineProperty(win, '__overexile', {
@@ -4761,6 +4763,20 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   if (releaseCapture) {
     // End the drag before reporting the mouse-up that authorizes the new frame.
     listenForTreeDrags(win, active => post({type:'tree-drag',active}));
+    win.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !event.isTrusted || event.repeat || event.defaultPrevented ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !nativeTreeOpening ||
+          editableField(event.target) || editableField(doc.activeElement)) return;
+      const viewport = [win.innerWidth, win.innerHeight];
+      const layout = websiteLayout(viewport);
+      if (!layout.tree || layout.dialog || guideSession ||
+          [...doc.querySelectorAll(GUIDE_MENUS + ',[role="menu"],[role="listbox"]')].some(el => visible(el, viewport))) return;
+      // Check before the site dismisses a menu, then allow it to consume Escape.
+      const opening = nativeTreeOpening;
+      win.setTimeout(() => {
+        if (!event.defaultPrevented && nativeTreeOpening === opening) post({type:'hide'});
+      }, 0);
+    }, {capture:true});
     listenForReleases(win, wheel => { if (liveRoute()) post({type:'input-release',wheel}); });
   }
 

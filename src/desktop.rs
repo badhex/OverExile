@@ -397,6 +397,15 @@ fn start_target_monitor(
     });
     monitor
 }
+// Configure the hidden browser at the game's real size before the first capture.
+fn preload_target(monitor: &TargetMonitor, game: Game) -> Option<GameTarget> {
+    let state = monitor.lock().ok()?;
+    if state.locked || state.observed_at.elapsed() >= Duration::from_millis(550) {
+        return None;
+    }
+    state.target.as_ref().filter(|t| t.game == game).cloned()
+}
+
 fn current_target(monitor: &TargetMonitor, frame: &FrameUpdate) -> (bool, bool, bool) {
     let Ok(observation) = monitor.lock() else {
         return (false, false, true);
@@ -950,6 +959,7 @@ fn start_capture(
         let mut tracker = None::<vision::QuickTracker>;
         let mut previous = None;
         let mut previous_target = None;
+        let mut presented_tree = None;
         let mut cached_tree: Option<(FrameUpdate, Arc<image::RgbImage>)> = None;
         let mut screens = ScreenHistory::new(game);
         let mut panels = vision::GuidePanelTracker::default();
@@ -1033,6 +1043,9 @@ fn start_capture(
                         capture = Some(Capture::new()?);
                     }
                     let c = capture.as_ref().unwrap();
+                    if let Some(opening) = releases.expected_opening(camera_epoch) {
+                        screens.expect_opening(opening);
+                    }
                     let sampled = sample_game(
                         c,
                         target,
@@ -1054,6 +1067,23 @@ fn start_capture(
                 if !surface.can_project() {
                     comparison.reset();
                     return Ok(update);
+                }
+                let opening = update
+                    .target
+                    .as_ref()
+                    .zip(update.tree_opening)
+                    .map(|(target, id)| (target.id, id));
+                if opening.is_some()
+                    && opening != presented_tree
+                    && releases.accept(release_epoch, &update)
+                {
+                    // The measured browser panels are ready before a cold global camera search.
+                    if publish_frame(&mailbox, generation, update.clone()) {
+                        if let Some(proxy) = &wake {
+                            let _ = proxy.send_event(UserEvent::FrameReady);
+                        }
+                    }
+                    presented_tree = opening;
                 }
                 let registration = tracker
                     .as_mut()
@@ -1104,6 +1134,7 @@ fn start_capture(
                 previous_target = None;
             }
             if !frame.tree {
+                presented_tree = None;
                 tracker = None;
                 comparison.reset();
             }
@@ -1625,9 +1656,16 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             ),
         )
     });
-    let releases = target_monitor
-        .as_ref()
-        .map(|monitor| ReleaseCapture::start(game, monitor.clone()));
+    let releases = target_monitor.as_ref().map(|monitor| {
+        ReleaseCapture::start(
+            game,
+            monitor.clone(),
+            platform::tree_shortcut::BindingSettings::new(
+                game,
+                options.planner_dir.as_deref().or(guide_dir.as_deref()),
+            ),
+        )
+    });
     let mut game_switch = GameSwitch::default();
     if !options.planner_only {
         start_capture(
@@ -1637,6 +1675,10 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             Arc::clone(releases.as_ref().unwrap()),
             Some(event_loop.create_proxy()),
         );
+    }
+    #[cfg(target_os = "windows")]
+    if !options.planner_only {
+        platform::windows_overlay::browser_visible(&view, true)?;
     }
     let mut frame = FrameUpdate::absent(false);
     let mut snapshot = None::<Snapshot>;
@@ -1931,13 +1973,16 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     frame = update;
                     frame_dirty = true;
                 }
+                let warm_target = target_monitor.as_ref().and_then(|m| preload_target(m,game));
+                let preview = releases.as_ref().and_then(|gate| gate.preview(warm_target.as_ref(), &frame));
+                let frame = preview.as_ref().unwrap_or(&frame);
                 let mut activity = Activity {
                     game_screen_open: frame.screen_open(),
                     overlay_visible: visible,
                     planner_only: options.planner_only,
                     authenticating: authentication.is_some(),
                     native_dialog: false,
-                    locked: target_monitor.as_ref().is_some_and(|m| current_target(m, &frame).2),
+                    locked: target_monitor.as_ref().is_some_and(|m| current_target(m, frame).2),
                     paused: visibility.paused(),
                     unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
                 };
@@ -2006,13 +2051,15 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
                     .unwrap_or((width, height));
                 if let Some(native) = surface.as_ref() {
-                    if let Some(target) = frame.target.as_ref() {
+                    if let Some(target) = warm_target.as_ref() {
                         let key = (target.id, target.viewport);
                         if configured != Some(key) {
                             // Old shape and markers cannot be reused across viewports.
                             native.apply_input(&window, &[]);
                             invalidate_planning(&view,&mut planning,snapshot.as_ref());
+                            native.follow_game(&window, Some(target));
                             native.configure(&window, target.viewport);
+                            let _ = view.evaluate_script("window.__overexile?.refreshLayout()");
                             configured = Some(key);
                             configured_at = Instant::now();
                             last_regions.clear();
@@ -2023,7 +2070,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     }
                     let (present, active, locked) = target_monitor
                         .as_ref()
-                        .map(|m| current_target(m, &frame))
+                        .map(|m| current_target(m, frame))
                         .unwrap_or((false, false, true));
                     let game_focused=active;
                     let active = active || options.preview || !options.focus_only;
@@ -2045,12 +2092,9 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                             native.set_ready(&window, false);
                             page_ready = false;
                         }
-                        // Wake WebView2 before waiting for its layout heartbeat. Its
-                        // child controller has a visibility lifecycle separate from the HWND.
+                        // Only the host is hidden. Keep its browser controller warm.
                         #[cfg(target_os = "windows")]
-                        if let Err(error) = platform::windows_overlay::browser_visible(&view, desired) {
-                            eprintln!("Could not change planner browser visibility: {error}");
-                        }
+                        if desired { let _ = platform::windows_overlay::browser_visible(&view, true); }
                         native.show(&window, desired);
                         visible = desired;
                         last_regions.clear();
@@ -2072,12 +2116,13 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     if desired && matching_panel && site_layout.request_refresh(snapshot_age) {
                         let _ = view.evaluate_script("window.__overexile?.refreshLayout()");
                     }
-                    let ready = matching_panel && site_layout.established() && configured.is_some()
+                    let ready = matching_panel && site_layout.established()
                         && last_snapshot_at >= configured_at
                         && site_layout.heartbeat_fresh(snapshot_age, page_ready && visible && desired)
                         && snapshot
                             .as_ref()
-                            .is_some_and(|s| overlay::viewport_matches(s, (width, height)));
+                            .zip(configured).is_some_and(|(s, (_, target))|
+                                overlay::viewport_matches(s, platform::logical_viewport(&window, target)));
                     if ready != page_ready {
                         native.set_ready(&window, ready);
                         page_ready = ready;
@@ -2174,9 +2219,9 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     }
                 }
                 planning.set_native_guide_current(guide_sync.current);
-                planning.hide_for_drag(releases.as_ref().is_some_and(|r| r.hides_passives(&frame)));
+                planning.hide_for_drag(releases.as_ref().is_some_and(|r| r.hides_passives(frame)));
                 let commands=planning.tick(snapshot.as_ref(),selection.as_ref(),trees.active.graph.as_deref(),
-                    &frame,dims,visible&&page_ready&&!options.planner_only,frame_dirty);
+                    frame,dims,visible&&page_ready&&!options.planner_only,frame_dirty);
                 for command in commands {
                     match command {
                         HostCommand::Script(script)=>{let _=view.evaluate_script(&script);}

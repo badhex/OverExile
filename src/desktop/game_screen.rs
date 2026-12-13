@@ -124,6 +124,16 @@ impl ScreenHistory {
         self.passives_open = false;
     }
 
+    // A close and reopen can happen entirely between two authorized samples.
+    // Give the confirmed opening the same identity as the keyboard preview.
+    pub fn expect_opening(&mut self, opening: u64) {
+        if opening > self.tree_opening {
+            self.tree_opening = opening - 1;
+            self.open.retain(|screen| *screen != Screen::Passives);
+            self.passives_open = false;
+        }
+    }
+
     pub fn foreground_tree_opening(&self) -> Option<u64> {
         (self.open.last() == Some(&Screen::Passives)).then_some(self.tree_opening)
     }
@@ -226,10 +236,25 @@ impl GuidePresentation {
             let viewport = snapshot.and_then(|s| s.viewport).unwrap_or([1920., 1080.]);
             current.moved_from(previous, viewport)
         });
+        // Opening an already prepared Game tree only changes its opening ID.
+        // Its measured input regions are valid while the browser receives that ID.
+        let prepared_tree = changed
+            && tree_opening.is_some()
+            && self.panel.is_none()
+            && panel.is_none()
+            && snapshot.is_some_and(|s| {
+                s.mode == Mode::Game
+                    && s.tree
+                    && s.game_panel.is_none()
+                    && s.guide_buttons.is_none()
+                    && s.guide_context == self.context
+            });
         if changed {
-            self.changed_at = Some(now);
             self.tree_opening = tree_opening;
-            self.context += 1;
+            if !prepared_tree {
+                self.changed_at = Some(now);
+                self.context += 1;
+            }
         }
         if changed || moved {
             self.panel = panel;
@@ -264,7 +289,7 @@ impl GuidePresentation {
                     "window.__overexile?.setGamePanel({argument},{},{opening})",
                     self.context
                 )),
-                matches && !changed,
+                matches && (!changed || prepared_tree),
             );
         }
         (None, matches)
@@ -341,6 +366,23 @@ mod tests {
         assert_eq!(guide.kind, GuideKind::Inventory);
         assert_eq!(guide.gemcutting_space, None);
         assert!(history.observe(false, GuidePanels::default()).1.is_none());
+    }
+
+    #[test]
+    fn prepared_game_tree_is_ready_during_the_opening_notification() {
+        let now = Instant::now();
+        let ready: Snapshot = serde_json::from_value(serde_json::json!({
+            "mode":"game", "tree":true, "guide_context":0
+        }))
+        .unwrap();
+        let mut host = GuidePresentation::default();
+        let (notify, matching) = host.synchronize(None, Some(1), Some(&ready), now, now);
+        assert!(notify.unwrap().contains("setGamePanel(null,0,1)"));
+        assert!(matching);
+        assert_eq!(
+            host.synchronize(None, Some(1), Some(&ready), now, now),
+            (None, true)
+        );
     }
 
     #[test]

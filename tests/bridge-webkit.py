@@ -3358,6 +3358,21 @@ elif "--camera-sync-only" in sys.argv:
     checks=camera_checks
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
+elif "--passive-shortcut-only" in sys.argv:
+    def hidden(expected):
+        def check_hide(state):
+            assert state["hideSent"] == expected, (state["activeTab"], state["hideSent"])
+        return check_hide
+    checks = [
+        ("prepare the existing Game tree", "window.__overexile.setMode('game');window.__overexile.setGamePanel(null,1,1);document.activeElement.blur()", game),
+        ("bare Escape dismisses the displayed passive tree", "@escape", hidden(True)),
+        ("prepare the site's node search", "window.messages=window.messages.filter(m=>m.type!=='hide');const search=document.createElement('input');document.querySelector('#fixture-tree-search').after(search);search.focus();if(document.activeElement!==search)throw Error('search did not take focus')", hidden(False)),
+        ("the site receives Escape in its node-search field", "@escape", hidden(False)),
+        ("prepare a site dialog", "document.activeElement.blur();document.querySelector('#dialoghost').hidden=false", hidden(False)),
+        ("an open site dialog owns Escape", "@escape", hidden(False)),
+        ("prepare the planner passive tab", "document.querySelector('#dialoghost').hidden=true;window.__overexile.setMode('planner');document.activeElement.blur()", hidden(False)),
+        ("bare Escape also dismisses the planner passive tab", "@escape", hidden(True)),
+    ]
 elif "--native-tree-only" in sys.argv:
     checks=native_tree_checks
 else:
@@ -3407,6 +3422,7 @@ manager.add_script(WebKit2.UserScript.new(
 manager.add_script(WebKit2.UserScript.new(
     seed_script + "window.messages=[];window.__overexileChannel='a'.repeat(64);window.ipc={postMessage(s){window.messages.push(JSON.parse(s));}};" +
     "window.__overexileVersion='4.12.3-dev.2';" +
+    ("window.__overexileReleaseCapture=true;" if "--passive-shortcut-only" in sys.argv else "") +
     ("window.__overexileStartMode='planner';" if "--planner" in sys.argv else "") +
     ("window.__overexileCameraSyncEnabled=true;" if "--camera-sync-only" in sys.argv else ""),
     WebKit2.UserContentInjectedFrames.TOP_FRAME,
@@ -3444,7 +3460,7 @@ def trusted_input(action,point=None):
     xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
     x11.XFlush.argtypes=[ctypes.c_void_p]
     x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
-    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape","@reload-enter"):
+    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@reload-enter"):
         x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
         x11.XKeysymToKeycode.restype=ctypes.c_uint
         xtst.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
@@ -3459,7 +3475,7 @@ def trusted_input(action,point=None):
                 assert xtst.XTestFakeKeyEvent(dpy,code,pressed,0)
         else:
             view.grab_focus()
-            keysym={"@reload-enter":0xff0d,"@guide-help-key":0xff0d,"@guide-help-escape":0xff1b}.get(action,0xFFC5)
+            keysym={"@reload-enter":0xff0d,"@guide-help-key":0xff0d,"@escape":0xff1b,"@guide-help-escape":0xff1b}.get(action,0xFFC5)
             key=x11.XKeysymToKeycode(dpy,keysym)
             assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
             assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
@@ -3534,7 +3550,7 @@ def check(index):
             except Exception as exc:
                 return fail(exc)
         view.evaluate_javascript("(()=>{const p=e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]};return JSON.stringify([p(document.querySelector("+json.dumps(IMPORT_TOGGLE)+")),p(document.querySelector('#fixture-import-other'))]);})()",-1,None,None,None,located)
-    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape","@reload-enter"):
+    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@reload-enter"):
         trusted_input(action)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
     else:

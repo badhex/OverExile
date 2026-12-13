@@ -7,6 +7,7 @@ use overexile::{
 };
 use std::cell::Cell;
 use tao::window::Window;
+pub(crate) mod tree_shortcut;
 
 #[derive(Clone, Debug)]
 pub struct GameTarget {
@@ -18,6 +19,7 @@ pub struct GameTarget {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReleaseActivity {
+    pub(crate) tree_action: Option<tree_shortcut::TreeAction>,
     pub released: bool,
     /// A game-owned key release can close or reopen a panel regardless of the last frame.
     pub key_released: bool,
@@ -91,6 +93,19 @@ pub fn logical_size(window: &Window) -> (f64, f64) {
     let size = window.inner_size();
     let scale = window.scale_factor().max(0.5);
     (size.width as f64 / scale, size.height as f64 / scale)
+}
+
+// CoreGraphics target bounds are in points. X11 and Win32 report client pixels.
+pub fn logical_viewport(window: &Window, viewport: Viewport) -> (f64, f64) {
+    let scale = if cfg!(target_os = "macos") {
+        1.0
+    } else {
+        window.scale_factor()
+    };
+    (
+        f64::from(viewport.width) / scale,
+        f64::from(viewport.height) / scale,
+    )
 }
 
 #[allow(dead_code)]

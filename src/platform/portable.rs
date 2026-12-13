@@ -35,11 +35,12 @@ struct GameInput {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 impl GameInput {
-    fn key(&mut self, code: u32, down: bool) {
+    fn key(&mut self, code: u32, down: bool) -> bool {
         let Some(word) = self.keys.get_mut((code / 64) as usize) else {
-            return;
+            return false;
         };
         let mask = 1u64 << (code % 64);
+        let first_down = down && *word & mask == 0;
         if down {
             *word |= mask;
         } else {
@@ -49,6 +50,7 @@ impl GameInput {
             }
             *word &= !mask;
         }
+        first_down
     }
 
     fn press(&mut self, buttons: u32, point: [f64; 2]) {
@@ -92,7 +94,7 @@ impl GameInput {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub struct ReleaseInput {
-    armed: Option<(u64, release::Monitor)>,
+    armed: Option<(u64, Option<super::tree_shortcut::Binding>, release::Monitor)>,
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -101,15 +103,19 @@ impl ReleaseInput {
         Ok(Self { armed: None })
     }
 
-    pub fn poll(&mut self, game_window: Option<u64>) -> Result<ReleaseActivity> {
-        if self.armed.as_ref().map(|(id, _)| *id) != game_window {
+    pub fn poll(
+        &mut self,
+        game_window: Option<u64>,
+        binding: Option<super::tree_shortcut::Binding>,
+    ) -> Result<ReleaseActivity> {
+        if self.armed.as_ref().map(|(id, b, _)| (*id, *b)) != game_window.map(|id| (id, binding)) {
             self.armed = None;
             if let Some(id) = game_window {
-                self.armed = Some((id, release::Monitor::new(id)?));
+                self.armed = Some((id, binding, release::Monitor::new(id, binding)?));
             }
         }
         match &self.armed {
-            Some((_, monitor)) => monitor.take_activity(),
+            Some((_, _, monitor)) => monitor.take_activity(),
             None => Ok(ReleaseActivity::default()),
         }
     }

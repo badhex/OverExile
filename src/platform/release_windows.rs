@@ -1,4 +1,5 @@
 use super::{GameInput, ReleaseActivity};
+use crate::platform::tree_shortcut::{Binding, TreeAction, ALT, CTRL, SHIFT, SUPER};
 use anyhow::{ensure, Context, Result};
 use std::{
     cell::OnceCell,
@@ -19,14 +20,14 @@ use windows_sys::Win32::{
 
 // Both low-level callbacks execute on the thread that installed them.
 thread_local! {
-    static WATCH: OnceCell<(HWND, Arc<Mutex<GameInput>>)> = const { OnceCell::new() };
+    static WATCH: OnceCell<(HWND, Option<Binding>, Arc<Mutex<GameInput>>)> = const { OnceCell::new() };
 }
 
-fn with_input(note: impl FnOnce(HWND, &mut GameInput)) {
+fn with_input(note: impl FnOnce(HWND, Option<Binding>, &mut GameInput)) {
     WATCH.with(|watch| {
-        if let Some((game, input)) = watch.get() {
+        if let Some((game, binding, input)) = watch.get() {
             if let Ok(mut input) = input.lock() {
-                note(*game, &mut input);
+                note(*game, *binding, &mut input);
             }
         }
     });
@@ -59,12 +60,25 @@ unsafe extern "system" fn keyboard(code: i32, message: WPARAM, data: LPARAM) -> 
     {
         // For HC_ACTION, lParam points to the documented low-level hook structure.
         if (*(data as *const KBDLLHOOKSTRUCT)).flags & LLKHF_INJECTED == 0 {
-            with_input(|game, input| {
+            with_input(|game, binding, input| {
                 if GetForegroundWindow() == game {
-                    input.key(
-                        (*(data as *const KBDLLHOOKSTRUCT)).vkCode,
-                        matches!(message as u32, WM_KEYDOWN | WM_SYSKEYDOWN),
-                    );
+                    let key = (*(data as *const KBDLLHOOKSTRUCT)).vkCode;
+                    if input.key(key, matches!(message as u32, WM_KEYDOWN | WM_SYSKEYDOWN))
+                        && (key == 27 || binding.is_some_and(|b| u32::from(b.key) == key))
+                    {
+                        use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+                        let held = |vk| GetAsyncKeyState(i32::from(vk)) < 0;
+                        let modifiers = u8::from(held(VK_SHIFT)) * SHIFT
+                            | u8::from(held(VK_CONTROL)) * CTRL
+                            | u8::from(held(VK_MENU)) * ALT
+                            | u8::from(held(VK_LWIN) || held(VK_RWIN)) * SUPER;
+                        TreeAction::record(
+                            &mut input.activity.tree_action,
+                            key as u16,
+                            modifiers,
+                            binding,
+                        );
+                    }
                 } else {
                     *input = GameInput::default();
                 }
@@ -127,7 +141,7 @@ unsafe extern "system" fn mouse(code: i32, message: WPARAM, data: LPARAM) -> LRE
         let event = &*(data as *const MSLLHOOKSTRUCT);
         if event.flags & LLMHF_INJECTED == 0 {
             if let Some(action) = MouseAction::from_message(message as u32, event.mouseData) {
-                with_input(|game, input| action.note(game, input, event.pt));
+                with_input(|game, _, input| action.note(game, input, event.pt));
             }
         }
     }
@@ -161,7 +175,7 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
-    pub(super) fn new(game: u64) -> Result<Self> {
+    pub(super) fn new(game: u64, binding: Option<Binding>) -> Result<Self> {
         let stop = unsafe { CreateEventW(null(), 1, 0, null()) };
         if stop.is_null() {
             return Err(io::Error::last_os_error().into());
@@ -176,7 +190,7 @@ impl Monitor {
             .spawn(move || {
                 // Pump promptly on this thread so polling and capture never delay input.
                 WATCH.with(|watch| {
-                    let _ = watch.set((game as usize as HWND, output));
+                    let _ = watch.set((game as usize as HWND, binding, output));
                 });
                 let hooks = Hook::install(WH_KEYBOARD_LL, Some(keyboard))
                     .and_then(|keys| Ok((keys, Hook::install(WH_MOUSE_LL, Some(mouse))?)));
@@ -230,7 +244,8 @@ impl Monitor {
             .lock()
             .ok()
             .context("Windows input observer stopped")?;
-        if (input.activity.dragging
+        if (input.activity.tree_action.is_some()
+            || input.activity.dragging
             || input.activity.released
             || input.activity.wheel
             || input.activity.drag_started)

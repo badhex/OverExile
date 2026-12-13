@@ -1,4 +1,5 @@
 use super::{GameInput, ReleaseActivity};
+use crate::platform::tree_shortcut::{Binding, TreeAction, ALT, CTRL, SHIFT, SUPER};
 use anyhow::{ensure, Context, Result};
 use objc2_app_kit::NSRunningApplication;
 use objc2_core_foundation::{
@@ -35,7 +36,78 @@ const HELD_MODIFIERS: u64 = CGEventFlags::MaskShift.0
     | 0x0000_20ff // NX_DEVICE modifier bits
     | 0x0100_0000; // NX_ALPHASHIFT_STATELESS_MASK
 
+// macOS virtual key positions to the key identifiers used in the game INI.
+fn game_key(code: u32) -> Option<u16> {
+    const ANSI: &[u8] = b"ASDFHGZXCV BQWERYT123465=97-80]OU[IP";
+    if let Some(&letter) = ANSI.get(code as usize) {
+        return Some(match code {
+            10 => 226,
+            24 => 187,
+            27 => 189,
+            30 => 221,
+            33 => 219,
+            _ => u16::from(letter),
+        });
+    }
+    Some(match code {
+        36 => 13,
+        37 => 76,
+        38 => 74,
+        39 => 222,
+        40 => 75,
+        41 => 186,
+        42 => 220,
+        43 => 188,
+        44 => 191,
+        45 => 78,
+        46 => 77,
+        47 => 190,
+        48 => 9,
+        49 => 32,
+        50 => 192,
+        51 => 8,
+        53 => 27,
+        65 => 110,
+        67 => 106,
+        69 => 107,
+        75 => 111,
+        76 => 13,
+        78 => 109,
+        82..=89 => (code - 82 + 96) as u16,
+        91 => 104,
+        92 => 105,
+        122 => 112,
+        120 => 113,
+        99 => 114,
+        118 => 115,
+        96 => 116,
+        97 => 117,
+        98 => 118,
+        100 => 119,
+        101 => 120,
+        109 => 121,
+        103 => 122,
+        111 => 123,
+        105 => 124,
+        107 => 125,
+        113 => 126,
+        106 => 127,
+        114 => 45,
+        117 => 46,
+        115 => 36,
+        119 => 35,
+        116 => 33,
+        121 => 34,
+        123 => 37,
+        124 => 39,
+        125 => 40,
+        126 => 38,
+        _ => return None,
+    })
+}
+
 struct TapState {
+    binding: Option<Binding>,
     held: Cell<u64>,
     input: Cell<GameInput>,
 }
@@ -144,7 +216,22 @@ unsafe extern "C-unwind" fn observe(
             let mut input = state.input.get();
             let key = CGEvent::integer_value_field(value, CGEventField::KeyboardEventKeycode);
             if let Ok(key) = u32::try_from(key) {
-                input.key(key, kind == CGEventType::KeyDown);
+                if input.key(key, kind == CGEventType::KeyDown) {
+                    if let Some(vk) = game_key(key) {
+                        let flags = CGEvent::flags(value).0;
+                        let has = |mask: CGEventFlags| u8::from(flags & mask.0 != 0);
+                        let modifiers = has(CGEventFlags::MaskShift) * SHIFT
+                            | has(CGEventFlags::MaskControl) * CTRL
+                            | has(CGEventFlags::MaskAlternate) * ALT
+                            | has(CGEventFlags::MaskCommand) * SUPER;
+                        TreeAction::record(
+                            &mut input.activity.tree_action,
+                            vk,
+                            modifiers,
+                            state.binding,
+                        );
+                    }
+                }
             }
             state.input.set(input);
         }
@@ -164,7 +251,7 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
-    pub(super) fn new(game: u64) -> Result<Self> {
+    pub(super) fn new(game: u64, binding: Option<Binding>) -> Result<Self> {
         ensure!(
             CGPreflightListenEventAccess(),
             "macOS Input Monitoring access is unavailable"
@@ -176,6 +263,7 @@ impl Monitor {
         let pid = i32::try_from(window.pid()?)?;
         let run_loop = CFRunLoop::current().context("open macOS input run loop")?;
         let state = Rc::new(TapState {
+            binding,
             held: Cell::new(
                 CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState).0 & HELD_MODIFIERS,
             ),
@@ -219,20 +307,23 @@ impl Monitor {
             "macOS game release observer was disabled"
         );
         let mut input = self.state.input.get();
-        let focused =
-            if input.activity.released || input.activity.wheel || input.activity.drag_started {
-                self.window.is_focused()?
-            } else if input.buttons == 0 {
-                true
-            } else if let Some(app) =
-                NSRunningApplication::runningApplicationWithProcessIdentifier(self.pid)
-            {
-                // A held button only needs its owner's active state. XCap also
-                // enumerates windows to resolve that owner on each focus query.
-                app.isActive()
-            } else {
-                self.window.is_focused()?
-            };
+        let focused = if input.activity.tree_action.is_some()
+            || input.activity.released
+            || input.activity.wheel
+            || input.activity.drag_started
+        {
+            self.window.is_focused()?
+        } else if input.buttons == 0 {
+            true
+        } else if let Some(app) =
+            NSRunningApplication::runningApplicationWithProcessIdentifier(self.pid)
+        {
+            // A held button only needs its owner's active state. XCap also
+            // enumerates windows to resolve that owner on each focus query.
+            app.isActive()
+        } else {
+            self.window.is_focused()?
+        };
         if !focused {
             input = GameInput::default();
         }
@@ -267,6 +358,7 @@ mod tests {
     #[test]
     fn modifier_releases_survive_chords_and_ignore_the_caps_lock_toggle() {
         let state = TapState {
+            binding: Some(Binding::default()),
             held: Cell::new(0),
             input: Cell::default(),
         };

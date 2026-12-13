@@ -2142,10 +2142,6 @@ pub fn clear_native_guide(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn planner_in_documents(documents: &Path) -> PathBuf {
-    documents.join("My Games/Path of Exile 2/BuildPlanner")
-}
-
 fn usable_planner(path: &Path) -> bool {
     path.is_dir() || (!path.exists() && path.parent().is_some_and(Path::is_dir))
 }
@@ -2192,6 +2188,50 @@ fn steam_libraries() -> BTreeSet<PathBuf> {
     libraries
 }
 
+/// Candidate game settings directories, including redirected Documents and Steam/Proton installs.
+pub fn game_settings_directories(game: Game) -> Vec<PathBuf> {
+    let name = match game {
+        Game::Poe1 => "Path of Exile",
+        Game::Poe2 => "Path of Exile 2",
+    };
+    let in_documents = |dir: PathBuf| dir.join("My Games").join(name);
+    let mut paths = Vec::new();
+    if let Some(documents) = dirs::document_dir() {
+        paths.push(in_documents(documents));
+    }
+    if let Some(home) = dirs::home_dir() {
+        paths.push(in_documents(home.join("Documents")));
+        #[cfg(target_os = "macos")]
+        {
+            let support = home.join("Library/Application Support").join(name);
+            paths.push(support.clone());
+            paths.push(support.join("Preferences"));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let ids: &[&str] = match game {
+            Game::Poe1 => &["238960"],
+            Game::Poe2 => &["2694490", "2315204395"],
+        };
+        let mut prefixes = Vec::new();
+        if let Some(prefix) = std::env::var_os("WINEPREFIX") {
+            prefixes.push(PathBuf::from(prefix));
+        }
+        for library in steam_libraries() {
+            for id in ids {
+                prefixes.push(library.join("steamapps/compatdata").join(id).join("pfx"));
+            }
+        }
+        paths.extend(
+            prefixes
+                .into_iter()
+                .map(|p| in_documents(p.join("drive_c/users/steamuser/Documents"))),
+        );
+    }
+    paths
+}
+
 /// Resolve the documented local native guide directory. Discovery is read
 /// only; the folder is created only if write_native_guide is explicitly used.
 pub fn find_build_planner(explicit: Option<&Path>) -> Result<PathBuf> {
@@ -2202,27 +2242,10 @@ pub fn find_build_planner(explicit: Option<&Path>) -> Result<PathBuf> {
         );
         return Ok(directory.to_path_buf());
     }
-    let mut candidates = Vec::new();
-    if let Some(documents) = dirs::document_dir() {
-        candidates.push(planner_in_documents(&documents));
-    }
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(planner_in_documents(&home.join("Documents")));
-        #[cfg(target_os = "macos")]
-        candidates.push(home.join("Library/Application Support/Path of Exile 2/BuildPlanner"));
-    }
-    #[cfg(target_os = "linux")]
-    {
-        for root in steam_libraries() {
-            for app_id in ["2694490", "2315204395"] {
-                let documents = root
-                    .join("steamapps/compatdata")
-                    .join(app_id)
-                    .join("pfx/drive_c/users/steamuser/Documents");
-                candidates.push(planner_in_documents(&documents));
-            }
-        }
-    }
+    let candidates: Vec<_> = game_settings_directories(Game::Poe2)
+        .into_iter()
+        .map(|d| d.join("BuildPlanner"))
+        .collect();
     // Prefer an existing watched directory, otherwise a real game settings
     // directory that has not yet created BuildPlanner.
     if let Some(path) = candidates.iter().find(|path| path.is_dir()) {

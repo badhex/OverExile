@@ -27,7 +27,7 @@ For build instructions and development tools, see the [development guide](develo
 ## Use the overlay
 
 1. Start OverExile and open either Path of Exile game.
-2. Open the game's passive skill tree. OverExile gives the game 650 ms after the opening key or mouse-button release to draw the tree, then takes one capture and selects **Tree** in Solved Exile. You can choose another planner tab while the game tree is open.
+2. Press the game’s passive-tree shortcut (default **P**). OverExile reads your saved binding, including the active PoE2 WASD or mouse layout, and shows the preloaded Solved Exile **Tree** tab on key-down. Press the shortcut again or **Esc** to hide it. Opening the tree with the mouse shows the planner when the captured image identifies the tree. You can then choose another planner tab.
 3. Select a build in Solved Exile's **Builds** menu.
 4. Use the tree toggle on the toolbar to switch between **Game tree** and **Planner**. The overlay starts on **Game tree**.
 5. In PoE2, open **Passive Skills → Build Planner** and check that **Active Build** shows **OverExile**.
@@ -203,7 +203,7 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 | `--no-native-guide` | Use OverExile’s highlights for planned PoE2 passives and skip native guide updates. |
 | `--planner-only` | Open the full planner in a regular window. |
 | `--focus-only` | Hide the overlay when neither the game nor the overlay has focus. |
-| `--safe` | Accepted for compatibility. Every launch uses input-triggered capture. A key or mouse-button release or vertical wheel turn in the game or overlay authorizes one read of the game window for Passives, Items, and Skills. After a key press or click in the game, OverExile waits 650 ms for the panel to finish opening. During a tree drag, colored marks hide and redraw shortly after mouse-up. A burst of wheel turns redraws once when zoom settles. Hovering and idle time take no screenshots. |
+| `--safe` | Accepted for compatibility. Every launch uses input-triggered capture. A key or mouse-button release or vertical wheel turn in the game or overlay authorizes one read of the game window for Passives, Items, and Skills. The passive-tree shortcut can display the planner before the capture. Panel-opening releases allow 650 ms for the game to draw. Pixel-based node highlights follow camera verification. During a tree drag, colored marks hide and redraw shortly after mouse-up. A burst of wheel turns redraws once when zoom settles. Hovering and idle time take no screenshots. |
 | `--backend qt` / `--backend gtk` | Select the Linux KDE or GTK backend. |
 | `--planner-realm live\|ptr` | Override the last opened planner realm. |
 | `--no-auto-update` | Disable automatic checks and restarts for this run. Manual checks remain available. |

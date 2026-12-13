@@ -276,7 +276,14 @@ pub(super) fn run(
             options.guide_character.as_deref(),
         ),
     );
-    let releases = ReleaseCapture::start(game, target_monitor.clone());
+    let releases = ReleaseCapture::start(
+        game,
+        target_monitor.clone(),
+        platform::tree_shortcut::BindingSettings::new(
+            game,
+            options.planner_dir.as_deref().or(guide_dir.as_deref()),
+        ),
+    );
     let mut game_switch = GameSwitch::default();
     let mut planning = PlanningState::new(trees.active.world.clone());
     start_capture(
@@ -504,10 +511,14 @@ pub(super) fn run(
                                 eprintln!("KDE native geometry: {w}x{h}");
                             }
                             let scale = event.get("scale").and_then(Value::as_f64).unwrap_or(1.);
+                            let was_ready = geometry_ack;
                             geometry_ack = configured.is_some_and(|(_, v)| {
                                 (w * scale - f64::from(v.width)).abs() <= 3.
                                     && (h * scale - f64::from(v.height)).abs() <= 3.
                             });
+                            if geometry_ack && !was_ready {
+                                helper.script("window.__overexile?.refreshLayout()".into())?;
+                            }
                         }
                     }
                 }
@@ -731,7 +742,10 @@ pub(super) fn run(
             frame = update;
             dirty = true;
         }
-        if let Some(target) = frame.target.as_ref() {
+        let warm_target = preload_target(&target_monitor, game);
+        let preview = releases.preview(warm_target.as_ref(), &frame);
+        let frame = preview.as_ref().unwrap_or(&frame);
+        if let Some(target) = warm_target.as_ref() {
             let key = (target.id, target.viewport);
             if configured != Some(key) || outputs_changed {
                 if let Some(script) =
@@ -755,7 +769,7 @@ pub(super) fn run(
             helper.send(json!({"cmd":"unconfigure"}))?;
             geometry_ack = false;
         }
-        let (present, target_focus, locked) = current_target(&target_monitor, &frame);
+        let (present, target_focus, locked) = current_target(&target_monitor, frame);
         let mut activity = Activity {
             game_screen_open: frame.screen_open(),
             overlay_visible: visible,
@@ -943,12 +957,12 @@ pub(super) fn run(
             }
         }
         planning.set_native_guide_current(guide_sync.current);
-        planning.hide_for_drag(releases.hides_passives(&frame));
+        planning.hide_for_drag(releases.hides_passives(frame));
         let commands = planning.tick(
             snapshot.as_ref(),
             selection.as_ref(),
             trees.active.graph.as_deref(),
-            &frame,
+            frame,
             dims,
             visible && ready && !authenticating && !native_dialog,
             dirty,
