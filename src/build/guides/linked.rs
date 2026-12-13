@@ -96,6 +96,16 @@ fn read(game: Game, url: &Url, html: &str, publisher: &str) -> Result<Article> {
             links.push((text(link), link_url));
         }
     }
+    if links.is_empty()
+        && publisher == "poevault"
+        && game == Game::Poe2
+        && doc
+            .select(&css("[class*='PoeTwoBuildPlanner_']"))
+            .next()
+            .is_some()
+    {
+        bail!("This article has an embedded PoE Vault planner. Use its exported build file in Solved Exile’s file importer, or choose an article with a public PoB link to track it.");
+    }
     ensure!(
         !links.is_empty(),
         "Open a guide article or PoB chapter that publishes a supported {game} build link."

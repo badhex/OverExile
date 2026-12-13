@@ -544,7 +544,7 @@ pub(crate) fn escape(s: &str) -> String {
     out
 }
 
-// Game and PoB IDs from the PoE2 skill-tree export (PoB TreeData/0_5/tree.lua).
+// Legacy rows are in TreeData/0_5 order. TreeData/1_0 orders classes by game ID.
 // The PoB Spec needs both the game's internal IDs and the legacy table positions.
 struct Class {
     name: &'static str,
@@ -617,6 +617,16 @@ const CLASSES: &[Class] = &[
             ("Acolyte of Chayula", "Monk3"),
         ],
     },
+    Class {
+        name: "Duelist",
+        game_id: 3,
+        branches: &[("Master at Arms", "Duelist1"), ("Knight", "Duelist2")],
+    },
+    Class {
+        name: "Shadow",
+        game_id: 4,
+        branches: &[("Assassin", "Shadow1"), ("Infiltrator", "Shadow2")],
+    },
 ];
 
 fn tag<'a>(doc: &'a Value, group: &str) -> Option<&'a str> {
@@ -660,6 +670,7 @@ fn ids(values: &BTreeSet<u32>) -> String {
 pub(crate) fn class_attributes(
     class_tag: &str,
     ascendancy: Option<&str>,
+    version: Option<(u16, u16)>,
 ) -> Result<(String, String)> {
     let (class_index, class) = CLASSES
         .iter()
@@ -674,14 +685,20 @@ pub(crate) fn class_attributes(
         Some(name) => {
             let compact = name.replace(' ', "");
             let (index, &(label, internal)) = class.branches.iter().enumerate()
-                .find(|(_, (label, _))| label.replace(' ', "").eq_ignore_ascii_case(&compact))
+                .find(|(_, (label, internal))| label.replace(' ', "").eq_ignore_ascii_case(&compact) || internal.eq_ignore_ascii_case(&compact))
                 .with_context(|| format!("The planner importer does not recognize the {name} ascendancy for {class_tag}."))?;
             (index + 1, label, internal)
         }
         None => (0, "None", ""),
     };
+    let spec_id = if version.is_some_and(|(major, _)| major == 0) && class_index < 8 {
+        class_index + 1
+    } else {
+        // In 1.0 game ID 5 is unused. The PoB class table has no gap.
+        usize::from(class.game_id - u8::from(class.game_id > 5))
+    };
     Ok((format!("className=\"{}\" ascendClassName=\"{}\"",class.name,asc_name),
-        format!("classId=\"{}\" classInternalId=\"{}\" ascendClassId=\"{}\" ascendancyInternalId=\"{}\"",class_index+1,class.game_id,asc_index,asc_internal)))
+        format!("classId=\"{}\" classInternalId=\"{}\" ascendClassId=\"{}\" ascendancyInternalId=\"{}\"",spec_id,class.game_id,asc_index,asc_internal)))
 }
 
 pub(crate) fn read_stage(
@@ -694,7 +711,17 @@ pub(crate) fn read_stage(
 ) -> Result<Stage> {
     let class_tag =
         tag(doc, "class").context("The published guide does not identify a character class.")?;
-    let (build_attributes, spec_class) = class_attributes(class_tag, tag(doc, "ascendancy"))?;
+    let version = tag(doc, "patch")
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.split_once('.'))
+        .and_then(|(a, b)| {
+            Some((
+                a.parse::<u16>().ok()?,
+                b.split('.').next()?.parse::<u16>().ok()?,
+            ))
+        });
+    let (build_attributes, spec_class) =
+        class_attributes(class_tag, tag(doc, "ascendancy"), version)?;
     let tree = &row["passiveTree"];
     let shared = tree_nodes(tree, "mainTree")?;
     let ascendancy = tree_nodes(tree, "ascendancyTree")?;
@@ -706,29 +733,18 @@ pub(crate) fn read_stage(
         .copied()
         .collect();
     let mut xml = format!(" {spec_class} nodes=\"{}\"", ids(&all));
-    if let Some((major, minor)) = tag(doc, "patch")
-        .and_then(|s| s.split_whitespace().next())
-        .and_then(|s| s.split_once('.'))
-        .and_then(|(a, b)| {
-            Some((
-                a.parse::<u16>().ok()?,
-                b.split('.').next()?.parse::<u16>().ok()?,
-            ))
-        })
-    {
-        // Mobalytics labels Conquerors of Wraeclast as patch 1.0. Both the
-        // Live and 1.0 PTR planners export its PoB passives as TreeData/0_5.
-        let (major, minor) = match (major, minor) {
-            (1, 0) => (0, 5),
-            version => version,
-        };
+    if let Some((major, minor)) = version {
         write!(xml, " treeVersion=\"{major}_{minor}\"")?;
     }
     xml.push('>');
     for (index, (this, other)) in [(&set1, &set2), (&set2, &set1)].into_iter().enumerate() {
         // Shared allocation is represented by membership in Spec.nodes alone.
-        let only = this.difference(other).copied().collect();
-        if !this.is_empty() {
+        let only: BTreeSet<_> = this
+            .difference(other)
+            .filter(|node| !shared.contains(node) && !ascendancy.contains(node))
+            .copied()
+            .collect();
+        if !only.is_empty() {
             write!(xml, "<WeaponSet{} nodes=\"{}\"/>", index + 1, ids(&only))?;
         }
     }
@@ -910,8 +926,8 @@ mod tests {
     fn published() -> Value {
         let variants = json!([
             {"id":"default-variant","passiveTree":{"mainTree":{"selectedSlugs":["node-50084","node-32194"]},
-                "ascendancyTree":{"selectedSlugs":["node-46577"]},"set1Tree":{"selectedSlugs":["node-19","node-50"]},
-                "set2Tree":{"selectedSlugs":["node-23","node-50"]},"attributeNodes":[{"attribute":"str","nodeSlug":"node-32194"}]},
+                "ascendancyTree":{"selectedSlugs":["node-46577"]},"set1Tree":{"selectedSlugs":["node-19","node-50","node-32194"]},
+                "set2Tree":{"selectedSlugs":["node-23","node-50","node-50084","node-46577"]},"attributeNodes":[{"attribute":"str","nodeSlug":"node-32194"}]},
                 "skillGems":{"gems":[{"activeSkill":{"name":"Entangle","gemSlug":"entangle","level":4},"weaponSet":"set2","subSkills":[{"gemSlug":"upheaval-i"}]}],
                     "priorityGems":[{"gemSlug":"upheaval-i","name":"Upheaval I"}]},
                 "equipment":{"mainHand":{"set1":{"commonItem":{"name":"Attuned Wand","isUnique":false,
@@ -1064,7 +1080,7 @@ mod tests {
             let body = xml(&build.code);
             let specs = body.matches("<Spec ").count();
             assert!(specs > 0);
-            assert_eq!(body.matches(r#"treeVersion="0_5""#).count(), specs);
+            assert_eq!(body.matches(r#"treeVersion="1_0""#).count(), specs);
         }
         assert_eq!(
             xml(&guide.full_guide.unwrap().code)

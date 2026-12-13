@@ -229,26 +229,30 @@ fn stage(
     let character = &game.characters[label(&profile["class"]).unwrap_or_default()];
     let class = label(&character["name"])
         .context("Maxroll did not publish a recognized character class.")?;
-    let asc =
-        label(&profile["ascendancy"]).and_then(|id| label(&character["ascendancies"][id]["name"]));
-    let (mut build_attributes, spec_class) = class_attributes(class, asc)?;
+    // Planner profiles carry the game's stable ascendancy ID. Display names
+    // in Maxroll's shared catalogue can still be pre-release placeholders.
+    let asc = label(&profile["ascendancy"]).and_then(|id| {
+        let name = label(&character["ascendancies"][id]["name"])?;
+        Some(if name.starts_with("[DNT-") { id } else { name })
+    });
+    // These are Maxroll's planner version identifiers, not game minor versions.
+    let tree_version = match number(&profile["version"]) {
+        Some(400) => Some((0, 1)),
+        Some(401) => Some((0, 2)),
+        Some(402) => Some((0, 3)),
+        Some(403) => Some((0, 4)),
+        Some(404) => Some((0, 5)),
+        Some(405 | 1001) => Some((1, 0)),
+        _ => None,
+    };
+    let (mut build_attributes, spec_class) = class_attributes(class, asc, tree_version)?;
     if let Some(level) = number(&profile["level"]).filter(|l| (1..=100).contains(l)) {
         write!(build_attributes, " level=\"{level}\"")?;
     }
     let nodes = allocation(&tree["history"]);
     let mut spec = format!(" {spec_class} nodes=\"{}\"", ids(nodes.keys().copied()));
-    // These are Maxroll's planner version identifiers, not game minor versions.
-    let tree_version = match number(&profile["version"]) {
-        Some(400) => Some("0_1"),
-        Some(401) => Some("0_2"),
-        Some(402) => Some("0_3"),
-        Some(403) => Some("0_4"),
-        Some(404) => Some("0_5"),
-        Some(1001) => Some("1_0"),
-        _ => None,
-    };
-    if let Some(version) = tree_version {
-        write!(spec, " treeVersion=\"{version}\"")?;
+    if let Some((major, minor)) = tree_version {
+        write!(spec, " treeVersion=\"{major}_{minor}\"")?;
     }
     spec.push('>');
     for set in [1, 2] {

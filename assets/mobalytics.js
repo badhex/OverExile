@@ -261,6 +261,7 @@ function createMobalyticsImport(win, post, getGame, tracking) {
     helpHeading.id = 'overexile-guide-sources-title';
     helpRegion.setAttribute('aria-labelledby', helpHeading.id);
     help.setAttribute('aria-controls', helpRegion.id);
+    element('p', 'For a single PoB share or an exported file, you can also use Solved Exile’s Paste a build. Import a guide here to combine stages or track updates.', helpRegion);
     const sites = element('dl', '', helpRegion);
     const supported = game==='poe1'?sources.filter(source=>source.poe1):sources;
     for (const source of supported) {

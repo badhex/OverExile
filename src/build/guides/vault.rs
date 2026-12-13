@@ -71,7 +71,7 @@ fn parse(source: &str, html: &str) -> Result<Guide> {
     let (build_attributes, spec_class) = header
         .select(&select(".data-chip"))
         .map(text)
-        .find_map(|name| class_attributes(&name, ascendancy.as_deref()).ok())
+        .find_map(|name| class_attributes(&name, ascendancy.as_deref(), None).ok())
         .context("This Vault guide does not identify a supported character class.")?;
     let article = doc
         .select(&select("main article.guide-prose"))
