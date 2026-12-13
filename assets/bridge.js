@@ -157,10 +157,21 @@
     return /^\/poe2\/ptr(?:\/|$)/.test(pathname)?PTR_PREFIX:POE2_PREFIX;
   }
 
-  function readJson(storage, key, prefix) {
-    try { return parseStoredJson(storage.getItem(prefix + key)); }
-    catch (_) { return null; }
+  // Read the current storage text on every refresh. Same-tab edits do not fire
+  // a storage event. Only the last bounded value of each record stays decoded.
+  function cachedStoredJson() {
+    let previous = null, parsed = null;
+    return raw => {
+      const text = typeof raw === 'string' && raw.length <= MAX_STORAGE ? raw : null;
+      if (text !== previous) {
+        previous = text;
+        parsed = parseStoredJson(text);
+      }
+      return parsed;
+    };
   }
+  const parseModel = cachedStoredJson(), parseDisplay = cachedStoredJson();
+  const parseActive = cachedStoredJson(), parseLibrary = cachedStoredJson();
 
   function boundedText(value, limit) {
     return typeof value === 'string' ? value.trim().slice(0, limit) : '';
@@ -200,9 +211,8 @@
       const raw = storage.getItem(prefix + 'builds_v1');
       // An absent key can result from an account migration. A present but
       // corrupt, oversized, or inaccessible library is not that evidence.
+      const library = parseLibrary(raw);
       if (raw === null) return [];
-      if (typeof raw !== 'string' || !raw || raw.length > MAX_STORAGE) return null;
-      const library = JSON.parse(raw);
       return Array.isArray(library) ? library : null;
     } catch (_) {
       return null;
@@ -252,8 +262,10 @@
       sourceHash(JSON.stringify(baseline.meta.meta));
   }
 
-  function readActive(storage, libraryStorage, prefix) {
-    const active = readJson(storage, 'active_build',prefix);
+  function readActive(storage, libraryStorage, prefix, rawActive) {
+    let active;
+    try { active = parseActive(rawActive === undefined ? storage.getItem(prefix + 'active_build') : rawActive); }
+    catch (_) { return null; }
     if (!active || !['local','cloud'].includes(active.scope) || !validId(active.id) ||
         typeof active.sourceValue !== 'string' || !active.sourceValue) return null;
     // Cloud saves and a new local save pointer may omit libraryCode.
@@ -350,20 +362,20 @@
         const d=tabStorage.getItem(prefix+'display_v1');
         if (m!==null || d!==null) {
           current=tabStorage;
-          model=parseStoredJson(m);
-          display=parseStoredJson(d);
+          model=parseModel(m);
+          display=parseDisplay(d);
         }
       }
       if (current===storage) {
-        model=readJson(storage,'model_v1',prefix);
-        display=readJson(storage,'display_v1',prefix);
+        model=parseModel(storage.getItem(prefix+'model_v1'));
+        display=parseDisplay(storage.getItem(prefix+'display_v1'));
       }
       rawActive=current.getItem(prefix+'active_build');
     } catch (_) { return null; }
     // The saved library remains global; its row must still match a
     // tab-local saved selection. An explicit draft has no active record.
     const hasActive=rawActive!==null && rawActive!=='null';
-    const linked=hasActive?readActive(current,storage,prefix):null;
+    const linked=hasActive?readActive(current,storage,prefix,rawActive):null;
     if (hasActive&&!linked) return null;
     const active=linked?.active,row=linked?.row;
     const view = display?.shown?.view;
@@ -1529,15 +1541,17 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   function box(element, viewport) {
-    return clipRect(rawRect(element), viewport);
+    const rect = rawRect(element);
+    return rect && clipRect(rect, viewport);
   }
 
-  function visible(element, viewport, pointer = false, throughGuideMask = false) {
-    if (!element || !box(element, viewport)) return false;
+  function visibleRect(element, viewport, pointer = false, throughGuideMask = false) {
+    const rect = box(element, viewport);
+    if (!rect) return null;
     const computed = win.getComputedStyle(element);
     if (computed.display === 'none' || (!throughGuideMask && computed.visibility === 'hidden') ||
         computed.visibility === 'collapse' || Number(computed.opacity) === 0 ||
-        (pointer && computed.pointerEvents === 'none')) return false;
+        (pointer && computed.pointerEvents === 'none')) return null;
     const desk = element.closest(DESK_MAIN);
     const active = desk?.getAttribute('data-desk-tab');
     // The native host deliberately hides the document element until it
@@ -1552,14 +1566,18 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
             (parent.parentElement === desk ||
              (parent.parentElement?.hasAttribute('data-se-tab-region') &&
               parent.parentElement.parentElement === desk)) &&
-            parent.id !== 'tabpanel-' + active))) return false;
+            parent.id !== 'tabpanel-' + active))) return null;
       if (parent === element) continue;
       const style = win.getComputedStyle(parent);
-      if (style.display === 'none' || Number(style.opacity) === 0) return false;
+      if (style.display === 'none' || Number(style.opacity) === 0) return null;
       // Do not reject inherited visibility/pointer-events here: the real
       // Tree HUD can explicitly override our hidden passive-tree pane.
     }
-    return true;
+    return rect;
+  }
+
+  function visible(element, viewport, pointer = false, throughGuideMask = false) {
+    return Boolean(visibleRect(element, viewport, pointer, throughGuideMask));
   }
 
   function readUi(viewport) {
@@ -1739,8 +1757,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   function addRect(rects, element, viewport) {
-    if (!visible(element, viewport, true)) return;
-    const rect = box(element, viewport);
+    addBounds(rects, visibleRect(element, viewport, true));
+  }
+
+  function addBounds(rects, rect) {
     if (!rect) return;
     // Keeping one enclosing interactive parent avoids sending its many
     // descendants as redundant native input rectangles.
@@ -1752,9 +1772,11 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   function hudRects(layout, viewport) {
     const result = [];
     function visit(element, depth) {
-      if (!visible(element, viewport) || depth > 7) return;
+      if (depth > 7) return;
+      const rect = visibleRect(element, viewport);
+      if (!rect) return;
       if (win.getComputedStyle(element).pointerEvents !== 'none') {
-        addRect(result, element, viewport);
+        addBounds(result, rect);
       } else {
         for (const child of element.children) visit(child, depth + 1);
       }
@@ -1878,8 +1900,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       width:raw.width+Math.abs(x-raw.x)+2,height:raw.height+Math.abs(y-raw.y)+2},viewport);
     if (!rect||rect.width>800||rect.height>400||
         (rect.width>=viewport[0]*.8&&rect.height>=viewport[1]*.8)) return result;
-    if (!result.some(r=>rect.x>=r.x&&rect.y>=r.y&&
-        rect.x+rect.width<=r.x+r.width&&rect.y+rect.height<=r.y+r.height)) result.push(rect);
+    addBounds(result, rect);
     return result;
   }
 
@@ -4054,7 +4075,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (nodeCard) covered.push(nodeCard);
     for (const el of doc.querySelectorAll('[role="listbox"],[role="menu"],[role="dialog"],dialog[open],'+
         '[data-overexile-select-menu],[data-overexile-guide-toggle],[data-overexile-guide-notice],'+CONSENT_TOAST)) {
-      if (visible(el,viewport)) covered.push(box(el,viewport));
+      const rect = visibleRect(el, viewport);
+      if (rect) covered.push(rect);
     }
     const fades=[];
     const add=(key,rect)=>{

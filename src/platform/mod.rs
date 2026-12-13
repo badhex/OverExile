@@ -74,7 +74,7 @@ pub struct GameFrame {
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::*;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
 mod portable;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub use portable::*;

@@ -2,28 +2,6 @@
 
 use super::*;
 use image::RgbImage;
-/// Verify the remembered camera or acquire a new one from these pixels.
-pub(super) fn register_snapshot(
-    image: &RgbImage,
-    world: &[WorldNode],
-    prior: Option<Registration>,
-    game: Game,
-) -> (Option<Registration>, Option<vision::QuickTracker>) {
-    if let Some(mut tracker) =
-        prior.and_then(|reg| vision::QuickTracker::new_for_game(image, world, reg, game))
-    {
-        if let Some(reg) = tracker.track(image) {
-            return (Some(reg), Some(tracker));
-        }
-    }
-    let registration = prior
-        .as_ref()
-        .and_then(|reg| vision::recover_tree_registration_for_game(image, world, reg, game))
-        .or_else(|| vision::register_for_game(image, world, prior.as_ref(), game));
-    let tracker =
-        registration.and_then(|reg| vision::QuickTracker::new_for_game(image, world, reg, game));
-    (registration, tracker)
-}
 
 const EVIDENCE_TTL: Duration = Duration::from_millis(750);
 // The same open tree can temporarily move outside the viewport or be
@@ -820,7 +798,8 @@ mod tests {
             confidence: 0.9,
         };
         let started = Instant::now();
-        let (now, _) = register_snapshot(&image, &world, Some(prior), Game::Poe2);
+        let surface = vision::passive_tree_surface(&image).expect("fixture passive screen");
+        let (now, _) = vision::register_passive_snapshot(&image, &world, Some(prior), surface);
         let now = now.expect("remembered camera verified on current frame");
         assert!((now.scale / prior.scale - 1.).abs() < 0.003);
         assert!((now.tx - prior.tx).hypot(now.ty - prior.ty) < 2.);

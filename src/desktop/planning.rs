@@ -356,10 +356,11 @@ struct CameraSync {
     moves: u8,
     finished: bool,
 }
-struct AscendancyGuideKey {
+struct PlannerBuild {
     revision: u64,
     graph: Option<usize>,
     selection: Option<BuildSelection>,
+    projectable: bool,
 }
 struct RegistrationJob {
     receiver: mpsc::Receiver<(u64, u64, Option<SiteMap>)>,
@@ -413,7 +414,7 @@ pub(super) struct PlanningState {
     rendered_panels: Vec<Rect>,
     rendered_colors: overlay::HighlightColors,
     search: SearchMatches,
-    ascendancy_guide_key: Option<AscendancyGuideKey>,
+    planner_build: Option<PlannerBuild>,
     ascendancy_guide_payload: Value,
     status: Option<(String, Instant)>,
     awaiting: Option<(u32, bool, Instant)>,
@@ -453,7 +454,7 @@ impl PlanningState {
             rendered_panels: Vec::new(),
             rendered_colors: overlay::HighlightColors::default(),
             search: SearchMatches::default(),
-            ascendancy_guide_key: None,
+            planner_build: None,
             ascendancy_guide_payload: Value::Null,
             status: None,
             awaiting: None,
@@ -469,7 +470,7 @@ impl PlanningState {
         self.reset_state(false);
         // The bridge may have been recreated. Republish a current guide
         // (or clear the previous one) at the next verified site revision.
-        self.ascendancy_guide_key = None;
+        self.planner_build = None;
     }
     fn reset_state(&mut self, keep_seed: bool) {
         self.revision = None;
@@ -591,46 +592,56 @@ impl PlanningState {
         self.game_tooltip = desired;
         self.last_tooltip_send = Instant::now();
     }
-    fn update_ascendancy_guide(
+    fn update_planner_build(
         &mut self,
         snapshot: Option<&Snapshot>,
         selection: Option<&BuildSelection>,
         graph: Option<&TreeGraph>,
         ready: bool,
         commands: &mut Vec<HostCommand>,
-    ) {
+    ) -> bool {
         let Some(revision) = snapshot.filter(|_| ready).and_then(|s| s.revision) else {
-            self.ascendancy_guide_key = None;
-            return;
+            self.planner_build = None;
+            return false;
         };
         let graph_identity = graph.map(|g| g as *const TreeGraph as usize);
-        if self.ascendancy_guide_key.as_ref().is_some_and(|key| {
-            key.revision == revision
-                && key.graph == graph_identity
-                && key.selection.as_ref() == selection
-        }) {
-            return;
-        }
-        let payload = selection
-            .zip(graph)
-            .and_then(|(s, g)| build::ascendancy_guide(s, g).ok().flatten())
-            .and_then(|guide| serde_json::to_value(guide).ok())
-            .unwrap_or(Value::Null);
         let revision_changed =
-            self.ascendancy_guide_key.as_ref().map(|key| key.revision) != Some(revision);
-        if (revision_changed || self.ascendancy_guide_payload != payload)
-            && (!payload.is_null() || !self.ascendancy_guide_payload.is_null())
-        {
+            self.planner_build.as_ref().map(|key| key.revision) != Some(revision);
+        let mut publish = revision_changed && !self.ascendancy_guide_payload.is_null();
+        let state = match &mut self.planner_build {
+            Some(state)
+                if state.graph == graph_identity && state.selection.as_ref() == selection =>
+            {
+                state
+            }
+            state => {
+                let (projectable, diagram) = selection
+                    .zip(graph)
+                    .map(|(s, g)| build::planner_guides(s, g))
+                    .unwrap_or((false, Ok(None)));
+                let payload = diagram
+                    .ok()
+                    .flatten()
+                    .and_then(|guide| serde_json::to_value(guide).ok())
+                    .unwrap_or(Value::Null);
+                publish |= self.ascendancy_guide_payload != payload;
+                self.ascendancy_guide_payload = payload;
+                state.insert(PlannerBuild {
+                    revision,
+                    graph: graph_identity,
+                    selection: selection.cloned(),
+                    projectable,
+                })
+            }
+        };
+        state.revision = revision;
+        if publish {
+            let payload = &self.ascendancy_guide_payload;
             commands.push(HostCommand::Script(format!(
                 "window.__overexile?.setAscendancyGuide?.({payload},{revision})"
             )));
         }
-        self.ascendancy_guide_payload = payload;
-        self.ascendancy_guide_key = Some(AscendancyGuideKey {
-            revision,
-            graph: graph_identity,
-            selection: selection.cloned(),
-        });
+        state.projectable
     }
     fn evaluation(&mut self, kind: Request, script: String) -> HostCommand {
         self.sequence = self.sequence.wrapping_add(1).max(1);
@@ -1127,7 +1138,8 @@ impl PlanningState {
         let now = Instant::now();
         // This separate planned-branch reference needs neither a live
         // game camera nor a registered ascendancy wheel.
-        self.update_ascendancy_guide(snapshot, selection, graph, ready, &mut commands);
+        let projectable =
+            self.update_planner_build(snapshot, selection, graph, ready, &mut commands);
         if self.drag_hidden {
             return commands;
         }
@@ -1276,7 +1288,7 @@ impl PlanningState {
         // Ordinary Actual allocation needs no planner bitmap. Only the
         // site's real Node power visualization and Planning need a mapped
         // canvas. Do not use an in-progress scoring frame.
-        let selection = selection.filter(|sel| graph.is_some_and(|g| g.can_project_selection(sel)));
+        let selection = selection.filter(|_| projectable);
         if let Some(edit) = self.pending.as_mut() {
             if let Some(point) = edit
                 .release_point

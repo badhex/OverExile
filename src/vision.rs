@@ -378,36 +378,70 @@ struct Vector {
     angle: f64,
 }
 
-fn nearest_vectors(points: &[Point], min_distance: f64) -> Vec<Vec<Vector>> {
-    // Keep only the closest K neighbors; no large pair-distance matrix.
+fn nearest_vectors_at<const K: usize>(p: Point, points: &[Point], min_d2: f64) -> Vec<Vector> {
+    let mut nearest = [(f64::INFINITY, 0usize); K];
+    for (j, &q) in points.iter().enumerate() {
+        let d2 = p.distance2(q);
+        if d2 < min_d2 || d2 >= nearest[K - 1].0 {
+            continue;
+        }
+        let k = nearest.partition_point(|entry| entry.0 < d2);
+        nearest.copy_within(k..K - 1, k + 1);
+        nearest[k] = (d2, j);
+    }
+    nearest
+        .iter()
+        .take_while(|(d, _)| d.is_finite())
+        .map(|&(d2, j)| {
+            let dx = points[j].x - p.x;
+            let dy = points[j].y - p.y;
+            Vector {
+                dx,
+                dy,
+                len: d2.sqrt(),
+                angle: dy.atan2(dx).rem_euclid(std::f64::consts::TAU),
+            }
+        })
+        .collect()
+}
+
+fn nearest_vectors<const K: usize>(points: &[Point], min_distance: f64) -> Vec<Vec<Vector>> {
+    let min_d2 = min_distance * min_distance;
     points
         .iter()
-        .map(|&p| {
-            let mut nearest = [(f64::INFINITY, 0usize); K_NEIGHBORS];
-            let min_d2 = min_distance * min_distance;
-            for (j, &q) in points.iter().enumerate() {
-                let d2 = p.distance2(q);
-                if d2 < min_d2 || d2 >= nearest[K_NEIGHBORS - 1].0 {
-                    continue;
+        .map(|&p| nearest_vectors_at::<K>(p, points, min_d2))
+        .collect()
+}
+
+/// unique_world sorts by x. A point outside this strip cannot be closer
+/// than its horizontal distance. Scan in source order to preserve tied neighbors.
+fn nearest_world_vectors<const K: usize>(world: &[Point], min_distance: f64) -> Vec<Vec<Vector>> {
+    let (Some(first), Some(last)) = (world.first(), world.last()) else {
+        return Vec::new();
+    };
+    let min_d2 = min_distance * min_distance;
+    let initial_radius =
+        ((last.x - first.x) * (K as f64 / world.len() as f64).sqrt()).max(min_distance);
+    world
+        .iter()
+        .enumerate()
+        .map(|(i, &anchor)| {
+            let mut radius = initial_radius;
+            loop {
+                let limit = radius * radius;
+                let start = world[..i].partition_point(|p| (p.x - anchor.x).powi(2) > limit);
+                let end = i + world[i..].partition_point(|p| (p.x - anchor.x).powi(2) <= limit);
+                let neighbors = nearest_vectors_at::<K>(anchor, &world[start..end], min_d2);
+                if (start == 0 && end == world.len())
+                    || (neighbors.len() == K
+                        && neighbors
+                            .last()
+                            .is_some_and(|v| v.dx.powi(2) + v.dy.powi(2) <= limit))
+                {
+                    return neighbors;
                 }
-                let k = nearest.partition_point(|entry| entry.0 < d2);
-                nearest.copy_within(k..K_NEIGHBORS - 1, k + 1);
-                nearest[k] = (d2, j);
+                radius *= 2.;
             }
-            nearest
-                .iter()
-                .take_while(|(d, _)| d.is_finite())
-                .map(|&(d2, j)| {
-                    let dx = points[j].x - p.x;
-                    let dy = points[j].y - p.y;
-                    Vector {
-                        dx,
-                        dy,
-                        len: d2.sqrt(),
-                        angle: dy.atan2(dx).rem_euclid(std::f64::consts::TAU),
-                    }
-                })
-                .collect()
         })
         .collect()
 }
@@ -513,6 +547,33 @@ fn median_nearest(vectors: &[Vec<Vector>]) -> Option<f64> {
     Some(distances[distances.len() / 2])
 }
 
+fn world_neighbors(world: &[Point]) -> Option<(f64, Vec<Vec<Vector>>)> {
+    let mut vectors = nearest_world_vectors::<K_NEIGHBORS>(world, 0.001);
+    let spacing = median_nearest(&vectors)?;
+    let min_d2 = (spacing * 0.26).max(0.001).powi(2);
+    // The first pass already found the exact K nearest neighbors. Only an
+    // anchor containing a now-excluded neighbor needs to search for a replacement.
+    for (&anchor, adjacent) in world.iter().zip(&mut vectors) {
+        if adjacent
+            .first()
+            .is_some_and(|v| v.dx.powi(2) + v.dy.powi(2) < min_d2)
+        {
+            *adjacent = nearest_vectors_at::<K_NEIGHBORS>(anchor, world, min_d2);
+        }
+    }
+    Some((spacing, vectors))
+}
+
+struct TriangleSearch {
+    scale: std::ops::RangeInclusive<f64>,
+    bucket: f64,
+    stride: usize,
+    max_matches: usize,
+    ratio_tolerance: f64,
+    fit_tolerance: f64,
+    peaks: usize,
+}
+
 fn propose(
     world: &[Point],
     observed: &[Point],
@@ -520,19 +581,8 @@ fn propose(
     height: f64,
     dense: bool,
 ) -> Option<Vec<Registration>> {
-    use std::collections::HashMap;
-    let raw_vectors = nearest_vectors(world, 0.001);
-    let spacing = median_nearest(&raw_vectors)?;
-    let world_vectors = nearest_vectors(world, (spacing * 0.26).max(0.001));
-    let observed_vectors = nearest_vectors(observed, if dense { 2.5 } else { 5.0 });
-    let mut triangles =
-        vec![Vec::new(); usize::from(ANGLE_BINS).pow(2) * (usize::from(RATIO_BINS) + 1)];
-    for (anchor, adjacent) in world_vectors.iter().enumerate() {
-        for (a, b) in triangle_pairs(adjacent) {
-            triangles[triangle_key(a, b)].push(Triangle { anchor, a, b });
-        }
-    }
-
+    let (spacing, world_vectors) = world_neighbors(world)?;
+    let observed_vectors = nearest_vectors::<K_NEIGHBORS>(observed, if dense { 2.5 } else { 5.0 });
     let t_bucket = if dense { 8.0 } else { 13.0 } * (height / 720.0).clamp(0.65, 1.5);
     let min_scale = if dense { 2.0 } else { 3.5 } / spacing;
     let max_scale = if dense {
@@ -540,25 +590,56 @@ fn propose(
     } else {
         width.max(height) / (spacing * 2.4)
     };
-    let mut votes: HashMap<VoteKey, Vote> = HashMap::new();
     let stride = if dense {
         observed.len().div_ceil(2300).max(1)
     } else {
         1
     };
-    for (i, adjacent) in observed_vectors.iter().enumerate().step_by(stride) {
+    triangle_hypotheses(
+        world,
+        &world_vectors,
+        observed,
+        &observed_vectors,
+        TriangleSearch {
+            scale: min_scale..=max_scale,
+            bucket: t_bucket,
+            stride,
+            max_matches: 240,
+            ratio_tolerance: 0.15,
+            fit_tolerance: 0.06,
+            peaks: 120,
+        },
+    )
+}
+
+fn triangle_hypotheses(
+    world: &[Point],
+    world_vectors: &[Vec<Vector>],
+    observed: &[Point],
+    observed_vectors: &[Vec<Vector>],
+    search: TriangleSearch,
+) -> Option<Vec<Registration>> {
+    let mut triangles =
+        vec![Vec::new(); usize::from(ANGLE_BINS).pow(2) * (usize::from(RATIO_BINS) + 1)];
+    for (anchor, adjacent) in world_vectors.iter().enumerate() {
+        for (a, b) in triangle_pairs(adjacent) {
+            triangles[triangle_key(a, b)].push(Triangle { anchor, a, b });
+        }
+    }
+    let mut votes = std::collections::HashMap::new();
+    for (i, adjacent) in observed_vectors.iter().enumerate().step_by(search.stride) {
         let pixel = observed[i];
         for (a, b) in triangle_pairs(adjacent) {
             let matches = &triangles[triangle_key(a, b)];
             // Very common symmetric triangles carry little identifying
             // information. Skip them to bound the matching work.
-            if matches.len() > 240 {
+            if matches.len() > search.max_matches {
                 continue;
             }
             for t in matches {
                 let s1 = a.len / t.a.len;
                 let s2 = b.len / t.b.len;
-                if (s1 / s2 - 1.0).abs() > 0.15 {
+                if (s1 / s2 - 1.0).abs() > search.ratio_tolerance {
                     continue;
                 }
                 // Both vectors must agree on orientation.
@@ -568,7 +649,7 @@ fn propose(
                     continue;
                 }
                 let scale = (a.len + b.len) / (t.a.len + t.b.len);
-                if !(min_scale..=max_scale).contains(&scale) {
+                if !search.scale.contains(&scale) {
                     continue;
                 }
                 let world_anchor = world[t.anchor];
@@ -579,8 +660,8 @@ fn propose(
                     let ty = pixel.y - bin_scale * world_anchor.y;
                     let key = VoteKey {
                         scale: scale_bin,
-                        tx: (tx / t_bucket).round() as i32,
-                        ty: (ty / t_bucket).round() as i32,
+                        tx: (tx / search.bucket).round() as i32,
+                        ty: (ty / search.bucket).round() as i32,
                     };
                     let vote = votes.entry(key).or_insert_with(|| Vote {
                         fit: Fit::default(),
@@ -607,11 +688,11 @@ fn propose(
         .filter(|(_, v)| v.fit.count >= 4)
         .collect();
     peaks.sort_unstable_by(|a, b| b.1.fit.count.cmp(&a.1.fit.count));
-    peaks.truncate(120);
+    peaks.truncate(search.peaks);
     Some(
         peaks
             .into_iter()
-            .filter_map(|(key, vote)| {
+            .map(|(key, vote)| {
                 let scale = (f64::from(key.scale) * SCALE_LOG_STEP).exp();
                 let count = f64::from(vote.fit.count);
                 let mut fit = Registration {
@@ -621,11 +702,11 @@ fn propose(
                     confidence: 0.0,
                 };
                 if let Some(solved) = vote.fit.solve() {
-                    if (solved.scale / scale - 1.0).abs() < 0.06 {
+                    if (solved.scale / scale - 1.0).abs() < search.fit_tolerance {
                         fit = solved;
                     }
                 }
-                Some(fit)
+                fit
             })
             .collect(),
     )
@@ -1111,7 +1192,7 @@ pub fn register_tree_image(
     nodes: &[WorldNode],
     previous: Option<&Registration>,
 ) -> Option<Registration> {
-    register_geometry(image, nodes, previous, None, || {})
+    register_geometry(image, nodes, previous, RegistrationView::Planner, || {})
         .or_else(|| register_dense_canvas(image, nodes, previous))
 }
 
@@ -1135,7 +1216,13 @@ pub fn register_with_invalidation(
     previous: Option<&Registration>,
     on_lost: impl FnOnce(),
 ) -> Option<Registration> {
-    register_geometry(image, nodes, previous, Some(Game::Poe2), on_lost)
+    register_geometry(
+        image,
+        nodes,
+        previous,
+        RegistrationView::Game(Game::Poe2),
+        on_lost,
+    )
 }
 
 pub fn register_for_game(
@@ -1144,7 +1231,41 @@ pub fn register_for_game(
     previous: Option<&Registration>,
     game: Game,
 ) -> Option<Registration> {
-    register_geometry(image, nodes, previous, Some(game), || {})
+    register_geometry(image, nodes, previous, RegistrationView::Game(game), || {})
+}
+
+/// Acquire a camera for an already detected passive screen, using this frame's
+/// panel and tooltip masks throughout verification and recovery.
+pub fn register_passive_snapshot(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    prior: Option<Registration>,
+    surface: TreeSurface,
+) -> (Option<Registration>, Option<QuickTracker>) {
+    if !surface.can_project() {
+        return (None, None);
+    }
+    if let Some(mut tracker) =
+        prior.and_then(|reg| QuickTracker::on_surface(image, nodes, reg, surface))
+    {
+        if let Some(reg) = tracker.track_in(image, surface) {
+            return (Some(reg), Some(tracker));
+        }
+    }
+    let registration = prior
+        .as_ref()
+        .and_then(|reg| quick::recover_on_surface(image, nodes, reg, surface))
+        .or_else(|| {
+            register_geometry(
+                image,
+                nodes,
+                prior.as_ref(),
+                RegistrationView::Measured(surface),
+                || {},
+            )
+        });
+    let tracker = registration.and_then(|reg| QuickTracker::on_surface(image, nodes, reg, surface));
+    (registration, tracker)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1207,11 +1328,17 @@ fn surface_for_game(image: &RgbImage, game: Game) -> Option<TreeSurface> {
     passive_tree_surface_with_panels_for(image, guide_panels_for(image, game), game)
 }
 
+enum RegistrationView {
+    Planner,
+    Game(Game),
+    Measured(TreeSurface),
+}
+
 fn register_geometry(
     image: &RgbImage,
     nodes: &[WorldNode],
     previous: Option<&Registration>,
-    game: Option<Game>,
+    view: RegistrationView,
     on_lost: impl FnOnce(),
 ) -> Option<Registration> {
     if nodes.len() < 15 || nodes.len() > 20_000 || image.width() < 320 || image.height() < 220 {
@@ -1220,30 +1347,27 @@ fn register_geometry(
         }
         return None;
     }
-    let game_ui = game.is_some();
-    let surface = if let Some(game) = game {
-        let Some(surface) = surface_for_game(image, game) else {
-            if previous.is_some() {
-                on_lost();
-            }
-            return None;
-        };
-        if !surface.can_project() {
-            if previous.is_some() {
-                on_lost();
-            }
-            return None;
+    let game_ui = !matches!(view, RegistrationView::Planner);
+    let surface = match view {
+        RegistrationView::Planner => Some(TreeSurface::default()),
+        RegistrationView::Game(game) => surface_for_game(image, game),
+        RegistrationView::Measured(surface) => Some(surface),
+    };
+    let Some(surface) = surface.filter(|s| s.can_project()) else {
+        if previous.is_some() {
+            on_lost();
         }
-        surface
-    } else {
-        TreeSurface::default()
+        return None;
     };
     let world = unique_world(nodes);
     let features = FeatureImage::new_in(image, game_ui).with_surface(surface);
     match match_features(&features, &world, previous, game_ui, on_lost) {
         FeatureMatch::Found(r) => Some(r),
         FeatureMatch::Insufficient
-            if game == Some(Game::Poe1) && features.width >= 640 && features.height >= 440 =>
+            if game_ui
+                && surface.game() == Game::Poe1
+                && features.width >= 640
+                && features.height >= 440 =>
         {
             // At close PoE1 zoom each ornate node and its background can
             // produce several radial peaks. At half scale they resolve into
@@ -3548,6 +3672,51 @@ pub fn visible_nodes(
 mod tests {
     use super::*;
     use image::Rgb;
+
+    #[test]
+    fn filtered_neighbors_match_a_full_search_including_close_pairs_and_ties() {
+        let mut world: Vec<_> = (0..28)
+            .map(|i| Point {
+                x: f64::from(i % 7) * 100.,
+                y: f64::from(i / 7) * 100.,
+            })
+            .collect();
+        world.push(Point { x: 1., y: 0. });
+        world.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let (spacing, filtered) = world_neighbors(&world).unwrap();
+        assert_eq!(spacing, 100.);
+        let full = nearest_vectors::<K_NEIGHBORS>(&world, spacing * 0.26);
+        let offsets =
+            |adjacent: &[Vector]| adjacent.iter().map(|v| (v.dx, v.dy)).collect::<Vec<_>>();
+        for (actual, expected) in filtered.iter().zip(&full) {
+            assert_eq!(offsets(actual), offsets(expected));
+        }
+        assert!(world_neighbors(&world[..1]).is_none());
+    }
+
+    #[test]
+    fn sorted_world_lookup_returns_exact_neighbors_for_sparse_and_vertical_clusters() {
+        let mut world: Vec<_> = (0..220)
+            .map(|i| Point {
+                x: f64::from(i % 11),
+                y: f64::from((i * 97) % 221) * 400.,
+            })
+            .collect();
+        world.push(Point { x: 1_000., y: 5. });
+        world.sort_by(|a, b| a.x.total_cmp(&b.x));
+        for points in [&world[..1], &world[..20], &world[..]] {
+            for min in [0.001, 200., 50_000.] {
+                let exact = nearest_vectors::<24>(points, min);
+                let from_strip = nearest_world_vectors::<24>(points, min);
+                for (a, b) in exact.iter().zip(&from_strip) {
+                    assert!(a
+                        .iter()
+                        .map(|v| (v.dx, v.dy))
+                        .eq(b.iter().map(|v| (v.dx, v.dy))));
+                }
+            }
+        }
+    }
 
     fn scene(width: u32, height: u32) -> RgbImage {
         let mut im = RgbImage::from_pixel(width, height, Rgb([10, 12, 16]));

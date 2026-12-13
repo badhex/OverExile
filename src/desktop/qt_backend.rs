@@ -664,22 +664,16 @@ pub(super) fn run(
                                 eprintln!("Live planner bridge connected.");
                                 status.clear();
                             }
-                            dirty |= snapshot.as_ref().map(|old| old.revision) != Some(s.revision)
-                                || snapshot.as_ref().map(|old| &old.build) != Some(&s.build);
+                            let build_changed =
+                                update_build_selection(snapshot.as_ref(), &s, &mut selection);
+                            dirty |= build_changed
+                                || snapshot.as_ref().map(|old| old.revision) != Some(s.revision);
                             last_snapshot = Instant::now();
-                            selection = s
-                                .build
-                                .as_ref()
-                                .and_then(|v| {
-                                    serde_json::from_value::<BuildSelection>(v.clone()).ok()
-                                })
-                                .filter(|s| {
-                                    s.game == game
-                                        && s.nodes.len() <= 6000
-                                        && s.name.len() <= 512
-                                        && s.id.len() <= 256
-                                });
-                            guide_needs_sync = true;
+                            guide_needs_sync |= guide_sync.needs_snapshot_update(
+                                snapshot.as_ref(),
+                                &s,
+                                build_changed,
+                            );
                             if selection.is_some()
                                 && !dom_diagnosed
                                 && std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some()

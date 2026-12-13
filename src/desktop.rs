@@ -413,6 +413,29 @@ fn current_target(monitor: &TargetMonitor, frame: &FrameUpdate) -> (bool, bool, 
         observation.locked || frame.locked,
     )
 }
+
+/// Layout heartbeats can carry the same build while controls move around it.
+fn update_build_selection(
+    previous: Option<&Snapshot>,
+    next: &Snapshot,
+    selection: &mut Option<BuildSelection>,
+) -> bool {
+    use serde::Deserialize;
+    if previous.is_some_and(|s| s.planner_game == next.planner_game && s.build == next.build) {
+        return false;
+    }
+    *selection = next
+        .build
+        .as_ref()
+        .and_then(|value| BuildSelection::deserialize(value).ok())
+        .filter(|s| {
+            s.game == next.planner_game
+                && s.nodes.len() <= 6000
+                && s.id.len() <= 256
+                && s.name.len() <= 512
+        });
+    true
+}
 #[derive(Default)]
 struct GameSwitch {
     offered: Option<GameWindow>,
@@ -1036,8 +1059,12 @@ fn start_capture(
                     .as_mut()
                     .and_then(|t| t.track_in(&image, surface))
                     .or_else(|| {
-                        let (reg, next) =
-                            motion::register_snapshot(&image, &geometry.world, previous, game);
+                        let (reg, next) = vision::register_passive_snapshot(
+                            &image,
+                            &geometry.world,
+                            previous,
+                            surface,
+                        );
                         tracker = next;
                         reg
                     });
@@ -1092,7 +1119,7 @@ fn start_capture(
 /// Reconcile only the app-owned guide. Desired state is not treated as
 /// persisted state until the validated atomic write succeeds.
 struct GuideSync {
-    applied: Option<Value>,
+    applied: Option<build::NativeGuide>,
     allocations: BTreeMap<u32, Allocation>,
     allocation_window: Option<(u64, u32)>,
     observed_revision: Option<u32>,
@@ -1118,6 +1145,20 @@ impl GuideSync {
             retry_after: Instant::now(),
         }
     }
+    fn needs_snapshot_update(
+        &self,
+        previous: Option<&Snapshot>,
+        next: &Snapshot,
+        build_changed: bool,
+    ) -> bool {
+        // A later heartbeat also completes a pending clear or retries a failed write.
+        let settled = self.current
+            || (self.initialized && self.applied.is_none() && self.invalid_since.is_some());
+        !settled
+            || build_changed
+            || previous.is_none_or(|s| s.omit_allocated_passives != next.omit_allocated_passives)
+    }
+
     fn reconcile(
         &mut self,
         path: Option<&Path>,
@@ -1211,7 +1252,7 @@ impl GuideSync {
         let now = Instant::now();
         let wanted = selection
             .zip(graph)
-            .and_then(|(s, g)| build::native_guide_excluding(s, g, &self.allocations).ok());
+            .and_then(|(s, g)| build::NativeGuide::from_plan(s, g, &self.allocations).ok());
         self.current = wanted.is_some() && self.applied == wanted;
         if wanted.is_some() {
             self.invalid_since = None;
@@ -1231,8 +1272,8 @@ impl GuideSync {
         {
             return;
         }
-        let result = if let (Some(s), Some(g), Some(_)) = (selection, graph, wanted.as_ref()) {
-            build::write_native_guide_excluding(path, s, g, &self.allocations).map(|_| ())
+        let result = if let Some(guide) = &wanted {
+            guide.write_to(path).map(|_| ())
         } else {
             build::clear_native_passives(path)
         };
@@ -1820,17 +1861,12 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     last_status.clear();
                 }
                 last_snapshot_at = Instant::now();
-                let new = message
-                    .build
-                    .as_ref()
-                    .and_then(|value| serde_json::from_value::<BuildSelection>(value.clone()).ok())
-                    .filter(|s| s.game == game && s.nodes.len() <= 6000 && s.id.len() <= 256 && s.name.len() <= 512);
-                let changed = snapshot.as_ref().map(|s| &s.build) != Some(&message.build)
+                let build_changed = update_build_selection(snapshot.as_ref(), &message, &mut selection);
+                let changed = build_changed
                     || snapshot.as_ref().map(|s| s.mode) != Some(message.mode)
                     || snapshot.as_ref().map(|s| s.rects.as_slice())
                         != Some(message.rects.as_slice());
-                selection = new;
-                guide_needs_sync = true;
+                guide_needs_sync |= guide_sync.needs_snapshot_update(snapshot.as_ref(), &message, build_changed);
                 snapshot = Some(message);
                 if changed {
                     frame_dirty = true;
@@ -2211,6 +2247,53 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_updates_reuse_the_selection_and_edits_replace_it() {
+        let mut snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "mode":"game", "tree":true, "build":{"id":"local","name":"Build","tree_version":5,"nodes":[1,2]}
+        })).unwrap();
+        let mut selection = None;
+        assert!(update_build_selection(None, &snapshot, &mut selection));
+        let original = selection.as_ref().unwrap().nodes.as_ptr();
+        let mut next = snapshot.clone();
+        next.revision = Some(25);
+        assert!(!update_build_selection(
+            Some(&snapshot),
+            &next,
+            &mut selection
+        ));
+        assert_eq!(selection.as_ref().unwrap().nodes.as_ptr(), original);
+        next.build.as_mut().unwrap()["nodes"] = serde_json::json!([2, 3]);
+        assert!(update_build_selection(
+            Some(&snapshot),
+            &next,
+            &mut selection
+        ));
+        assert_eq!(selection.as_ref().unwrap().nodes, [2, 3]);
+        snapshot = next.clone();
+        next.planner_game = Game::Poe1;
+        assert!(update_build_selection(
+            Some(&snapshot),
+            &next,
+            &mut selection
+        ));
+        assert!(selection.is_none());
+        next.planner_game = Game::Poe2;
+        next.build = None;
+        assert!(update_build_selection(
+            Some(&snapshot),
+            &next,
+            &mut selection
+        ));
+        assert!(selection.is_none());
+        assert!(update_build_selection(
+            Some(&next),
+            &snapshot,
+            &mut selection
+        ));
+        assert_eq!(selection.unwrap().nodes, [2, 3]);
+    }
 
     #[test]
     fn default_and_legacy_safe_flag_both_launch_the_overlay() {
@@ -2651,20 +2734,30 @@ mod tests {
         let mut sync = GuideSync::new();
         sync.update(Some(directory.path()), Some(&selection), Some(&graph));
         assert!(sync.applied.is_none() && !sync.initialized && !sync.current);
+        let snapshot: Snapshot =
+            serde_json::from_value(serde_json::json!({"mode":"game","tree":true})).unwrap();
+        assert!(sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
         assert_eq!(fs::read_to_string(&path).unwrap(), "unowned");
         fs::remove_file(&path).unwrap(); // disposable test collision
         sync.retry_after = Instant::now() - Duration::from_secs(1);
         sync.update(Some(directory.path()), Some(&selection), Some(&graph));
         assert!(sync.current && path.is_file());
+        assert!(!sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
+        assert!(sync.needs_snapshot_update(Some(&snapshot), &snapshot, true));
+        let mut filtered = snapshot.clone();
+        filtered.omit_allocated_passives = true;
+        assert!(sync.needs_snapshot_update(Some(&snapshot), &filtered, false));
         let first = fs::read(&path).unwrap();
         sync.update(Some(directory.path()), None, Some(&graph));
         assert!(!sync.current);
+        assert!(sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
         assert_eq!(fs::read(&path).unwrap(), first);
         sync.invalid_since = Some(Instant::now() - Duration::from_secs(2));
         sync.update(Some(directory.path()), None, Some(&graph));
         let cleared: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(cleared["name"], "OverExile");
         assert_eq!(cleared["passives"], serde_json::json!([]));
+        assert!(!sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
         let mut next = selection.clone();
         next.id = "next".into();
         next.name = "Next build".into();

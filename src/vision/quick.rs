@@ -1045,6 +1045,15 @@ pub fn recover_tree_registration_for_game(
     game: Game,
 ) -> Option<Registration> {
     let surface = surface_for_game(image, game)?;
+    recover_on_surface(image, nodes, prior, surface)
+}
+
+pub(super) fn recover_on_surface(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    prior: &Registration,
+    surface: TreeSurface,
+) -> Option<Registration> {
     if !surface.can_project()
         || nodes.len() < 30
         || nodes.len() > 20_000
@@ -1101,6 +1110,15 @@ impl QuickTracker {
         game: Game,
     ) -> Option<Self> {
         let surface = surface_for_game(image, game)?;
+        Self::on_surface(image, nodes, registration, surface)
+    }
+
+    pub(super) fn on_surface(
+        image: &RgbImage,
+        nodes: &[WorldNode],
+        registration: Registration,
+        surface: TreeSurface,
+    ) -> Option<Self> {
         if !surface.can_project()
             || !registration.scale.is_finite()
             || registration.scale <= 0.0
@@ -1118,7 +1136,7 @@ impl QuickTracker {
         }
         graph_check(&world, &previous, registration)?;
         Some(Self {
-            game,
+            game: surface.game(),
             previous,
             scratch: None,
             world,

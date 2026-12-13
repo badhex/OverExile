@@ -1,7 +1,6 @@
 //! Node power is a sparse, colored subset of the actual planner canvas.
 //! Its nearly grayscale base is not the ordinary rendered node detector.
 use super::*;
-use std::collections::HashMap;
 
 struct PowerDots {
     centers: Vec<Point>,
@@ -108,39 +107,6 @@ fn world_spacing(world: &[Point]) -> Option<f64> {
     Some(values[values.len() / 2])
 }
 
-fn nearby_vectors(points: &[Point], k: usize, min_distance: f64) -> Vec<Vec<Vector>> {
-    let minimum = min_distance * min_distance;
-    points
-        .iter()
-        .map(|&p| {
-            let mut nearest = vec![(f64::INFINITY, 0usize); k];
-            for (i, &q) in points.iter().enumerate() {
-                let d = p.distance2(q);
-                if d < minimum || d >= nearest[k - 1].0 {
-                    continue;
-                }
-                let index = nearest.partition_point(|v| v.0 < d);
-                nearest.copy_within(index..k - 1, index + 1);
-                nearest[index] = (d, i);
-            }
-            nearest
-                .into_iter()
-                .take_while(|(d, _)| d.is_finite())
-                .map(|(d, i)| {
-                    let dx = points[i].x - p.x;
-                    let dy = points[i].y - p.y;
-                    Vector {
-                        dx,
-                        dy,
-                        len: d.sqrt(),
-                        angle: dy.atan2(dx).rem_euclid(std::f64::consts::TAU),
-                    }
-                })
-                .collect()
-        })
-        .collect()
-}
-
 fn hypotheses(
     world: &[Point],
     dots: &PowerDots,
@@ -150,17 +116,8 @@ fn hypotheses(
 ) -> Option<Vec<Registration>> {
     // Colored dots omit most nodes. Use a wider neighborhood on the dense
     // public graph, while keeping the observed sparse constellation small.
-    let world_vectors = nearby_vectors(world, 24, (spacing * 0.23).max(0.001));
-    let observed_vectors = nearby_vectors(&dots.centers, 10, 2.0);
-    let mut triangles = vec![
-        Vec::<Triangle>::new();
-        usize::from(ANGLE_BINS).pow(2) * (usize::from(RATIO_BINS) + 1)
-    ];
-    for (anchor, adjacent) in world_vectors.iter().enumerate() {
-        for (a, b) in triangle_pairs(adjacent) {
-            triangles[triangle_key(a, b)].push(Triangle { anchor, a, b });
-        }
-    }
+    let world_vectors = nearest_world_vectors::<24>(world, (spacing * 0.23).max(0.001));
+    let observed_vectors = nearest_vectors::<10>(&dots.centers, 2.0);
     let unit = (height / 720.0).clamp(0.75, 1.5);
     let bucket = 10.0 * unit;
     let min_scale = (dots.median_radius * 1.25).max(2.7) / spacing;
@@ -168,79 +125,20 @@ fn hypotheses(
     // require the site's exact mark size or CSS scale.
     let max_scale = (dots.median_radius * 32.0 / spacing).min(width.max(height) / (spacing * 2.0));
     let stride = dots.centers.len().div_ceil(450).max(1);
-    let mut votes: HashMap<VoteKey, Vote> = HashMap::new();
-    for (i, adjacent) in observed_vectors.iter().enumerate().step_by(stride) {
-        let pixel = dots.centers[i];
-        for (a, b) in triangle_pairs(adjacent) {
-            let candidates = &triangles[triangle_key(a, b)];
-            if candidates.len() > 650 {
-                continue;
-            }
-            for t in candidates {
-                let s1 = a.len / t.a.len;
-                let s2 = b.len / t.b.len;
-                if (s1 / s2 - 1.0).abs() > 0.14 {
-                    continue;
-                }
-                let d1 = (a.dx * t.a.dy - a.dy * t.a.dx).abs() / (a.len * t.a.len);
-                let d2 = (b.dx * t.b.dy - b.dy * t.b.dx).abs() / (b.len * t.b.len);
-                if d1 > 0.15 || d2 > 0.15 {
-                    continue;
-                }
-                let scale = (a.len + b.len) / (t.a.len + t.b.len);
-                if !(min_scale..=max_scale).contains(&scale) {
-                    continue;
-                }
-                let world_anchor = world[t.anchor];
-                let bin = (scale.ln() / SCALE_LOG_STEP).round() as i16;
-                for scale_bin in bin.saturating_sub(1)..=bin.saturating_add(1) {
-                    let bin_scale = (f64::from(scale_bin) * SCALE_LOG_STEP).exp();
-                    let key = VoteKey {
-                        scale: scale_bin,
-                        tx: ((pixel.x - bin_scale * world_anchor.x) / bucket).round() as i32,
-                        ty: ((pixel.y - bin_scale * world_anchor.y) / bucket).round() as i32,
-                    };
-                    let vote = votes.entry(key).or_insert_with(|| Vote {
-                        fit: Fit::default(),
-                        last: usize::MAX,
-                    });
-                    if vote.last != i {
-                        vote.fit.add(world_anchor, pixel);
-                        vote.last = i;
-                    }
-                }
-            }
-        }
-        if votes.len() > 2_500_000 {
-            return None;
-        }
-    }
-    let mut peaks: Vec<_> = votes
-        .into_iter()
-        .filter(|(_, v)| v.fit.count >= 4)
-        .collect();
-    peaks.sort_unstable_by(|a, b| b.1.fit.count.cmp(&a.1.fit.count));
-    peaks.truncate(140);
-    Some(
-        peaks
-            .into_iter()
-            .map(|(key, vote)| {
-                let scale = (f64::from(key.scale) * SCALE_LOG_STEP).exp();
-                let n = f64::from(vote.fit.count);
-                let seed = Registration {
-                    scale,
-                    tx: (vote.fit.px - scale * vote.fit.wx) / n,
-                    ty: (vote.fit.py - scale * vote.fit.wy) / n,
-                    confidence: 0.0,
-                };
-                if let Some(r) = vote.fit.solve() {
-                    if (r.scale / scale - 1.0).abs() < 0.065 {
-                        return r;
-                    }
-                }
-                seed
-            })
-            .collect(),
+    triangle_hypotheses(
+        world,
+        &world_vectors,
+        &dots.centers,
+        &observed_vectors,
+        TriangleSearch {
+            scale: min_scale..=max_scale,
+            bucket,
+            stride,
+            max_matches: 650,
+            ratio_tolerance: 0.14,
+            fit_tolerance: 0.065,
+            peaks: 140,
+        },
     )
 }
 
