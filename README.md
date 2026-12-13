@@ -103,7 +103,7 @@ The tray menu can pause or resume the overlay and install verified updates. Save
 
 ## Support
 
-Report a problem through [GitHub Issues](https://github.com/badhex/OverExile/issues) or select **Report bug** in OverExile settings. The app opens the issue template in your browser without uploading logs or saved builds.
+Select the bug icon beside **Reload** or **Report bug** in OverExile settings. Both open the issue template in your browser, where you choose what to include. [GitHub Issues](https://github.com/badhex/OverExile/issues)
 
 ## License
 
