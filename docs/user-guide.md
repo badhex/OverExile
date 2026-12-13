@@ -40,13 +40,15 @@ In PoE1, open **Inventory** (default **I**). The lower-left edge has **Items gui
 
 In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items guide** just below the gold total at the panel’s left edge. In **Skills**, select **Skills guide** at the same height on the panel’s right edge. The selected section opens near the middle of the game window. Browsing the guide keeps keyboard focus in PoE2. Select a text field to type into the guide.
 
+PoE2 guides written before 1.0 can call **Malignant Growth** “Accelerated Growth II” and **Pure Brutality** “Brutality III.” OverExile shows the current names in saved Skills guides and includes the supports in Gemcutting. Importing or applying a guide update also gives Solved Exile the gem IDs it needs for damage calculations.
+
 In PoE2, open an Uncut Skill Gem and select **OverExile** in **Gemcutting** to see the active Solved Exile skill set. Open an Uncut Support Gem to see its linked supports. Switching skill sets updates the in-game filter. For the full skill list, select **Skills guide** beside the Gemcutting window or in the Skills panel. The guide fits on the side with more room.
 
 OverExile reads your Inventory and Skills bindings from the active keyboard scheme (PoE2 defaults to **I** and **G**). Pressing a bound key shows or hides its guide button immediately. Opening a panel with the mouse requires its **Inventory**, **Skills**, or **Gemcutting** title to be visible. The Items guide follows the **Inventory** title even when a tooltip covers the inventory grid or equipment. Skills and Gemcutting can also use other landmarks after opening.
 
 Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 
-Select an item and use **Trade** beside **Copy** to search for it on the official website. Unique items use their name and base. Other items use their base, rarity, and matching affixes from Solved Exile’s catalogue. **Trade → Search options → League** controls the destination for each game. With no league selected, OverExile looks up the current softcore trade league on poe.ninja.
+Select an item and use **Trade** beside **Copy** to search in-person and instant-buyout listings on the official website. Unique items use their name and base. Other items use their base, rarity, and matching affixes from Solved Exile’s catalogue. **Trade → Search options → League** controls the destination for each game. With no league selected, OverExile looks up the current softcore trade league on poe.ninja.
 
 The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.
 

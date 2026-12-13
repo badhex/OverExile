@@ -1,0 +1,14 @@
+[
+  {
+    "name": "Accelerated Growth II",
+    "gemId": "Metadata/Items/Gems/SupportGemExplosiveGrowthTwo",
+    "skillId": "SupportExplosiveGrowthPlayerTwo",
+    "color": "blue"
+  },
+  {
+    "name": "Brutality III",
+    "gemId": "Metadata/Items/Gems/SupportGemBrutalityThree",
+    "skillId": "SupportBrutalityPlayerThree",
+    "color": "red"
+  }
+]

@@ -107,6 +107,11 @@ impl Variant {
     fn author_content(&self, game: Game, guide_title: &str) -> Result<(xmltree::Element, String)> {
         let mut document = mobalytics::author::document_for(game, &self.code)?;
         tracking_notes::remove(game, &mut document);
+        if game == Game::Poe2 {
+            if let Some(skills) = document.get_mut_child("Skills") {
+                identify_renamed_supports(skills);
+            }
+        }
         let mut hash = Sha256::new();
         for name in [guide_title, self.name.as_str()] {
             hash.update((name.len() as u64).to_be_bytes());
@@ -119,6 +124,52 @@ impl Variant {
                 .cdata_to_characters(true),
         )?;
         Ok((document, format!("{:x}", hash.finalize())))
+    }
+}
+
+/// Name-only guide exports can predate a rename. The site's importer accepts
+/// the stable gem and skill IDs in both versions of the catalogue.
+fn identify_renamed_supports(skills: &mut xmltree::Element) {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Alias {
+        name: String,
+        gem_id: String,
+        skill_id: String,
+    }
+    static ALIASES: OnceLock<Vec<Alias>> = OnceLock::new();
+    let aliases = ALIASES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../assets/poe2-support-aliases.json"))
+            .expect("bundled PoE2 support aliases")
+    });
+    for node in skills
+        .children
+        .iter_mut()
+        .filter_map(xmltree::XMLNode::as_mut_element)
+    {
+        match node.name.as_str() {
+            "SkillSet" | "Skill" => identify_renamed_supports(node),
+            "Gem" => {
+                let attrs = &mut node.attributes;
+                let Some(alias) = aliases
+                    .iter()
+                    .find(|a| attrs.get("nameSpec") == Some(&a.name))
+                else {
+                    continue;
+                };
+                if attrs
+                    .get("gemId")
+                    .is_none_or(|id| id.is_empty() || id == &alias.gem_id)
+                    && attrs
+                        .get("skillId")
+                        .is_none_or(|id| id.is_empty() || id == &alias.skill_id)
+                {
+                    attrs.insert("gemId".into(), alias.gem_id.clone());
+                    attrs.insert("skillId".into(), alias.skill_id.clone());
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -250,6 +301,37 @@ fn slug(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guide_exports_identify_renamed_poe2_supports_in_each_skill_set() {
+        let mut skills = xmltree::Element::parse(br#"<Skills>
+          <SkillSet id="1"><Skill><Gem nameSpec="Accelerated Growth II" enabled="false"/></Skill></SkillSet>
+          <SkillSet id="2"><Skill><Gem nameSpec="Brutality III" level="2"/></Skill></SkillSet>
+          <Skill><Gem nameSpec="Brutality III" gemId="AuthorSpecifiedGem"/></Skill>
+        </Skills>"#.as_slice()).unwrap();
+        identify_renamed_supports(&mut skills);
+        let attrs: Vec<_> = skills
+            .children
+            .iter()
+            .filter_map(xmltree::XMLNode::as_element)
+            .map(|set| {
+                &set.get_child("Skill")
+                    .unwrap_or(set)
+                    .get_child("Gem")
+                    .unwrap()
+                    .attributes
+            })
+            .collect();
+        assert_eq!(
+            attrs[0]["gemId"],
+            "Metadata/Items/Gems/SupportGemExplosiveGrowthTwo"
+        );
+        assert_eq!(attrs[0]["enabled"], "false");
+        assert_eq!(attrs[1]["skillId"], "SupportBrutalityPlayerThree");
+        assert_eq!(attrs[1]["level"], "2");
+        assert_eq!(attrs[2]["gemId"], "AuthorSpecifiedGem");
+        assert!(!attrs[2].contains_key("skillId"));
+    }
 
     #[test]
     fn revisions_follow_importable_content_in_both_games_across_encodings() {

@@ -230,6 +230,32 @@ test('the injected script does not touch the wrong origin or embedded frames', (
   }
 });
 
+test('saved Act 5&6 guide resolves renamed supports after granted groups move', () => {
+  const {readSelection,nativeGemCatalogue}=load();
+  const aliases=require('../assets/poe2-support-aliases.json');
+  const dir='Metadata/Items/Gems/', entangle=dir+'SkillGemEntangle', bone=dir+'SkillGemBoneProjectile';
+  const selectors=['',entangle,bone,...aliases.map(a=>a.gemId)];
+  const catalogue=nativeGemCatalogue({game:'poe2',native:{spaces:{'import/selector':selectors}},gems:[
+    {id:10,gameId:1,support:false},{id:11,gameId:2,support:false},
+    ...aliases.map((a,i)=>({id:i+20,gameId:i+3,skillId:a.skillId,support:true,label:['Malignant Growth','Pure Brutality'][i]}))]});
+  const f=fixture(),view=f.values.display_v1.shown.view, result={};
+  f.values.model_v1.meta={meta:{skill_sets:[[1,'Earlier'],[6,'Act 5&6']],_poe2:{skills:[
+    [[0,0],'label',{label:33}],[[0,0,1],'nameSpec',{text:'Brutality III'}],
+    [[1,0],'label',{label:33}],[[1,0,1],'nameSpec',{text:'Accelerated Growth II'}],
+    [[1,6],'label',{label:39}],[[1,6,1],'nameSpec',{text:'Brutality III'}]]}}};
+  const unresolved=selector=>Object.assign([0],{11:selector});
+  Object.assign(view,{active_skill_set:6,groups:[[1,0,2,0,0,1,1,33],[1,2,2,0,0,1,1,39]],gems:[[10],unresolved(6173),[11],unresolved(5932)]});
+  const select=()=>readSelection(f.storage,f.ui,null,'/poe2',catalogue,result);
+  assert.deepEqual(select().skills,[{id:entangle,support_skills:[aliases[0].gemId]},{id:bone,support_skills:[aliases[1].gemId]}]);
+  assert.deepEqual([...result.renamed.values()].map(g=>[g.group,g.slot,g.label]),[[0,1,'Malignant Growth'],[1,1,'Pure Brutality']]);
+  view.gems[1]=[21];
+  assert.deepEqual(select().skills[0].support_skills,[aliases[1].gemId],'keep an edited socket');
+  view.gems[1]=[0];
+  assert.deepEqual(select().skills[0],{id:entangle},'keep a cleared socket empty');
+  view.active_skill_set=1;
+  assert.deepEqual(select().skills[1],{id:bone},'a different stage cannot fill a missing support');
+});
+
 test('the active skill set exports native gem IDs and their linked supports without changing its passives', () => {
   const {readSelection, nativeGemCatalogue} = load();
   const dir='Metadata/Items/Gems/', entangle='Metadata/Items/Gem/SkillGemEntangle';

@@ -57,6 +57,8 @@ const PLANNER_BRIDGE: &str = concat!(
     "(() => {\n",
     "const guideSources = ",
     include_str!("../assets/guide-sources.json"),
+    ";\nconst poe2SupportAliases = ",
+    include_str!("../assets/poe2-support-aliases.json"),
     ";\n",
     include_str!("../assets/guide-tracking.js"),
     "\n",
