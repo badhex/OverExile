@@ -824,8 +824,27 @@ pub fn passive_tree_surface_with_panels_for(
     panels: super::GuidePanels,
     game: Game,
 ) -> Option<TreeSurface> {
+    measure_passive_surface(image, panels, game, false)
+}
+
+/// An opening requires the actual title lettering. Other landmarks can only
+/// maintain a tree the game has already shown, e.g. under an open tooltip.
+pub fn passive_tree_opening_surface(
+    image: &RgbImage,
+    panels: super::GuidePanels,
+    game: Game,
+) -> Option<TreeSurface> {
+    measure_passive_surface(image, panels, game, true)
+}
+
+fn measure_passive_surface(
+    image: &RgbImage,
+    panels: super::GuidePanels,
+    game: Game,
+    require_title: bool,
+) -> Option<TreeSurface> {
     if game == Game::Poe1 {
-        return poe1::surface(image, panels);
+        return poe1::surface(image, panels, require_title);
     }
     if panels.gemcutting.is_some() {
         return None;
@@ -834,6 +853,11 @@ pub fn passive_tree_surface_with_panels_for(
     if w < 320 || h < 220 || w < h / 2 {
         return None;
     }
+    let opening_title = if require_title {
+        Some(passive_title_scale(image, None)?)
+    } else {
+        None
+    };
     let step = (h / 400).max(1);
     let frac = |rect, classify| fraction(image, rect, step, classify);
     let (wf, hf) = (w as f64, h as f64);
@@ -1159,7 +1183,7 @@ pub fn passive_tree_surface_with_panels_for(
     }
     let surface = masked_surface();
     let tooltip = surface.tooltip_bounds(wf, hf);
-    let title_scale = passive_title_scale(image, tooltip);
+    let title_scale = opening_title.or_else(|| passive_title_scale(image, tooltip));
     let Some(tooltip) = tooltip else {
         // The screen is known to be open even though the canvas
         // occlusion could not be bounded. Do not hide the web UI or

@@ -128,9 +128,16 @@ impl Schedule {
         // still shows the previous tree. Only a known tree pan can settle early.
         let settle_panel = activity.key_released || !ending_drag || !self.tree_open;
         if activity.released && !self.dragging() && settle_panel {
-            let due = now + PANEL_OPEN_SETTLE;
+            // A known shortcut starts opening the panel on key-down. Count time
+            // already spent holding the key in the game's drawing allowance.
+            let due = self
+                .hint
+                .filter(|h| h.open && activity.key_released)
+                .map_or(now + PANEL_OPEN_SETTLE, |h| {
+                    now.max(h.at + PANEL_OPEN_SETTLE)
+                });
             let (_, latest) = self.opening.get_or_insert((due, due));
-            *latest = due;
+            *latest = (*latest).max(due);
         } else if activity.released && !activity.wheel {
             self.release(target, now, false);
         }
@@ -279,8 +286,8 @@ impl ReleaseCapture {
         ReleaseSession(releases)
     }
 
-    /// Show the prepared browser on key-down. Only measured frames carry camera,
-    /// allocation or tooltip evidence. The corresponding sample settles the hint.
+    /// Hide the old tree immediately on a transition. An opening is never
+    /// presented until this gesture supplies an image with the real title.
     pub(super) fn preview(
         &self,
         target: Option<&GameTarget>,
@@ -299,8 +306,7 @@ impl ReleaseCapture {
         let target = target.filter(|t| state.target == Some((t.id, t.viewport)))?;
         Some(FrameUpdate {
             target: Some(target.clone()),
-            tree: hint.open,
-            tree_opening: hint.open.then_some(hint.opening),
+            tree: false,
             captured_at: hint.at,
             release_generation: Some(hint.generation),
             ..FrameUpdate::absent(false)
@@ -315,13 +321,26 @@ impl ReleaseCapture {
         self.changed.notify_one();
     }
 
-    pub(super) fn expected_opening(&self, generation: u64) -> Option<u64> {
-        self.schedule
+    pub(super) fn continuing_tree(
+        &self,
+        generation: u64,
+        screens: &mut super::ScreenHistory,
+    ) -> bool {
+        let hint = self
+            .schedule
             .lock()
             .unwrap()
             .hint
-            .filter(|h| h.open && h.generation == generation)
-            .map(|h| h.opening)
+            .filter(|h| generation >= h.generation);
+        if let Some(hint) = hint {
+            if hint.open {
+                screens.expect_opening(hint.opening);
+            } else {
+                screens.close_passives();
+            }
+            return false;
+        }
+        screens.foreground_tree_opening().is_some()
     }
 
     pub(super) fn reproject_tree(&self) {
@@ -396,7 +415,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_shortcut_presents_warm_panels_before_key_up_and_escape_discards_the_old_camera() {
+    fn a_shortcut_waits_for_a_verified_image_and_escape_discards_the_old_camera() {
         use platform::tree_shortcut::TreeAction;
         let gate = ReleaseCapture::default();
         let target = GameTarget {
@@ -426,7 +445,9 @@ mod tests {
             assert_eq!(s.next(&mut epoch, now), CaptureStep::Wait);
         }
         let open = gate.preview(Some(&target), &measured).unwrap();
-        assert!(open.tree && open.registration.is_none() && open.nodes.is_empty());
+        assert!(!open.tree && open.tree_opening.is_none() && open.nodes.is_empty());
+        let mut screens = super::super::ScreenHistory::new(Game::Poe2);
+        assert!(!gate.continuing_tree(open.release_generation.unwrap(), &mut screens));
         assert!(gate.preview(None, &measured).is_none());
         gate.schedule
             .lock()
@@ -439,7 +460,8 @@ mod tests {
             .unwrap()
             .game_input(key, press(TreeAction::Toggle), now);
         let reopened = gate.preview(Some(&target), &measured).unwrap();
-        assert!(reopened.tree_opening > open.tree_opening);
+        assert!(!reopened.tree);
+        assert!(!gate.continuing_tree(reopened.release_generation.unwrap(), &mut screens));
         let mut state = gate.schedule.lock().unwrap();
         state.game_input(
             key,

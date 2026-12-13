@@ -125,13 +125,17 @@ impl ScreenHistory {
     }
 
     // A close and reopen can happen entirely between two authorized samples.
-    // Give the confirmed opening the same identity as the keyboard preview.
+    // Require a new header match and give it the requested opening identity.
     pub fn expect_opening(&mut self, opening: u64) {
         if opening > self.tree_opening {
             self.tree_opening = opening - 1;
-            self.open.retain(|screen| *screen != Screen::Passives);
-            self.passives_open = false;
+            self.close_passives();
         }
+    }
+
+    pub fn close_passives(&mut self) {
+        self.open.retain(|screen| *screen != Screen::Passives);
+        self.passives_open = false;
     }
 
     pub fn foreground_tree_opening(&self) -> Option<u64> {

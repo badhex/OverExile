@@ -55,8 +55,8 @@ pub struct VisibleNode {
 mod hud;
 mod screen;
 pub use screen::{
-    is_passive_tree, passive_tree_surface, passive_tree_surface_with_panels,
-    passive_tree_surface_with_panels_for, TreeSurface,
+    is_passive_tree, passive_tree_opening_surface, passive_tree_surface,
+    passive_tree_surface_with_panels, passive_tree_surface_with_panels_for, TreeSurface,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -4502,6 +4502,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn new_passive_tree_requires_the_letters_even_with_all_other_controls_present() {
+        use crate::game::Game;
+        let mut im = scene(1280, 720);
+        let opening =
+            |im: &RgbImage| passive_tree_opening_surface(im, GuidePanels::default(), Game::Poe2);
+        assert!(passive_tree_surface(&im).is_some());
+        assert!(
+            opening(&im).is_none(),
+            "a gold header with stripes cannot open the planner"
+        );
+        let ink = passive_title_ink();
+        paint_title_ink(&mut im, &ink);
+        assert!(opening(&im).is_some());
+        paint_title_ink(&mut im, &image::imageops::flip_horizontal(&ink));
+        assert!(passive_tree_surface(&im).is_some());
+        assert!(
+            opening(&im).is_none(),
+            "identical colors and text width with the wrong lettering"
+        );
+
+        paint_side_control_stack(&mut im);
+        paint_side_control_badge(&mut im);
+        hide_passive_title(&mut im);
+        assert!(
+            passive_tree_surface(&im).is_some(),
+            "retain the previously confirmed tree"
+        );
+        assert!(
+            opening(&im).is_none(),
+            "occluded controls cannot establish a fresh opening"
+        );
     }
 
     #[test]

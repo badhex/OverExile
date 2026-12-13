@@ -897,12 +897,13 @@ fn overlay_focusable(window: &Window, focusable: bool) {
 fn sample_game(
     c: &Capture,
     target: GameTarget,
-    game: Game,
+    continuing_tree: bool,
     screens: &mut ScreenHistory,
     panels: &mut vision::GuidePanelTracker,
     camera_epoch: u64,
     debug: bool,
 ) -> Result<(FrameUpdate, Arc<image::RgbImage>)> {
+    let game = target.game;
     let sample = if target.viewport.width >= 1920 && target.viewport.height >= 1000 {
         2
     } else {
@@ -916,8 +917,11 @@ fn sample_game(
     }
     let now = Instant::now();
     let detected_panels = panels.detect_for(&frame.image, game);
-    let detected =
-        vision::passive_tree_surface_with_panels_for(&frame.image, detected_panels, game);
+    let detected = if continuing_tree {
+        vision::passive_tree_surface_with_panels_for(&frame.image, detected_panels, game)
+    } else {
+        vision::passive_tree_opening_surface(&frame.image, detected_panels, game)
+    };
     let (tree, game_panel) = screens.observe(detected.is_some(), detected_panels);
     let surface = detected.unwrap_or_default();
     let guide_cutouts = if game_panel.is_some() {
@@ -1043,13 +1047,11 @@ fn start_capture(
                         capture = Some(Capture::new()?);
                     }
                     let c = capture.as_ref().unwrap();
-                    if let Some(opening) = releases.expected_opening(camera_epoch) {
-                        screens.expect_opening(opening);
-                    }
+                    let continuing = releases.continuing_tree(camera_epoch, &mut screens);
                     let sampled = sample_game(
                         c,
                         target,
-                        game,
+                        continuing,
                         &mut screens,
                         &mut panels,
                         camera_epoch,
@@ -1432,7 +1434,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             game.as_str(),
             frame.image.width(),
             frame.image.height(),
-            vision::passive_tree_surface_with_panels_for(&frame.image, panels, game).is_some()
+            vision::passive_tree_opening_surface(&frame.image, panels, game).is_some()
         );
 
         println!(

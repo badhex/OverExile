@@ -1,7 +1,10 @@
 use image::{Rgb, RgbImage};
 use overexile::{
     game::Game,
-    vision::{guide_panels_for, passive_tree_surface_with_panels_for, GuidePanels, TreeSurface},
+    vision::{
+        guide_panels_for, passive_tree_opening_surface, passive_tree_surface_with_panels_for,
+        GuidePanels, TreeSurface,
+    },
 };
 
 fn guide_panels(image: &RgbImage) -> GuidePanels {
@@ -124,6 +127,33 @@ fn character(image: &mut RgbImage) {
     }
     for y in [223, 286, 304, 324, 540] {
         fill(image, [24, y, 420, y + 2], [69, 53, 32]);
+    }
+}
+
+#[test]
+fn first_classic_tree_requires_the_centered_skills_word() {
+    let mut image = RgbImage::from_pixel(1280, 720, Rgb([10, 12, 18]));
+    passive_chrome(&mut image);
+    let opening =
+        |im: &RgbImage| passive_tree_opening_surface(im, GuidePanels::default(), Game::Poe1);
+    assert!(
+        passive_tree_surface_with_panels_for(&image, GuidePanels::default(), Game::Poe1).is_some()
+    );
+    assert!(opening(&image).is_none());
+    let ink = image::load_from_memory(include_bytes!("fixtures/poe1-skills-title-ink.png"))
+        .unwrap()
+        .to_luma8();
+    let ink = image::imageops::resize(&ink, 46, 14, image::imageops::FilterType::Triangle);
+    for mirror in [false, true] {
+        fill(&mut image, [607, 39, 674, 54], [172, 136, 79]);
+        for (x, y, p) in ink.enumerate_pixels() {
+            let x = if mirror { ink.width() - 1 - x } else { x };
+            let pixel = image.get_pixel_mut(619 + x, 39 + y);
+            pixel.0 = pixel
+                .0
+                .map(|v| (u16::from(v) * u16::from(255 - p[0]) / 255) as u8);
+        }
+        assert_eq!(opening(&image).is_some(), !mirror);
     }
 }
 

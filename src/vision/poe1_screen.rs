@@ -90,7 +90,66 @@ fn heading(image: &RgbImage, center: f64, u: f64, step: u32) -> bool {
         }) >= 0.44
 }
 
-pub(super) fn surface(image: &RgbImage, panels: GuidePanels) -> Option<TreeSurface> {
+// The centered PoE1 passive plaque reads "Skills". Measure the dark strokes
+// inside the plaque before comparing their normalized positions and shapes.
+fn skills_lettering(image: &RgbImage, center: f64, unit: f64) -> bool {
+    const SKILLS: &[u8; 96] = b"\
+        810054041053061006301434\
+        472066210064080007301641\
+        028367510064080007300157\
+        204464242075194418643336";
+    let px = |v: f64| (center + v * unit).round() as u32;
+    let py = |v: f64| (v * unit).round() as u32;
+    let (x0, x1) = (px(-32.), px(35.));
+    if x1 >= image.width() || x0 >= x1 {
+        return false;
+    }
+    let mut columns =
+        (x0..=x1).filter(|&x| (py(43.)..=py(48.)).any(|y| image.get_pixel(x, y)[0] < 108));
+    let Some(left) = columns.next() else {
+        return false;
+    };
+    let right = columns.next_back().unwrap_or(left) + 1;
+    let width = right - left;
+    if !(30. * unit..=50. * unit).contains(&f64::from(width))
+        || (0.5 * f64::from(left + right) - center).abs() > 5. * unit
+    {
+        return false;
+    }
+    let needed = (f64::from(width) * 0.13).round().max(2.) as usize;
+    let row = |y| {
+        (left..right)
+            .filter(|&x| image.get_pixel(x, y)[0] < 108)
+            .take(needed)
+            .count()
+            == needed
+    };
+    let mut top = py(46.);
+    if !row(top) {
+        return false;
+    }
+    let mut bottom = top;
+    while top > py(37.) && row(top - 1) {
+        top -= 1;
+    }
+    while bottom < py(53.) && row(bottom + 1) {
+        bottom += 1;
+    }
+    let height = bottom - top + 1;
+    if !(5. * unit..=15. * unit).contains(&f64::from(height)) {
+        return false;
+    }
+    let ink = image::GrayImage::from_fn(width, height, |x, y| {
+        image::Luma([170u8.saturating_sub(image.get_pixel(left + x, top + y)[0])])
+    });
+    crate::vision::panels::matches_title_ink(&ink, SKILLS, 0.67)
+}
+
+pub(super) fn surface(
+    image: &RgbImage,
+    panels: GuidePanels,
+    require_title: bool,
+) -> Option<TreeSurface> {
     let (w, h) = image.dimensions();
     if w < 320 || h < 220 {
         return None;
@@ -101,9 +160,14 @@ pub(super) fn surface(image: &RgbImage, panels: GuidePanels) -> Option<TreeSurfa
         1., 0.96, 1.04, 0.92, 1.08, 0.88, 1.12, 0.84, 1.16, 0.80, 1.20, 1.24, 1.28,
     ];
     let center = wf * 0.5;
-    let measured = scales
-        .into_iter()
-        .find(|scale| heading(image, center, hf * scale / 720., step));
+    let measured = scales.into_iter().find(|scale| {
+        let unit = hf * scale / 720.;
+        heading(image, center, unit, step)
+            && (!require_title || skills_lettering(image, center, unit))
+    });
+    if require_title && measured.is_none() {
+        return None;
+    }
     // Keep ordinary gameplay inexpensive even with an exceptionally dark scene.
     if measured.is_none()
         && fraction(
