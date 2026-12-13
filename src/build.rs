@@ -1669,7 +1669,7 @@ pub fn native_guide_excluding(
     graph: &TreeGraph,
     allocations: &impl GuideAllocations,
 ) -> Result<Value> {
-    guide_for_layout(selection, graph, None, allocations)
+    guide_for_layout(selection, graph, None, allocations, &BTreeSet::new())
 }
 
 fn guide_for_layout(
@@ -1677,6 +1677,7 @@ fn guide_for_layout(
     graph: &TreeGraph,
     game_layout: Option<&TreeGraph>,
     allocations: &impl GuideAllocations,
+    lit_links: &BTreeSet<(u32, u32)>,
 ) -> Result<Value> {
     let mut plan = planned_passives(selection, graph)?;
     let layout = game_layout.unwrap_or(graph);
@@ -1695,7 +1696,7 @@ fn guide_for_layout(
             })
         });
     }
-    let connectors = allocated_guide_connectors(layout, &plan.entries, allocations);
+    let connectors = allocated_guide_connectors(layout, &plan.entries, allocations, lit_links);
     let passives = plan
         .entries
         .into_iter()
@@ -1743,6 +1744,7 @@ fn allocated_guide_connectors(
     graph: &TreeGraph,
     passives: &[(u32, &str, u8)],
     allocations: &impl GuideAllocations,
+    lit_links: &BTreeSet<(u32, u32)>,
 ) -> BTreeSet<u32> {
     let mut connectors = BTreeSet::new();
     if !passives
@@ -1763,7 +1765,7 @@ fn allocated_guide_connectors(
             .map(|&(slot, _, _)| slot)
             .collect();
         let mut parents = BTreeMap::new();
-        let mut kept = BTreeSet::new();
+        let mut traced = BTreeSet::new();
         for end in planned
             .iter()
             .copied()
@@ -1806,11 +1808,19 @@ fn allocated_guide_connectors(
                 }
             }
             let mut slot = end;
-            while kept.insert(slot) {
-                slot = parents[&slot];
+            while traced.insert(slot) {
+                let parent = parents[&slot];
+                if parent == slot {
+                    break;
+                }
+                // The game already draws a spent link. Only re-export the
+                // two endpoints of a span that needs a guide line of its own.
+                if !lit_links.contains(&(slot.min(parent), slot.max(parent))) {
+                    connectors.extend([slot, parent]);
+                }
+                slot = parent;
             }
         }
-        connectors.extend(kept);
     }
     connectors
 }
@@ -2112,8 +2122,9 @@ impl NativeGuide {
         planner: &TreeGraph,
         game_layout: Option<&TreeGraph>,
         allocations: &impl GuideAllocations,
+        lit_links: &BTreeSet<(u32, u32)>,
     ) -> Result<Self> {
-        guide_for_layout(selection, planner, game_layout, allocations).map(Self)
+        guide_for_layout(selection, planner, game_layout, allocations, lit_links).map(Self)
     }
 
     /// Keep an already filtered managed file until the first measured tree.
@@ -2917,11 +2928,11 @@ mod tests {
         // in the game layout and verify only the actual connector survives.
         let cut = make(&["p1", "p2", "p3", "p4", "replacement"], &[(1, 2), (2, 4)]);
         assert_eq!(
-            ids(&guide_for_layout(&plan, &planner, Some(&live), &spent).unwrap()),
+            ids(&guide_for_layout(&plan, &planner, Some(&live), &spent, &BTreeSet::new()).unwrap()),
             ["p1", "p2", "p3", "p4"]
         );
         assert_eq!(
-            ids(&guide_for_layout(&plan, &planner, Some(&cut), &spent).unwrap()),
+            ids(&guide_for_layout(&plan, &planner, Some(&cut), &spent, &BTreeSet::new()).unwrap()),
             ["p1", "p2", "p4"]
         );
         assert_eq!(plan.nodes, [1, 2, 3, 4, 5, 6]);

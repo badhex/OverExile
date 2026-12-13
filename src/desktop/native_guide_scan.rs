@@ -9,6 +9,7 @@ pub(super) struct GuideEvidence {
     pub revision: Option<u32>,
     pub alternate_layout: Option<Arc<TreeGraph>>,
     pub states: Vec<(u32, Allocation)>,
+    pub links: Vec<((u32, u32), vision::LinkEvidence)>,
 }
 
 struct LayoutProbe {
@@ -175,9 +176,19 @@ impl NativeGuideScan {
             })
             .map(|n| (n.id, n.allocation))
             .collect();
+        let links = scan
+            .links
+            .iter()
+            .filter(|((a, b), state)| {
+                **state != vision::LinkEvidence::Unknown
+                    && ids.is_none_or(|ids| ids.contains(a) && ids.contains(b))
+            })
+            .map(|(&edge, &state)| (edge, state))
+            .collect();
         GuideEvidence {
             revision,
             states,
+            links,
             alternate_layout: (choice == Some(GuideLayout::Alternate))
                 .then(|| self.alternate.clone()),
         }

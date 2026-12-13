@@ -1172,6 +1172,7 @@ struct GuideSync {
     applied: Option<build::NativeGuide>,
     startup_plan: Option<build::NativeGuide>,
     allocations: BTreeMap<u32, Allocation>,
+    lit_guide_links: BTreeSet<(u32, u32)>,
     allocation_window: Option<(u64, u32)>,
     observed_revision: Option<u32>,
     game_layout: Option<Arc<TreeGraph>>,
@@ -1189,6 +1190,7 @@ impl GuideSync {
             applied: None,
             startup_plan: None,
             allocations: BTreeMap::new(),
+            lit_guide_links: BTreeSet::new(),
             allocation_window: None,
             observed_revision: None,
             game_layout: None,
@@ -1241,6 +1243,7 @@ impl GuideSync {
     fn reset_observations(&mut self, window: Option<(u64, u32)>) -> bool {
         let changed = !self.allocations.is_empty() || self.game_layout.is_some();
         self.allocations.clear();
+        self.lit_guide_links.clear();
         self.allocation_window = window;
         self.tree_opening = None;
         self.observed_revision = None;
@@ -1273,7 +1276,9 @@ impl GuideSync {
             || frame
                 .guide_evidence
                 .as_ref()
-                .map_or(frame.nodes.is_empty(), |e| e.states.is_empty())
+                .map_or(frame.nodes.is_empty(), |e| {
+                    e.states.is_empty() && (opening != self.tree_opening || e.links.is_empty())
+                })
         {
             return changed;
         }
@@ -1293,6 +1298,7 @@ impl GuideSync {
                 .is_some_and(|previous| previous != revision)
             {
                 self.allocations.clear();
+                self.lit_guide_links.clear();
                 changed = true;
             }
             if self.observed_revision != Some(revision) {
@@ -1338,6 +1344,9 @@ impl GuideSync {
             self.allocations
                 .retain(|_, s| same_tree && *s == Allocation::Allocated);
             changed |= before != self.allocations.len();
+            if !same_tree {
+                self.lit_guide_links.clear();
+            }
             self.tree_opening = opening;
         }
         for (id, allocation) in observations {
@@ -1345,6 +1354,26 @@ impl GuideSync {
                 changed |= self.allocations.insert(id, allocation) != Some(allocation);
             }
         }
+        let observed_links = evidence
+            .into_iter()
+            .flat_map(|e| e.links.iter().copied())
+            .chain(
+                frame
+                    .active_links
+                    .iter()
+                    .filter(|_| evidence.is_none())
+                    .map(|&edge| (edge, vision::LinkEvidence::Bright)),
+            );
+        let allocated = |id: u32| self.allocations.get(&id) == Some(&Allocation::Allocated);
+        for (edge, state) in observed_links {
+            if state == vision::LinkEvidence::Bright && allocated(edge.0) && allocated(edge.1) {
+                changed |= self.lit_guide_links.insert(edge);
+            } else if state == vision::LinkEvidence::Dim {
+                changed |= self.lit_guide_links.remove(&edge);
+            }
+        }
+        self.lit_guide_links
+            .retain(|&(a, b)| allocated(a) && allocated(b));
         changed
     }
 
@@ -1361,8 +1390,14 @@ impl GuideSync {
         };
         let now = Instant::now();
         let wanted = selection.zip(graph).and_then(|(s, g)| {
-            build::NativeGuide::on_game_layout(s, g, self.game_layout.as_deref(), &self.allocations)
-                .ok()
+            build::NativeGuide::on_game_layout(
+                s,
+                g,
+                self.game_layout.as_deref(),
+                &self.allocations,
+                &self.lit_guide_links,
+            )
+            .ok()
         });
         if await_first_tree {
             if let Some(full) = wanted.as_ref() {
@@ -2652,7 +2687,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(500));
     }
     #[test]
-    fn an_unseen_branch_cannot_restore_an_entire_allocated_path_to_the_game_guide() {
+    fn guide_keeps_unfinished_branches_connected_across_dim_and_lit_allocated_paths() {
         let graph = TreeGraph::from_json(
             &serde_json::json!({
                 "tree":"Default",
@@ -2681,7 +2716,8 @@ mod tests {
             ty: 0.,
             confidence: 1.,
         });
-        let mut export = |states: &[(u32, Allocation)]| {
+        let mut export = |states: &[(u32, Allocation)],
+                          links: &[((u32, u32), vision::LinkEvidence)]| {
             frame.captured_at = Instant::now();
             frame.nodes = states
                 .iter()
@@ -2692,6 +2728,14 @@ mod tests {
                     allocation,
                 })
                 .collect();
+            frame.guide_evidence = (!links.is_empty()).then(|| {
+                Arc::new(GuideEvidence {
+                    revision: Some(graph.tree_version),
+                    alternate_layout: None,
+                    states: states.to_vec(),
+                    links: links.to_vec(),
+                })
+            });
             if sync.observe_allocations(true, &frame, Some(&graph)) {
                 sync.update(Some(directory.path()), Some(&plan), Some(&graph), false);
             }
@@ -2717,22 +2761,33 @@ mod tests {
         use Allocation::{Allocated, Unallocated, Unknown};
         // One end is visibly unspent. The branch at 6--7 is outside the frame.
         assert_eq!(
-            export(&[
-                (1, Unallocated),
-                (2, Allocated),
-                (3, Allocated),
-                (4, Allocated),
-                (5, Allocated)
-            ]),
+            export(
+                &[
+                    (1, Unallocated),
+                    (2, Allocated),
+                    (3, Allocated),
+                    (4, Allocated),
+                    (5, Allocated)
+                ],
+                &[]
+            ),
             [1, 2, 5, 6, 7]
         );
-        assert_eq!(export(&[(6, Unknown)]), [1, 2, 5, 6, 7]);
+        assert_eq!(export(&[(6, Unknown)], &[]), [1, 2, 5, 6, 7]);
         // After panning, verified unfinished ends need their connecting line.
-        assert_eq!(export(&[(6, Unallocated)]), [1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(export(&[(6, Unknown)]), [1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(export(&[(6, Allocated)]), [1, 2, 6, 7]);
-        assert_eq!(export(&[(7, Allocated)]), [1, 2]);
-        assert_eq!(export(&[(4, Unallocated)]), [1, 2, 3, 4, 5]);
+        assert_eq!(export(&[(6, Unallocated)], &[]), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(export(&[(6, Unknown)], &[]), [1, 2, 3, 4, 5, 6, 7]);
+        use vision::LinkEvidence::{Bright, Dim, Unknown as Unclear};
+        // Between two seen branches, the game already draws the lit spans.
+        let lit = [((2, 3), Bright), ((3, 4), Bright), ((4, 5), Bright)];
+        assert_eq!(export(&[], &lit), [1, 2, 5, 6, 7]);
+        assert_eq!(export(&[], &[((3, 4), Unclear)]), [1, 2, 5, 6, 7]);
+        // Restore both endpoints of a dim span. A refund restores its branch.
+        assert_eq!(export(&[], &[((3, 4), Dim)]), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(export(&[], &[((3, 4), Bright)]), [1, 2, 5, 6, 7]);
+        assert_eq!(export(&[(6, Allocated)], &[]), [1, 2, 6, 7]);
+        assert_eq!(export(&[(7, Allocated)], &[]), [1, 2]);
+        assert_eq!(export(&[(4, Unallocated)], &[]), [1, 2, 3, 4, 5]);
     }
 
     #[test]
@@ -2935,6 +2990,7 @@ mod tests {
         frame.guide_evidence = Some(Arc::new(GuideEvidence {
             revision: Some(100),
             alternate_layout: None,
+            links: vec![],
             states: vec![(2, Allocation::Unallocated)],
         }));
         assert!(sync.observe_allocations(true, &frame, Some(&graph)));
@@ -2945,6 +3001,7 @@ mod tests {
         frame.guide_evidence = Some(Arc::new(GuideEvidence {
             revision: None,
             alternate_layout: None,
+            links: vec![],
             states: vec![],
         }));
         assert!(!sync.observe_allocations(true, &frame, Some(&graph)));
