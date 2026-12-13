@@ -1842,6 +1842,8 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     let mut visible = options.planner_only && !options.start_paused;
     let mut last_regions = Vec::<Rect>::new();
     let mut last_guide_cutouts = Vec::<Rect>::new();
+    #[cfg(target_os = "windows")]
+    let mut guide_clip = platform::windows_overlay::GuideClip::default();
     let mut accepts_keyboard = options.planner_only;
     let mut search_focus_request = None::<Instant>;
     let mut guide_sync = GuideSync::new();
@@ -2283,6 +2285,13 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                             .as_ref()
                             .zip(configured).is_some_and(|(s, (_, target))|
                                 overlay::viewport_matches(s, platform::logical_viewport(&window, target)));
+                    let guide = snapshot.as_ref().filter(|s| s.mode == Mode::Guide);
+                    let cutouts = if visible && ready && guide.is_some() {
+                        frame.guide_cutouts_at(dims.0, dims.1)
+                    } else { Vec::new() };
+                    #[cfg(target_os = "windows")]
+                    let ready = ready && (!desired || guide_clip.apply(&window, guide, &cutouts)
+                        .inspect_err(|error| eprintln!("Windows guide clip: {error:#}")).is_ok());
                     if ready != page_ready {
                         native.set_ready(&window, ready);
                         page_ready = ready;
@@ -2290,7 +2299,6 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     }
                     // Browsing the floating guides leaves keyboard focus in fullscreen PoE2.
                     // Only a user-selected editable control may activate their webview.
-                    let guide = snapshot.as_ref().filter(|s| s.mode == Mode::Guide);
                     let editing = visible && ready && guide.is_some_and(|s| s.guide_editing);
                     let folded_buttons = snapshot.as_ref().and_then(|s| s.guide_buttons.as_ref());
                     // Keep the explicit shortcut focusable while the WM acknowledges
@@ -2319,9 +2327,6 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                         overlay_focus,
                     ));
                     search_hotkey.poll();
-                    let cutouts = if visible && ready && guide.is_some() {
-                        frame.guide_cutouts_at(dims.0, dims.1)
-                    } else { Vec::new() };
                     if last_guide_cutouts != cutouts {
                         let argument = serde_json::json!(cutouts);
                         if view.evaluate_script(&format!("window.__overexile?.setGuideCutouts({argument})")).is_ok() {

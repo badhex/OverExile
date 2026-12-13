@@ -266,16 +266,18 @@ impl Snapshot {
     pub fn transparent(&self) -> bool {
         self.tree && matches!(self.mode, Mode::Game | Mode::Planning)
     }
-    pub fn panel_regions(&self, width: f64, height: f64) -> Vec<Rect> {
+    pub fn visual_rects(&self) -> &[Rect] {
         // Visual crops are independent of input regions. A held Planning
         // handoff has an input-only shield; a tooltip can be visual-only.
         // Older bridge messages without visual rectangles use rects.
-        let source = if self.mode == Mode::Planning || !self.panel_rects.is_empty() {
+        if self.mode == Mode::Planning || !self.panel_rects.is_empty() {
             &self.panel_rects
         } else {
             &self.rects
-        };
-        source
+        }
+    }
+    pub fn panel_regions(&self, width: f64, height: f64) -> Vec<Rect> {
+        self.visual_rects()
             .iter()
             .take(MAX_REGIONS)
             .filter_map(|r| r.clipped(width, height))
