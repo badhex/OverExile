@@ -549,6 +549,8 @@ fn relaunch(
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     ack.configure(&mut command);
+    // Recovery can relaunch an older Windows build with a console subsystem.
+    hide_console(&mut command);
     let mut child = match retry_spawn(Duration::from_secs(2), || command.spawn()) {
         Ok(child) => child,
         Err(error) => {

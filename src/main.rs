@@ -1,9 +1,18 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 #[cfg(feature = "desktop")]
 mod desktop;
 #[cfg(feature = "desktop")]
 mod platform;
 
 fn main() {
+    // Explorer launches directly into the tray. Explicit command-line options
+    // can still print diagnostics to the terminal that launched OverExile.
+    #[cfg(windows)]
+    if std::env::args_os().len() > 1 {
+        use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
     // The release packager and updater can verify the binary without
     // starting a GUI, importing builds, or touching a browser profile.
     if std::env::args_os()

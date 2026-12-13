@@ -80,7 +80,7 @@ Get the available archives from [GitHub Releases](https://github.com/badhex/Over
 | Platform | Start OverExile |
 | --- | --- |
 | Linux x86-64 | Extract the archive and run `./overexile`. |
-| Windows x64 | Extract the ZIP and run `overexile.exe`. |
+| Windows x64 | Extract the ZIP and double-click `overexile.exe`. OverExile starts in the system tray. |
 | macOS (Apple Silicon or Intel) | Open `OverExile.app` when a native archive is available. |
 
 Linux is the primary tested platform. Windows and macOS support is experimental. The Releases page lists the builds available for each version.
