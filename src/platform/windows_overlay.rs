@@ -20,6 +20,8 @@ pub(crate) fn build<T: 'static>(
     // overlay before creating the window that will actually host WebView2.
     let builder = builder
         .with_window_classname("OverExileWebOverlay")
+        // A frameless Tao window with a shadow still draws a top border over the game.
+        .with_undecorated_shadow(false)
         .with_no_redirection_bitmap(true);
     let template = builder
         .clone()
@@ -98,7 +100,7 @@ mod tests {
     use crate::platform::{logical_size, GameTarget, NativeSurface};
     use overexile::{
         game::Game,
-        overlay::{Mode, Rect, Snapshot, Viewport},
+        overlay::{GuideKind, Mode, Rect, Snapshot, Viewport},
     };
     use std::{
         cell::{Cell, RefCell},
@@ -129,6 +131,7 @@ mod tests {
         let events = event_loop();
         let window = build(
             WindowBuilder::new()
+                .with_decorations(false)
                 .with_visible(false)
                 .with_focused(false)
                 .with_transparent(true)
@@ -137,6 +140,10 @@ mod tests {
         )
         .unwrap();
         let hwnd = window.hwnd() as HWND;
+        assert!(
+            !window.has_undecorated_shadow(),
+            "the overlay must have no native frame shadow"
+        );
         let style = || unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 };
         assert_eq!(
             unsafe { GetClassLongW(hwnd, GCL_STYLE) } & (CS_CLASSDC | CS_OWNDC),
@@ -235,6 +242,7 @@ mod tests {
         let game = base
             .clone()
             .with_title("Game fixture")
+            .with_undecorated_shadow(false)
             .with_background_color((35, 112, 163, 255))
             .build(&events)
             .unwrap();
@@ -253,8 +261,13 @@ mod tests {
         let x = viewport.x + 200;
         let y = viewport.y + 100;
         let background = 0x00a37023;
+        let top_row = |color| {
+            [24, viewport.width / 2, viewport.width - 24]
+                .into_iter()
+                .all(|offset| pixel(viewport.x + offset as i32, viewport.y) == color)
+        };
         until("game fixture is present on the Windows desktop", || {
-            pixel(x, y) == background
+            pixel(x, y) == background && top_row(background)
         });
         let overlay = build(
             base.with_title("Overlay fixture")
@@ -335,6 +348,9 @@ mod tests {
                 "planner controls and underlying game should both be visible",
                 || pixel(x, viewport.y + 15) == 0x004db437 && pixel(x, y) == background,
             );
+            until("the passive toolbar paints the first screen row", || {
+                top_row(0x004db437)
+            });
             let point = POINT { x, y };
             ignore_cursor(&overlay, true).unwrap();
             until(
@@ -424,6 +440,20 @@ mod tests {
             if name == "Convert" {
                 view.evaluate_script("showNotice()").unwrap();
             }
+        }
+        for (kind, panel, edge) in [
+            (GuideKind::Inventory, "inventory", 0.7),
+            (GuideKind::Skills, "skills", 0.3),
+        ] {
+            view.evaluate_script(&format!("window.__overexile.setGamePanel({{kind:'{panel}',anchor:[{edge},0.8],edge:{edge}}})")).unwrap();
+            until(
+                "the open game panel leaves the first row transparent",
+                || {
+                    snapshot.borrow().as_ref().is_some_and(|s| {
+                        s.mode == Mode::Guide && s.game_panel == Some(kind) && !s.rects.is_empty()
+                    }) && top_row(background)
+                },
+            );
         }
     }
 }
