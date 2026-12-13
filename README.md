@@ -39,11 +39,11 @@ OverExile can select its guide for your next PoE2 launch. It uses the sole chara
 
 Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
 
-To hide completed branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. The switch defaults to off. Each remaining branch keeps its first connection to the allocated tree. A longer allocated path stays highlighted only when it connects branches OverExile has seen are unfinished in the same weapon set. Refunded nodes return to the guide as you view the tree. Solved Exile keeps your full plan.
+To hide completed branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. The switch defaults to off. Each remaining branch keeps its first connection to the allocated tree. PoE2 draws the already-lit connections between spent nodes. OverExile keeps the endpoints of any unlit span needed to join unfinished branches in the same weapon set. Refunded nodes return to the guide as you view the tree. Solved Exile keeps your full plan.
 
-OverExile samples the game window on a key release, mouse-button release, or vertical wheel turn. This is the default for Passives, Items, and Skills. When you open the passive tree, OverExile waits 650 ms after release so the game can draw it before the capture. Dragging the open tree hides its colored marks until mouse-up. Quick wheel turns share a single redraw at the final zoom level. Solved Exile can refresh Node Power from that same game snapshot after a passive edit or a return from Planner.
+OverExile samples the game window on a key release, mouse-button release, or vertical wheel turn. This is the default for Passives, Items, and Skills. Solved Exile preloads at the game’s window size. Open the passive tree with its shortcut (default **P**) or the mouse. The planner appears after OverExile matches the lettering in the native header. **Esc** hides it immediately. Colored node highlights appear once the captured tree is aligned. Dragging the open tree hides its colored marks until mouse-up. Quick wheel turns share a single redraw at the final zoom level. Solved Exile can refresh Node Power from that same game snapshot after a passive edit or a return from Planner.
 
-In **Config → OverExile → Panel opacity**, adjust the left panel, Inspector, version bar, build toolbar, section tabs, and tree controls separately. At 50%, the game shows through the selected panel in both Config and Game tree.
+In **Config → OverExile → Panel opacity**, use **Global opacity** to move every slider by the same number of percentage points, from 0% to 100%. You can also adjust individual panels, planner sections, toolbars, guides, menus, tooltips, notifications, and the footer. The system tray’s **Reset overlay opacity** restores full visibility.
 
 In an item inspector, **Trade** beside **Copy** opens the official trade search in your browser. It uses your Solved Exile trade league or the current softcore challenge league.
 
@@ -67,7 +67,7 @@ Open **Inventory** and select **Items guide** at the panel’s lower-left edge. 
 
 In PoE1, open **Inventory** (default **I**) and select **Skills guide** directly below **Items guide**. In PoE2, open **Skills** and select **Skills guide** at the panel’s lower-right edge. Select a guide skill to inspect its gems and supports.
 
-In PoE2’s **Gemcutting** window, open the **OverExile** tab to find the selected Solved Exile skill set’s gems. Open an Uncut Support Gem to see the supports linked to each skill. Switching skill sets updates the tab. PoE2’s native guide currently omits Meta gems. [PoE2 Build Planner format](https://www.pathofexile.com/developer/docs/game#buildplanner)
+In PoE2’s **Gemcutting** window, open the **OverExile** tab to find the selected Solved Exile skill set’s gems. Open an Uncut Support Gem to see the supports linked to each skill. Switching skill sets updates the tab. Select **Skills guide** beside Gemcutting to compare the complete skill list. OverExile follows your bound Inventory and Skills keys and checks the panel title for mouse opens. PoE2’s native guide currently omits Meta gems. [PoE2 Build Planner format](https://www.pathofexile.com/developer/docs/game#buildplanner)
 
 ![Full-screen Path of Exile 2 with the character’s Skills panel on the left and the Act 4 Skills guide in the center.](docs/screenshots/overexile-skills-guide.png)
 

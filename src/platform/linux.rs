@@ -55,7 +55,7 @@ struct SharedPixels {
 /// Reusing these resources avoids copying four times as many pixels into
 /// the client just to discard three of every four.
 struct ScaledPixels {
-    key: (u64, u32, u32, u32),
+    key: CaptureKey,
     visual: u32,
     width: u16,
     height: u16,
@@ -64,7 +64,7 @@ struct ScaledPixels {
     destination: render::Picture,
 }
 
-type CaptureKey = (u64, u32, u32, u32);
+type CaptureKey = (u64, u32, u32, u32, bool);
 
 impl ScaledPixels {
     fn release(self, connection: &RustConnection) {
@@ -363,7 +363,7 @@ impl Capture {
         image
     }
 
-    fn new_scaled(&self, target: &GameTarget, sample: u32) -> Result<ScaledPixels> {
+    fn new_scaled(&self, target: &GameTarget, sample: u32, average: bool) -> Result<ScaledPixels> {
         let c = &self.connection;
         let window = u32::try_from(target.id)?;
         let attributes = c.get_window_attributes(window)?.reply()?;
@@ -405,7 +405,12 @@ impl Capture {
             // (1-sample)/2 to select exactly pixels 0, sample, 2*sample…
             // matching the normal client-side decoder, even at odd sizes.
             let factor = (sample as i32) << 16;
-            let offset = (1 - sample as i32) << 15;
+            // Bilinear at the center of a 2×2 block averages the four original pixels.
+            let offset = if average {
+                0
+            } else {
+                (1 - sample as i32) << 15
+            };
             c.render_set_picture_transform(
                 source,
                 render::Transform {
@@ -421,8 +426,12 @@ impl Capture {
                 },
             )?
             .check()?;
-            c.render_set_picture_filter(source, b"nearest", &[])?
-                .check()?;
+            c.render_set_picture_filter(
+                source,
+                if average { b"bilinear" } else { b"nearest" },
+                &[],
+            )?
+            .check()?;
             Ok(())
         })();
         if let Err(error) = setup {
@@ -441,6 +450,7 @@ impl Capture {
                 target.viewport.width,
                 target.viewport.height,
                 sample,
+                average,
             ),
             visual: attributes.visual,
             width,
@@ -451,19 +461,20 @@ impl Capture {
         })
     }
 
-    fn scaled_image(&self, target: &GameTarget, sample: u32) -> Result<RgbImage> {
+    fn scaled_image(&self, target: &GameTarget, sample: u32, average: bool) -> Result<RgbImage> {
         let mut slot = self.scaled.borrow_mut();
         let key = (
             target.id,
             target.viewport.width,
             target.viewport.height,
             sample,
+            average,
         );
         if slot.as_ref().is_none_or(|s| s.key != key) {
             if let Some(old) = slot.take() {
                 old.release(&self.connection);
             }
-            *slot = Some(self.new_scaled(target, sample)?);
+            *slot = Some(self.new_scaled(target, sample, average)?);
         }
         let scaled = slot
             .as_ref()
@@ -510,19 +521,41 @@ impl Capture {
     }
 
     pub fn capture(&self, target: GameTarget) -> Result<GameFrame> {
-        self.capture_sampled(target, 1)
+        self.capture_sampled(target, 1, false)
     }
-    pub fn capture_sampled(&self, target: GameTarget, sample: u32) -> Result<GameFrame> {
+    pub fn capture_sampled(
+        &self,
+        target: GameTarget,
+        sample: u32,
+        average: bool,
+    ) -> Result<GameFrame> {
         let sample = sample.clamp(1, 4);
+        let average = average && sample == 2;
+        // On servers without XRender, filter the same single captured image locally.
+        let decode_step = if average { 1 } else { sample };
+        let finish = |image: RgbImage| {
+            if average {
+                super::average_half(&image)
+            } else {
+                image
+            }
+        };
         let key = (
             target.id,
             target.viewport.width,
             target.viewport.height,
             sample,
+            average,
         );
+        // XRender treats a sample beyond a window drawable as black, even with
+        // RepeatPad. The software path replicates the last odd row or column.
+        let can_scale = sample > 1
+            && (!average
+                || (target.viewport.width.is_multiple_of(2)
+                    && target.viewport.height.is_multiple_of(2)));
         if !self.shared_disabled.get() && self.shared_failed.get() != Some(key) {
-            if sample > 1 && !self.scaled_disabled.get() && self.scaled_failed.get() != Some(key) {
-                match self.scaled_image(&target, sample) {
+            if can_scale && !self.scaled_disabled.get() && self.scaled_failed.get() != Some(key) {
+                match self.scaled_image(&target, sample, average) {
                     Ok(image) => {
                         self.scaled_failed.set(None);
                         return Ok(GameFrame { target, image });
@@ -542,10 +575,13 @@ impl Capture {
                     }
                 }
             }
-            match self.shared_image(&target, sample) {
+            match self.shared_image(&target, decode_step) {
                 Ok(image) => {
                     self.shared_failed.set(None);
-                    return Ok(GameFrame { target, image });
+                    return Ok(GameFrame {
+                        target,
+                        image: finish(image),
+                    });
                 }
                 Err(error) => {
                     if std::env::var_os("OVEREXILE_DEBUG_CAPTURE").is_some() {
@@ -571,8 +607,12 @@ impl Capture {
                 u32::MAX,
             )?
             .reply()?;
-        let image = self.decode_frame(&target, frame.depth, frame.visual, &frame.data, sample)?;
-        Ok(GameFrame { target, image })
+        let image =
+            self.decode_frame(&target, frame.depth, frame.visual, &frame.data, decode_step)?;
+        Ok(GameFrame {
+            target,
+            image: finish(image),
+        })
     }
 }
 
@@ -734,6 +774,15 @@ impl NativeSurface {
         window.set_min_inner_size(Some(size));
         window.set_max_inner_size(Some(size));
         window.set_inner_size(size);
+        // GTK defers normal child allocations until map. Size the realized
+        // browser container while hidden so WebKit can measure the first layout.
+        if !window.gtk_window().is_mapped() {
+            if let Some(container) = window.default_vbox() {
+                container.show_all();
+                let logical = size.to_logical::<i32>(window.scale_factor());
+                container.size_allocate(&gtk::Allocation::new(0, 0, logical.width, logical.height));
+            }
+        }
     }
     pub fn apply_input(&self, window: &Window, regions: &[Rect]) {
         let Some(native) = window.gtk_window().window() else {
@@ -925,7 +974,7 @@ mod tests {
 
     #[test]
     #[ignore = "run on an isolated Xvfb display"]
-    fn scaled_shm_matches_exact_decimation() {
+    fn scaled_shm_matches_software_for_nearest_and_averaged_samples() {
         use x11rb::protocol::xproto::{CreateGCAux, CreateWindowAux, WindowClass};
         let capture = Capture::new().unwrap();
         assert!(!capture.shared_disabled.get(), "test needs MIT-SHM");
@@ -996,21 +1045,51 @@ mod tests {
         assert_eq!(full.get_pixel(14, 18).0, [116, 46, 10]);
         for sample in [2, 2, 3, 4] {
             let expected = capture.shared_image(&target, sample).unwrap();
-            let actual = capture.scaled_image(&target, sample).unwrap();
+            let actual = capture.scaled_image(&target, sample, false).unwrap();
             assert_eq!(actual, expected, "sample factor {sample}");
         }
+        let filtered = capture
+            .capture_sampled(target.clone(), 2, true)
+            .unwrap()
+            .image;
+        let software = super::super::average_half(&full);
+        assert_eq!(filtered.dimensions(), software.dimensions());
+        assert_eq!(filtered, software);
         // A monitor observation can briefly describe the old size during a
         // resize. That error must not disable acceleration for later sizes.
         let mut old_size = target.clone();
         old_size.viewport.width -= 1;
-        assert!(capture.capture_sampled(old_size.clone(), 2).is_err());
-        assert!(capture.capture_sampled(old_size, 2).is_ok());
-        let recovered = capture.capture_sampled(target.clone(), 2).unwrap();
+        assert!(capture.capture_sampled(old_size.clone(), 2, false).is_err());
+        assert!(capture.capture_sampled(old_size, 2, false).is_ok());
+        let recovered = capture.capture_sampled(target.clone(), 2, false).unwrap();
         assert!(
             capture.scaled.borrow().is_some(),
             "scaled capture did not recover"
         );
         assert_eq!(recovered.image, capture.shared_image(&target, 2).unwrap());
+        c.configure_window(
+            window,
+            &x11rb::protocol::xproto::ConfigureWindowAux::new()
+                .width(36)
+                .height(28),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        let mut even = target;
+        even.viewport.width = 36;
+        even.viewport.height = 28;
+        let expected = super::super::average_half(&capture.shared_image(&even, 1).unwrap());
+        let filtered = capture.scaled_image(&even, 2, true).unwrap();
+        assert_eq!(filtered.dimensions(), expected.dimensions());
+        assert!(
+            filtered
+                .as_raw()
+                .iter()
+                .zip(expected.as_raw())
+                .all(|(a, b)| a.abs_diff(*b) <= 1),
+            "XRender and software averaging agree within one color level"
+        );
         c.free_gc(gc).unwrap().check().unwrap();
         c.destroy_window(window).unwrap().check().unwrap();
     }

@@ -34,6 +34,7 @@ struct BrowserRegions {
     input: Vec<Rect>,
     visual: Vec<Rect>,
     panel_opacities: Vec<overlay::PanelOpacity>,
+    projection_opacity: Option<u8>,
     mode: Option<Mode>,
     revision: Option<u64>,
     guide_frame: Option<Rect>,
@@ -162,6 +163,7 @@ impl Helper {
         self.send(json!({
             "cmd": "regions", "rects": layout.input, "visual_rects": layout.visual,
             "panel_opacities": layout.panel_opacities,
+            "projection_opacity": layout.projection_opacity,
             "mode": layout.mode, "revision": layout.revision, "guide_frame": layout.guide_frame, "guide_editing": layout.guide_editing,
             "guide_buttons": layout.guide_buttons, "guide_cutouts": layout.guide_cutouts
         }))
@@ -236,7 +238,7 @@ impl Drop for Helper {
 
 pub(super) fn run(
     game: Game,
-    previous: Option<GameWindow>,
+    (target_monitor, releases): (TargetMonitor, release_capture::ReleaseSession),
     options: &Options,
     dir: &Path,
     helper_path: PathBuf,
@@ -269,14 +271,6 @@ pub(super) fn run(
     helper.send(json!({"cmd":"init","data_dir":profile,"script":script,
         "url":realm.url_for(game),"planner_only":false}))?;
     let frames = new_frames(trees.active.clone());
-    let target_monitor = start_target_monitor(
-        previous,
-        build::native_selection::GuidePreference::new(
-            guide_dir.as_deref(),
-            options.guide_character.as_deref(),
-        ),
-    );
-    let releases = ReleaseCapture::start(game, target_monitor.clone());
     let mut game_switch = GameSwitch::default();
     let mut planning = PlanningState::new(trees.active.world.clone());
     start_capture(
@@ -504,10 +498,14 @@ pub(super) fn run(
                                 eprintln!("KDE native geometry: {w}x{h}");
                             }
                             let scale = event.get("scale").and_then(Value::as_f64).unwrap_or(1.);
+                            let was_ready = geometry_ack;
                             geometry_ack = configured.is_some_and(|(_, v)| {
                                 (w * scale - f64::from(v.width)).abs() <= 3.
                                     && (h * scale - f64::from(v.height)).abs() <= 3.
                             });
+                            if geometry_ack && !was_ready {
+                                helper.script("window.__overexile?.refreshLayout()".into())?;
+                            }
                         }
                     }
                 }
@@ -664,22 +662,16 @@ pub(super) fn run(
                                 eprintln!("Live planner bridge connected.");
                                 status.clear();
                             }
-                            dirty |= snapshot.as_ref().map(|old| old.revision) != Some(s.revision)
-                                || snapshot.as_ref().map(|old| &old.build) != Some(&s.build);
+                            let build_changed =
+                                update_build_selection(snapshot.as_ref(), &s, &mut selection);
+                            dirty |= build_changed
+                                || snapshot.as_ref().map(|old| old.revision) != Some(s.revision);
                             last_snapshot = Instant::now();
-                            selection = s
-                                .build
-                                .as_ref()
-                                .and_then(|v| {
-                                    serde_json::from_value::<BuildSelection>(v.clone()).ok()
-                                })
-                                .filter(|s| {
-                                    s.game == game
-                                        && s.nodes.len() <= 6000
-                                        && s.name.len() <= 512
-                                        && s.id.len() <= 256
-                                });
-                            guide_needs_sync = true;
+                            guide_needs_sync |= guide_sync.needs_snapshot_update(
+                                snapshot.as_ref(),
+                                &s,
+                                build_changed,
+                            );
                             if selection.is_some()
                                 && !dom_diagnosed
                                 && std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some()
@@ -728,7 +720,7 @@ pub(super) fn run(
                 guide_dir.as_deref(),
                 selection.as_ref(),
                 trees.active.graph.as_deref(),
-                captured.as_ref().unwrap_or(&frame),
+                FrameUpdate::guide_capture(captured.as_ref(), &frame),
                 snapshot.as_ref(),
                 guide_needs_sync,
             );
@@ -737,7 +729,10 @@ pub(super) fn run(
             frame = update;
             dirty = true;
         }
-        if let Some(target) = frame.target.as_ref() {
+        let warm_target = preload_target(&target_monitor, game);
+        let preview = releases.preview(warm_target.as_ref(), &frame);
+        let frame = preview.as_ref().unwrap_or(&frame);
+        if let Some(target) = warm_target.as_ref() {
             let key = (target.id, target.viewport);
             if configured != Some(key) || outputs_changed {
                 if let Some(script) =
@@ -761,7 +756,7 @@ pub(super) fn run(
             helper.send(json!({"cmd":"unconfigure"}))?;
             geometry_ack = false;
         }
-        let (present, target_focus, locked) = current_target(&target_monitor, &frame);
+        let (present, target_focus, locked) = current_target(&target_monitor, frame);
         let mut activity = Activity {
             game_screen_open: frame.screen_open(),
             overlay_visible: visible,
@@ -803,6 +798,9 @@ pub(super) fn run(
                             helper.script("window.__overexile?.setMode('game')".into())?;
                         }
                         dirty = true;
+                    }
+                    TrayControl::ResetOpacity => {
+                        helper.script("window.__overexile?.resetOpacity()".into())?
                     }
                     TrayControl::Pause => {
                         gate.pause();
@@ -908,6 +906,7 @@ pub(super) fn run(
                     input: s.regions(dims.0, dims.1),
                     visual: s.panel_regions(dims.0, dims.1),
                     panel_opacities: s.panel_opacities.clone(),
+                    projection_opacity: Some(s.projection_opacity),
                     mode: Some(s.mode),
                     revision: s.revision,
                     guide_frame,
@@ -949,12 +948,12 @@ pub(super) fn run(
             }
         }
         planning.set_native_guide_current(guide_sync.current);
-        planning.hide_for_drag(releases.hides_passives(&frame));
+        planning.hide_for_drag(releases.hides_passives(frame));
         let commands = planning.tick(
             snapshot.as_ref(),
             selection.as_ref(),
             trees.active.graph.as_deref(),
-            &frame,
+            frame,
             dims,
             visible && ready && !authenticating && !native_dialog,
             dirty,

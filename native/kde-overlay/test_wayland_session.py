@@ -114,6 +114,7 @@ with (tmp / "host.log").open("w") as log:
         # surface; wait for the actual target geometry first.
         send("show", visible=True)
         time.sleep(.15)
+        send("show", visible=False)
         send("configure", x=1050, y=20, width=900, height=600)
         # The overlay is initially transparent and not ready. It must still
         # have a live CSS viewport and send its first layout snapshot, or
@@ -158,6 +159,7 @@ with (tmp / "host.log").open("w") as log:
         while not any(event.get("kind") == "loaded" for event in received) and time.monotonic() < deadline:
             time.sleep(.05)
         assert any(event.get("kind") == "loaded" for event in received), "Live document did not finish loading"
+        send("show", visible=True)
         send("ready", ready=True)
         # The page must become visible without changing its viewport.
         assert opacity() == "1", "The ready page remains transparent"

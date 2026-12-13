@@ -241,6 +241,8 @@ pub struct Snapshot {
     /// Final opacity of measured panel pixels, independent of input and tree registration.
     #[serde(default)]
     pub panel_opacities: Vec<PanelOpacity>,
+    #[serde(default = "full_opacity")]
+    pub projection_opacity: u8,
     #[serde(default)]
     pub build: Option<serde_json::Value>,
     #[serde(default)]
@@ -254,6 +256,10 @@ pub struct PanelOpacity {
     #[serde(flatten)]
     pub rect: Rect,
     pub percent: u8,
+}
+
+const fn full_opacity() -> u8 {
+    100
 }
 
 impl Snapshot {
@@ -384,6 +390,10 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
     if !is_site_url(url) || body.len() > MAX_MESSAGE {
         return None;
     }
+    decode_message(body)
+}
+
+fn decode_message(body: &str) -> Option<Message> {
     let message: Message = serde_json::from_str(body).ok()?;
     if matches!(&message, Message::ItemTrade { request, item, .. } if *request == 0 || !item.valid())
     {
@@ -448,6 +458,7 @@ pub fn parse_message(url: &str, body: &str) -> Option<Message> {
         }
         if s.rects.len() > MAX_REGIONS
             || s.panel_rects.len() > MAX_REGIONS
+            || s.projection_opacity > 100
             || s.panel_opacities.len() > MAX_REGIONS
             || s.panel_opacities.iter().any(|p| p.percent > 100)
         {
@@ -505,11 +516,18 @@ pub fn parse_authenticated_message(url: &str, body: &str, channel: &str) -> Opti
     if channel.len() != 64 || !is_site_url(url) || body.len() > MAX_MESSAGE {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    if value.get("channel")?.as_str()? != channel {
+    // Skip the snapshot payload while checking its channel. Only the typed
+    // decode below needs to allocate the build, rectangles and search results.
+    #[derive(Deserialize)]
+    struct Header<'a> {
+        #[serde(borrow)]
+        channel: std::borrow::Cow<'a, str>,
+    }
+    let header: Header<'_> = serde_json::from_str(body).ok()?;
+    if header.channel != channel {
         return None;
     }
-    parse_message(url, body)
+    decode_message(body)
 }
 
 pub fn viewport_matches(snapshot: &Snapshot, actual: (f64, f64)) -> bool {
@@ -850,6 +868,13 @@ mod tests {
         assert!(parse_authenticated_message(SITE, r#"{"type":"hide"}"#, &token).is_none());
         assert!(parse_authenticated_message(SITE, &ok, &"b".repeat(64)).is_none());
         assert!(parse_authenticated_message("https://other.example/", &ok, &token).is_none());
+        let escaped = ok.replace(&token, &format!(r"\u0061{}", "a".repeat(63)));
+        assert!(parse_authenticated_message(SITE, &escaped, &token).is_some());
+        let ambiguous = format!(
+            r#"{{"channel":"{}","type":"hide","channel":"{token}"}}"#,
+            "b".repeat(64)
+        );
+        assert!(parse_authenticated_message(SITE, &ambiguous, &token).is_none());
     }
     #[test]
     fn old_layout_is_rejected_after_a_native_viewport_resize() {
@@ -931,6 +956,7 @@ mod tests {
             rects: vec![],
             panel_rects: vec![],
             panel_opacities: vec![],
+            projection_opacity: 100,
             guide_frame: None,
             guide_editing: false,
             build: None,

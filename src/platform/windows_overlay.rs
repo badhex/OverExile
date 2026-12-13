@@ -73,7 +73,8 @@ pub(super) fn refresh_input_bounds(window: &Window) -> Result<()> {
     // its original extent. Refresh the layer at full alpha after the game resize.
     // WebView2 supplies per-pixel transparency; apply_input controls click-through.
     if unsafe { SetLayeredWindowAttributes(window.hwnd() as HWND, 0, 255, LWA_ALPHA) } == 0 {
-        return Err(std::io::Error::last_os_error()).context("refresh Windows overlay input bounds");
+        return Err(std::io::Error::last_os_error())
+            .context("refresh Windows overlay input bounds");
     }
     Ok(())
 }
@@ -249,17 +250,37 @@ mod tests {
         let flag = loaded.clone();
         let clicked = Rc::new(RefCell::new(String::new()));
         let received = clicked.clone();
+        let layout = Rc::new(RefCell::new(String::new()));
+        let reported = layout.clone();
         let view=WebViewBuilder::new_with_web_context(&mut context)
             .with_transparent(true).with_background_color((0,0,0,0)).with_focused(false)
             .with_html(r#"<style>html,body{background:transparent;margin:0}header{height:45px;background:#37b44d}aside{position:absolute;left:70px;top:75px;width:80px;height:60px;background:#f04040}button{position:fixed;width:9%;height:8%;padding:0;transform:translate(-50%,-50%)}</style><header id="bar"></header><aside id="tip" hidden></aside>
               <button style="left:95%;top:5%">Close</button><button style="left:95%;top:95%">Allow</button>
               <button style="left:50%;top:95%">Supporter</button><button style="left:5%;top:95%">Discord</button>
-              <script>document.onclick=e=>{if(e.isTrusted && e.target.matches('button')) window.ipc.postMessage(e.target.textContent)}</script>"#)
-            .with_ipc_handler(move |request| *received.borrow_mut() = request.body().clone())
+              <script>
+              window.reportViewport=()=>window.ipc.postMessage("viewport:"+[innerWidth,innerHeight].join("x"));
+              window.addEventListener("resize",reportViewport);
+              document.onclick=e=>{if(e.isTrusted && e.target.matches('button')) window.ipc.postMessage(e.target.textContent)}</script>"#)
+            .with_ipc_handler(move |request| {
+                if let Some(viewport) = request.body().strip_prefix("viewport:") {
+                    *reported.borrow_mut() = viewport.to_owned();
+                } else {
+                    *received.borrow_mut() = request.body().clone();
+                }
+            })
             .with_on_page_load_handler(move|event,_|{if matches!(event,wry::PageLoadEvent::Finished){flag.set(true)}})
             .build(&overlay).unwrap();
         until("fixture page loaded", || loaded.get());
+        browser_visible(&view, true).unwrap();
         native.configure(&overlay, viewport);
+        let (width, height) = crate::platform::logical_viewport(&overlay, viewport);
+        let expected = format!("{}x{}", width.round(), height.round());
+        view.evaluate_script("reportViewport()").unwrap();
+        until(
+            "WebView2 measures the game viewport before the first gesture",
+            || *layout.borrow() == expected,
+        );
+        assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
         for attempt in 0..3 {
             browser_visible(&view, true).unwrap();
             native.show(&overlay, true);
@@ -331,7 +352,6 @@ mod tests {
             }
             native.set_ready(&overlay, false);
             native.show(&overlay, false);
-            browser_visible(&view, false).unwrap();
             until("closing the tree reveals the game", || {
                 pixel(x, viewport.y + 15) == background
             });

@@ -29,10 +29,10 @@ pub(super) struct GamePanel {
 }
 
 impl GamePanel {
-    fn for_gemcutting(gems: GemcuttingPanel, panels: GuidePanels) -> Option<Self> {
-        let inventory = panels.inventory?;
+    fn for_gemcutting(gems: GemcuttingPanel, panels: GuidePanels) -> Self {
+        let inventory = panels.inventory;
         let mut left = [panels.skills.map_or(0., |p| p.edge), gems.left];
-        let mut right = [gems.right, inventory.edge];
+        let mut right = [gems.right, inventory.map_or(1., |p| p.edge)];
         // With a side panel on both sides the picker can overlap both.
         // Still keep the whole category list and gem grid accessible.
         if left[0] >= left[1] && right[0] >= right[1] {
@@ -44,16 +44,17 @@ impl GamePanel {
         } else {
             (left, gems.left)
         };
-        Some(Self {
-            kind: GuideKind::Inventory,
-            anchor: [inventory.anchor[0].max(gems.right), inventory.anchor[1]],
+        Self {
+            kind: GuideKind::Skills,
+            // Anchor to the outside edge, leaving the gem grid and filter free.
+            anchor: [edge, gems.top],
             edge,
             opposite_edge: None,
-            opposite_anchor: None,
+            opposite_anchor: inventory.map(|p| [p.anchor[0].max(gems.right), p.anchor[1]]),
             inventory_skills: false,
             gemcutting_space: Some(space),
             tree: false,
-        })
+        }
     }
 
     fn moved_from(self, previous: Self, viewport: [f64; 2]) -> bool {
@@ -124,6 +125,20 @@ impl ScreenHistory {
         self.passives_open = false;
     }
 
+    // A close and reopen can happen entirely between two authorized samples.
+    // Require a new header match and give it the requested opening identity.
+    pub fn expect_opening(&mut self, opening: u64) {
+        if opening > self.tree_opening {
+            self.tree_opening = opening - 1;
+            self.close_passives();
+        }
+    }
+
+    pub fn close_passives(&mut self) {
+        self.open.retain(|screen| *screen != Screen::Passives);
+        self.passives_open = false;
+    }
+
     pub fn foreground_tree_opening(&self) -> Option<u64> {
         (self.open.last() == Some(&Screen::Passives)).then_some(self.tree_opening)
     }
@@ -152,7 +167,7 @@ impl ScreenHistory {
             }
         }
         if let Some(gems) = panels.gemcutting {
-            return (false, GamePanel::for_gemcutting(gems, panels));
+            return (false, Some(GamePanel::for_gemcutting(gems, panels)));
         }
         let tree = self.open.last() == Some(&Passives);
         let classic = self.game == Game::Poe1;
@@ -226,10 +241,25 @@ impl GuidePresentation {
             let viewport = snapshot.and_then(|s| s.viewport).unwrap_or([1920., 1080.]);
             current.moved_from(previous, viewport)
         });
+        // Opening an already prepared Game tree only changes its opening ID.
+        // Its measured input regions are valid while the browser receives that ID.
+        let prepared_tree = changed
+            && tree_opening.is_some()
+            && self.panel.is_none()
+            && panel.is_none()
+            && snapshot.is_some_and(|s| {
+                s.mode == Mode::Game
+                    && s.tree
+                    && s.game_panel.is_none()
+                    && s.guide_buttons.is_none()
+                    && s.guide_context == self.context
+            });
         if changed {
-            self.changed_at = Some(now);
             self.tree_opening = tree_opening;
-            self.context += 1;
+            if !prepared_tree {
+                self.changed_at = Some(now);
+                self.context += 1;
+            }
         }
         if changed || moved {
             self.panel = panel;
@@ -264,7 +294,7 @@ impl GuidePresentation {
                     "window.__overexile?.setGamePanel({argument},{},{opening})",
                     self.context
                 )),
-                matches && !changed,
+                matches && (!changed || prepared_tree),
             );
         }
         (None, matches)
@@ -276,7 +306,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gemcutting_uses_the_native_filter_and_preserves_only_visible_inventory() {
+    fn gemcutting_shows_skills_beside_the_picker_and_preserves_visible_inventory() {
         use overexile::vision::{GemcuttingPanel, GuidePanelPosition};
         let gemcutting = Some(GemcuttingPanel {
             left: 0.19,
@@ -295,18 +325,25 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert_eq!(history.observe(true, picker), (false, None));
+        assert_eq!(
+            history.observe(true, picker).1.unwrap().kind,
+            GuideKind::Skills
+        );
         let skills_guide = history.observe(false, skills);
         assert_eq!(skills_guide.1.unwrap().kind, GuideKind::Skills);
         assert_eq!(
-            history.observe(
-                false,
-                GuidePanels {
-                    gemcutting,
-                    ..skills
-                }
-            ),
-            (false, None)
+            history
+                .observe(
+                    false,
+                    GuidePanels {
+                        gemcutting,
+                        ..skills
+                    }
+                )
+                .1
+                .unwrap()
+                .kind,
+            GuideKind::Skills
         );
         assert_eq!(history.observe(false, skills), skills_guide);
 
@@ -320,18 +357,18 @@ mod tests {
             skills: None,
         };
         let guide = history.observe(false, panels).1.unwrap();
-        assert_eq!(guide.kind, GuideKind::Inventory);
+        assert_eq!(guide.kind, GuideKind::Skills);
         assert_eq!(guide.gemcutting_space, Some([0., 0.19]));
-        assert_eq!(guide.anchor, [0.72, 0.84]);
-        assert_eq!(guide.opposite_anchor, None);
+        assert_eq!(guide.anchor, [0.19, 0.055]);
+        assert_eq!(guide.opposite_anchor, Some([0.72, 0.84]));
         let both = GuidePanels {
             inventory,
             gemcutting,
             ..skills
         };
         let guide = history.observe(true, both).1.unwrap();
-        assert_eq!(guide.kind, GuideKind::Inventory);
-        assert_eq!(guide.opposite_anchor, None);
+        assert_eq!(guide.kind, GuideKind::Skills);
+        assert_eq!(guide.opposite_anchor, Some([0.72, 0.84]));
 
         let inventory_only = GuidePanels {
             inventory,
@@ -341,6 +378,23 @@ mod tests {
         assert_eq!(guide.kind, GuideKind::Inventory);
         assert_eq!(guide.gemcutting_space, None);
         assert!(history.observe(false, GuidePanels::default()).1.is_none());
+    }
+
+    #[test]
+    fn prepared_game_tree_is_ready_during_the_opening_notification() {
+        let now = Instant::now();
+        let ready: Snapshot = serde_json::from_value(serde_json::json!({
+            "mode":"game", "tree":true, "guide_context":0
+        }))
+        .unwrap();
+        let mut host = GuidePresentation::default();
+        let (notify, matching) = host.synchronize(None, Some(1), Some(&ready), now, now);
+        assert!(notify.unwrap().contains("setGamePanel(null,0,1)"));
+        assert!(matching);
+        assert_eq!(
+            host.synchronize(None, Some(1), Some(&ready), now, now),
+            (None, true)
+        );
     }
 
     #[test]

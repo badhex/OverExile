@@ -4,9 +4,7 @@
 use super::{cursor_in_regions, Game, GameFrame, GameTarget, ReleaseActivity, TargetTracker};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use anyhow::{Context, Result};
-use image::RgbImage;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-use image::{DynamicImage, RgbaImage};
+use image::{DynamicImage, Rgb, RgbImage, RgbaImage};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use overexile::overlay::{Rect, Viewport};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -37,11 +35,12 @@ struct GameInput {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 impl GameInput {
-    fn key(&mut self, code: u32, down: bool) {
+    fn key(&mut self, code: u32, down: bool) -> bool {
         let Some(word) = self.keys.get_mut((code / 64) as usize) else {
-            return;
+            return false;
         };
         let mask = 1u64 << (code % 64);
+        let first_down = down && *word & mask == 0;
         if down {
             *word |= mask;
         } else {
@@ -51,6 +50,7 @@ impl GameInput {
             }
             *word &= !mask;
         }
+        first_down
     }
 
     fn press(&mut self, buttons: u32, point: [f64; 2]) {
@@ -94,7 +94,7 @@ impl GameInput {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub struct ReleaseInput {
-    armed: Option<(u64, release::Monitor)>,
+    armed: Option<(u64, super::tree_shortcut::Bindings, release::Monitor)>,
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -103,24 +103,28 @@ impl ReleaseInput {
         Ok(Self { armed: None })
     }
 
-    pub fn poll(&mut self, game_window: Option<u64>) -> Result<ReleaseActivity> {
-        if self.armed.as_ref().map(|(id, _)| *id) != game_window {
+    pub fn poll(
+        &mut self,
+        game_window: Option<u64>,
+        binding: super::tree_shortcut::Bindings,
+    ) -> Result<ReleaseActivity> {
+        if self.armed.as_ref().map(|(id, b, _)| (*id, *b)) != game_window.map(|id| (id, binding)) {
             self.armed = None;
             if let Some(id) = game_window {
-                self.armed = Some((id, release::Monitor::new(id)?));
+                self.armed = Some((id, binding, release::Monitor::new(id, binding)?));
             }
         }
         match &self.armed {
-            Some((_, monitor)) => monitor.take_activity(),
+            Some((_, _, monitor)) => monitor.take_activity(),
             None => Ok(ReleaseActivity::default()),
         }
     }
 }
 
-fn sampled_image(image: RgbImage, sample: u32) -> RgbImage {
+fn sampled_image(image: RgbaImage, sample: u32) -> RgbImage {
     let sample = sample.clamp(1, 4);
     if sample == 1 {
-        return image;
+        return DynamicImage::ImageRgba8(image).into_rgb8();
     }
     // The Linux decoder (and XRender fast path) sample 0, s, 2*s, …,
     // not the centers of resize bins. Keep this coordinate convention
@@ -128,7 +132,10 @@ fn sampled_image(image: RgbImage, sample: u32) -> RgbImage {
     RgbImage::from_fn(
         image.width().div_ceil(sample),
         image.height().div_ceil(sample),
-        |x, y| *image.get_pixel(x * sample, y * sample),
+        |x, y| {
+            let [r, g, b, _] = image.get_pixel(x * sample, y * sample).0;
+            Rgb([r, g, b])
+        },
     )
 }
 
@@ -208,12 +215,15 @@ impl Capture {
         ])
     }
 
-    pub fn capture_sampled(&self, target: GameTarget, sample: u32) -> Result<GameFrame> {
-        let mut frame = self.capture(target)?;
-        frame.image = sampled_image(frame.image, sample);
-        Ok(frame)
-    }
     pub fn capture(&self, target: GameTarget) -> Result<GameFrame> {
+        self.capture_sampled(target, 1, false)
+    }
+    pub fn capture_sampled(
+        &self,
+        target: GameTarget,
+        sample: u32,
+        average: bool,
+    ) -> Result<GameFrame> {
         let window = xcap::Window::all()?
             .into_iter()
             .find(|w| w.id().ok().map(u64::from) == Some(target.id))
@@ -223,7 +233,11 @@ impl Capture {
         let (w, h) = captured.dimensions();
         let rgba =
             RgbaImage::from_raw(w, h, captured.into_raw()).context("invalid capture buffer")?;
-        let image = DynamicImage::ImageRgba8(rgba).to_rgb8();
+        let image = if average && sample == 2 {
+            super::average_half(&rgba)
+        } else {
+            sampled_image(rgba, sample)
+        };
         Ok(GameFrame { target, image })
     }
 }
@@ -401,7 +415,7 @@ pub fn screen_locked() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::Rgb;
+    use image::Rgba;
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     #[test]
@@ -449,14 +463,16 @@ mod tests {
 
     #[test]
     fn samples_exact_source_pixels_and_preserves_odd_edges() {
-        let image = RgbImage::from_fn(5, 3, |x, y| Rgb([x as u8, y as u8, 42]));
+        let image = RgbaImage::from_fn(5, 3, |x, y| Rgba([x as u8, y as u8, 42, (x * y) as u8]));
         let half = sampled_image(image.clone(), 2);
         assert_eq!(half.dimensions(), (3, 2));
         assert_eq!(
             half.as_raw(),
             &[0, 0, 42, 2, 0, 42, 4, 0, 42, 0, 2, 42, 2, 2, 42, 4, 2, 42]
         );
-        assert_eq!(sampled_image(image.clone(), 1), image);
+        let full = DynamicImage::ImageRgba8(image.clone()).into_rgb8();
+        assert_eq!(sampled_image(image.clone(), 1), full);
+        assert_eq!(sampled_image(image.clone(), 0), full);
         assert_eq!(sampled_image(image, 4).as_raw(), &[0, 0, 42, 4, 0, 42]);
     }
 

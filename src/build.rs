@@ -715,7 +715,7 @@ impl TreeGraph {
 
     pub fn can_project_selection(&self, selection: &BuildSelection) -> bool {
         match self.game {
-            Game::Poe2 => native_guide(selection, self).is_ok(),
+            Game::Poe2 => planned_passives(selection, self).is_ok(),
             Game::Poe1 => {
                 selection.game == self.game
                     && selection.tree_version == self.tree_version
@@ -1566,13 +1566,16 @@ impl GuideAllocations for BTreeMap<u32, Allocation> {
     }
 }
 
-/// Filter only the emitted passives. Class, ascendancy, replacements and weapon
-/// assignments are all resolved and validated against the complete planner build.
-pub fn native_guide_excluding(
+struct PlannedPassives<'a> {
+    entries: Vec<(u32, &'a str, u8)>,
+    ascendancy: Option<String>,
+}
+
+/// Resolve the complete planner build before filtering the exported passives.
+fn planned_passives<'a>(
     selection: &BuildSelection,
-    graph: &TreeGraph,
-    allocations: &impl GuideAllocations,
-) -> Result<Value> {
+    graph: &'a TreeGraph,
+) -> Result<PlannedPassives<'a>> {
     ensure!(
         graph.game == Game::Poe2
             && selection.game == graph.game
@@ -1614,7 +1617,7 @@ pub fn native_guide_excluding(
     let replacements = graph.effective_replacements(&context);
     let mut emitted = BTreeSet::new();
     let mut slots = BTreeSet::new();
-    let mut planned_passives = Vec::new();
+    let mut entries = Vec::with_capacity(selected.len());
     for id in &selection.nodes {
         if !emitted.insert(*id) {
             continue;
@@ -1653,10 +1656,49 @@ pub fn native_guide_excluding(
             .or_else(|| replacements.get(&node.id).map(|(_, r)| *r))
             .map(|r| r.passive_id.as_str())
             .unwrap_or_else(|| node.passive_id.as_ref().unwrap());
-        planned_passives.push((node.id, passive_id, set));
+        entries.push((node.id, passive_id, set));
     }
-    let connectors = allocated_guide_connectors(graph, &planned_passives, allocations);
-    let passives = planned_passives
+    Ok(PlannedPassives {
+        entries,
+        ascendancy: context.ascendancy,
+    })
+}
+
+pub fn native_guide_excluding(
+    selection: &BuildSelection,
+    graph: &TreeGraph,
+    allocations: &impl GuideAllocations,
+) -> Result<Value> {
+    guide_for_layout(selection, graph, None, allocations, &BTreeSet::new())
+}
+
+fn guide_for_layout(
+    selection: &BuildSelection,
+    graph: &TreeGraph,
+    game_layout: Option<&TreeGraph>,
+    allocations: &impl GuideAllocations,
+    lit_links: &BTreeSet<(u32, u32)>,
+) -> Result<Value> {
+    let mut plan = planned_passives(selection, graph)?;
+    let layout = game_layout.unwrap_or(graph);
+    if game_layout.is_some() {
+        // A converted plan can include retired passives or a reused numeric
+        // slot. Draw only the same native passive or its class replacement.
+        let replacements: BTreeSet<_> = layout
+            .overrides
+            .values()
+            .map(|r| (r.slot, r.passive_id.as_str()))
+            .collect();
+        plan.entries.retain(|&(slot, id, _)| {
+            layout.nodes.get(&slot).is_some_and(|n| {
+                n.is_playable()
+                    && (n.passive_id.as_deref() == Some(id) || replacements.contains(&(slot, id)))
+            })
+        });
+    }
+    let connectors = allocated_guide_connectors(layout, &plan.entries, allocations, lit_links);
+    let passives = plan
+        .entries
         .into_iter()
         .filter(|(slot, _, _)| {
             allocations.state(*slot) != Allocation::Allocated || connectors.contains(slot)
@@ -1664,7 +1706,7 @@ pub fn native_guide_excluding(
         .map(|(_, id, set)| json!({"id":id,"weapon_set":set}))
         .collect();
     let mut guide = guide_document(Some(&selection.name), passives);
-    if let Some(ascendancy) = context.ascendancy {
+    if let Some(ascendancy) = plan.ascendancy {
         guide["ascendancy"] = Value::String(ascendancy);
     }
     let mut skills = Vec::new();
@@ -1702,6 +1744,7 @@ fn allocated_guide_connectors(
     graph: &TreeGraph,
     passives: &[(u32, &str, u8)],
     allocations: &impl GuideAllocations,
+    lit_links: &BTreeSet<(u32, u32)>,
 ) -> BTreeSet<u32> {
     let mut connectors = BTreeSet::new();
     if !passives
@@ -1722,7 +1765,7 @@ fn allocated_guide_connectors(
             .map(|&(slot, _, _)| slot)
             .collect();
         let mut parents = BTreeMap::new();
-        let mut kept = BTreeSet::new();
+        let mut traced = BTreeSet::new();
         for end in planned
             .iter()
             .copied()
@@ -1765,11 +1808,19 @@ fn allocated_guide_connectors(
                 }
             }
             let mut slot = end;
-            while kept.insert(slot) {
-                slot = parents[&slot];
+            while traced.insert(slot) {
+                let parent = parents[&slot];
+                if parent == slot {
+                    break;
+                }
+                // The game already draws a spent link. Only re-export the
+                // two endpoints of a span that needs a guide line of its own.
+                if !lit_links.contains(&(slot.min(parent), slot.max(parent))) {
+                    connectors.extend([slot, parent]);
+                }
+                slot = parent;
             }
         }
-        connectors.extend(kept);
     }
     connectors
 }
@@ -1854,13 +1905,34 @@ pub fn ascendancy_guide(
     selection: &BuildSelection,
     graph: &TreeGraph,
 ) -> Result<Option<AscendancyGuide>> {
+    planner_guides(selection, graph).1
+}
+
+/// Resolve projection eligibility and the optional reference diagram from the same plan.
+pub fn planner_guides(
+    selection: &BuildSelection,
+    graph: &TreeGraph,
+) -> (bool, Result<Option<AscendancyGuide>>) {
     let branch = match graph.game {
-        Game::Poe1 => graph.planned_context(selection)?.ascendancy,
-        Game::Poe2 => native_guide(selection, graph)?["ascendancy"]
-            .as_str()
-            .map(str::to_owned),
+        Game::Poe1 => graph
+            .planned_context(selection)
+            .map(|context| context.ascendancy),
+        Game::Poe2 => planned_passives(selection, graph).map(|plan| plan.ascendancy),
     };
-    let Some(branch) = branch.as_deref() else {
+    let projectable = match graph.game {
+        Game::Poe1 => graph.can_project_selection(selection),
+        Game::Poe2 => branch.is_ok(),
+    };
+    let diagram = branch.and_then(|name| ascendancy_diagram(selection, graph, name.as_deref()));
+    (projectable, diagram)
+}
+
+fn ascendancy_diagram(
+    selection: &BuildSelection,
+    graph: &TreeGraph,
+    branch: Option<&str>,
+) -> Result<Option<AscendancyGuide>> {
+    let Some(branch) = branch else {
         return Ok(None);
     };
     let base_branch = graph
@@ -2029,10 +2101,61 @@ pub fn write_native_guide_excluding(
     graph: &TreeGraph,
     allocations: &impl GuideAllocations,
 ) -> Result<PathBuf> {
-    persist_guide(
-        directory,
-        Some(native_guide_excluding(selection, graph, allocations)?),
-    )
+    NativeGuide::from_plan(selection, graph, allocations)?.write_to(directory)
+}
+
+/// A validated guide can be compared and then written without rebuilding it.
+#[derive(PartialEq)]
+pub struct NativeGuide(Value);
+
+impl NativeGuide {
+    pub fn from_plan(
+        selection: &BuildSelection,
+        graph: &TreeGraph,
+        allocations: &impl GuideAllocations,
+    ) -> Result<Self> {
+        native_guide_excluding(selection, graph, allocations).map(Self)
+    }
+
+    pub fn on_game_layout(
+        selection: &BuildSelection,
+        planner: &TreeGraph,
+        game_layout: Option<&TreeGraph>,
+        allocations: &impl GuideAllocations,
+        lit_links: &BTreeSet<(u32, u32)>,
+    ) -> Result<Self> {
+        guide_for_layout(selection, planner, game_layout, allocations, lit_links).map(Self)
+    }
+
+    /// Keep an already filtered managed file until the first measured tree.
+    /// All guide metadata and each retained passive's weapon set must match.
+    pub fn filtered_copy_at(&self, directory: &Path) -> Result<Option<Self>> {
+        let Some(bytes) = existing_guide(&directory.join(GUIDE_FILENAME))? else {
+            return Ok(None);
+        };
+        let saved: Value = serde_json::from_slice(&bytes)?;
+        let (Some(stored), Some(full)) = (saved.as_object(), self.0.as_object()) else {
+            return Ok(None);
+        };
+        let same_build = stored.len() == full.len()
+            && full
+                .iter()
+                .all(|(k, v)| k == "passives" || stored.get(k) == Some(v));
+        let (Some(points), Some(plan)) =
+            (saved["passives"].as_array(), self.0["passives"].as_array())
+        else {
+            return Ok(None);
+        };
+        let mut planned = plan.iter();
+        Ok((same_build
+            && points.len() < plan.len()
+            && points.iter().all(|p| planned.any(|expected| expected == p)))
+        .then_some(Self(saved)))
+    }
+
+    pub fn write_to(&self, directory: &Path) -> Result<PathBuf> {
+        persist_guide(directory, Some(&self.0))
+    }
 }
 
 /// Clear stale recommendations in place so PoE2 can keep this guide selected.
@@ -2040,7 +2163,7 @@ pub fn clear_native_passives(directory: &Path) -> Result<()> {
     persist_guide(directory, None).map(|_| ())
 }
 
-fn persist_guide(directory: &Path, guide: Option<Value>) -> Result<PathBuf> {
+fn persist_guide(directory: &Path, guide: Option<&Value>) -> Result<PathBuf> {
     if guide.is_some() {
         fs::create_dir_all(directory).context("Cannot create the BuildPlanner directory")?;
     }
@@ -2049,8 +2172,10 @@ fn persist_guide(directory: &Path, guide: Option<Value>) -> Result<PathBuf> {
     if guide.is_none() && previous.is_none() {
         return Ok(path);
     }
-    let guide = guide.unwrap_or_else(|| guide_document(None, Vec::new()));
-    let mut bytes = serde_json::to_vec_pretty(&guide)?;
+    let mut bytes = match guide {
+        Some(guide) => serde_json::to_vec_pretty(guide)?,
+        None => serde_json::to_vec_pretty(&guide_document(None, Vec::new()))?,
+    };
     bytes.push(b'\n');
     if previous.as_ref() == Some(&bytes) {
         return Ok(path);
@@ -2086,10 +2211,6 @@ pub fn clear_native_guide(directory: &Path) -> Result<()> {
         fs::remove_file(&path).context("Cannot remove the stale OverExile guide")?;
     }
     Ok(())
-}
-
-fn planner_in_documents(documents: &Path) -> PathBuf {
-    documents.join("My Games/Path of Exile 2/BuildPlanner")
 }
 
 fn usable_planner(path: &Path) -> bool {
@@ -2138,6 +2259,50 @@ fn steam_libraries() -> BTreeSet<PathBuf> {
     libraries
 }
 
+/// Candidate game settings directories, including redirected Documents and Steam/Proton installs.
+pub fn game_settings_directories(game: Game) -> Vec<PathBuf> {
+    let name = match game {
+        Game::Poe1 => "Path of Exile",
+        Game::Poe2 => "Path of Exile 2",
+    };
+    let in_documents = |dir: PathBuf| dir.join("My Games").join(name);
+    let mut paths = Vec::new();
+    if let Some(documents) = dirs::document_dir() {
+        paths.push(in_documents(documents));
+    }
+    if let Some(home) = dirs::home_dir() {
+        paths.push(in_documents(home.join("Documents")));
+        #[cfg(target_os = "macos")]
+        {
+            let support = home.join("Library/Application Support").join(name);
+            paths.push(support.clone());
+            paths.push(support.join("Preferences"));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let ids: &[&str] = match game {
+            Game::Poe1 => &["238960"],
+            Game::Poe2 => &["2694490", "2315204395"],
+        };
+        let mut prefixes = Vec::new();
+        if let Some(prefix) = std::env::var_os("WINEPREFIX") {
+            prefixes.push(PathBuf::from(prefix));
+        }
+        for library in steam_libraries() {
+            for id in ids {
+                prefixes.push(library.join("steamapps/compatdata").join(id).join("pfx"));
+            }
+        }
+        paths.extend(
+            prefixes
+                .into_iter()
+                .map(|p| in_documents(p.join("drive_c/users/steamuser/Documents"))),
+        );
+    }
+    paths
+}
+
 /// Resolve the documented local native guide directory. Discovery is read
 /// only; the folder is created only if write_native_guide is explicitly used.
 pub fn find_build_planner(explicit: Option<&Path>) -> Result<PathBuf> {
@@ -2148,27 +2313,10 @@ pub fn find_build_planner(explicit: Option<&Path>) -> Result<PathBuf> {
         );
         return Ok(directory.to_path_buf());
     }
-    let mut candidates = Vec::new();
-    if let Some(documents) = dirs::document_dir() {
-        candidates.push(planner_in_documents(&documents));
-    }
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(planner_in_documents(&home.join("Documents")));
-        #[cfg(target_os = "macos")]
-        candidates.push(home.join("Library/Application Support/Path of Exile 2/BuildPlanner"));
-    }
-    #[cfg(target_os = "linux")]
-    {
-        for root in steam_libraries() {
-            for app_id in ["2694490", "2315204395"] {
-                let documents = root
-                    .join("steamapps/compatdata")
-                    .join(app_id)
-                    .join("pfx/drive_c/users/steamuser/Documents");
-                candidates.push(planner_in_documents(&documents));
-            }
-        }
-    }
+    let candidates: Vec<_> = game_settings_directories(Game::Poe2)
+        .into_iter()
+        .map(|d| d.join("BuildPlanner"))
+        .collect();
     // Prefer an existing watched directory, otherwise a real game settings
     // directory that has not yet created BuildPlanner.
     if let Some(path) = candidates.iter().find(|path| path.is_dir()) {
@@ -2742,6 +2890,52 @@ mod tests {
                 {"id":"melee17", "weapon_set":2}
             ])
         );
+    }
+
+    #[test]
+    fn converted_guides_use_the_game_connections_and_drop_only_retired_or_reused_slots() {
+        let make = |ids: &[&str], edges: &[(u32, u32)]| {
+            TreeGraph::from_json(&json!({"tree":"Default",
+            "nodes": ids.iter().enumerate().map(|(i,id)|((i+1).to_string(),json!({"id":id,"skill":i+1,"name":id,"x":i+1,"y":0}))).collect::<serde_json::Map<_,_>>(),
+            "edges":edges.iter().map(|(a,b)|json!({"from":a,"to":b})).collect::<Vec<_>>()}).to_string()).unwrap()
+        };
+        let planner = make(
+            &["p1", "p2", "p3", "p4", "p5", "retired"],
+            &[(1, 2), (2, 3), (3, 4), (4, 5)],
+        );
+        let live = make(
+            &["p1", "p2", "p3", "p4", "replacement"],
+            &[(1, 2), (2, 4), (3, 4)],
+        );
+        let plan: BuildSelection = serde_json::from_value(
+            json!({"id":"old","name":"Old tree","tree_version":5,"nodes":[1,2,3,4,5,6]}),
+        )
+        .unwrap();
+        let spent = BTreeSet::from([2, 3]);
+        let ids = |v: &Value| {
+            v["passives"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&native_guide_excluding(&plan, &planner, &spent).unwrap()),
+            ["p1", "p2", "p3", "p4", "p5", "retired"]
+        );
+        // Node 3 still directly anchors node 4 in this graph. Disconnect it
+        // in the game layout and verify only the actual connector survives.
+        let cut = make(&["p1", "p2", "p3", "p4", "replacement"], &[(1, 2), (2, 4)]);
+        assert_eq!(
+            ids(&guide_for_layout(&plan, &planner, Some(&live), &spent, &BTreeSet::new()).unwrap()),
+            ["p1", "p2", "p3", "p4"]
+        );
+        assert_eq!(
+            ids(&guide_for_layout(&plan, &planner, Some(&cut), &spent, &BTreeSet::new()).unwrap()),
+            ["p1", "p2", "p4"]
+        );
+        assert_eq!(plan.nodes, [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

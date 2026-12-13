@@ -1,5 +1,6 @@
 use super::{platform, FrameUpdate, Game, GameTarget, TargetMonitor, Viewport};
-use platform::ReleaseActivity;
+use overexile::vision::{GuidePanelPosition, GuidePanels};
+use platform::{tree_shortcut::BindingSettings, ReleaseActivity};
 use std::{
     sync::{Arc, Condvar, Mutex},
     thread,
@@ -23,6 +24,14 @@ pub(super) enum CaptureStep {
     Sample { target: Target, camera_epoch: u64 },
 }
 
+#[derive(Clone, Copy)]
+struct TreeHint {
+    open: bool,
+    generation: u64,
+    opening: u64,
+    at: Instant,
+}
+
 #[derive(Default)]
 struct Schedule {
     closed: bool,
@@ -34,6 +43,12 @@ struct Schedule {
     // Holding the first deadline keeps repeated input from postponing it forever.
     opening: Option<(Instant, Instant)>,
     tree_open: bool,
+    hint: Option<TreeHint>,
+    guide_hint: Option<(u64, Instant, usize)>,
+    guide_open: [bool; 2],
+    guide_transition: [u64; 2],
+    guide_positions: [Option<GuidePanelPosition>; 2],
+    last_opening: u64,
     game_dragging: bool,
     planner_dragging: bool,
     camera_epoch: u64,
@@ -46,6 +61,10 @@ impl Schedule {
         self.opening = None;
         self.reproject = false;
         self.tree_open = false;
+        self.hint = None;
+        self.guide_hint = None;
+        self.guide_open = [false; 2];
+        self.guide_positions = [None; 2];
         self.game_dragging = false;
         self.planner_dragging = false;
         self.camera_epoch = self.camera_epoch.wrapping_add(1);
@@ -91,6 +110,42 @@ impl Schedule {
         if self.target != Some(target) {
             return;
         }
+        if let Some(action) = activity.tree_action {
+            let open = action.apply(self.tree_open);
+            self.camera_epoch = self.camera_epoch.wrapping_add(1);
+            self.due = None;
+            self.opening = None;
+            self.reproject = false;
+            self.tree_open = open;
+            if open {
+                self.last_opening = self.last_opening.wrapping_add(1);
+            }
+            self.hint = Some(TreeHint {
+                open,
+                generation: self.camera_epoch,
+                opening: self.last_opening,
+                at: now,
+            });
+            self.guide_hint = None;
+        }
+        for (open, action) in self.guide_open.iter_mut().zip(activity.guide_actions) {
+            if let Some(action) = action {
+                *open = action.apply(*open);
+            }
+        }
+        if let Some(last) = activity.last_guide {
+            self.hint = None;
+            self.camera_epoch = self.camera_epoch.wrapping_add(1);
+            self.due = None;
+            self.opening = None;
+            self.reproject = false;
+            self.guide_hint = Some((self.camera_epoch, now, last));
+        }
+        for (i, action) in activity.guide_actions.iter().enumerate() {
+            if action.is_some() || activity.last_guide == Some(i) {
+                self.guide_transition[i] = self.camera_epoch;
+            }
+        }
         let ending_drag = self.game_dragging || activity.drag_started;
         if activity.drag_started || (activity.dragging && !self.game_dragging) {
             self.start_drag();
@@ -100,9 +155,17 @@ impl Schedule {
         // still shows the previous tree. Only a known tree pan can settle early.
         let settle_panel = activity.key_released || !ending_drag || !self.tree_open;
         if activity.released && !self.dragging() && settle_panel {
-            let due = now + PANEL_OPEN_SETTLE;
+            // A known shortcut starts opening the panel on key-down. Count time
+            // already spent holding the key in the game's drawing allowance.
+            let pressed = self
+                .hint
+                .filter(|h| h.open)
+                .map(|h| h.at)
+                .or_else(|| self.guide_hint.map(|(_, at, _)| at))
+                .filter(|_| activity.key_released);
+            let due = now.max(pressed.unwrap_or(now) + PANEL_OPEN_SETTLE);
             let (_, latest) = self.opening.get_or_insert((due, due));
-            *latest = due;
+            *latest = (*latest).max(due);
         } else if activity.released && !activity.wheel {
             self.release(target, now, false);
         }
@@ -183,7 +246,11 @@ impl Drop for ReleaseSession {
 }
 
 impl ReleaseCapture {
-    pub(super) fn start(game: Game, monitor: TargetMonitor) -> ReleaseSession {
+    pub(super) fn start(
+        game: Game,
+        monitor: TargetMonitor,
+        mut bindings: BindingSettings,
+    ) -> ReleaseSession {
         eprintln!("Input-triggered capture enabled. Release a key or mouse button, or turn the wheel in the game or overlay, to refresh the guides.");
         let releases = Arc::new(Self::default());
         let owner = Arc::downgrade(&releases);
@@ -195,12 +262,7 @@ impl ReleaseCapture {
                 if releases.schedule.lock().unwrap().closed {
                     break;
                 }
-                let target = monitor.lock().ok().and_then(|m| {
-                    if m.locked || m.observed_at.elapsed() >= Duration::from_millis(550) {
-                        return None;
-                    }
-                    m.target.as_ref().filter(|t| t.game == game).cloned()
-                });
+                let target = super::preload_target(&monitor, game);
                 let key = target.as_ref().map(|t| (t.id, t.viewport));
                 if releases.schedule.lock().unwrap().observe(key) {
                     releases.changed.notify_one();
@@ -211,12 +273,17 @@ impl ReleaseCapture {
                         input = Some(platform::ReleaseInput::new()?);
                     }
                     if let Some(source) = input.as_mut() {
-                        let activity = source.poll(target.as_ref().map(|t| t.id))?;
+                        let activity = source.poll(
+                            target.as_ref().map(|t| t.id),
+                            bindings.current(Instant::now()),
+                        )?;
                         if let Some(key) = key {
                             let mut state = releases.schedule.lock().unwrap();
                             let was_dragging = state.game_dragging;
                             state.game_input(key, activity, Instant::now());
-                            if activity.released
+                            if activity.tree_action.is_some()
+                                || activity.last_guide.is_some()
+                                || activity.released
                                 || activity.wheel
                                 || activity.drag_started
                                 || was_dragging != activity.dragging
@@ -248,12 +315,134 @@ impl ReleaseCapture {
         ReleaseSession(releases)
     }
 
+    /// Hide the old tree immediately on a transition. An opening is never
+    /// presented until this gesture supplies an image with the real title.
+    pub(super) fn preview(
+        &self,
+        target: Option<&GameTarget>,
+        measured: &FrameUpdate,
+    ) -> Option<FrameUpdate> {
+        let mut state = self.schedule.lock().unwrap();
+        let target = target.filter(|t| state.target == Some((t.id, t.viewport)))?;
+        if let Some((generation, at, last)) = state.guide_hint {
+            if measured.release_generation.is_some_and(|g| g >= generation)
+                && measured.captured_at >= at
+            {
+                state.guide_hint = None;
+            } else {
+                // Warm the site's guide immediately on key-down. The single release
+                // image settles actual geometry, including a binding consumed by chat.
+                let mut history = super::ScreenHistory::new(target.game);
+                let width = f64::from(target.viewport.width);
+                let height = f64::from(target.viewport.height);
+                let width_fraction = (height * (444. / 720.) / width).min(0.5);
+                let mut panels = GuidePanels::default();
+                for i in [1 - last, last] {
+                    if !state.guide_open[i] {
+                        continue;
+                    }
+                    let left = i == 1;
+                    let pos = state.guide_positions[i].unwrap_or(GuidePanelPosition {
+                        edge: if left {
+                            width_fraction
+                        } else {
+                            1. - width_fraction
+                        },
+                        anchor: [
+                            if left {
+                                0.975 * width_fraction
+                            } else {
+                                1. - 0.975 * width_fraction
+                            },
+                            if target.game == Game::Poe1 {
+                                0.884
+                            } else {
+                                0.84
+                            },
+                        ],
+                    });
+                    if left {
+                        panels.skills = Some(pos);
+                    } else {
+                        panels.inventory = Some(pos);
+                    }
+                    history.observe(false, panels);
+                }
+                return Some(FrameUpdate {
+                    target: Some(target.clone()),
+                    game_panel: history.observe(false, panels).1,
+                    release_generation: Some(generation),
+                    captured_at: at,
+                    ..FrameUpdate::absent(false)
+                });
+            }
+        }
+        let hint = state.hint?;
+        if measured
+            .release_generation
+            .is_some_and(|g| g >= hint.generation)
+            && measured.captured_at >= hint.at
+        {
+            state.hint = None;
+            return None;
+        }
+        Some(FrameUpdate {
+            target: Some(target.clone()),
+            tree: false,
+            captured_at: hint.at,
+            release_generation: Some(hint.generation),
+            ..FrameUpdate::absent(false)
+        })
+    }
+
     pub(super) fn request(&self, target: &GameTarget, wheel: bool) {
         self.schedule
             .lock()
             .unwrap()
             .release((target.id, target.viewport), Instant::now(), wheel);
         self.changed.notify_one();
+    }
+
+    pub(super) fn reset_changed_guides(
+        &self,
+        generation: u64,
+        seen: &mut [u64; 2],
+        panels: &mut overexile::vision::GuidePanelTracker,
+    ) {
+        let transitions = self.schedule.lock().unwrap().guide_transition;
+        // Even if an entire close/reopen happened between captures, the first
+        // image for the new panel must have its title. Preserve the other panel.
+        let changed = std::array::from_fn(|i| {
+            if transitions[i] > seen[i] && transitions[i] <= generation {
+                seen[i] = transitions[i];
+                true
+            } else {
+                false
+            }
+        });
+        panels.reset_guide_headers(changed);
+    }
+
+    pub(super) fn continuing_tree(
+        &self,
+        generation: u64,
+        screens: &mut super::ScreenHistory,
+    ) -> bool {
+        let hint = self
+            .schedule
+            .lock()
+            .unwrap()
+            .hint
+            .filter(|h| generation >= h.generation);
+        if let Some(hint) = hint {
+            if hint.open {
+                screens.expect_opening(hint.opening);
+            } else {
+                screens.close_passives();
+            }
+            return false;
+        }
+        screens.foreground_tree_opening().is_some()
     }
 
     pub(super) fn reproject_tree(&self) {
@@ -284,6 +473,12 @@ impl ReleaseCapture {
     pub(super) fn accept(&self, epoch: u64, frame: &FrameUpdate) -> bool {
         let mut state = self.schedule.lock().unwrap();
         if state.epoch != epoch
+            || state.guide_hint.is_some_and(|(generation, _, _)| {
+                frame.release_generation.is_none_or(|g| g < generation)
+            })
+            || state
+                .hint
+                .is_some_and(|h| frame.release_generation.is_some_and(|g| g < h.generation))
             || ((frame.tree || state.tree_open)
                 && frame
                     .release_generation
@@ -291,7 +486,21 @@ impl ReleaseCapture {
         {
             return false;
         }
-        state.tree_open = frame.tree;
+        if frame.release_generation.is_some() || state.hint.is_none() {
+            if frame.release_generation.is_some() {
+                let positions = [frame.guide_panels.inventory, frame.guide_panels.skills];
+                state.guide_open = positions.map(|p| p.is_some());
+                for (prior, new) in state.guide_positions.iter_mut().zip(positions) {
+                    if new.is_some() {
+                        *prior = new;
+                    }
+                }
+            }
+            state.tree_open = frame.tree;
+            if let Some(opening) = frame.tree_opening {
+                state.last_opening = state.last_opening.max(opening);
+            }
+        }
         true
     }
 
@@ -318,6 +527,166 @@ impl ReleaseCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rapid_guide_keys_preview_immediately_and_only_the_last_release_can_settle() {
+        use overexile::overlay::GuideKind;
+        use platform::tree_shortcut::TreeAction;
+        let gate = ReleaseCapture::default();
+        let target = GameTarget {
+            id: 3,
+            game: Game::Poe2,
+            focused: true,
+            viewport: Viewport {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
+        };
+        let key = (target.id, target.viewport);
+        let mut epoch = 0;
+        let mut now = Instant::now();
+        let measured = FrameUpdate::absent(false);
+        let mut state = gate.schedule.lock().unwrap();
+        state.observe(Some(key));
+        assert_eq!(state.next(&mut epoch, now), CaptureStep::Clear);
+        drop(state);
+        for (i, expected) in [GuideKind::Inventory, GuideKind::Skills]
+            .into_iter()
+            .enumerate()
+        {
+            let mut previous = None;
+            for press in 0..10 {
+                let activity = ReleaseActivity {
+                    last_guide: Some(i),
+                    guide_actions: std::array::from_fn(|index| {
+                        (i == index).then_some(TreeAction::Toggle)
+                    }),
+                    ..Default::default()
+                };
+                let mut state = gate.schedule.lock().unwrap();
+                state.game_input(key, activity, now);
+                assert_eq!(state.next(&mut epoch, now), CaptureStep::Wait);
+                drop(state);
+                let view = gate.preview(Some(&target), &measured).unwrap();
+                assert_eq!(
+                    view.game_panel.map(|p| p.kind),
+                    (press % 2 == 0).then_some(expected)
+                );
+                if let Some(old) = previous {
+                    assert!(!gate.accept(epoch, &old));
+                }
+                previous = Some(view);
+                now += Duration::from_millis(8);
+                gate.schedule.lock().unwrap().game_input(
+                    key,
+                    ReleaseActivity {
+                        key_released: true,
+                        released: true,
+                        ..Default::default()
+                    },
+                    now,
+                );
+            }
+            let mut state = gate.schedule.lock().unwrap();
+            assert!(matches!(
+                state.next(&mut epoch, now + PANEL_OPEN_SETTLE),
+                CaptureStep::Sample { .. }
+            ));
+            assert_eq!(
+                state.next(&mut epoch, now + PANEL_OPEN_SETTLE),
+                CaptureStep::Wait
+            );
+            now += PANEL_OPEN_SETTLE;
+        }
+    }
+
+    #[test]
+    fn a_shortcut_waits_for_a_verified_image_and_escape_discards_the_old_camera() {
+        use platform::tree_shortcut::TreeAction;
+        let gate = ReleaseCapture::default();
+        let target = GameTarget {
+            id: 14,
+            game: Game::Poe2,
+            focused: true,
+            viewport: Viewport {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
+        };
+        let key = (target.id, target.viewport);
+        let now = Instant::now();
+        let mut measured = FrameUpdate::absent(false);
+        let mut epoch = 0;
+        let press = |action| ReleaseActivity {
+            tree_action: Some(action),
+            ..Default::default()
+        };
+        {
+            let mut s = gate.schedule.lock().unwrap();
+            s.observe(Some(key));
+            assert_eq!(s.next(&mut epoch, now), CaptureStep::Clear);
+            s.game_input(key, press(TreeAction::Toggle), now);
+            assert_eq!(s.next(&mut epoch, now), CaptureStep::Wait);
+        }
+        let open = gate.preview(Some(&target), &measured).unwrap();
+        assert!(!open.tree && open.tree_opening.is_none() && open.nodes.is_empty());
+        let mut screens = super::super::ScreenHistory::new(Game::Poe2);
+        assert!(!gate.continuing_tree(open.release_generation.unwrap(), &mut screens));
+        assert!(gate.preview(None, &measured).is_none());
+        gate.schedule
+            .lock()
+            .unwrap()
+            .game_input(key, press(TreeAction::Close), now);
+        assert!(!gate.preview(Some(&target), &measured).unwrap().tree);
+        assert!(!gate.accept(epoch, &open));
+        gate.schedule
+            .lock()
+            .unwrap()
+            .game_input(key, press(TreeAction::Toggle), now);
+        let reopened = gate.preview(Some(&target), &measured).unwrap();
+        assert!(!reopened.tree);
+        assert!(!gate.continuing_tree(reopened.release_generation.unwrap(), &mut screens));
+        let mut state = gate.schedule.lock().unwrap();
+        state.game_input(
+            key,
+            ReleaseActivity {
+                released: true,
+                key_released: true,
+                ..Default::default()
+            },
+            now,
+        );
+        let CaptureStep::Sample { camera_epoch, .. } =
+            state.next(&mut epoch, now + PANEL_OPEN_SETTLE)
+        else {
+            panic!("single release capture")
+        };
+        assert_eq!(
+            state.next(&mut epoch, now + PANEL_OPEN_SETTLE),
+            CaptureStep::Wait
+        );
+        drop(state);
+        measured.release_generation = Some(camera_epoch);
+        measured.captured_at = now + PANEL_OPEN_SETTLE;
+        assert!(gate.accept(epoch, &measured));
+        assert!(gate.preview(Some(&target), &measured).is_none());
+        gate.schedule.lock().unwrap().game_input(
+            key,
+            ReleaseActivity {
+                released: true,
+                ..Default::default()
+            },
+            Instant::now(),
+        );
+        assert!(
+            gate.preview(Some(&target), &measured).is_none(),
+            "mouse needs pixels"
+        );
+    }
 
     #[test]
     fn opening_the_tree_waits_for_a_slow_panel_and_spends_only_the_released_input() {

@@ -7,6 +7,7 @@ use overexile::{
 };
 use std::cell::Cell;
 use tao::window::Window;
+pub(crate) mod tree_shortcut;
 
 #[derive(Clone, Debug)]
 pub struct GameTarget {
@@ -18,6 +19,9 @@ pub struct GameTarget {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReleaseActivity {
+    pub(crate) tree_action: Option<tree_shortcut::TreeAction>,
+    pub(crate) guide_actions: [Option<tree_shortcut::TreeAction>; 2],
+    pub(crate) last_guide: Option<usize>,
     pub released: bool,
     /// A game-owned key release can close or reopen a panel regardless of the last frame.
     pub key_released: bool,
@@ -70,11 +74,34 @@ pub struct GameFrame {
     pub image: RgbImage,
 }
 
+// Average each physical 2×2 block so thin gold cores and cyan borders survive
+// capture at either pixel alignment. An odd final row or column repeats its edge.
+fn average_half<P: image::Pixel<Subpixel = u8> + 'static>(
+    source: &image::ImageBuffer<P, Vec<u8>>,
+) -> RgbImage {
+    let (w, h) = source.dimensions();
+    RgbImage::from_fn(w.div_ceil(2), h.div_ceil(2), |x, y| {
+        let (x, y) = (x * 2, y * 2);
+        let (right, below) = ((x + 1).min(w - 1), (y + 1).min(h - 1));
+        let block = [
+            source.get_pixel(x, y),
+            source.get_pixel(right, y),
+            source.get_pixel(x, below),
+            source.get_pixel(right, below),
+        ]
+        .map(|pixel| pixel.to_rgb().0);
+        image::Rgb([0, 1, 2].map(|channel| {
+            let sum: u16 = block.iter().map(|pixel| u16::from(pixel[channel])).sum();
+            ((sum + 2) / 4) as u8
+        }))
+    })
+}
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::*;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
 mod portable;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub use portable::*;
@@ -91,6 +118,19 @@ pub fn logical_size(window: &Window) -> (f64, f64) {
     let size = window.inner_size();
     let scale = window.scale_factor().max(0.5);
     (size.width as f64 / scale, size.height as f64 / scale)
+}
+
+// CoreGraphics target bounds are in points. X11 and Win32 report client pixels.
+pub fn logical_viewport(window: &Window, viewport: Viewport) -> (f64, f64) {
+    let scale = if cfg!(target_os = "macos") {
+        1.0
+    } else {
+        window.scale_factor()
+    };
+    (
+        f64::from(viewport.width) / scale,
+        f64::from(viewport.height) / scale,
+    )
 }
 
 #[allow(dead_code)]
@@ -110,6 +150,25 @@ pub fn cursor_in_regions(window: &Window, regions: &[Rect]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_size_guide_capture_preserves_one_pixel_lines_and_odd_edges() {
+        for line_y in [0, 1] {
+            let frame = image::RgbaImage::from_fn(3, 3, |x, y| {
+                image::Rgba([
+                    if y == line_y { 200 } else { 0 },
+                    if x == 2 { 100 } else { 0 },
+                    9,
+                    0,
+                ])
+            });
+            let small = average_half(&frame);
+            assert_eq!(small.dimensions(), (2, 2));
+            assert_eq!(small.get_pixel(0, 0).0, [100, 0, 9]);
+            assert_eq!(small.get_pixel(1, 0).0, [100, 100, 9]);
+            assert_eq!(small.get_pixel(1, 1).0, [0, 100, 9]);
+        }
+    }
 
     #[test]
     fn retains_the_last_game_only_while_its_window_and_identity_are_present() {

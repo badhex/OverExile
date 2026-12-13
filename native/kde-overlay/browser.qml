@@ -381,6 +381,7 @@ Item {
         model: root.guideFrameCrops
         delegate: Item {
             required property var modelData
+            opacity: modelData.opacity
             x: modelData.x
             y: modelData.y
             width: modelData.width

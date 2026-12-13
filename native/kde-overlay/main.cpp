@@ -23,6 +23,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QPainter>
 #include <QPointerEvent>
 #include <QQmlContext>
@@ -246,6 +247,8 @@ public:
         format.setAlphaBufferSize(8);
         setFormat(format);
         setColor(overlay ? QColor(Qt::transparent) : QColor(12, 15, 21));
+        if (overlay)
+            setProperty("_q_showWithoutActivating", true); // QWindow equivalent of WA_ShowWithoutActivating on X11.
         setTitle(QStringLiteral("OverExile"));
         setMinimumSize(QSize(1, 1));
         setResizeMode(QQuickView::SizeRootObjectToView);
@@ -318,6 +321,14 @@ public:
         if (layer_)
             layer_->setDesiredSize(target);
         resize(target);
+    }
+
+    void setProjectionOpacity(int percent)
+    {
+        if (percent < 0 || percent > 100 || percent == projectionOpacity_)
+            return;
+        projectionOpacity_ = percent;
+        renderNow();
     }
 
     void clearFrame()
@@ -419,6 +430,12 @@ private:
                 painter.fillRect(target, Qt::transparent);
                 if (!image.isNull()) painter.drawImage(QRectF(target),image);
             }
+            if (projectionOpacity_ < 100) {
+                painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+                const QColor alpha(0, 0, 0, qRound(255.0 * projectionOpacity_ / 100));
+                for (const auto &rect : dirty)
+                    painter.fillRect(rect, alpha);
+            }
         }
         backing_->endPaint();
         backing_->flush(dirty, this);
@@ -428,6 +445,7 @@ private:
 
     std::unique_ptr<QBackingStore> backing_;
     LayerShellQt::Window *layer_ = nullptr;
+    int projectionOpacity_ = 100;
     overexile::ProjectionRaster raster_;
     QSize renderedViewport_,damageViewport_;
     QRegion previousDamage_;
@@ -830,6 +848,8 @@ private:
             regions_ = rects;
             visualRegions_ = visualRects;
             panelOpacities_ = fades;
+            if (projection_)
+                projection_->setProjectionOpacity(object.value("projection_opacity").toInt(100));
             mode_ = mode;
             const auto buttons = object.value("guide_buttons").toArray();
             guideButtons_ = buttons.size() == 2 ? regionFromRects(buttons) : QRegion();
@@ -1175,14 +1195,26 @@ private:
         // layer surfaces mapped with no pixels, pointer input, keyboard or
         // global hotkey. This avoids KWin window-add/remove animations and
         // Chromium/scenegraph recreation on every tree/focus transition.
-        // Ordinary (non-layer) windows retain their normal visibility.
-        const bool mapped = shell_ ? configured_ : (visible_ && !authenticationActive_);
+        const bool show = visible_ && !authenticationActive_ && !focusResetPending_;
+        // Chromium on X11 has a zero-size viewport until its first expose.
+        // A transparent, unmanaged warm-up surface can render the hidden page
+        // without entering the taskbar, taking focus or receiving game input.
+        const bool warm = !shell_ && !plannerOnly_ && configured_ && !show && !focusResetPending_;
+        if (warm != warmingBrowser_) {
+            window_->hide();
+            const auto flags = Qt::FramelessWindowHint | Qt::Window;
+            window_->setFlags(warm ? flags | Qt::BypassWindowManagerHint | Qt::WindowDoesNotAcceptFocus
+                                          | Qt::WindowTransparentForInput : flags);
+            window_->setOpacity(warm ? 0.0 : 1.0);
+            warmingBrowser_ = warm;
+        }
+        const bool mapped = shell_ ? configured_ : show;
         if (projection_) {
             if (!ready_ || !visible_ || interactionBlocked())
                 clearProjection();
             projection_->setVisible(mapped);
         }
-        window_->setVisible(mapped && !focusResetPending_);
+        window_->setVisible((mapped || warm) && !focusResetPending_);
         invokeBrowser("nativeKeepActive");
         applyRegions();
         publishFocus();
@@ -1259,22 +1291,34 @@ private:
                 return list;
             };
             QRegion opaque = visual;
-            QVariantList crops;
+            QRegion frameBase = frameCrops;
+            QMap<int, QRegion> cropRegions, frameRegions;
             for (const auto &fade : panelOpacities_) {
                 const int percent = fade.toObject().value("percent").toInt(-1);
                 if (percent < 0 || percent >= 100)
                     continue;
-                const QRegion covered = opaque.intersected(regionFromRects(QJsonArray{fade}));
+                const auto bounds = regionFromRects(QJsonArray{fade});
+                const QRegion covered = opaque.intersected(bounds);
+                const auto framePart = frameBase.intersected(bounds);
+                frameBase -= framePart;
+                // A guide row already contains its backing. Drawing another
+                // faded frame under that row would raise its final alpha.
+                if (percent > 0)
+                    frameRegions[percent] |= framePart - visual;
                 opaque -= covered;
                 if (percent > 0)
-                    crops.append(rectangles(covered, percent));
+                    cropRegions[percent] |= covered;
             }
             // Applying alpha to the final texture keeps old Chromium backing
             // pixels from blending under a panel. Keep its input mask separate.
-            crops.append(rectangles(opaque));
-            if (crops.size() + frameCrops.rectCount() > MaxCrops)
-                crops = rectangles(visual);
-            invokeBrowser("nativeRegions", QVariantMap{{"crops", crops}, {"frame", frame}, {"frameCrops", rectangles(frameCrops)}});
+            cropRegions[100] = opaque;
+            frameRegions[100] = frameBase;
+            QVariantList crops, framePieces;
+            for (auto i = cropRegions.cbegin(); i != cropRegions.cend(); ++i)
+                crops.append(rectangles(i.value(), i.key()));
+            for (auto i = frameRegions.cbegin(); i != frameRegions.cend(); ++i)
+                framePieces.append(rectangles(i.value(), i.key()));
+            invokeBrowser("nativeRegions", QVariantMap{{"crops", crops}, {"frame", frame}, {"frameCrops", framePieces}});
             lastPanelOpacities_ = panelOpacities_;
             lastFrameCrops_ = frameCrops;
             lastVisualRegion_ = visual;
@@ -1759,6 +1803,7 @@ private:
     QRegion lastVisualRegion_, lastFrameCrops_;
     bool visualInitialized_ = false;
     bool initialized_ = false, configured_ = false, stopping_ = false, plannerOnly_ = false;
+    bool warmingBrowser_ = false;
     bool outputCheckQueued_ = false;
     bool authenticationActive_ = false, navigationPending_ = false;
     bool nativeDialogActive_ = false, nativeDialogCheckQueued_ = false;

@@ -52,5 +52,7 @@ if(XVFB_RUN AND WEBKIT_TEST_PYTHON)
     if(WEBKIT_TEST_STATUS EQUAL 0)
         add_test(NAME bridge_toolbar_and_guides COMMAND "${XVFB_RUN}" -a "${WEBKIT_TEST_PYTHON}"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/bridge-webkit.py" --current-toolbar-only)
+        add_test(NAME bridge_passive_shortcut COMMAND "${XVFB_RUN}" -a "${WEBKIT_TEST_PYTHON}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/bridge-webkit.py" --passive-shortcut-only)
     endif()
 endif()

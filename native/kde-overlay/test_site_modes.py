@@ -222,6 +222,31 @@ def check_panel_opacity():
         assert all(abs(alpha-expected) <= 2 for alpha in (config, game)), (percent, config, game)
 
 
+    # Measure the composited alpha in the real site's panels. Adjacent
+    # areas begin at different values, then each shifts ten percentage points.
+    select('[data-overexile-version]', "planner")
+    assert evaluate("""(() => {
+        for (const [key,percent] of [['left',55],['right',74],['global',90]]) {
+            const slider=document.getElementById('overexile-opacity-'+key);
+            slider.value=String(percent);slider.dispatchEvent(new Event('input',{bubbles:true}));
+        }
+        return true;
+    })()""")
+    wait_snapshot("planner", tree=False, timeout=8, matches=lambda s:
+                  {45,64,90}.issubset(p['percent'] for p in s.get('panel_opacities',[])))
+    image=screenshot("config-global-90")
+    for selector,percent in [('#desk-side-pane',45),('[data-testid="desk-right-pane"]',64),
+                             ('[data-testid="config-full-view"]',90)]:
+        area=evaluate(f"""(() => {{
+            const r=document.querySelector({json.dumps(selector)}).getBoundingClientRect();
+            return [r.x+r.width*.25,r.y+r.height*.2,r.x+r.width*.75,r.y+r.height*.6].map(Math.round);
+        }})()""")
+        alpha=ImageStat.Stat(image.crop(tuple(area)).getchannel("A")).median[0]
+        assert abs(alpha-round(255*percent/100))<=2,(selector,percent,alpha)
+    assert evaluate("window.__overexile.resetOpacity();true")
+    select('[role="tab"][aria-controls="tabpanel-tree"]', "game")
+
+
 def require_compact_sponsorship(snapshot, image):
     footer = evaluate("""(() => {
       const card = document.querySelector('.desk-foot > [data-testid="ad-slot-bottom-banner"]' +

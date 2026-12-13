@@ -46,6 +46,54 @@ impl GuidePanelTracker {
         self.detect_for(image, Game::Poe2)
     }
 
+    pub fn reset_guide_headers(&mut self, [inventory, skills]: [bool; 2]) {
+        if inventory {
+            self.inventory = None;
+        }
+        if skills {
+            self.skills = None;
+        }
+    }
+
+    /// An unseen guide may only open on its printed heading. After admission,
+    /// the ordinary tracker also recognizes the panel under a game tooltip.
+    pub fn detect_presented(&mut self, image: &RgbImage, game: Game) -> GuidePanels {
+        let same = self.size == image.dimensions() && self.game == Some(game);
+        let prior = [
+            self.inventory.is_some(),
+            self.skills.is_some(),
+            self.gemcutting.is_some(),
+        ]
+        .map(|p| same && p);
+        let mut panels = self.detect_for(image, game);
+        if !prior[0]
+            && self
+                .inventory
+                .is_some_and(|frame| !inventory_title(image, frame))
+        {
+            self.inventory = None;
+            panels.inventory = None;
+        }
+        if !prior[1]
+            && self
+                .skills
+                .as_ref()
+                .is_some_and(|track| !english_skills_title(image, track.frame))
+        {
+            self.skills = None;
+            panels.skills = None;
+        }
+        if !prior[2]
+            && self
+                .gemcutting
+                .is_some_and(|frame| !frame.printed_title(image))
+        {
+            self.gemcutting = None;
+            panels.gemcutting = None;
+        }
+        panels
+    }
+
     pub fn detect_for(&mut self, image: &RgbImage, game: Game) -> GuidePanels {
         let size = image.dimensions();
         if self.size != size || self.game != Some(game) {
@@ -639,6 +687,75 @@ fn english_skills_title(image: &RgbImage, frame: Frame) -> bool {
         028366520063171007200047\
         104364252075194318532325";
     matches_title_ink(&ink, SKILLS, 0.50)
+}
+
+fn inventory_title(image: &RgbImage, frame: Frame) -> bool {
+    const INVENTORY: &[u8] = b"\
+        71101221021211002122101102211202\
+        72723434133516416144241245451533\
+        72436506413515347144150055650360\
+        92403303303624115033023224333260";
+    printed_panel_title(image, frame.x(0.5), frame.y(0.004), frame.width, INVENTORY)
+}
+
+/// Inventory and Gemcutting both use a dark, centered small-cap caption on
+/// a gold plaque. Bound the printed word, then compare all four rows of ink.
+fn printed_panel_title(image: &RgbImage, cx: f64, cy: f64, width: f64, letters: &[u8]) -> bool {
+    let (w, h) = image.dimensions();
+    let x = |fraction| in_bounds(cx + width * fraction, w);
+    let y = |fraction| in_bounds(cy + width * fraction, h);
+    // At small UI scales the capitals are six or seven pixels tall. Blended
+    // edge pixels still carry letter shapes against the bright gold plaque.
+    let (dark_limit, ink_ceiling): (u8, u8) = if width < 400. { (155, 184) } else { (105, 118) };
+    let dark = |x, y| image.get_pixel(x, y)[0] < dark_limit;
+    for dy in [0., -0.005, 0.005, -0.010, 0.010, -0.016, 0.016] {
+        let mid = y(dy);
+        if [-0.124, -0.114, 0.114, 0.124]
+            .iter()
+            .filter(|&&offset| gold(image.get_pixel(x(offset), mid).0))
+            .count()
+            < 3
+        {
+            continue;
+        }
+        let mut columns = (x(-0.107)..=x(0.107))
+            .filter(|&col| (y(dy - 0.005)..=y(dy + 0.005)).any(|row| dark(col, row)));
+        let Some(left) = columns.next() else { continue };
+        let right = columns.next_back().unwrap_or(left);
+        let word_width = right - left + 1;
+        if !(0.141 * width..=0.205 * width).contains(&f64::from(word_width)) {
+            continue;
+        }
+        let needed = (0.013 * width).round().max(2.) as usize;
+        let ink_row = |row| {
+            (left..=right)
+                .filter(|&col| dark(col, row))
+                .take(needed)
+                .count()
+                == needed
+        };
+        if !ink_row(mid) {
+            continue;
+        }
+        let (mut top, mut bottom) = (mid, mid);
+        while top > y(dy - 0.029) && ink_row(top - 1) {
+            top -= 1;
+        }
+        while bottom < y(dy + 0.029) && ink_row(bottom + 1) {
+            bottom += 1;
+        }
+        let height = bottom - top + 1;
+        if !(0.011 * width..=0.035 * width).contains(&f64::from(height)) {
+            continue;
+        }
+        let ink = image::GrayImage::from_fn(word_width, height, |dx, dy| {
+            image::Luma([ink_ceiling.saturating_sub(image.get_pixel(left + dx, top + dy)[0])])
+        });
+        if matches_title_ink(&ink, letters, 0.50) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Compare the measured lettering to four rows of normalized ink density.
@@ -1325,6 +1442,81 @@ mod tests {
         for (step, dx, dy) in SAMPLING {
             let panels = guide_panels(&sampled(&frame, step, dx, dy));
             check_position(panels.skills, frame.dimensions(), [325., 453.], 333., 5.);
+        }
+    }
+
+    #[test]
+    fn small_inventory_caption_matches_its_blended_letters() {
+        use image::imageops::{crop_imm, resize, FilterType};
+        let glyphs = image::load_from_memory(include_bytes!(
+            "../../tests/fixtures/panel-title-glyphs.png"
+        ))
+        .unwrap()
+        .to_luma8();
+        let frame = Frame {
+            left: 0.,
+            width: 334.,
+            close_y: 39.,
+        };
+        // The small title is six pixels high after downsampling. Its strokes
+        // blend with the plaque even at the darkest point of a letter.
+        for (row, expected) in [(2, true), (3, false)] {
+            let mut image = RgbImage::from_pixel(334, 80, Rgb([218, 182, 117]));
+            let source = crop_imm(&glyphs, 0, row * 25, 180, 25).to_image();
+            for (x, y, ink) in resize(&source, 68, 10, FilterType::Triangle).enumerate_pixels() {
+                let pixel = image.get_pixel_mut(133 + x, 35 + y);
+                let shade = (255 - ink[0]).max(134);
+                pixel.0 = pixel
+                    .0
+                    .map(|v| (u16::from(v) * u16::from(shade) / 255) as u8);
+            }
+            assert_eq!(inventory_title(&image, frame), expected);
+        }
+    }
+
+    #[test]
+    fn guide_buttons_require_the_matching_word_on_every_mouse_open() {
+        use image::imageops::{crop_imm, resize, FilterType};
+        let glyphs = image::load_from_memory(include_bytes!(
+            "../../tests/fixtures/panel-title-glyphs.png"
+        ))
+        .unwrap()
+        .to_luma8();
+        let mut base = RgbImage::new(960, 540);
+        inventory_with_flasks(&mut base, 627);
+        skills(&mut base, 0, 0);
+        let wrong = resize(&base, 1920, 1080, FilterType::Nearest);
+        let mut titled = wrong.clone();
+        for (row, offset) in [(0, 0), (2, 1254)] {
+            let word = crop_imm(&glyphs, 0, row * 25, 180, 25).to_image();
+            for (x, y, ink) in resize(&word, 135, 19, FilterType::Triangle).enumerate_pixels() {
+                let paper = titled.get_pixel_mut(offset + 265 + x, 60 + y);
+                paper.0 = paper
+                    .0
+                    .map(|v| (u16::from(v) * u16::from(255 - ink[0]) / 255) as u8);
+            }
+        }
+        let mut tracker = GuidePanelTracker::default();
+        let closed = RgbImage::new(1920, 1080);
+        for _ in 0..3 {
+            assert_eq!(
+                tracker.detect_presented(&wrong, Game::Poe2),
+                GuidePanels::default()
+            );
+            let both = tracker.detect_presented(&titled, Game::Poe2);
+            assert!(
+                both.inventory.is_some() && both.skills.is_some(),
+                "{both:?}"
+            );
+            let covered = tracker.detect_presented(&wrong, Game::Poe2);
+            assert!(covered.inventory.is_some() && covered.skills.is_some());
+            tracker.reset_guide_headers([true, false]);
+            let reopened = tracker.detect_presented(&wrong, Game::Poe2);
+            assert!(reopened.inventory.is_none() && reopened.skills.is_some());
+            assert_eq!(
+                tracker.detect_presented(&closed, Game::Poe2),
+                GuidePanels::default()
+            );
         }
     }
 

@@ -1,3 +1,4 @@
+use crate::platform::tree_shortcut::{Bindings, ALT, CTRL, SHIFT, SUPER};
 use crate::platform::ReleaseActivity;
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -27,7 +28,7 @@ impl ReleaseInput {
         })
     }
 
-    pub fn poll(&mut self, game_window: Option<u64>) -> Result<ReleaseActivity> {
+    pub fn poll(&mut self, game_window: Option<u64>, binding: Bindings) -> Result<ReleaseActivity> {
         let window = game_window.map(Window::try_from).transpose()?;
         if self.listener.as_ref().map(|l| l.window) != window {
             self.disarm();
@@ -36,7 +37,7 @@ impl ReleaseInput {
         let Some(listener) = &mut self.listener else {
             return Ok(ReleaseActivity::default());
         };
-        let result = listener.poll(&mut self.canceled);
+        let result = listener.poll(&mut self.canceled, binding);
         if result.is_err() {
             self.disarm();
         }
@@ -61,6 +62,7 @@ struct GameListener {
     pointer_inside: bool,
     held: HashSet<(xinput::DeviceId, u32)>,
     keys: HashSet<(xinput::DeviceId, u32)>,
+    keymap: Vec<u32>,
     positions: HashMap<xinput::DeviceId, PointerPosition>,
     dragging: bool,
 }
@@ -77,6 +79,63 @@ fn mask(deviceid: xinput::DeviceId, events: XIEventMask) -> xinput::EventMask {
         deviceid,
         mask: vec![events],
     }
+}
+
+// Translate the base keysym in the server's actual keymap to PoE's virtual key.
+fn keysyms(connection: &RustConnection) -> Result<Vec<u32>> {
+    let setup = connection.setup();
+    let first = setup.min_keycode;
+    let mapping = connection
+        .get_keyboard_mapping(first, setup.max_keycode - first + 1)?
+        .reply()?;
+    let mut keys = vec![0; usize::from(first)];
+    keys.extend(
+        mapping
+            .keysyms
+            .chunks(usize::from(mapping.keysyms_per_keycode).max(1))
+            .map(|s| s[0]),
+    );
+    Ok(keys)
+}
+
+fn game_key(sym: u32) -> Option<u16> {
+    Some(match sym {
+        0x61..=0x7a => (sym - 32) as u16,
+        0x41..=0x5a | 0x30..=0x39 | 0x20 => sym as u16,
+        0xffbe..=0xffd5 => (sym - 0xffbe + 112) as u16,
+        0xffb0..=0xffb9 => (sym - 0xffb0 + 96) as u16,
+        0xff1b => 27,
+        0xff08 => 8,
+        0xff09 => 9,
+        0xff0d | 0xff8d => 13,
+        0xffff => 46,
+        0xff63 => 45,
+        0xff50 => 36,
+        0xff57 => 35,
+        0xff55 => 33,
+        0xff56 => 34,
+        0xff51 => 37,
+        0xff52 => 38,
+        0xff53 => 39,
+        0xff54 => 40,
+        0xffaa => 106,
+        0xffab => 107,
+        0xffad => 109,
+        0xffae => 110,
+        0xffaf => 111,
+        0x3b => 186,
+        0x3d => 187,
+        0x2c => 188,
+        0x2d => 189,
+        0x2e => 190,
+        0x2f => 191,
+        0x60 => 192,
+        0x5b => 219,
+        0x5c => 220,
+        0x5d => 221,
+        0x27 => 222,
+        _ => return None,
+    })
 }
 
 impl GameListener {
@@ -174,6 +233,7 @@ impl GameListener {
                 )],
             )?
             .check()?;
+        let keymap = keysyms(&connection)?;
         let mut listener = Self {
             connection,
             window,
@@ -185,6 +245,7 @@ impl GameListener {
             pointer_inside: under_pointer == window,
             held: HashSet::new(),
             keys: HashSet::new(),
+            keymap,
             positions,
             dragging: false,
         };
@@ -222,7 +283,11 @@ impl GameListener {
         *activity = ReleaseActivity::default();
     }
 
-    fn poll(&mut self, canceled: &mut HashSet<(xinput::DeviceId, u32)>) -> Result<ReleaseActivity> {
+    fn poll(
+        &mut self,
+        canceled: &mut HashSet<(xinput::DeviceId, u32)>,
+        binding: Bindings,
+    ) -> Result<ReleaseActivity> {
         let mut activity = ReleaseActivity::default();
         let mut devices_changed = false;
         let mut check_entry = None;
@@ -231,6 +296,7 @@ impl GameListener {
                 continue;
             }
             match event {
+                Event::MappingNotify(_) => self.keymap = keysyms(&self.connection)?,
                 Event::XinputFocusIn(e) | Event::XinputFocusOut(e)
                     if matches!(
                         e.detail,
@@ -265,8 +331,31 @@ impl GameListener {
                     }
                 }
                 Event::XinputRawKeyPress(e) if self.focused => {
-                    if !e.flags.contains(xinput::KeyEventFlags::KEY_REPEAT) {
-                        self.keys.insert((e.sourceid, e.detail));
+                    if !e.flags.contains(xinput::KeyEventFlags::KEY_REPEAT)
+                        && self.keys.insert((e.sourceid, e.detail))
+                    {
+                        if let Some(key) = self
+                            .keymap
+                            .get(e.detail as usize)
+                            .copied()
+                            .and_then(game_key)
+                            .filter(|key| binding.watches(*key))
+                        {
+                            let modifiers = self
+                                .keys
+                                .iter()
+                                .filter_map(|(_, k)| self.keymap.get(*k as usize))
+                                .fold(0, |mods, sym| {
+                                    mods | match *sym {
+                                        0xffe1 | 0xffe2 => SHIFT,
+                                        0xffe3 | 0xffe4 => CTRL,
+                                        0xffe9 | 0xffea | 0xfe03 => ALT,
+                                        0xffeb | 0xffec | 0xffe7 | 0xffe8 => SUPER,
+                                        _ => 0,
+                                    }
+                                });
+                            binding.record(&mut activity, key, modifiers);
+                        }
                     }
                 }
                 Event::XinputRawKeyRelease(e) if self.focused => {
@@ -556,7 +645,10 @@ mod tests {
                 if let Some(listener) = &input.listener {
                     listener.connection.sync()?;
                 }
-                input.poll(window.map(u64::from))
+                input.poll(
+                    window.map(u64::from),
+                    Bindings::for_game(overexile::game::Game::Poe2),
+                )
             };
         let poll = |input: &mut ReleaseInput, window: Option<Window>| -> Result<bool> {
             Ok(observe(input, window)?.released)
@@ -588,6 +680,39 @@ mod tests {
             received()?,
             [(KEY_PRESS_EVENT, child), (KEY_RELEASE_EVENT, child)]
         );
+
+        // The game receives the ordinary keys; only a first down is a shortcut.
+        let code = |sym: u32| {
+            input
+                .listener
+                .as_ref()
+                .unwrap()
+                .keymap
+                .iter()
+                .position(|&s| s == sym)
+                .unwrap() as u8
+        };
+        let (p_key, esc, shift) = (code(u32::from(b'p')), code(0xff1b), code(0xffe1));
+        send(KEY_PRESS_EVENT, p_key)?;
+        assert_eq!(
+            observe(&mut input, Some(game))?.tree_action,
+            Some(crate::platform::tree_shortcut::TreeAction::Toggle)
+        );
+        send(KEY_RELEASE_EVENT, p_key)?;
+        assert!(observe(&mut input, Some(game))?.key_released);
+        send(KEY_PRESS_EVENT, shift)?;
+        send(KEY_PRESS_EVENT, p_key)?;
+        assert_eq!(observe(&mut input, Some(game))?.tree_action, None);
+        send(KEY_RELEASE_EVENT, p_key)?;
+        send(KEY_RELEASE_EVENT, shift)?;
+        send(KEY_PRESS_EVENT, esc)?;
+        assert_eq!(
+            observe(&mut input, Some(game))?.tree_action,
+            Some(crate::platform::tree_shortcut::TreeAction::Close)
+        );
+        send(KEY_RELEASE_EVENT, esc)?;
+        observe(&mut input, Some(game))?;
+        assert_eq!(received()?.len(), 8);
 
         for button in [1, 2, 3, 8, 9] {
             send(BUTTON_PRESS_EVENT, button)?;

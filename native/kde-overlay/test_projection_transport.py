@@ -166,6 +166,18 @@ with log_path.open("w") as log:
             result=subprocess.run(["spectacle","-b","-n","-f","-o",str(output)],capture_output=True,timeout=8)
             assert result.returncode==0 and output.exists()
             assert Image.open(output).convert("RGBA").getpixel((800,600))[3]>80,"Tooltip removal erased presented projection"
+            # A settings change re-composites the existing frame without a
+            # new game capture or projection generation.
+            original=Image.open(output).convert("RGBA").getpixel((800,600))[3]
+            for percent in (50,0,100):
+                send_batch([dict(game_regions(),projection_opacity=percent)])
+                time.sleep(.15)
+                output=tmp/f"transport-opacity-{percent}.png"
+                result=subprocess.run(["spectacle","-b","-n","-f","-o",str(output)],capture_output=True,timeout=8)
+                assert result.returncode==0 and output.exists()
+                alpha=Image.open(output).convert("RGBA").getpixel((800,600))[3]
+                assert abs(alpha-round(original*percent/100))<=2,(percent,original,alpha)
+
             # Force several distinct backing buffers to be used. Old
             # marker locations must be transparent while the newest one is
             # still visible, not merely after a full null/resize clear.

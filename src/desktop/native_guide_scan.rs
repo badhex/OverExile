@@ -7,7 +7,9 @@ use vision::GuideLayout;
 #[derive(Debug)]
 pub(super) struct GuideEvidence {
     pub revision: Option<u32>,
+    pub alternate_layout: Option<Arc<TreeGraph>>,
     pub states: Vec<(u32, Allocation)>,
+    pub links: Vec<((u32, u32), vision::LinkEvidence)>,
 }
 
 struct LayoutProbe {
@@ -21,12 +23,11 @@ struct LayoutProbe {
 impl LayoutProbe {
     fn applies(&self, epoch: u64, camera: &Registration, surface: TreeSurface) -> bool {
         self.epoch == epoch
-            && (self.decision.is_some()
-                || (self.surface == surface
-                    && self.checked.elapsed() < Duration::from_secs(1)
-                    && (self.camera.scale / camera.scale - 1.).abs() < 0.04
-                    && (self.camera.tx - camera.tx).abs() < 16.
-                    && (self.camera.ty - camera.ty).abs() < 16.))
+            && self.surface == surface
+            && (self.decision.is_some() || self.checked.elapsed() < Duration::from_secs(1))
+            && (self.camera.scale / camera.scale - 1.).abs() < 0.04
+            && (self.camera.tx - camera.tx).abs() < 16.
+            && (self.camera.ty - camera.ty).abs() < 16.
     }
 }
 
@@ -127,7 +128,15 @@ impl NativeGuideScan {
         {
             probe.decision
         } else {
-            let decision = vision::native_guide_layout(image, surface, camera, world, &self.world);
+            // A distinctive new view may correct the previous registration.
+            // A tie in the same opening provides no evidence of a layout switch.
+            let decision = vision::native_guide_layout(image, surface, camera, world, &self.world)
+                .or_else(|| {
+                    cached
+                        .as_ref()
+                        .filter(|p| p.epoch == epoch)
+                        .and_then(|p| p.decision)
+                });
             *cached = Some(LayoutProbe {
                 epoch,
                 decision,
@@ -167,7 +176,22 @@ impl NativeGuideScan {
             })
             .map(|n| (n.id, n.allocation))
             .collect();
-        GuideEvidence { revision, states }
+        let links = scan
+            .links
+            .iter()
+            .filter(|((a, b), state)| {
+                **state != vision::LinkEvidence::Unknown
+                    && ids.is_none_or(|ids| ids.contains(a) && ids.contains(b))
+            })
+            .map(|(&edge, &state)| (edge, state))
+            .collect();
+        GuideEvidence {
+            revision,
+            states,
+            links,
+            alternate_layout: (choice == Some(GuideLayout::Alternate))
+                .then(|| self.alternate.clone()),
+        }
     }
 }
 

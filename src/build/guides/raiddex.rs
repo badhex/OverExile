@@ -289,7 +289,15 @@ fn stage(setup: &Value, sheet: &Value, id: String, name: String, names: &Names) 
     let class =
         string(&tree["class"]).context("RaidDex did not publish a class for this setup.")?;
     let ascendancy = string(&tree["ascendancy"]).map(|s| s.replace('-', " "));
-    let (mut build_attributes, class_spec) = class_attributes(class, ascendancy.as_deref())?;
+    let version = string(&tree["version"]).and_then(|v| {
+        let mut p = v.split('.');
+        Some((
+            p.next()?.parse::<u16>().ok()?,
+            p.next()?.parse::<u16>().ok()?,
+        ))
+    });
+    let (mut build_attributes, class_spec) =
+        class_attributes(class, ascendancy.as_deref(), version)?;
     let level = setup["level"]
         .as_u64()
         .or_else(|| sheet["level"].as_u64())
@@ -322,13 +330,7 @@ fn stage(setup: &Value, sheet: &Value, id: String, name: String, names: &Names) 
     nodes.extend(&one);
     nodes.extend(&two);
     let mut spec = format!(" {class_spec} nodes=\"{}\"", ids(&nodes));
-    if let Some((major, minor)) = string(&tree["version"]).and_then(|v| {
-        let mut p = v.split('.');
-        Some((
-            p.next()?.parse::<u16>().ok()?,
-            p.next()?.parse::<u16>().ok()?,
-        ))
-    }) {
+    if let Some((major, minor)) = version {
         write!(spec, " treeVersion=\"{major}_{minor}\"")?;
     }
     spec.push('>');

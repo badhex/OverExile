@@ -10,11 +10,18 @@ const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
 test('panel opacity is independent, bounded and defaults to full opacity for older profiles', () => {
-  const {panelOpacity}=load();
-  const defaults={left:100,right:100,version:100,build:100,tabs:100,tree:100};
+  const {panelOpacity,adjustPanelOpacity}=load();
+  const defaults=panelOpacity(null);
+  assert.ok(Object.keys(defaults).length>=20 && Object.values(defaults).every(v=>v===100));
   for (const raw of [null,'{}','null','[]','broken']) assert.deepEqual(panelOpacity(raw),defaults);
   assert.deepEqual(panelOpacity('{"left":-3,"right":28.7,"tabs":140,"build":"10","other":0}'),
     {...defaults,left:0,right:29});
+  const saved=panelOpacity('{"left":35,"right":8,"config":88}');
+  const down=adjustPanelOpacity(saved,'global',90);
+  assert.deepEqual([down.left,down.right,down.config,down.global],[25,0,78,90]);
+  const up=adjustPanelOpacity(adjustPanelOpacity(down,'left',99),'global',92);
+  assert.deepEqual([up.left,up.right,up.config,up.global],[100,2,80,92]);
+  assert.deepEqual(panelOpacity(JSON.stringify(up)),up);
 });
 
 test('item trade uses the selected game league and only unambiguous catalogue affixes', () => {
@@ -261,6 +268,33 @@ test('selected build snapshot uses the linked calculation and weapon-set assignm
     weapon_sets: [{id: 11, set: 1}, {id: 42, set: 2}],
     ascendancy: 'Gemling Legionnaire', search_ids: [], selected_ids: []
   });
+});
+
+test('unchanged storage is decoded once while edits and visible build switches are checked immediately', () => {
+  const f = fixture();
+  let parses = 0;
+  const context = {module: {exports: {}}, JSON: {
+    parse(text) { parses++; return JSON.parse(text); },
+    stringify: JSON.stringify
+  }};
+  vm.runInNewContext(fs.readFileSync(bridgePath, 'utf8'), context);
+  const read = () => context.module.exports.readSelection(f.storage, f.ui);
+  const initial = read();
+  assert.deepEqual(Array.from(initial.nodes), [11, 19, 42]);
+  assert.equal(parses, 4);
+  initial.nodes.length = 0;
+  assert.deepEqual(Array.from(read().nodes), [11, 19, 42]);
+  assert.equal(parses, 4);
+  f.ui.name = 'Next build';
+  assert.equal(read(), null);
+  assert.equal(parses, 4);
+  f.ui.name = 'Fixture build';
+  f.values.display_v1.shown.view.nodes.push(72);
+  assert.deepEqual(Array.from(read().nodes), [11, 19, 42, 72]);
+  assert.equal(parses, 5);
+  f.values.builds_v1[0].code = 'SEB1:replaced';
+  assert.equal(read(), null);
+  assert.equal(parses, 6);
 });
 
 test('a cross-game navigation returns to the host planner before the other document mounts', () => {

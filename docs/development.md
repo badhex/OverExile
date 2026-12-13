@@ -44,7 +44,7 @@ OverExile is a Rust desktop companion. Its WebView hosts the actual Solved Exile
 
 While the window monitor waits for the game, it checks the sibling `poe2_production_Config.ini` for a completed save. The `[UI] active_builds` value is a JSON array of character names and game-visible guide paths. OverExile targets the single saved entry or the named `--guide-character`. It verifies its guide and the original config contents before replacing the settings file.
 
-The public passive graph downloads on first run and must match its pinned SHA-256 digest. OverExile does not bundle extracted game assets or a copy of the Solved Exile website.
+The first-run passive graph downloads in the background while the hidden browser loads. The graph must match its pinned SHA-256 digest. OverExile does not bundle extracted game assets or a copy of the Solved Exile website.
 
 ## Tests
 
