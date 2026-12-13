@@ -112,8 +112,8 @@ capture is not yet supported. See README.md for controls and current limits.
 """
 WINDOWS_RUNTIME = """# Run OverExile on Windows
 
-This is the portable x86-64 Windows build. Extract the entire ZIP, then run
-`overexile.exe` from the extracted folder. No Rust compiler is required.
+This is the portable x86-64 Windows build. Extract the entire ZIP, then
+double-click `overexile.exe` to start OverExile in the system tray.
 
 - Keep the extracted folder intact, including `overexile-updater.exe` and `overexile-release.json`.
 - Keep the included `WebView2Loader.dll` next to `overexile.exe`. The loader is from Microsoft's WebView2 SDK 1.0.3800.47; its redistribution license and notices are included.

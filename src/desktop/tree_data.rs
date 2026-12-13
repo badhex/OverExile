@@ -42,26 +42,29 @@ fn cached_tree(cache: &Path, export: &TreeExport) -> Result<TreeGraph> {
     if !path.is_file() {
         let temp = tempfile::NamedTempFile::new_in(cache)?;
         eprintln!("Downloading public {filename} tree metadata …");
-        let status = std::process::Command::new(if cfg!(target_os = "windows") {
-            "curl.exe"
-        } else {
-            "curl"
-        })
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--max-time",
-            "40",
-            "--max-filesize",
-            "12000000",
-            "--output",
-        ])
-        .arg(temp.path())
-        .arg(export.url)
-        .status()
-        .context("curl is required for first-run public tree download")?;
+        let mut curl = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+            curl.creation_flags(CREATE_NO_WINDOW);
+        }
+        let status = curl
+            .args([
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location",
+                "--max-time",
+                "40",
+                "--max-filesize",
+                "12000000",
+                "--output",
+            ])
+            .arg(temp.path())
+            .arg(export.url)
+            .status()
+            .context("curl is required for first-run public tree download")?;
         if !status.success() {
             bail!("failed to download official tree metadata");
         }

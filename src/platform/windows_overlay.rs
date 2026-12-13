@@ -1,6 +1,7 @@
 //! Keep the WebView2 compositor attached to the same native surface as the
 //! cursor crosses planner controls or the passive screen is hidden and shown.
 use anyhow::{Context, Result};
+use overexile::overlay::{Rect, Snapshot};
 use tao::{
     event_loop::EventLoopWindowTarget,
     platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
@@ -94,6 +95,90 @@ pub(crate) fn browser_visible(view: &wry::WebView, visible: bool) -> wry::Result
     view.set_visible(visible)
 }
 
+/// WebView2 may acknowledge a guide layout while its compositor still holds
+/// the full planner frame. Clip the HWND before revealing either guide.
+#[derive(Default)]
+pub(crate) struct GuideClip {
+    viewport: Option<([f64; 2], f64)>,
+    panels: Vec<Rect>,
+    frame: Option<Rect>,
+    cutouts: Vec<Rect>,
+}
+
+impl GuideClip {
+    pub(crate) fn apply(
+        &mut self,
+        window: &Window,
+        guide: Option<&Snapshot>,
+        cutouts: &[Rect],
+    ) -> Result<()> {
+        use windows_sys::Win32::Graphics::Gdi::{
+            CombineRgn, CreateRectRgn, DeleteObject, SetRectRgn, SetWindowRgn, RGN_DIFF, RGN_ERROR,
+            RGN_OR,
+        };
+
+        let hwnd = window.hwnd() as HWND;
+        let Some(guide) = guide else {
+            if self.viewport.is_some() {
+                anyhow::ensure!(
+                    unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) } != 0,
+                    "restore the Windows planner window region"
+                );
+                self.viewport = None;
+            }
+            return Ok(());
+        };
+        let [w, h] = guide.viewport.context("missing guide viewport")?;
+        let scale = window.scale_factor();
+        let panels = guide.visual_rects();
+        if self.viewport == Some(([w, h], scale))
+            && self.panels == panels
+            && self.frame == guide.guide_frame
+            && self.cutouts == cutouts
+        {
+            return Ok(());
+        }
+        let mut pieces = panels
+            .iter()
+            .copied()
+            .chain(guide.guide_frame)
+            .map(|r| (r, RGN_OR))
+            .chain(cutouts.iter().copied().map(|r| (r, RGN_DIFF)))
+            .filter_map(|(r, op)| r.clipped(w, h).map(|r| (r, op)));
+        unsafe {
+            let mask = CreateRectRgn(0, 0, 0, 0);
+            anyhow::ensure!(!mask.is_null(), "create the Windows guide region");
+            let piece = CreateRectRgn(0, 0, 0, 0);
+            let valid = !piece.is_null()
+                && pieces.all(|(r, op)| {
+                    SetRectRgn(
+                        piece,
+                        (r.x * scale).floor() as i32,
+                        (r.y * scale).floor() as i32,
+                        ((r.x + r.width) * scale).ceil() as i32,
+                        ((r.y + r.height) * scale).ceil() as i32,
+                    ) != 0
+                        && CombineRgn(mask, mask, piece, op) != RGN_ERROR
+                });
+            if !piece.is_null() {
+                DeleteObject(piece);
+            }
+            // On success, Windows owns the region until it is replaced.
+            if !valid || SetWindowRgn(hwnd, mask, 1) == 0 {
+                DeleteObject(mask);
+                anyhow::bail!("apply the Windows guide window region");
+            }
+        }
+        self.viewport = Some(([w, h], scale));
+        self.panels.clear();
+        self.panels.extend_from_slice(panels);
+        self.frame = guide.guide_frame;
+        self.cutouts.clear();
+        self.cutouts.extend_from_slice(cutouts);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +262,84 @@ mod tests {
             assert!(Instant::now() < deadline, "{label}");
             std::thread::sleep(Duration::from_millis(15));
         }
+    }
+
+    #[test]
+    fn guide_reveal_excludes_the_previous_full_planner_frame() {
+        use windows_sys::Win32::Graphics::Gdi::{
+            CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion,
+        };
+
+        let events = event_loop();
+        let window = build(
+            WindowBuilder::new()
+                .with_decorations(false)
+                .with_visible(false)
+                .with_inner_size(tao::dpi::LogicalSize::new(640, 360)),
+            &events,
+        )
+        .unwrap();
+        let hwnd = window.hwnd() as HWND;
+        let scale = window.scale_factor();
+        let covered = |points: &[(i32, i32)]| {
+            let mask = unsafe { CreateRectRgn(0, 0, 0, 0) };
+            assert!(!mask.is_null());
+            let shaped = unsafe { GetWindowRgn(hwnd, mask) };
+            // Windows may supply its own frame region after the custom clip is
+            // removed. Compare coverage of client pixels in either case.
+            let values: Vec<_> = points
+                .iter()
+                .map(|&(x, y)| {
+                    shaped == 0
+                        || unsafe {
+                            PtInRegion(
+                                mask,
+                                (f64::from(x) * scale) as i32,
+                                (f64::from(y) * scale) as i32,
+                            ) != 0
+                        }
+                })
+                .collect();
+            unsafe { DeleteObject(mask) };
+            values
+        };
+        let tree_points = [(16, 16), (624, 16), (320, 180), (16, 344), (624, 344)];
+        assert_eq!(covered(&tree_points), [true; 5]);
+        let mut clip = GuideClip::default();
+        for (kind, x) in [("inventory", 400), ("skills", 100), ("inventory", 400)] {
+            let launcher = Rect::from([f64::from(x), 200., 80., 24.]);
+            let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+                "mode":"guide", "tree":false, "game_panel":kind, "viewport":[640,360],
+                "rects":[launcher], "guide_frame":{"x":200,"y":180,"width":90,"height":80}
+            }))
+            .unwrap();
+            clip.apply(
+                &window,
+                Some(&snapshot),
+                &[Rect::from([228., 207., 22., 20.])],
+            )
+            .unwrap();
+            // Before reveal, Windows must already exclude stale WebView2 pixels
+            // outside the new launcher, regardless of when Chromium paints.
+            let other_x = if x == 400 { 110 } else { 410 };
+            assert_eq!(
+                covered(&[
+                    (x + 10, 210),
+                    (300, 100),
+                    (other_x, 210),
+                    (215, 215),
+                    (240, 215)
+                ]),
+                [true, false, false, true, false],
+                "{kind} must clip the retained full-page surface before reveal"
+            );
+        }
+        clip.apply(&window, None, &[]).unwrap();
+        assert_eq!(
+            covered(&tree_points),
+            [true; 5],
+            "the tree must regain the full window"
+        );
     }
 
     fn pixel(x: i32, y: i32) -> u32 {
@@ -441,19 +604,61 @@ mod tests {
                 view.evaluate_script("showNotice()").unwrap();
             }
         }
+        let mut clip = GuideClip::default();
         for (kind, panel, edge) in [
             (GuideKind::Inventory, "inventory", 0.7),
             (GuideKind::Skills, "skills", 0.3),
+            (GuideKind::Inventory, "inventory", 0.7),
         ] {
+            native.set_ready(&overlay, false);
+            native.show(&overlay, false);
+            until("game is visible before opening the panel", || {
+                top_row(background) && pixel(x, y) == background
+            });
+            // Hold an opaque browser backing through the reveal so a fast CI
+            // compositor cannot mask a one-frame flash outside the launcher.
+            view.set_background_color((187, 42, 29, 255)).unwrap();
             view.evaluate_script(&format!("window.__overexile.setGamePanel({{kind:'{panel}',anchor:[{edge},0.8],edge:{edge}}})")).unwrap();
-            until(
-                "the open game panel leaves the first row transparent",
-                || {
-                    snapshot.borrow().as_ref().is_some_and(|s| {
-                        s.mode == Mode::Guide && s.game_panel == Some(kind) && !s.rects.is_empty()
-                    }) && top_row(background)
-                },
-            );
+            until("bridge measures the requested launcher", || {
+                snapshot.borrow().as_ref().is_some_and(|s| {
+                    s.mode == Mode::Guide && s.game_panel == Some(kind) && !s.rects.is_empty()
+                })
+            });
+            let current = snapshot.borrow();
+            let guide = current.as_ref().unwrap();
+            clip.apply(&overlay, Some(guide), &[]).unwrap();
+            let launcher = guide.rects[0];
+            let scale = overlay.scale_factor();
+            let inside_x = viewport.x + ((launcher.x + launcher.width / 2.) * scale) as i32;
+            let inside_y = viewport.y + ((launcher.y + launcher.height / 2.) * scale) as i32;
+            drop(current);
+            native.show(&overlay, true);
+            native.set_ready(&overlay, true);
+            until("only the guide launcher appears over the game", || {
+                assert!(
+                    top_row(background) && pixel(x, y) == background,
+                    "the full planner flashed while revealing {panel}"
+                );
+                pixel(inside_x, inside_y) != background
+            });
         }
+        native.set_ready(&overlay, false);
+        view.evaluate_script("window.__overexile.setGamePanel(null);window.__overexile.setMode('planner');document.body.style.setProperty('background','#bb2a1d','important')").unwrap();
+        until("bridge returns to the full planner", || {
+            snapshot
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.mode == Mode::Planner && s.game_panel.is_none())
+        });
+        clip.apply(&overlay, None, &[]).unwrap();
+        native.set_ready(&overlay, true);
+        until(
+            "the planner paints on both sides after closing the guide",
+            || {
+                [24, viewport.width / 2, viewport.width - 24]
+                    .into_iter()
+                    .all(|dx| pixel(viewport.x + dx as i32, y) == 0x001d2abb)
+            },
+        );
     }
 }

@@ -15,7 +15,7 @@ Each release contains a platform-specific `RUNTIME.md` with system requirements.
 | Platform | Requirements and launch |
 | --- | --- |
 | Linux x86-64 | Install the GTK/WebKitGTK and Qt/KDE runtime packages listed in `RUNTIME.md`. Start `./overexile`. Keep `overexile-kde-host` beside it. |
-| Windows x64 | Install the official Microsoft WebView2 Evergreen Runtime. Start `overexile.exe`. Keep `WebView2Loader.dll` beside it. |
+| Windows x64 | Install the official Microsoft WebView2 Evergreen Runtime. Double-click `overexile.exe` to start it in the system tray. Keep `WebView2Loader.dll` beside it. |
 | macOS 15+ | Use a native archive for Apple Silicon or Intel when available. Open `OverExile.app` and grant Screen & System Audio Recording permission. Keep the complete app bundle intact in a writable Applications folder. |
 
 The Linux adapter supports X11 and KDE Wayland with Proton/XWayland game windows. Native Wayland game capture needs a separate adapter. Use a windowed or borderless game; the KDE host also supports Proton's XWayland fullscreen window.
