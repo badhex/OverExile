@@ -1,0 +1,32 @@
+<!doctype html>
+<style>
+  html, body { margin: 0; height: 100%; }
+  header { height: 36px; }
+  main, #tabpanel-tree, canvas { width: 100%; height: 80vh; }
+  [data-se-toasts] { position: fixed; inset: 0; pointer-events: none; }
+  [data-testid="toast"] { position: absolute; left: 30%; bottom: 5%; width: 40%; height: 12%;
+    background: #252a35; display: flex; pointer-events: auto; }
+  [data-testid="toast"] button { width: 50%; }
+</style>
+<div data-build-root>
+  <header data-testid="desk-toolbar"><nav role="tablist">
+    <button role="tab" data-desk-view="tree" aria-controls="tabpanel-tree" aria-selected="true">Tree</button>
+  </nav></header>
+  <main class="desk-work" data-desk-tab="tree"><div id="tabpanel-tree"><canvas data-tree-stage="passive"></canvas></div></main>
+</div>
+<div data-se-toasts><div id="notice-host" style="display:contents"></div></div>
+<template id="notice"><div data-testid="toast">
+  <button data-testid="toast-action">Convert</button><button aria-label="Dismiss">Dismiss</button>
+</div></template>
+<script>
+  function showNotice() {
+    document.getElementById('notice-host').replaceChildren(document.getElementById('notice').content.cloneNode(true));
+  }
+  document.getElementById('notice-host').addEventListener('click', event => {
+    if (event.isTrusted && event.target.matches('button')) {
+      window.ipc.postMessage(event.target.textContent);
+      event.currentTarget.replaceChildren();
+    }
+  });
+  showNotice();
+</script>

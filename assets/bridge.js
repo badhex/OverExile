@@ -85,23 +85,29 @@
   const INSPECTOR_TOGGLE = '[data-testid="desk-toggle-inspector"]';
   const TREE_NODE_TIP = '[data-testid="tree-node-tooltip"][data-node]';
   const SITE_HINT = '#se-hint[data-testid="se-hint"][role="tooltip"][data-shown]';
-  const CONSENT_TOAST = '[data-se-toasts] [data-consent-toast]';
+  const SITE_NOTICES = '[data-testid="toast"],[data-consent-toast]';
+  // An ARIA live region may span the screen. Its actions can accept clicks
+  // even when the region itself has no visible or interactive surface.
+  const NOTICE_ACTIONS = ':is([role="alert"],[role="status"]) :is('+ENABLED_CONTROL+',[role="button"]:not([aria-disabled="true"]))';
+  const SITE_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+  const GUIDE_MENUS = '.se-floating-menu, .se-setmenu-panel, [data-overexile-select-menu], body > [role="listbox"]';
+  const FLOATING_POPUPS = GUIDE_MENUS + ', [data-ss-popover], [data-testid="gem-picker-popover"], [popover]:popover-open';
   // The live PoE2 travel-node chooser is a site-owned body portal with
   // these test IDs and a dialog role. Recognize the concrete surface even
   // if its ARIA role is briefly absent during a site transition.
   const TREE_MODAL = '[data-testid="poe2-attribute-picker"], [data-testid="poe2-attribute-backdrop"], .tree-pop.se-modal-surface';
-  const DIALOG = 'dialog[open], [role="dialog"], [aria-modal="true"], [data-modal-action-host], ' +
+  const DIALOG = SITE_DIALOG + ', [data-modal-action-host], ' +
     TREE_MODAL + ', ' + SEARCH_PALETTE;
   const POPUP = '[role="menu"], [role="listbox"], [data-state="open"], [data-popover], ' +
-    '[aria-expanded="true"][aria-controls]';
+    '[aria-expanded="true"][aria-controls], [data-overexile-guide-notice], ' + FLOATING_POPUPS + ', ' + SITE_NOTICES + ', ' + NOTICE_ACTIONS;
   // The real tabs keep tall scrolling columns, empty grid cells and inactive
   // panels mounted. Only these content rows, labels and controls get a crop.
   const GUIDE_CONTENT = 'button, [role="button"], a[href], input, select, textarea, summary, header > h1, section > h2, ' +
     'details[open] > :not(summary), [data-testid="skills-empty-cta"] > span, [data-testid="items-stash-empty"], ' +
     '[data-testid^="items-text-slot-"], [data-testid^="items-text-stash-slot-"], [data-testid^="items-doll-slot-"], ' +
     'section[data-testid^="skills-group-"]';
-  const GUIDE_MENUS = '.se-floating-menu, .se-setmenu-panel, [data-overexile-select-menu], body > [role="listbox"]';
-  const GUIDE_PORTALS = GUIDE_MENUS + ', [data-modal-action-host] [role="dialog"], [data-testid="gem-picker-popover"], ' +
+  const GUIDE_PORTALS = FLOATING_POPUPS + ', ' + SITE_NOTICES +
+    ', [data-modal-action-host] [role="dialog"], [role="alertdialog"], ' +
     '[data-testid="item-hover-tooltip"], .tt-host[role="tooltip"], ' + SITE_HINT;
   const ITEMS_SCROLL = '[data-testid="items-orrery"] :has(> [data-items-col="gear"])';
   const STASH_TOGGLE = 'button[data-testid="items-section-stash"][aria-expanded]';
@@ -1792,14 +1798,15 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   function siteDialogOpen(pane,viewport) {
     const insideHiddenTree=transparentMode(doc.documentElement.getAttribute('data-overexile-mode'));
     return [...doc.querySelectorAll(DIALOG)].some(element=>{
+      if (element.closest('[hidden],[inert]') ||
+          (element.closest('[aria-hidden="true"]') && !element.matches('[data-testid="poe2-attribute-backdrop"]'))) return false;
       if (visible(element,viewport)) return true;
       // Our transparent mode deliberately hides the entire passive pane.
       // A site modal mounted within that pane can inherit this visibility
       // while still having its real positive layout bounds. Do not let
       // our own CSS conceal an open interactive dialog or its backdrop.
       if (!insideHiddenTree||!pane?.contains(element)||!box(element,viewport)||
-          !element.matches(TREE_MODAL+', dialog[open], [role="dialog"], [aria-modal="true"]')) return false;
-      if (element.getAttribute('aria-hidden')==='true'&&!element.matches('[data-testid="poe2-attribute-backdrop"]')) return false;
+          !element.matches(TREE_MODAL+', '+SITE_DIALOG)) return false;
       for (let parent=element;parent&&parent!==pane;parent=parent.parentElement) {
         const style=win.getComputedStyle(parent);
         if (parent.hidden||parent.getAttribute('data-state')==='closed'||
@@ -1904,6 +1911,28 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     rects.push(rect);
   }
 
+  // Solved Exile mounts cards inside pointer-transparent portal hosts, sometimes
+  // with display:contents wrappers. Only the descendants accepting clicks own
+  // native input. The space between stacked notifications still belongs to PoE.
+  function addPopupRects(rects, host, viewport) {
+    if (!host || host.closest('[hidden],[inert],[aria-hidden="true"]')) return;
+    function visit(element) {
+      if (rects.length > MAX_REGIONS || element.matches('[hidden],[inert],[aria-hidden="true"],[data-build-root]')) return;
+      const style = win.getComputedStyle(element);
+      if (style.display === 'none' || Number(style.opacity) === 0) return;
+      if (style.display !== 'contents' && style.pointerEvents !== 'none') {
+        const rect = visibleRect(element, viewport);
+        if (rect) {
+          addBounds(rects, rect);
+          return;
+        }
+        if (style.visibility === 'visible' && rawRect(element)) return;
+      }
+      for (const child of element.children) visit(child);
+    }
+    visit(host);
+  }
+
   function hudRects(layout, viewport) {
     const result = [];
     function visit(element, depth) {
@@ -1994,14 +2023,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     addRect(result, cameraProgress, viewport);
     const fixed=result.slice();
     addRect(result, selectMenu?.menu, viewport);
-    // The site's full-width toast stack ignores the pointer. Its consent card accepts it.
-    for (const notice of doc.querySelectorAll('body > [data-overexile-guide-notice], '+CONSENT_TOAST)) addRect(result,notice,viewport);
     for (const element of doc.querySelectorAll(POPUP)) {
       if (element.hasAttribute('aria-controls') && element.getAttribute('aria-expanded') === 'true') {
         const target = doc.getElementById(element.getAttribute('aria-controls'));
-        addRect(result, target, viewport);
+        addPopupRects(result, target, viewport);
       } else {
-        addRect(result, element, viewport);
+        addPopupRects(result, element, viewport);
       }
     }
     // Site portal popups can be siblings of the app root rather than
@@ -2014,7 +2041,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       if (element.matches('[role="presentation"][data-modal-inert-exempt]') &&
           element.nextElementSibling?.matches('[data-ss-popover][data-modal-inert-exempt]:has([role="listbox"])')) continue;
       const computed = win.getComputedStyle(element);
-      if (computed.position === 'fixed' || computed.position === 'absolute') addRect(result, element, viewport);
+      if (computed.position === 'fixed' || computed.position === 'absolute' || computed.display === 'contents')
+        addPopupRects(result, element, viewport);
     }
     return {fixed,input:result};
   }
@@ -2484,7 +2512,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         for (const child of guideDetail.children) parts.set(child,'detail');
       }
       for (const element of doc.querySelectorAll(GUIDE_PORTALS)) {
-        if (guideSession.existingPortals.has(element) || element.closest('[hidden], [aria-hidden="true"]') ||
+        if (guideSession.existingPortals.has(element) || element.closest('[hidden], [inert], [aria-hidden="true"]') ||
             element.closest('main.desk-work') || !rawRect(element)) continue;
         parts.set(element,element.matches('[role="tooltip"]')?'tip':'portal');
       }
@@ -4244,13 +4272,13 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     for (const rect of visualRegions([],viewport)) add('tips',rect);
     measure('tips','[role="tooltip"]:not(#se-hint),[data-testid="item-hover-tooltip"],[data-overexile-guide-part="tip"]');
     measure('menus',GUIDE_MENUS+', [role="menu"],[role="listbox"],[data-ss-popover],[data-testid="gem-picker-popover"]');
-    measure('notices','[data-overexile-guide-notice],[data-se-toasts] > *,[data-testid="toast"],[data-overexile-camera-progress]');
+    measure('notices',SITE_NOTICES+', [data-overexile-guide-notice],[data-overexile-camera-progress]');
     measure('buttons','[data-overexile-guide-toggle]');
     if (guide) {
       add(guide.kind==='inventory'?'itemGuide':'skillGuide',guide.frame);
       return fades;
     }
-    measure('dialogs','[role="dialog"],dialog[open],[aria-modal="true"],[data-testid="settings-sheet"],'+SEARCH_PALETTE);
+    measure('dialogs',SITE_DIALOG+', [data-testid="settings-sheet"],'+SEARCH_PALETTE);
     measure('footer','[data-testid="alpha-panel-open"],[data-testid^="ad-sponsorship-card-"],[data-testid="ad-slot-bottom-banner"],.desk-foot');
     for (const [key,selector] of Object.entries(PANEL_SURFACES)) {
       if (key==='right') {
@@ -4969,7 +4997,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       const viewport = [win.innerWidth, win.innerHeight];
       const layout = websiteLayout(viewport);
       if (!layout.tree || layout.dialog || guideSession ||
-          [...doc.querySelectorAll(GUIDE_MENUS + ',[role="menu"],[role="listbox"]')].some(el => visible(el, viewport))) return;
+          [...doc.querySelectorAll(FLOATING_POPUPS + ',[role="menu"],[role="listbox"]')].some(el => visible(el, viewport))) return;
       // Check before the site dismisses a menu, then allow it to consume Escape.
       const opening = nativeTreeOpening;
       win.setTimeout(() => {
@@ -5033,9 +5061,15 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     });
     win.addEventListener('popstate', refreshCameraLayout);
     doc.addEventListener('visibilitychange', schedule);
+    doc.addEventListener('toggle',event=>{
+      if (event.target instanceof win.Element && event.target.hasAttribute('popover')) schedule();
+    },true);
+    doc.addEventListener('animationend',event=>{
+      if (event.target instanceof win.Element && event.target.matches(SITE_NOTICES)) schedule();
+    },true);
     doc.addEventListener('input', schedule, {capture: true, passive: true});
     doc.addEventListener('transitionend',event=>{
-      if (event.target instanceof win.Element&&event.target.matches(SITE_HINT)) schedule();
+      if (event.target instanceof win.Element&&event.target.matches(SITE_HINT+', '+SITE_NOTICES)) schedule();
     },{capture:true,passive:true});
     // Capture before the real site's document-level delegates. Ordinary
     // trusted events still reach those handlers unless a held gesture is

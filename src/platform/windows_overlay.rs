@@ -98,7 +98,7 @@ mod tests {
     use crate::platform::{logical_size, GameTarget, NativeSurface};
     use overexile::{
         game::Game,
-        overlay::{Rect, Viewport},
+        overlay::{Mode, Rect, Snapshot, Viewport},
     };
     use std::{
         cell::{Cell, RefCell},
@@ -181,6 +181,35 @@ mod tests {
         }
     }
 
+    fn click_webview_button(
+        native: &NativeSurface,
+        window: &Window,
+        point: POINT,
+        regions: &[Rect],
+        name: &str,
+        clicked: &RefCell<String>,
+    ) {
+        assert_ne!(unsafe { SetCursorPos(point.x, point.y) }, 0);
+        native.apply_input(window, regions);
+        until(name, || unsafe {
+            GetAncestor(WindowFromPoint(point), GA_ROOT) == window.hwnd() as HWND
+        });
+        clicked.borrow_mut().clear();
+        let mut inputs = [INPUT::default(); 2];
+        for (input, flags) in inputs
+            .iter_mut()
+            .zip([MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP])
+        {
+            input.r#type = INPUT_MOUSE;
+            input.Anonymous.mi.dwFlags = flags;
+        }
+        assert_eq!(
+            unsafe { SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) },
+            2
+        );
+        until(name, || clicked.borrow().as_str() == name);
+    }
+
     #[test]
     fn windows_tree_reopen_keeps_game_pixels_and_planner_controls_visible() {
         // The pixel test presents windows. Only run it on a hosted test desktop
@@ -252,8 +281,21 @@ mod tests {
         let received = clicked.clone();
         let layout = Rc::new(RefCell::new(String::new()));
         let reported = layout.clone();
+        let snapshot = Rc::new(RefCell::new(None::<Snapshot>));
+        let reported_popup = snapshot.clone();
+        // WebView2 serves this offline fixture from an isolated custom-protocol origin.
+        let bridge = include_str!("../../assets/bridge.js").replacen(
+            "https://app.solvedexile.com",
+            "http://oepopup.localhost",
+            1,
+        );
         let view=WebViewBuilder::new_with_web_context(&mut context)
             .with_transparent(true).with_background_color((0,0,0,0)).with_focused(false)
+            .with_initialization_script(&bridge)
+            .with_custom_protocol("oepopup".into(), |_, _| {
+                wry::http::Response::builder().header("Content-Type", "text/html; charset=utf-8")
+                    .body(include_bytes!("../../tests/fixtures/windows-popup.html").as_slice().into()).unwrap()
+            })
             .with_html(r#"<style>html,body{background:transparent;margin:0}header{height:45px;background:#37b44d}aside{position:absolute;left:70px;top:75px;width:80px;height:60px;background:#f04040}button{position:fixed;width:9%;height:8%;padding:0;transform:translate(-50%,-50%)}</style><header id="bar"></header><aside id="tip" hidden></aside>
               <button style="left:95%;top:5%">Close</button><button style="left:95%;top:95%">Allow</button>
               <button style="left:50%;top:95%">Supporter</button><button style="left:5%;top:95%">Discord</button>
@@ -264,6 +306,10 @@ mod tests {
             .with_ipc_handler(move |request| {
                 if let Some(viewport) = request.body().strip_prefix("viewport:") {
                     *reported.borrow_mut() = viewport.to_owned();
+                } else if request.body().starts_with('{') {
+                    if let Ok(message) = serde_json::from_str::<Snapshot>(request.body()) {
+                        *reported_popup.borrow_mut() = Some(message);
+                    }
                 } else {
                     *received.borrow_mut() = request.body().clone();
                 }
@@ -330,25 +376,7 @@ mod tests {
                     width * 0.09,
                     height * 0.08,
                 ]);
-                assert_ne!(unsafe { SetCursorPos(point.x, point.y) }, 0);
-                native.apply_input(&overlay, &[region]);
-                until(name, || unsafe {
-                    GetAncestor(WindowFromPoint(point), GA_ROOT) == hwnd
-                });
-                clicked.borrow_mut().clear();
-                let mut inputs = [INPUT::default(); 2];
-                for (input, flags) in inputs
-                    .iter_mut()
-                    .zip([MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP])
-                {
-                    input.r#type = INPUT_MOUSE;
-                    input.Anonymous.mi.dwFlags = flags;
-                }
-                assert_eq!(
-                    unsafe { SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) },
-                    2
-                );
-                until(name, || clicked.borrow().as_str() == name);
+                click_webview_button(&native, &overlay, point, &[region], name, &clicked);
             }
             native.set_ready(&overlay, false);
             native.show(&overlay, false);
@@ -356,6 +384,46 @@ mod tests {
                 pixel(x, viewport.y + 15) == background
             });
             eprintln!("Verified Windows passive hide/show cycle {}", attempt + 1);
+        }
+
+        view.load_url("http://oepopup.localhost/poe2").unwrap();
+        native.show(&overlay, true);
+        native.set_ready(&overlay, true);
+        let (width, height) = logical_size(&overlay);
+        let at = |fx: f64| POINT {
+            x: viewport.x + (f64::from(viewport.width) * fx) as i32,
+            y: viewport.y + (f64::from(viewport.height) * 0.89) as i32,
+        };
+        for (name, fx) in [("Convert", 0.4), ("Dismiss", 0.6)] {
+            let owns_button = |s: &Snapshot| {
+                s.rects
+                    .iter()
+                    .any(|r| r.contains(width * fx, height * 0.89))
+            };
+            until("bridge publishes the visible notification", || {
+                snapshot
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|s| s.tree && s.mode == Mode::Game && owns_button(s))
+            });
+            let regions = snapshot.borrow().as_ref().unwrap().regions(width, height);
+            let gap = at(0.2);
+            assert_ne!(unsafe { SetCursorPos(gap.x, gap.y) }, 0);
+            native.apply_input(&overlay, &regions);
+            until(
+                "empty part of the notification shelf reaches PoE",
+                || unsafe { WindowFromPoint(gap) == game_hwnd },
+            );
+            click_webview_button(&native, &overlay, at(fx), &regions, name, &clicked);
+            until("dismissed notification releases native input", || {
+                snapshot
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|s| s.mode == Mode::Game && !owns_button(s))
+            });
+            if name == "Convert" {
+                view.evaluate_script("showNotice()").unwrap();
+            }
         }
     }
 }
