@@ -55,26 +55,13 @@ impl GuidePanelTracker {
         }
     }
 
-    /// An unseen guide may only open on its printed heading. After admission,
-    /// the ordinary tracker also recognizes the panel under a game tooltip.
+    /// Inventory follows its printed heading on every capture. Skills and
+    /// Gemcutting admit on their titles and can persist under a tooltip.
     pub fn detect_presented(&mut self, image: &RgbImage, game: Game) -> GuidePanels {
         let same = self.size == image.dimensions() && self.game == Some(game);
-        let prior = [
-            self.inventory.is_some(),
-            self.skills.is_some(),
-            self.gemcutting.is_some(),
-        ]
-        .map(|p| same && p);
-        let mut panels = self.detect_for(image, game);
+        let prior = [self.skills.is_some(), self.gemcutting.is_some()].map(|p| same && p);
+        let mut panels = self.detect_panels(image, game, true);
         if !prior[0]
-            && self
-                .inventory
-                .is_some_and(|frame| !inventory_title(image, frame))
-        {
-            self.inventory = None;
-            panels.inventory = None;
-        }
-        if !prior[1]
             && self
                 .skills
                 .as_ref()
@@ -83,7 +70,7 @@ impl GuidePanelTracker {
             self.skills = None;
             panels.skills = None;
         }
-        if !prior[2]
+        if !prior[1]
             && self
                 .gemcutting
                 .is_some_and(|frame| !frame.printed_title(image))
@@ -95,6 +82,10 @@ impl GuidePanelTracker {
     }
 
     pub fn detect_for(&mut self, image: &RgbImage, game: Game) -> GuidePanels {
+        self.detect_panels(image, game, false)
+    }
+
+    fn detect_panels(&mut self, image: &RgbImage, game: Game, presented: bool) -> GuidePanels {
         let size = image.dimensions();
         if self.size != size || self.game != Some(game) {
             *self = Self {
@@ -106,18 +97,23 @@ impl GuidePanelTracker {
         if size.0 < 160 || size.1 < 120 {
             return GuidePanels::default();
         }
-        if game == Game::Poe1 {
-            return poe1::detect(image, &mut self.inventory, &mut self.poe1_character);
-        }
-        self.inventory = self
-            .inventory
-            .filter(|&frame| inventory_still_visible(image, frame))
-            .or_else(|| {
-                locate(image, Side::Inventory, |frame| {
-                    inventory_below_header(image, frame).then_some(frame)
+        self.inventory = if presented {
+            inventory_heading(image, self.inventory)
+        } else if game == Game::Poe1 {
+            poe1::inventory(image, self.inventory)
+        } else {
+            self.inventory
+                .filter(|&frame| inventory_still_visible(image, frame))
+                .or_else(|| {
+                    locate(image, Side::Inventory, |frame| {
+                        inventory_below_header(image, frame).then_some(frame)
+                    })
                 })
-            })
-            .or_else(|| inventory_under_tooltip(image));
+                .or_else(|| inventory_under_tooltip(image))
+        };
+        if game == Game::Poe1 {
+            return poe1::detect(image, self.inventory, &mut self.poe1_character);
+        }
         self.skills = TrackedSkills::detect(self.skills.take(), image);
         let skills = self.skills.as_ref().map(|tracked| tracked.frame);
         self.gemcutting = gemcutting::detect(image, self.gemcutting);
@@ -299,13 +295,32 @@ fn frame_at(image: &RgbImage, side: Side, first: u32, last: u32, y: u32) -> Opti
 }
 
 fn locate<T>(image: &RgbImage, side: Side, identify: impl Fn(Frame) -> Option<T>) -> Option<T> {
+    let mut previous: Option<Frame> = None;
+    scan_title_plates(image, side, |first, last, y| {
+        let center = (f64::from(first) + f64::from(last)) / 2.;
+        if previous.is_some_and(|f| {
+            (center - f.x(0.5)).abs() < 0.12 * f.width
+                && (f64::from(y) - f.close_y).abs() < 0.05 * f.width
+        }) {
+            return None;
+        }
+        let frame = frame_at(image, side, first, last, y)?;
+        previous = Some(frame);
+        identify(frame)
+    })
+}
+
+fn scan_title_plates<T>(
+    image: &RgbImage,
+    side: Side,
+    mut identify: impl FnMut(u32, u32, u32) -> Option<T>,
+) -> Option<T> {
     let (w, h) = image.dimensions();
     let (start, end) = match side {
         Side::Skills => (0, w / 2),
         Side::Inventory => (w / 2, w),
     };
     let step = (h / 300).max(1);
-    let mut previous: Option<Frame> = None;
     for y in (0..h * 14 / 100).step_by(step as usize) {
         let (mut first, mut last, mut hits) = (start, start, 0);
         for x in (start..end).step_by(step as usize).chain([end]) {
@@ -321,23 +336,13 @@ fn locate<T>(image: &RgbImage, side: Side, identify: impl Fn(Frame) -> Option<T>
                 continue;
             }
             let span = last - first;
-            let center = f64::from(first) + f64::from(span) / 2.;
             let dense = hits * step * 100 >= span * 63;
             hits = 0;
-            if !(h * 11 / 100..=h * 39 / 100).contains(&span)
-                || !dense
-                || previous.is_some_and(|f| {
-                    (center - f.x(0.5)).abs() < 0.12 * f.width
-                        && (f64::from(y) - f.close_y).abs() < 0.05 * f.width
-                })
-            {
+            if !(h * 11 / 100..=h * 39 / 100).contains(&span) || !dense {
                 continue;
             }
-            if let Some(frame) = frame_at(image, side, first, last, y) {
-                if let Some(found) = identify(frame) {
-                    return Some(found);
-                }
-                previous = Some(frame);
+            if let Some(found) = identify(first, last, y) {
+                return Some(found);
             }
         }
     }
@@ -689,6 +694,45 @@ fn english_skills_title(image: &RgbImage, frame: Frame) -> bool {
     matches_title_ink(&ink, SKILLS, 0.50)
 }
 
+fn inventory_heading(image: &RgbImage, previous: Option<Frame>) -> Option<Frame> {
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    let width = h * (444. / 720.);
+    let standard = Frame {
+        left: w - width,
+        width,
+        close_y: h * (45. / 720.),
+    };
+    let matches = |frame: Frame| inventory_title(image, frame).then_some(frame);
+    previous
+        .and_then(matches)
+        .or_else(|| matches(standard))
+        .or_else(|| {
+            scan_title_plates(image, Side::Inventory, |first, last, y| {
+                if let Some(frame) =
+                    frame_at(image, Side::Inventory, first, last, y).and_then(matches)
+                {
+                    return Some(frame);
+                }
+                // Estimate the panel from the plaque itself when the close button is covered.
+                let center = (f64::from(first) + f64::from(last)) / 2.;
+                let width = f64::from(last - first) / 0.37;
+                let width = if (center + width / 2. - w).abs() < 0.04 * width {
+                    2. * (w - center)
+                } else {
+                    width
+                };
+                let frame = Frame {
+                    left: center - width / 2.,
+                    width,
+                    close_y: f64::from(y),
+                };
+                (frame.left >= 0. && frame.x(1.) <= w + 1.)
+                    .then(|| matches(frame))
+                    .flatten()
+            })
+        })
+}
+
 fn inventory_title(image: &RgbImage, frame: Frame) -> bool {
     const INVENTORY: &[u8] = b"\
         71101221021211002122101102211202\
@@ -706,7 +750,13 @@ fn printed_panel_title(image: &RgbImage, cx: f64, cy: f64, width: f64, letters: 
     let y = |fraction| in_bounds(cy + width * fraction, h);
     // At small UI scales the capitals are six or seven pixels tall. Blended
     // edge pixels still carry letter shapes against the bright gold plaque.
-    let (dark_limit, ink_ceiling): (u8, u8) = if width < 400. { (155, 184) } else { (105, 118) };
+    let (dark_limit, ink_ceiling): (u8, u8) = if width < 400. {
+        (155, 184)
+    } else if width < 550. {
+        (135, 168)
+    } else {
+        (105, 118)
+    };
     let dark = |x, y| image.get_pixel(x, y)[0] < dark_limit;
     for dy in [0., -0.005, 0.005, -0.010, 0.010, -0.016, 0.016] {
         let mid = y(dy);
@@ -1498,6 +1548,13 @@ mod tests {
         }
         let mut tracker = GuidePanelTracker::default();
         let closed = RgbImage::new(1920, 1080);
+        let mut title_only = closed.clone();
+        image::imageops::replace(
+            &mut title_only,
+            &crop_imm(&titled, 1455, 43, 266, 48).to_image(),
+            1455,
+            43,
+        );
         for _ in 0..3 {
             assert_eq!(
                 tracker.detect_presented(&wrong, Game::Poe2),
@@ -1509,10 +1566,16 @@ mod tests {
                 "{both:?}"
             );
             let covered = tracker.detect_presented(&wrong, Game::Poe2);
-            assert!(covered.inventory.is_some() && covered.skills.is_some());
+            assert!(covered.inventory.is_none() && covered.skills.is_some());
             tracker.reset_guide_headers([true, false]);
             let reopened = tracker.detect_presented(&wrong, Game::Poe2);
             assert!(reopened.inventory.is_none() && reopened.skills.is_some());
+            for game in [Game::Poe1, Game::Poe2] {
+                for _ in 0..2 {
+                    assert!(tracker.detect_presented(&title_only, game).inventory.is_some(),
+                        "Inventory title with the close button and entire body obscured in {game:?}");
+                }
+            }
             assert_eq!(
                 tracker.detect_presented(&closed, Game::Poe2),
                 GuidePanels::default()

@@ -42,7 +42,7 @@ In PoE2’s mouse-and-keyboard layout, open **Inventory** and select **Items gui
 
 In PoE2, open an Uncut Skill Gem and select **OverExile** in **Gemcutting** to see the active Solved Exile skill set. Open an Uncut Support Gem to see its linked supports. Switching skill sets updates the in-game filter. For the full skill list, select **Skills guide** beside the Gemcutting window or in the Skills panel. The guide fits on the side with more room.
 
-OverExile reads your Inventory and Skills bindings from the active keyboard scheme (PoE2 defaults to **I** and **G**). Pressing a bound key shows or hides its guide button immediately. Opening a panel with the mouse requires its **Inventory**, **Skills**, or **Gemcutting** title to be visible. Once the panel is identified, other landmarks keep its button in place under a tooltip.
+OverExile reads your Inventory and Skills bindings from the active keyboard scheme (PoE2 defaults to **I** and **G**). Pressing a bound key shows or hides its guide button immediately. Opening a panel with the mouse requires its **Inventory**, **Skills**, or **Gemcutting** title to be visible. The Items guide follows the **Inventory** title even when a tooltip covers the inventory grid or equipment. Skills and Gemcutting can also use other landmarks after opening.
 
 Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 

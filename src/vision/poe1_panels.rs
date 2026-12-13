@@ -126,12 +126,15 @@ fn panel(
         .or_else(|| locate(image, side, |f| body(image, f).then_some(f)))
 }
 
+pub(super) fn inventory(image: &RgbImage, previous: Option<Frame>) -> Option<Frame> {
+    panel(image, Side::Inventory, previous, backpack)
+}
+
 pub(super) fn detect(
     image: &RgbImage,
-    inventory: &mut Option<Frame>,
+    inventory: Option<Frame>,
     skills: &mut Option<Frame>,
 ) -> GuidePanels {
-    *inventory = panel(image, Side::Inventory, *inventory, backpack);
     *skills = panel(image, Side::Skills, *skills, character);
     let (w, h) = image.dimensions();
     // The Inventory pair starts below both rows of lock controls.
