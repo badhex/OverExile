@@ -45,7 +45,7 @@ OverExile samples the game window on a key release, mouse-button release, or ver
 
 In **Config → OverExile → Panel opacity**, use **Global opacity** to move every slider by the same number of percentage points, from 0% to 100%. You can also adjust individual panels, planner sections, toolbars, guides, menus, tooltips, notifications, and the footer. The system tray’s **Reset overlay opacity** restores full visibility.
 
-In an item inspector, **Trade** beside **Copy** opens the official trade search in your browser. It uses your Solved Exile trade league or the current softcore challenge league.
+In an item inspector, **Trade** beside **Copy** opens the official trade search for both in-person and instant-buyout listings. It uses your Solved Exile trade league or the current softcore challenge league.
 
 ### Build importer
 
