@@ -25,11 +25,22 @@ Windows and macOS adapters remain experimental. Native compilation or automated 
 
 For build instructions and development tools, see the [development guide](development.md).
 
+### Planner and game languages
+
+In Solved Exile, open **Settings → Language** and choose the interface language. OverExile follows that choice for its own toolbar, Config controls, item and skill guide buttons, import forms, and tray menu. You can change it while the planner is open. The supported interface languages are English, German, French, Spanish, Brazilian Portuguese, Russian, Japanese, Korean, Thai, Turkish, Simplified Chinese and Traditional Chinese.
+
+The separate **Game data language** setting controls names and descriptions supplied by Solved Exile. OverExile leaves build names, author notes, and guide URLs as written. For example, you can use French controls with English game data and a German PoE client.
+
+OverExile reads panel titles in the game client’s language. Both games have matches for English, French, German, Japanese, Korean, Brazilian Portuguese, Russian, Spanish, Thai and Traditional Chinese. There are also matches for mainland Chinese client headings and for Turkish in PoE2. For example, PoE2’s German **Passive Fertigkeiten** opens the passive planner, and **Fertigkeiten** shows the Skills guide button. The instructions below use the English panel names.
+
 ### Linux Flatpak
 
-Download the x86-64 `.flatpak` file. From its download directory, use the filename for your version. The installer can add Flathub to obtain the GNOME runtime on any supported desktop.
+Download the x86-64 `.flatpak` file and its matching `SHA256SUMS` from the same release. [Flatpak preview and checksums](https://github.com/badhex/OverExile/releases/tag/v0.5.7-flatpak.2)
+
+From its download directory, use the filename for your version. The installer can add Flathub to obtain the GNOME runtime on any supported desktop.
 
 ```sh
+sha256sum --check --ignore-missing SHA256SUMS
 flatpak install --user ./overexile-v0.5.7-linux-x86_64.flatpak
 flatpak run io.github.badhex.OverExile
 ```

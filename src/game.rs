@@ -53,8 +53,15 @@ impl Game {
             title
         };
         match base {
-            "Path of Exile" => Some(Self::Poe1),
-            "Path of Exile 2" => Some(Self::Poe2),
+            "Path of Exile" | "流放之路" | "流亡黯道" | "패스 오브 엑자일" => {
+                Some(Self::Poe1)
+            }
+            "Path of Exile 2"
+            | "流放之路：降临"
+            | "流放之路: 降临"
+            | "流放之路:降临"
+            | "《流亡黯道2》"
+            | "패스 오브 엑자일 2" => Some(Self::Poe2),
             _ => None,
         }
     }
@@ -71,6 +78,16 @@ mod tests {
             ("Path of Exile (Vulkan)", Some(Game::Poe1)),
             ("Path of Exile 2", Some(Game::Poe2)),
             ("Path of Exile 2 (64-bit)", Some(Game::Poe2)),
+            ("流放之路", Some(Game::Poe1)),
+            ("流放之路：降临", Some(Game::Poe2)),
+            ("流放之路: 降临 (Vulkan)", Some(Game::Poe2)),
+            ("流亡黯道", Some(Game::Poe1)),
+            ("《流亡黯道2》", Some(Game::Poe2)),
+            ("패스 오브 엑자일", Some(Game::Poe1)),
+            ("패스 오브 엑자일 2 (Vulkan)", Some(Game::Poe2)),
+            ("《流亡黯道2》 - Chrome", None),
+            ("流放之路：降临 — Firefox", None),
+            ("流放之路：降临 启动器", None),
             ("  Path of Exile 2  ", Some(Game::Poe2)),
             ("Path of Exile 2 (Vulkan) — Firefox", None),
             ("Path of Exile 2 (Vulkan) - Solved Exile (Firefox)", None),

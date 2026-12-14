@@ -345,10 +345,26 @@ fn passive_title_scale(image: &RgbImage, tooltip: Option<[f64; 4]>) -> Option<f6
             .any(|&glyphs| super::panels::matches_title_ink(&ink, glyphs, 0.65))
             .then_some(width / (printed_width * h))
     };
-    UI_SCALES.into_iter().find_map(|scale| {
-        match_title(scale, 0.126, &[PASSIVE_SKILLS, PASSIVE_SKILLS_WIDE])
-            .or_else(|| match_title(scale, 0.158, &[REFUND_PASSIVES]))
-    })
+    UI_SCALES
+        .into_iter()
+        .find_map(|scale| {
+            match_title(scale, 0.126, &[PASSIVE_SKILLS, PASSIVE_SKILLS_WIDE])
+                .or_else(|| match_title(scale, 0.158, &[REFUND_PASSIVES]))
+        })
+        .or_else(|| {
+            UI_SCALES.into_iter().find_map(|scale| {
+                let u = h * scale / 720.;
+                super::titles::printed(
+                    image,
+                    super::titles::Heading::Poe2Tree,
+                    middle,
+                    21. * u,
+                    u,
+                    tooltip,
+                )
+                .map(|center| center / (0.029 * h))
+            })
+        })
 }
 
 /// (Matching fraction, exposed fraction) of the samples outside a verified

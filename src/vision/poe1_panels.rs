@@ -134,8 +134,15 @@ pub(super) fn detect(
     image: &RgbImage,
     inventory: Option<Frame>,
     skills: &mut Option<Frame>,
+    presented: bool,
 ) -> GuidePanels {
-    *skills = panel(image, Side::Skills, *skills, character);
+    *skills = panel(image, Side::Skills, *skills, character).or_else(|| {
+        presented
+            .then(|| {
+                super::side_heading(image, Side::Skills, *skills, super::Heading::Poe1Character)
+            })
+            .flatten()
+    });
     let (w, h) = image.dimensions();
     // The Inventory pair starts below both rows of lock controls.
     let position =

@@ -44,7 +44,7 @@ OverExile is a Rust desktop companion. Its WebView hosts the actual Solved Exile
 
 While the window monitor waits for the game, it checks the sibling `poe2_production_Config.ini` for a completed save. The `[UI] active_builds` value is a JSON array of character names and game-visible guide paths. OverExile targets the single saved entry or the named `--guide-character`. It verifies its guide and the original config contents before replacing the settings file.
 
-The first-run passive graph downloads in the background while the hidden browser loads. The graph must match its pinned SHA-256 digest. OverExile does not bundle extracted game assets or a copy of the Solved Exile website.
+The first-run passive graph downloads in the background while the hidden browser loads. The graph must match its pinned SHA-256 digest. The browser loads the live Solved Exile site. For native panel detection, each release includes compact measurements of the lettering on the game’s title plaques. The generator uses the game fonts to update those measurements when a heading changes.
 
 ## Tests
 
@@ -74,6 +74,7 @@ For Linux browser interaction and compositor tests:
 
 ```bash
 GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py
+GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py --locale-only
 scripts/test-gtk-stacking.sh
 native/kde-overlay/test_virtual_wayland.sh
 native/kde-overlay/test_browser_alpha.sh
@@ -133,6 +134,8 @@ The packager checks the executable inside the runtime and exports the applicatio
 | `src/vision/panels.rs`, `src/desktop/game_screen.rs` | Inventory and Skills recognition, guide placement, and ordering of open game screens. |
 | `src/overlay.rs` | IPC validation, input regions, and visibility rules. |
 | `assets/bridge.js` | Solved Exile overlay adapter. |
+| `assets/overlay-locales.json` | Translations shared by the browser overlay and native UI. Keys are the English messages. Each translation preserves the message’s named placeholders. |
+| `assets/game-headers/` | Localized game panel titles and recognition data. The Rust vision tests cover scaled headings and game captures. |
 | `src/platform/` | Desktop capture and native input/focus integration. |
 | `src/desktop.rs`, `src/desktop/` | Application controller, planning, camera alignment, motion cache, tray, and updates. |
 | `native/kde-overlay/` | KDE LayerShellQt/WebEngine presentation host. |

@@ -48,7 +48,15 @@ impl Frame {
             self.title_y + 4. * self.unit,
             self.unit * 472.,
             GEMCUTTING,
+        ) || crate::vision::titles::printed(
+            image,
+            super::Heading::Gemcutting,
+            self.center,
+            self.title_y + 4. * self.unit,
+            self.unit,
+            None,
         )
+        .is_some()
     }
 
     fn title(self, image: &RgbImage) -> bool {
@@ -67,6 +75,19 @@ impl Frame {
             .filter(|&x| self.pixel(image, f64::from(x), 0.)[0] < 135)
             .count();
         (2..=19).contains(&ink)
+    }
+
+    fn title_candidate(self, image: &RgbImage) -> bool {
+        // Long translations can occupy both English shoulder landmarks.
+        // This only proposes a row; admission still requires the full text,
+        // the grid rails and the native close button or footer.
+        [-1., 1.].into_iter().all(|side| {
+            [14., 30., 45., 60., 70.]
+                .into_iter()
+                .filter(|x| gold(self.pixel(image, side * x, 0.)))
+                .count()
+                >= 2
+        })
     }
 
     fn close_button(self, image: &RgbImage) -> bool {
@@ -137,7 +158,11 @@ fn rail(image: &RgbImage, expected: f64, radius: f64, unit: f64) -> Option<u32> 
         .map(|(_, x)| x)
 }
 
-pub(super) fn detect(image: &RgbImage, previous: Option<Frame>) -> Option<Frame> {
+pub(super) fn detect_for(
+    image: &RgbImage,
+    previous: Option<Frame>,
+    presented: bool,
+) -> Option<Frame> {
     let (w, h) = image.dimensions();
     let center = f64::from(w) * 0.5;
     if let Some(frame) = previous {
@@ -172,7 +197,7 @@ pub(super) fn detect(image: &RgbImage, previous: Option<Frame>) -> Option<Frame>
                 title_y: f64::from(y),
                 unit,
             })
-            .filter(|frame| frame.title(image))
+            .filter(|frame| frame.title(image) || (presented && frame.title_candidate(image)))
             .peekable();
         if candidates.peek().is_none() {
             continue;
@@ -197,8 +222,12 @@ pub(super) fn detect(image: &RgbImage, previous: Option<Frame>) -> Option<Frame>
                 unit: measured,
                 ..candidate
             };
-            if frame.title(image)
-                && ((opposite.is_some() && frame.close_button(image)) || frame.search_field(image))
+            if ((opposite.is_some() && frame.close_button(image)) || frame.search_field(image))
+                && if presented {
+                    frame.printed_title(image)
+                } else {
+                    frame.title(image)
+                }
             {
                 return Some(frame);
             }
@@ -211,6 +240,10 @@ pub(super) fn detect(image: &RgbImage, previous: Option<Frame>) -> Option<Frame>
 mod tests {
     use super::*;
     use image::Rgb;
+
+    fn detect(image: &RgbImage, previous: Option<Frame>) -> Option<Frame> {
+        detect_for(image, previous, false)
+    }
 
     fn screen(width: u32, height: u32, scale: f64) -> RgbImage {
         let unit = f64::from(height) / 720. * scale;
