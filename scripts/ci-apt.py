@@ -36,6 +36,28 @@ def plan(packages):
     raise ValueError("APT did not provide a strong hash for every archive")
 
 
+def archive_sources(uri):
+    url = urllib.parse.urlsplit(uri)
+    sources = [uri]
+    if url.scheme == "mirror+file":
+        # GitHub's Ubuntu runners return the mirror list and archive path as a
+        # single APT URI. curl needs one of the concrete archive URLs.
+        mirror_list, separator, archive = url.path.partition("/pool/")
+        if not separator:
+            raise ValueError(f"Missing archive path in {uri}")
+        sources = []
+        for line in Path(urllib.parse.unquote(mirror_list)).read_text().splitlines():
+            fields = line.split()
+            if fields and fields[0].startswith(("http://", "https://")):
+                sources.append(f"{fields[0].rstrip('/')}/pool/{archive}")
+    if sources:
+        first = urllib.parse.urlsplit(sources[0])
+        if first.hostname and first.hostname.endswith(".ubuntu.com") and first.path.startswith("/ubuntu/pool/"):
+            mirror = "us.archive.ubuntu.com" if first.hostname == "archive.ubuntu.com" else "archive.ubuntu.com"
+            sources.insert(1, first._replace(scheme="https", netloc=mirror).geturl())
+    return list(dict.fromkeys(sources))
+
+
 def acquire(cache, item):
     path = cache / item["name"]
     algorithm, digest = item["digest"].split(":")
@@ -47,16 +69,10 @@ def acquire(cache, item):
 
     if verified(path):
         return False
-    url = urllib.parse.urlsplit(item["url"])
-    sources = [item["url"]]
-    if url.hostname and url.hostname.endswith(".ubuntu.com") and url.path.startswith("/ubuntu/pool/"):
-        mirror = "us.archive.ubuntu.com" if url.hostname == "archive.ubuntu.com" else "archive.ubuntu.com"
-        sources = [url._replace(scheme="https").geturl(),
-                   url._replace(scheme="https", netloc=mirror).geturl()]
     with tempfile.NamedTemporaryFile(dir=cache, prefix=".fetch-", delete=False) as stream:
         part = Path(stream.name)
     try:
-        for source in dict.fromkeys(sources):
+        for source in archive_sources(item["url"]):
             # Switch mirrors if a runner gets a connection like the 50 kB/s
             # Azure Qt download. APT's normal installer remains the fallback.
             fetched = subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",

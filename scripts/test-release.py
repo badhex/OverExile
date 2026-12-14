@@ -130,6 +130,17 @@ class ReleaseTests(unittest.TestCase):
                 self.assertFalse(apt.acquire(path.parent, item))
                 self.assertEqual(curl.call_count, 2)
 
+    def test_apt_cache_resolves_hosted_runner_mirror_list(self):
+        apt = load("ci-apt")
+        with tempfile.TemporaryDirectory() as tmp:
+            mirror_list = Path(tmp) / "apt-mirrors.txt"
+            mirror_list.write_text("# Ubuntu runners\n\nhttp://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                                   "https://archive.ubuntu.com/ubuntu\tpriority:2\n")
+            archive = "/pool/main/q/qt6-webengine/qt6_1.0_amd64v3.deb"
+            sources = apt.archive_sources("mirror+" + mirror_list.as_uri() + archive)
+            self.assertEqual(sources, ["http://azure.archive.ubuntu.com/ubuntu" + archive,
+                                       "https://archive.ubuntu.com/ubuntu" + archive])
+
     def test_release_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             event=Path(tmp)/'event.json';event.write_text(json.dumps({'head_commit':{'message':f'Prepare release [release {TAG}]'}}))
