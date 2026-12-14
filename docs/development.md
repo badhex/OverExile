@@ -113,13 +113,13 @@ The workflow builds and tests native Linux, Windows, Apple Silicon macOS, and In
 
 Use `scripts/package-release.py package` to create a local test archive. Supply the built Rust executable, updater, and required native helper or loader. The packager checks the binary format, architecture, and version. It includes only named binaries and public documents. The smoke test runs `--help` without accessing game or browser data. The Windows archive includes the official WebView2 loader redistribution license and notices.
 
-On Linux, `package` creates both distributions. Pass `--archive-only` to create just the tarball. To build only the Flatpak, install Flatpak, `desktop-file-validate`, AppStream with its Compose add-on, and the GNOME 51 runtime from Flathub. The release uses the GTK backend and the sandbox-aware StatusNotifierItem tray. The following example uses the 0.5.7 source tree.
+On Linux, `package` creates both distributions. Pass `--archive-only` to create just the tarball. To build only the Flatpak, install Flatpak, `desktop-file-validate`, AppStream with its Compose add-on, and the GNOME 51 runtime from Flathub. The release uses the GTK backend and the sandbox-aware StatusNotifierItem tray. The following example uses the 0.5.8 source tree.
 
 ```sh
 flatpak install --system flathub org.gnome.Platform//51
 cargo build --release --locked --bin overexile
-python3 scripts/package-release.py flatpak --version v0.5.7 --binary target/release/overexile --output dist
-bash scripts/test-tray-controller.sh --flatpak dist/overexile-v0.5.7-linux-x86_64.flatpak
+python3 scripts/package-release.py flatpak --version v0.5.8 --binary target/release/overexile --output dist
+bash scripts/test-tray-controller.sh --flatpak dist/overexile-v0.5.8-linux-x86_64.flatpak
 ```
 
 The packager checks the executable inside the runtime and exports the application menu entry, icon, and AppStream metadata. The tray test installs the bundle in a disposable user installation, captures a synthetic game window, checks access to game settings, and exercises the tray on a private X server and D-Bus session. That test uses Python Xlib and a system-wide copy of the runtime.

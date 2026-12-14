@@ -1,4 +1,6 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
+// Keep the test harness attached to Cargo's console so its Node subprocesses
+// cannot open console windows over the Windows desktop pixel test.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 #[cfg(feature = "desktop")]
 mod desktop;

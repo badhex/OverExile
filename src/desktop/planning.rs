@@ -408,7 +408,7 @@ pub(super) struct PlanningState {
     // A discarded render key does not mean the native raster is gone.
     // Keep this state until sending a replacement or an explicit clear.
     projection_published: bool,
-    native_guide_current: bool,
+    native_path_only: bool,
     camera_hidden: bool,
     rendered_signature: Option<(u64, u64, i64, i64, i64, u64, i64, i64)>,
     rendered_panels: Vec<Rect>,
@@ -416,6 +416,7 @@ pub(super) struct PlanningState {
     search: SearchMatches,
     planner_build: Option<PlannerBuild>,
     ascendancy_guide_payload: Value,
+    observed_wheel: Option<(Instant, u64)>,
     status: Option<(String, Instant)>,
     awaiting: Option<(u32, bool, Instant)>,
     outbox: Vec<HostCommand>,
@@ -448,7 +449,7 @@ impl PlanningState {
             game_tooltip: None,
             last_tooltip_send: now,
             projection_published: false,
-            native_guide_current: false,
+            native_path_only: false,
             camera_hidden: false,
             rendered_signature: None,
             rendered_panels: Vec::new(),
@@ -456,6 +457,7 @@ impl PlanningState {
             search: SearchMatches::default(),
             planner_build: None,
             ascendancy_guide_payload: Value::Null,
+            observed_wheel: None,
             status: None,
             awaiting: None,
             outbox: Vec::new(),
@@ -471,6 +473,7 @@ impl PlanningState {
         // The bridge may have been recreated. Republish a current guide
         // (or clear the previous one) at the next verified site revision.
         self.planner_build = None;
+        self.observed_wheel = None;
     }
     fn reset_state(&mut self, keep_seed: bool) {
         self.revision = None;
@@ -1087,10 +1090,13 @@ impl PlanningState {
             }
         }
     }
-    pub(super) fn set_native_guide_current(&mut self, current: bool) {
-        if self.native_guide_current != current {
-            self.native_guide_current = current;
+    pub(super) fn set_native_guide(&mut self, current: bool, snapshot: Option<&Snapshot>) {
+        let native_only = current && !snapshot.is_some_and(|s| s.highlight_poe2_planned_path);
+        if self.native_path_only != native_only {
+            self.native_path_only = native_only;
             self.rendered_signature = None;
+            // Repaint the last authorized game frame without invalidating Node Power's site bitmap.
+            self.rendered_release = None;
         }
     }
 
@@ -1108,8 +1114,9 @@ impl PlanningState {
                 revision: self.revision.unwrap_or(0),
                 generation: self.generation,
             });
+            self.observed_wheel = None;
             self.outbox.push(HostCommand::Script(
-                "window.__overexile?.setPlanTargets([]);window.__overexile?.setGameTooltip(null)"
+                "window.__overexile?.setPlanTargets([]);window.__overexile?.setGameTooltip(null);window.__overexile?.setObservedAscendancy?.(null)"
                     .into(),
             ));
             self.pending = None;
@@ -1146,6 +1153,42 @@ impl PlanningState {
             self.update_planner_build(snapshot, selection, graph, ready, &mut commands);
         if self.camera_hidden {
             return commands;
+        }
+        let wheel_snapshot = snapshot.filter(|s| {
+            ready
+                && s.mode == Mode::Game
+                && s.tree
+                && s.camera_sync.is_none()
+                && frame.tree
+                && !frame.locked
+                && !frame.pan_edge
+        });
+        let observed = wheel_snapshot
+            .zip(graph)
+            .zip(frame.ascendancy.as_deref())
+            .and_then(|((s, g), obs)| {
+                let g = frame.wheel_graph(g);
+                Some((s, g, obs, g.ascendancy_wheels.get(obs.index)?, s.revision?))
+            });
+        let wheel_key = observed.map(|(.., revision)| (frame.captured_at, revision));
+        if self.observed_wheel != wheel_key {
+            self.observed_wheel = wheel_key;
+            let payload = observed.and_then(|(s, g, obs, wheel, _)| {
+                let session = wheel_session(frame, g, wheel);
+                let identity = wheel_identity(s, &session, wheel);
+                let diagram = wheel.observed_diagram(&obs.nodes, &obs.lit_edges, g, identity)?;
+                let x = obs.nodes.iter().map(|n| n.x).sum::<f64>()
+                    / (obs.nodes.len() as f64 * f64::from(frame.size.0));
+                Some(
+                    json!({"diagram":diagram, "names":wheel.names, "session":session, "x":x,
+                    "tooltip":frame.surface.tooltip_bounds(1.,1.)}),
+                )
+            });
+            commands.push(HostCommand::Script(format!(
+                "window.__overexile?.setObservedAscendancy?.({},{})",
+                payload.unwrap_or(Value::Null),
+                wheel_key.map_or(0, |(_, r)| r)
+            )));
         }
         let hover = snapshot
             .filter(|s| {
@@ -1538,7 +1581,7 @@ impl PlanningState {
                 dims,
                 self.map.as_ref(),
                 &self.search.ids,
-                self.native_guide_current,
+                self.native_path_only,
             );
             self.projection_published = !projection.is_null();
             commands.push(HostCommand::Projection {
@@ -2142,6 +2185,141 @@ fn attach_power_layer(
     projection["power_clip"] = json!(clips);
 }
 
+fn wheel_session(frame: &FrameUpdate, graph: &TreeGraph, wheel: &build::AscendancyWheel) -> String {
+    format!(
+        "{}.{}.{}.{}",
+        frame.target.as_ref().map_or(0, |t| t.id),
+        frame.tree_opening.unwrap_or(0),
+        graph.tree_version,
+        wheel.start
+    )
+}
+
+fn wheel_identity<'a>(
+    s: &'a Snapshot,
+    session: &str,
+    wheel: &build::AscendancyWheel,
+) -> Option<&'a str> {
+    s.wheel_choice
+        .as_ref()
+        .filter(|choice| choice.session == session && wheel.names.contains(&choice.name))
+        .map(|choice| choice.name.as_str())
+}
+
+fn add_wheel_projection(
+    projection: &mut Value,
+    frame: &FrameUpdate,
+    selection: &BuildSelection,
+    graph: &TreeGraph,
+    snapshot: &Snapshot,
+    dims: (f64, f64),
+    clip: &[Rect],
+    draw_missing: bool,
+) {
+    let Some(obs) = frame.ascendancy.as_deref() else {
+        return;
+    };
+    // The card can compare two public revisions side by side. Only color
+    // individual game skills when this is also the guide's registered revision.
+    if frame.wheel_graph(graph).tree_version != graph.tree_version {
+        return;
+    }
+    let Some(wheel) = graph.ascendancy_wheels.get(obs.index) else {
+        return;
+    };
+    let identity = wheel_identity(snapshot, &wheel_session(frame, graph, wheel), wheel);
+    let Some(plan) = wheel
+        .plan(selection, graph, identity)
+        .filter(|p| p.compatible)
+    else {
+        return;
+    };
+    // A replacement at the same position may grant a different skill. Only
+    // compare identical skills until the player identifies a shared wheel.
+    let comparable = |id| plan.same_identity || wheel.unique_skill(id);
+    let planned = |id| id == wheel.start || plan.selected.contains(&id);
+    let sx = dims.0 / f64::from(frame.size.0);
+    let sy = dims.1 / f64::from(frame.size.1);
+    let colors = &snapshot.highlight_colors;
+    let style = |wanted, allocated: Allocation| match (wanted, allocated) {
+        (true, Allocation::Unallocated) if draw_missing => Some(("missing", &colors.missing)),
+        (true, Allocation::Allocated) if snapshot.show_allocated => {
+            Some(("completed", &colors.completed))
+        }
+        (false, Allocation::Allocated) => Some(("incorrect", &colors.incorrect)),
+        _ => None,
+    };
+    let visible: BTreeMap<_, _> = obs
+        .nodes
+        .iter()
+        .filter(|n| comparable(n.id))
+        .map(|n| (n.id, n))
+        .collect();
+    if let Some(nodes) = projection["nodes"].as_array_mut() {
+        let room = MAX_PROJECTION_SHAPES.saturating_sub(nodes.len());
+        nodes.extend(
+            visible
+                .values()
+                .filter(|n| n.id != wheel.start)
+                .filter_map(|n| {
+                    let (kind, color) = style(planned(n.id), n.allocation)?;
+                    let node = &graph.nodes[&n.id];
+                    let (x, y) = (n.x * sx, n.y * sy);
+                    let r = (obs.camera.scale
+                        * sx
+                        * if node.is_notable || node.is_keystone {
+                            84.
+                        } else {
+                            52.
+                        })
+                    .clamp(3., 45.);
+                    disk_exposed(clip, x, y, r)
+                        .then(|| json!({"x":x,"y":y,"r":r,"kind":kind,"color":color}))
+                })
+                .take(room),
+        );
+    }
+    if let Some(paths) = projection["paths"].as_array_mut() {
+        let width = (obs.camera.scale * sx * 23.).clamp(2., 14.);
+        for &i in &wheel.edges {
+            let edge = &graph.edges[i];
+            let (Some(a), Some(b)) = (visible.get(&edge.from), visible.get(&edge.to)) else {
+                continue;
+            };
+            let allocation = if obs
+                .lit_edges
+                .contains(&(edge.from.min(edge.to), edge.from.max(edge.to)))
+            {
+                Allocation::Allocated
+            } else if [a.allocation, b.allocation].contains(&Allocation::Unallocated) {
+                Allocation::Unallocated
+            } else {
+                continue;
+            };
+            let Some((kind, color)) = style(planned(a.id) && planned(b.id), allocation) else {
+                continue;
+            };
+            let Some(points) = edge_points(
+                edge,
+                graph,
+                &obs.camera,
+                sx,
+                sy,
+                (a.x * sx, a.y * sy),
+                (b.x * sx, b.y * sy),
+            ) else {
+                continue;
+            };
+            for points in exposed_paths(points, width, dims, clip) {
+                if paths.len() >= MAX_PROJECTION_SHAPES {
+                    return;
+                }
+                paths.push(json!({"points":points,"width":width,"kind":kind,"color":color}));
+            }
+        }
+    }
+}
+
 fn make_projection(
     frame: &FrameUpdate,
     selection: Option<&BuildSelection>,
@@ -2150,7 +2328,7 @@ fn make_projection(
     dims: (f64, f64),
     site: Option<&SiteMap>,
     search: &HashSet<u32>,
-    native_guide_current: bool,
+    native_path_only: bool,
 ) -> Value {
     if !frame.surface.can_project() {
         return Value::Null;
@@ -2168,7 +2346,7 @@ fn make_projection(
     if snapshot.mode == Mode::Game {
         let clip_regions = actual_clip_regions(frame, snapshot, dims);
         let mut comparison = if let Some(selection) = selection {
-            let draw_missing = !(graph.game == Game::Poe2 && native_guide_current);
+            let draw_missing = graph.game != Game::Poe2 || !native_path_only;
             make_difference_projection(
                 frame,
                 selection,
@@ -2184,6 +2362,18 @@ fn make_projection(
                 "source_rect":Rect{x:0.,y:0.,width:dims.0,height:dims.1},
                 "frame_id":null,"nodes":[],"paths":[]})
         };
+        if let Some(selection) = selection {
+            add_wheel_projection(
+                &mut comparison,
+                frame,
+                selection,
+                graph,
+                snapshot,
+                dims,
+                &clip_regions,
+                graph.game != Game::Poe2 || !native_path_only,
+            );
+        }
         comparison["clip_regions"] = json!(clip_regions);
         if let Some(nodes) = comparison["nodes"].as_array_mut() {
             // Never reject a full comparison due to extra search rings
@@ -2355,6 +2545,106 @@ mod tests {
     }
 
     #[test]
+    fn expanded_wheel_compares_only_equivalent_skills_and_keeps_the_native_guide_preference() {
+        let graph =
+            TreeGraph::from_json(include_str!("../../tests/fixtures/ascendancy-wheel.json"))
+                .unwrap();
+        let wheel = &graph.ascendancy_wheels[0];
+        let selection: BuildSelection=serde_json::from_value(json!({"id":"fixture","name":"Guide","tree_version":graph.tree_version,"nodes":[210,13],"ascendancy":"Alternate wheel"})).unwrap();
+        let camera = Registration {
+            scale: 0.1,
+            tx: -1000.,
+            ty: 2400.,
+            confidence: 1.,
+        };
+        let nodes = wheel
+            .nodes
+            .iter()
+            .map(|id| {
+                let node = &graph.nodes[id];
+                let (x, y) = camera.position(node.x, node.y);
+                VisibleNode {
+                    id: *id,
+                    x,
+                    y,
+                    allocation: if *id == 13 {
+                        Allocation::Unallocated
+                    } else {
+                        Allocation::Allocated
+                    },
+                }
+            })
+            .collect();
+        let mut frame = FrameUpdate {
+            tree: true,
+            tree_opening: Some(4),
+            size: (1200, 800),
+            registration: Some(camera),
+            ascendancy: Some(Arc::new(vision::ascendancy::ObservedWheel {
+                index: 0,
+                camera,
+                nodes,
+                lit_edges: BTreeSet::new(),
+            })),
+            ..FrameUpdate::absent(false)
+        };
+        let mut snapshot: Snapshot = serde_json::from_value(
+            json!({"tree":true,"mode":"game","revision":1,"show_allocated":true}),
+        )
+        .unwrap();
+        let project =
+            |frame: &FrameUpdate, selection: &BuildSelection, snapshot: &Snapshot, native_only| {
+                super::make_projection(
+                    frame,
+                    Some(selection),
+                    &graph,
+                    snapshot,
+                    (1200., 800.),
+                    None,
+                    &HashSet::new(),
+                    native_only,
+                )
+            };
+        let count = |p: &Value, kind: &str| {
+            p["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| n["kind"] == kind)
+                .count()
+        };
+        assert_eq!(
+            count(&project(&frame, &selection, &snapshot, false), "completed"),
+            0
+        );
+        snapshot.wheel_choice = Some(overlay::WheelChoice {
+            session: wheel_session(&frame, &graph, wheel),
+            name: "Alternate wheel".into(),
+        });
+        let p = project(&frame, &selection, &snapshot, false);
+        assert_eq!(count(&p, "completed"), 1);
+        assert_eq!(count(&p, "missing"), 1);
+        assert_eq!(
+            count(&project(&frame, &selection, &snapshot, true), "missing"),
+            0
+        );
+        let mut other = selection.clone();
+        other.nodes.clear();
+        other.ascendancy = Some("Another ascendancy".into());
+        assert!(project(&frame, &other, &snapshot, false)["nodes"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        frame.tree_opening = Some(5);
+        assert_eq!(
+            count(&project(&frame, &selection, &snapshot, false), "completed"),
+            0
+        );
+        frame.clear_tree_geometry();
+        assert!(frame.ascendancy.is_none());
+    }
+
+    #[test]
     fn implicit_group_orbit_paths_remain_smooth_at_all_comparison_zooms() {
         let graph = TreeGraph::from_json(
             r#"{
@@ -2417,6 +2707,7 @@ mod tests {
                             }
                         })
                         .collect(),
+                    ascendancy: None,
                     guide_evidence: None,
                     known_endpoints: vec![],
                     active_links: [(1, 2)].into_iter().collect(),
@@ -2556,6 +2847,7 @@ mod tests {
                 visible(1, Allocation::Allocated),
                 visible(3, Allocation::Allocated),
             ],
+            ascendancy: None,
             guide_evidence: None,
             known_endpoints: vec![
                 visible(2, Allocation::Allocated),
@@ -2721,6 +3013,7 @@ mod tests {
                 confidence: 1.,
             }),
             nodes,
+            ascendancy: None,
             guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
@@ -2798,6 +3091,7 @@ mod tests {
                 confidence: 1.,
             }),
             nodes,
+            ascendancy: None,
             guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
@@ -3404,8 +3698,9 @@ mod tests {
     }
 
     #[test]
-    fn synced_native_guide_handles_missing_passives_and_keeps_the_other_layers() {
+    fn poe2_planned_path_switch_repaints_over_the_native_guide_on_the_same_game_frame() {
         let (graph, mut frame, selection, mut snapshot) = search_fixture();
+        frame.release_generation = Some(1);
         frame
             .nodes
             .iter_mut()
@@ -3414,15 +3709,17 @@ mod tests {
             .allocation = Allocation::Allocated;
         snapshot.search_query = Some("Life".into());
         snapshot.show_allocated = true;
+        snapshot.highlight_colors.missing = "#a781ff".into();
         snapshot.node_power = true;
         snapshot.node_power_key = Some("damage:fixture".into());
         let mut state = PlanningState::new(Arc::new(vec![]));
         state.revision = snapshot.revision;
         state.map = Some(captured_power_map(&frame));
-        let render = |state: &mut PlanningState| {
+        let render = |state: &mut PlanningState, snapshot: &Snapshot, native: bool| {
+            state.set_native_guide(native, Some(snapshot));
             state
                 .tick(
-                    Some(&snapshot),
+                    Some(snapshot),
                     Some(&selection),
                     Some(&graph),
                     &frame,
@@ -3435,17 +3732,27 @@ mod tests {
                     HostCommand::Projection { projection, .. } => Some(projection),
                     _ => None,
                 })
-                .expect("repaint the same camera when guide availability changes")
         };
-        let mut fallback = render(&mut state);
+        let mut fallback = render(&mut state, &snapshot, false).unwrap();
         for layer in ["nodes", "paths"] {
-            let shapes = fallback[layer].as_array_mut().unwrap();
-            assert!(shapes.iter().any(|s| s["kind"] == "missing"));
+            let shapes = fallback[layer].as_array().unwrap();
+            assert!(shapes
+                .iter()
+                .any(|s| s["kind"] == "missing" && s["color"] == "#a781ff"));
         }
-        state.set_native_guide_current(true);
-        let native = render(&mut state);
-        state.set_native_guide_current(false);
-        assert_eq!(render(&mut state), fallback);
+        let native = render(&mut state, &snapshot, true).unwrap();
+        snapshot.highlight_poe2_planned_path = true;
+        assert_eq!(
+            render(&mut state, &snapshot, true).as_ref(),
+            Some(&fallback)
+        );
+        assert!(render(&mut state, &snapshot, true).is_none());
+        snapshot.highlight_poe2_planned_path = false;
+        assert_eq!(render(&mut state, &snapshot, true).as_ref(), Some(&native));
+        assert_eq!(
+            render(&mut state, &snapshot, false).as_ref(),
+            Some(&fallback)
+        );
         for layer in ["nodes", "paths"] {
             fallback[layer]
                 .as_array_mut()
@@ -4081,6 +4388,7 @@ mod tests {
                     },
                 })
                 .collect(),
+            ascendancy: None,
             guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
@@ -4267,6 +4575,7 @@ mod tests {
             surface,
             registration: Some(reg),
             nodes: scan.observations.into_iter().map(|o| o.node).collect(),
+            ascendancy: None,
             guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: scan
@@ -4290,6 +4599,8 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            wheel_choice: None,
+            highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),
@@ -4407,6 +4718,7 @@ mod tests {
                     },
                 })
                 .collect(),
+            ascendancy: None,
             guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: [(1, 4), (4, 5), (1, 9)].into_iter().collect(),
@@ -4424,6 +4736,8 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            wheel_choice: None,
+            highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),
@@ -4750,6 +5064,7 @@ mod tests {
                     allocation: Allocation::Unallocated,
                 },
             ],
+            ascendancy: None,
             guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
@@ -4854,6 +5169,8 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            wheel_choice: None,
+            highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),
@@ -4929,6 +5246,7 @@ mod tests {
                 y: 220.,
                 allocation: Allocation::Unallocated,
             }],
+            ascendancy: None,
             guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),

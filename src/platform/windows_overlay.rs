@@ -200,7 +200,9 @@ mod tests {
     };
     use windows_sys::Win32::{
         Foundation::POINT,
-        Graphics::Gdi::{GetDC, GetPixel, ReleaseDC},
+        Graphics::Gdi::{
+            GetDC, GetPixel, RedrawWindow, ReleaseDC, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
+        },
         UI::Input::KeyboardAndMouse::{
             SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
         },
@@ -246,7 +248,7 @@ mod tests {
         }
     }
 
-    fn until(label: &str, mut condition: impl FnMut() -> bool) {
+    fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             unsafe {
@@ -257,11 +259,18 @@ mod tests {
                 }
             }
             if condition() {
-                return;
+                return true;
             }
-            assert!(Instant::now() < deadline, "{label}");
+            if Instant::now() >= deadline {
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(15));
         }
+    }
+
+    #[track_caller]
+    fn until(label: &str, condition: impl FnMut() -> bool) {
+        assert!(wait_for(condition), "{label}");
     }
 
     #[test]
@@ -351,6 +360,25 @@ mod tests {
         }
     }
 
+    fn pixels_match(samples: &[(i32, i32, u32)]) -> bool {
+        samples.iter().all(|&(x, y, color)| pixel(x, y) == color)
+    }
+
+    #[track_caller]
+    fn until_pixels(label: &str, samples: &[(i32, i32, u32)]) {
+        if wait_for(|| pixels_match(samples)) {
+            return;
+        }
+        for &(x, y, expected) in samples {
+            let owner = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+            eprintln!(
+                "screen ({x}, {y}) expected {expected:#08x}, saw {:#08x}, root HWND {owner:p}",
+                pixel(x, y)
+            );
+        }
+        panic!("{label}");
+    }
+
     fn click_webview_button(
         native: &NativeSurface,
         window: &Window,
@@ -391,19 +419,10 @@ mod tests {
             return;
         }
         let events = event_loop();
-        let viewport = Viewport {
-            x: 45,
-            y: 50,
-            width: 480,
-            height: 330,
-        };
-        let base = WindowBuilder::new()
+        let game = WindowBuilder::new()
             .with_decorations(false)
-            .with_focused(false)
-            .with_position(PhysicalPosition::new(viewport.x, viewport.y))
-            .with_inner_size(PhysicalSize::new(viewport.width, viewport.height));
-        let game = base
-            .clone()
+            .with_visible(false)
+            .with_inner_size(PhysicalSize::new(512, 362))
             .with_title("Game fixture")
             .with_undecorated_shadow(false)
             .with_background_color((35, 112, 163, 255))
@@ -411,30 +430,68 @@ mod tests {
             .unwrap();
         let game_hwnd = game.hwnd() as HWND;
         unsafe {
-            SetWindowPos(
-                game_hwnd,
-                HWND_TOP,
+            assert_ne!(
+                SetWindowPos(
+                    game_hwnd,
+                    HWND_TOP,
+                    45,
+                    50,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_SHOWWINDOW
+                ),
                 0,
+                "show the mock game: {}",
+                std::io::Error::last_os_error()
+            );
+            assert_ne!(
+                RedrawWindow(
+                    game_hwnd,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW
+                ),
                 0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                "paint the mock game: {}",
+                std::io::Error::last_os_error()
             );
         }
-        let x = viewport.x + 200;
-        let y = viewport.y + 100;
-        let background = 0x00a37023;
-        let top_row = |color| {
-            [24, viewport.width / 2, viewport.width - 24]
-                .into_iter()
-                .all(|offset| pixel(viewport.x + offset as i32, viewport.y) == color)
+        // Windows controls the actual client origin and can draw its own window
+        // border. Put the overlay's entire first row over known game pixels.
+        let origin = game.inner_position().unwrap();
+        let size = game.inner_size();
+        const INSET: u32 = 16;
+        let viewport = Viewport {
+            x: origin.x + INSET as i32,
+            y: origin.y + INSET as i32,
+            width: size.width - 2 * INSET,
+            height: size.height - 2 * INSET,
         };
-        until("game fixture is present on the Windows desktop", || {
-            pixel(x, y) == background && top_row(background)
-        });
+        let x = viewport.x + (viewport.width / 2) as i32;
+        let y = viewport.y + (viewport.height / 3) as i32;
+        let tip_x = viewport.x + (viewport.width / 5) as i32;
+        let background = 0x00a37023;
+        let tree_pixels = |toolbar| {
+            [
+                (viewport.x + 24, viewport.y, toolbar),
+                (x, viewport.y, toolbar),
+                (viewport.x + viewport.width as i32 - 24, viewport.y, toolbar),
+                (x, viewport.y + 15, toolbar),
+                (x, y, background),
+            ]
+        };
+        eprintln!("Game fixture HWND {game_hwnd:p}, overlay viewport {viewport:?}");
+        until_pixels(
+            "game fixture is present on the Windows desktop",
+            &tree_pixels(background),
+        );
         let overlay = build(
-            base.with_title("Overlay fixture")
-                .with_inner_size(PhysicalSize::new(240, 165))
+            WindowBuilder::new()
+                .with_title("Overlay fixture")
+                .with_decorations(false)
+                .with_focused(false)
+                .with_position(PhysicalPosition::new(viewport.x, viewport.y))
+                .with_inner_size(PhysicalSize::new(viewport.width / 2, viewport.height / 2))
                 .with_transparent(true)
                 .with_visible(false),
             &events,
@@ -472,7 +529,7 @@ mod tests {
                 wry::http::Response::builder().header("Content-Type", "text/html; charset=utf-8")
                     .body(include_bytes!("../../tests/fixtures/windows-popup.html").as_slice().into()).unwrap()
             })
-            .with_html(r#"<style>html,body{background:transparent;margin:0}header{height:45px;background:#37b44d}aside{position:absolute;left:70px;top:75px;width:80px;height:60px;background:#f04040}button{position:fixed;width:9%;height:8%;padding:0;transform:translate(-50%,-50%)}</style><header id="bar"></header><aside id="tip" hidden></aside>
+            .with_html(r#"<style>html,body{background:transparent;margin:0}header{height:14vh;background:#37b44d}aside{position:absolute;left:15%;top:23%;width:17%;height:18%;background:#f04040}button{position:fixed;width:9%;height:8%;padding:0;transform:translate(-50%,-50%)}</style><header id="bar"></header><aside id="tip" hidden></aside>
               <button style="left:95%;top:5%">Close</button><button style="left:95%;top:95%">Allow</button>
               <button style="left:50%;top:95%">Supporter</button><button style="left:5%;top:95%">Discord</button>
               <script>
@@ -507,13 +564,10 @@ mod tests {
             browser_visible(&view, true).unwrap();
             native.show(&overlay, true);
             native.set_ready(&overlay, true);
-            until(
-                "planner controls and underlying game should both be visible",
-                || pixel(x, viewport.y + 15) == 0x004db437 && pixel(x, y) == background,
+            until_pixels(
+                "the passive toolbar paints from its first row and the game stays visible",
+                &tree_pixels(0x004db437),
             );
-            until("the passive toolbar paints the first screen row", || {
-                top_row(0x004db437)
-            });
             let point = POINT { x, y };
             ignore_cursor(&overlay, true).unwrap();
             until(
@@ -527,15 +581,16 @@ mod tests {
             );
             view.evaluate_script("document.getElementById('tip').hidden=false")
                 .unwrap();
-            until(
+            until_pixels(
                 "hover card displays while the open tree stays transparent",
-                || pixel(viewport.x + 90, y) == 0x004040f0 && pixel(x, y) == background,
+                &[(tip_x, y, 0x004040f0), (x, y, background)],
             );
             view.evaluate_script("document.getElementById('tip').hidden=true")
                 .unwrap();
-            until("moving off the passive reveals the game", || {
-                pixel(viewport.x + 90, y) == background
-            });
+            until_pixels(
+                "moving off the passive reveals the game",
+                &[(tip_x, y, background)],
+            );
             // Real Windows input at the far edges after growing from half size. Exercise the
             // same conditional click-through as the app on this isolated test desktop.
             let (width, height) = logical_size(&overlay);
@@ -559,9 +614,10 @@ mod tests {
             }
             native.set_ready(&overlay, false);
             native.show(&overlay, false);
-            until("closing the tree reveals the game", || {
-                pixel(x, viewport.y + 15) == background
-            });
+            until_pixels(
+                "closing the tree reveals the game",
+                &tree_pixels(background),
+            );
             eprintln!("Verified Windows passive hide/show cycle {}", attempt + 1);
         }
 
@@ -612,9 +668,10 @@ mod tests {
         ] {
             native.set_ready(&overlay, false);
             native.show(&overlay, false);
-            until("game is visible before opening the panel", || {
-                top_row(background) && pixel(x, y) == background
-            });
+            until_pixels(
+                "game is visible before opening the panel",
+                &tree_pixels(background),
+            );
             // Hold an opaque browser backing through the reveal so a fast CI
             // compositor cannot mask a one-frame flash outside the launcher.
             view.set_background_color((187, 42, 29, 255)).unwrap();
@@ -636,7 +693,7 @@ mod tests {
             native.set_ready(&overlay, true);
             until("only the guide launcher appears over the game", || {
                 assert!(
-                    top_row(background) && pixel(x, y) == background,
+                    pixels_match(&tree_pixels(background)),
                     "the full planner flashed while revealing {panel}"
                 );
                 pixel(inside_x, inside_y) != background

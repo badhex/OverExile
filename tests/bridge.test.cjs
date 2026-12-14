@@ -492,6 +492,59 @@ function cloudFixture() {
   return f;
 }
 
+function telosFixture() {
+  const f = cloudFixture();
+  const {model_v1:model, display_v1:display} = f.values;
+  model.token = display.token = 'telos:fixture.0.poe2_identity';
+  model.pair = {buildId:'fixture-release'};
+  display.engine = 'poe2|poe2|fixture-release';
+  delete model.item_view;
+  delete display.item_view;
+  delete display.shown.view.reply;
+  display.shown.view.tree_version = 100;
+  return f;
+}
+
+test('the current PoE2 Telos calculation exports planned passives, weapon sets and socketed gems', () => {
+  const {readSelection} = load();
+  const f = telosFixture();
+  const {model_v1:model, display_v1:display} = f.values;
+  const view = display.shown.view;
+  const skill = 'Metadata/Items/Gems/SkillGemSpark', support = 'Metadata/Items/Gems/SupportGemArcaneTempo';
+  const catalogue = new Map([[11,{id:skill,support:false}], [12,{id:support,support:true}]]);
+  Object.assign(view,{groups:[[1,0,2]],gems:[[11],[12]]});
+  const read = () => readSelection(f.storage,f.ui,null,'/poe2',catalogue);
+  assert.deepEqual(read(), {
+    game:'poe2', id:'b_test', name:'Fixture build', tree_version:100, nodes:[11,19,42],
+    weapon_sets:[{id:11,set:1},{id:42,set:2}], skills:[{id:skill,support_skills:[support]}],
+    ascendancy:'Gemling Legionnaire', search_ids:[], selected_ids:[]
+  });
+  model.saved = {token:model.token};
+  model.savedClean = false;
+  model.token = 'telos:fixture.1.poe2_identity';
+  f.ui.name = 'Edited skill';
+  assert.equal(read(),null, 'wait for the display to catch up after the edit');
+  display.token = model.token;
+  view.nodes.push(88);
+  assert.deepEqual(read()?.nodes,[11,19,42,88]);
+});
+
+test('an incomplete, stale or unrecognized calculation cannot replace the current PoE2 plan', () => {
+  for (const [name, change] of [
+    ['old calculation without an item view', (m,d) => { m.token=d.token='old-model'; d.shown.view.reply='view'; }],
+    ['old calculation without its reply tag', (m,d) => { m.token=d.token='old-model'; m.item_view=d.item_view='items'; }],
+    ['different item view', (m,d) => { d.item_view='previous'; }],
+    ['different inactive trees', (m,d) => { m.inactive='new'; d.inactive='old'; }],
+    ['different engine release', (m,d) => { d.engine='poe2|poe2|old-release'; }],
+    ['different reply type', (m,d) => { d.shown.view.reply='error'; }],
+    ['missing calculation outputs', (m,d) => { delete d.shown.outputs; }]
+  ]) {
+    const f=telosFixture();
+    change(f.values.model_v1, f.values.display_v1);
+    assert.equal(load().readSelection(f.storage, f.ui),null,name);
+  }
+});
+
 test('a saved cloud selection without a local library code exports its linked guide', () => {
   const {readSelection} = load();
   const f = cloudFixture();

@@ -39,6 +39,11 @@ OverExile can select its guide for your next PoE2 launch. It uses the sole chara
 
 Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
 
+Expand your character’s ascendancy wheel in **Game tree** to see the allocations OverExile can identify alongside your guide’s ascendancy. If several ascendancies share the wheel, select your character’s ascendancy on the comparison card.
+
+
+Enable **Config → OverExile → Highlight planned passives in PoE2** to draw OverExile’s colored path alongside the in-game Build Planner. Choose its color under **Needs allocation**. The switch defaults to off.
+
 To hide completed branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. The switch defaults to off. Each remaining branch keeps its first connection to the allocated tree. PoE2 draws the already-lit connections between spent nodes. OverExile keeps the endpoints of any unlit span needed to join unfinished branches in the same weapon set. Refunded nodes return to the guide as you view the tree. Solved Exile keeps your full plan.
 
 OverExile samples the game window on a key release, mouse-button release, or vertical wheel turn. This is the default for Passives, Items, and Skills. Solved Exile preloads at the game’s window size. Open the passive tree with its shortcut (default **P**) or the mouse. The planner appears when the header reads **Passive Skills** or **Refund Passives** in PoE2, or **Skills** in PoE1. **Esc** hides it immediately. Colored node highlights appear once the captured tree is aligned. Dragging the open tree hides its colored marks until mouse-up. Moving the pointer to any edge of the game window also hides the path and Node Power. After moving back inside, release a key or mouse button, or turn the wheel to redraw them. Quick wheel turns share a single redraw at the final zoom level. Solved Exile can refresh Node Power from that same game snapshot after a passive edit or a return from Planner.
@@ -79,7 +84,7 @@ Download the package for your platform from [GitHub Releases](https://github.com
 
 | Platform | Start OverExile |
 | --- | --- |
-| Linux x86-64 Flatpak | Install the downloaded `.flatpak` with `flatpak install --user ./overexile-v0.5.7-linux-x86_64.flatpak`, then open **OverExile** from the application menu. |
+| Linux x86-64 Flatpak | Install the downloaded `.flatpak` with `flatpak install --user ./overexile-v0.5.8-linux-x86_64.flatpak`, then open **OverExile** from the application menu. |
 | Linux x86-64 | Extract the archive and run `./overexile`. |
 | Windows x64 | Extract the ZIP and double-click `overexile.exe`. OverExile starts in the system tray. |
 | macOS (Apple Silicon or Intel) | Open `OverExile.app` when a native archive is available. |

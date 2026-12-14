@@ -258,6 +258,7 @@ capture = """(() => {
  const options=document.querySelector('[data-overexile-control]');
  const status=document.querySelector('[data-overexile-status]');
  const ascGuide=document.querySelector('[data-overexile-ascendancy-guide]');
+ const wheel=document.querySelector('[data-overexile-wheel]');
  const cameraProgress=document.querySelector('[data-overexile-camera-progress]');
  const treeTools=document.querySelector('[data-tree-hud-tools-col]');
  const treeLeftHud=document.querySelector('[data-testid=tree-hud-topleft]');
@@ -283,7 +284,9 @@ capture = """(() => {
  const planMessage=window.messages.filter(m=>m.type==='plan-node').at(-1);
  const pngSize=url=>{if(!url)return null;const s=atob(url.slice(url.indexOf(',')+1));const u32=n=>((s.charCodeAt(n)*256+s.charCodeAt(n+1))*256+s.charCodeAt(n+2))*256+s.charCodeAt(n+3);return [u32(16),u32(20)];};
  return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),gameGuide:window.inspectGameGuide?.(),
-   languageLabels:[reload?.title, reportBug?.textContent, options?.querySelector('summary')?.textContent],
+   languageLabels:[reload?.title, reportBug?.textContent, options?.querySelector('summary')?.textContent,
+     options?.querySelector('[data-overexile-highlight-planned-path]')?.textContent,
+     options?.querySelector('[data-overexile-highlight-planned-path]')?.title],
    languageDraft:options?.querySelector('[data-overexile-track-url]')?.value,
    mobalytics:window.inspectMobalytics?.(), gameControls:window.inspectGameControls?.(),
    beforeMount:window.bridgeModifiedLoadingShell, transfer:window.fixtureTransferResult,
@@ -345,6 +348,11 @@ capture = """(() => {
      const b=options.querySelector('[data-overexile-omit-allocated]');
      return b && [b.getAttribute('aria-checked'),!b.hidden];
    })(),
+   plannedPathSwitch:(() => {
+     const b=options.querySelector('[data-overexile-highlight-planned-path]');
+     return b && [b.getAttribute('aria-checked'),realHit(b)];
+   })(),
+   plannedPathPreference:localStorage.getItem('overexile:poe2:highlight-planned-path'),
    nodeTooltipSwitches:[...options.querySelectorAll('[role=switch][data-overexile-node-tooltip]')].map(e=>[
      e.dataset.overexileNodeTooltip,e.getAttribute('aria-checked')==='true',realHit(e)]),
    allocatedToggleVisible:!!allocatedToggle&&getComputedStyle(allocatedToggle).display!=='none'&&getComputedStyle(allocatedToggle).visibility!=='hidden',
@@ -402,6 +410,8 @@ capture = """(() => {
    currentConfigLinks:[...document.querySelectorAll('[data-testid=config-section-index] > [aria-current=true]')].map(e=>e.textContent),
    currentConfigCards:[...document.querySelectorAll('[data-testid=config-chapter] > [data-section-active=true]')].map(e=>e.id||e.dataset.browseAnchor),
    statusText:status?.textContent,statusTitle:status?.title,statusVisible:realVisible(status),versionTitle:versionButton?.title,
+   wheel:{visible:realVisible(wheel),names:[...(wheel?.querySelectorAll('section > div')||[])].map(n=>n.textContent),
+     maps:wheel?.querySelectorAll('svg').length||0,rect:r(wheel?.querySelector('svg')),button:r(wheel?.querySelector('button'))},
    ascGuide:{visible:realVisible(ascGuide),rect:r(ascGuide),
      title:ascGuide?.querySelector('summary')?.textContent,
      warning:ascGuide?.querySelector('[data-overexile-ascendancy-warning]')?.textContent,
@@ -552,7 +562,7 @@ def config_section(state):
     assert state["settingsIndexPosition"]==["config-index-notes","config-index-party"],state["settingsIndexPosition"]
     assert state["actions"]==["Show allocated","Reset colors","Report bug"],state["actions"]
     assert not state["hasColorKey"], "Config contains a duplicate highlight color key"
-    assert state["colorLabels"] == {"missing":"Needs allocation (PoE1 only)", "incorrect":"Incorrect allocation",
+    assert state["colorLabels"] == {"missing":"Needs allocation", "incorrect":"Incorrect allocation",
                                     "completed":"Allocated", "search":"Search matches"}, state["colorLabels"]
 
 def report_bug_open(state,requests=0):
@@ -1756,23 +1766,37 @@ def tooltip_options(values):
 def toggle_node_tip(key):
     return f"document.querySelector('[data-overexile-node-tooltip={key}]').click();"
 
-def native_passive_filter(enabled, visible=True):
+def poe2_guide_options(*, highlight=False, omit=False, visible=True, saved=None):
     def check(state):
-        assert state['omitAllocatedSwitch'] == [str(enabled).lower(),visible],state['omitAllocatedSwitch']
-        assert state['s']['omit_allocated_passives'] is (enabled and visible)
+        assert state['omitAllocatedSwitch'] == [str(omit).lower(),visible],state['omitAllocatedSwitch']
+        assert state['s']['omit_allocated_passives'] is omit
+        assert state['plannedPathSwitch'] == [str(highlight).lower(),visible],state['plannedPathSwitch']
+        assert state['s']['highlight_poe2_planned_path'] is highlight
+        assert state['plannedPathPreference'] == saved
     return check
 
 tooltip_checks += [
     ("Config offers four individually reachable passive tooltip switches",OPEN_CONFIG,tooltip_options([True,False,True,True])),
-    ("PoE2 keeps every planned passive in the native guide by default","",native_passive_filter(False)),
+    ("PoE2 uses its full native guide by default","",poe2_guide_options()),
+    ("OverExile highlights can accompany the full native guide",
+     "document.querySelector('[data-overexile-highlight-planned-path]').click()",poe2_guide_options(highlight=True,saved="true")),
     ("the native guide filter publishes and saves its independent setting",
-     "document.querySelector('[data-overexile-omit-allocated]').click()",native_passive_filter(True)),
-    ("PoE1 has no native guide filtering switch",
-     "history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');",native_passive_filter(False,False)),
-    ("returning to PoE2 restores the saved native guide setting",
-     "history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');",native_passive_filter(True)),
+     "document.querySelector('[data-overexile-omit-allocated]').click()",poe2_guide_options(highlight=True,omit=True,saved="true")),
+    ("PoE1 hides both PoE2 guide switches",
+     "history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');",poe2_guide_options(visible=False,saved="true")),
+    ("returning to PoE2 restores both guide settings",
+     "history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');",poe2_guide_options(highlight=True,omit=True,saved="true")),
+    ("turning off the colored path keeps the native filter enabled",
+     "document.querySelector('[data-overexile-highlight-planned-path]').click()",poe2_guide_options(omit=True,saved="false")),
     ("turning off the native guide filter restores the full export",
-     "document.querySelector('[data-overexile-omit-allocated]').click()",native_passive_filter(False)),
+     "document.querySelector('[data-overexile-omit-allocated]').click()",poe2_guide_options(saved="false")),
+    ("a highlight preference changed in another window updates the current overlay",
+     "localStorage.setItem('overexile:poe2:highlight-planned-path','true');"
+     "dispatchEvent(new StorageEvent('storage',{key:'overexile:poe2:highlight-planned-path'}))",
+     poe2_guide_options(highlight=True,saved="true")),
+    ("removing the saved preference restores the default",
+     "localStorage.removeItem('overexile:poe2:highlight-planned-path');"
+     "dispatchEvent(new StorageEvent('storage',{key:'overexile:poe2:highlight-planned-path'}))",poe2_guide_options()),
     ("disabling allocated planned tooltips preserves the other categories",toggle_node_tip("allocated_planned"),tooltip_options([False,False,True,True])),
     ("enabling unallocated unplanned tooltips preserves the other categories",toggle_node_tip("unallocated_unplanned"),tooltip_options([False,True,True,True])),
     ("disabling the remaining tooltip categories updates the settings snapshot",
@@ -2462,7 +2486,7 @@ def ascendancy_guide_visible(state):
     guide=state["ascGuide"]
     assert state["actionResult"] is True and state["sectionVisible"] and guide["visible"],state
     assert "Fixture guide ascendancy" in guide["title"],state
-    assert "not matched" in guide["warning"].lower() and "reference" in guide["warning"].lower(),state
+    assert "open your ascendancy wheel" in guide["warning"].lower(),state
     assert guide["selected"]==2 and guide["paths"]==2,state
     assert "Planned small" in guide["nodeNames"] and "Planned notable" in guide["nodeNames"],state
     x,y,w,h=guide["rect"]
@@ -2506,6 +2530,35 @@ ascendancy_guide_checks=[
     ("restore linked fixture and close the reference",
      "localStorage.setItem('solved_exile_poe2_display_v1',window.oldAscDisplay);"+TREE_TOGGLE,
      toolbar_closed),
+]
+
+def wheel_visible(state):
+    wheel=state["wheel"]
+    assert state["actionResult"] and wheel["maps"]==2 and wheel["visible"], wheel
+    assert wheel["names"]==["Character wheel","Fixture guide ascendancy"],wheel
+    x,y,w,h=wheel["rect"]
+    assert covers(state["s"]["panel_rects"],x+w/2,y+h/2) and not covers(state["s"]["rects"],x+w/2,y+h/2),wheel
+    x,y,w,h=wheel["button"]
+    assert covers(state["s"]["rects"],x+w/2,y+h/2),wheel
+
+def wheel_chosen(state):
+    assert state["s"].get("wheel_choice")=={"session":"test.1","name":"Character variant"},state["s"]
+
+def wheel_hidden(state):
+    assert not state["wheel"]["visible"], state["wheel"]
+
+ascendancy_guide_checks += [
+    ("an expanded wheel displays character allocations and another guide side by side with click-through maps",
+     "const api=window.__overexile; const rev="+SEARCH_SNAPSHOT+".revision;"+
+     "api.setAscendancyGuide(window.fixtureAscendancyGuide,rev);"+
+     "window.wheelData={session:'test.1',x:.8,names:['Character wheel','Character variant'],diagram:{...window.fixtureAscendancyGuide,name:'Character wheel'}};"+
+     "window.actionResult=api.setObservedAscendancy(window.wheelData,rev)",wheel_visible),
+    ("shared wheel confirmation is scoped to the observed character tree",
+     "document.querySelectorAll('[data-overexile-wheel] button')[1].click()",wheel_chosen),
+    ("closing or moving the wheel clears both diagrams and their hit regions",
+     "window.__overexile.setObservedAscendancy(null)",wheel_hidden),
+    ("a delayed wheel from the previous revision cannot reopen the card",
+     "window.actionResult=window.__overexile.setObservedAscendancy(window.wheelData,0)",wheel_hidden),
 ]
 
 def assert_ascendancy_guide_hidden(state):
@@ -3475,7 +3528,8 @@ elif "--locale-only" in sys.argv:
     def localized(code, draft=None):
         def verify(state):
             assert state["s"]["locale"] == code, state["s"]["locale"]
-            labels = ["Reload OverExile", "Report bug", "Panel opacity"]
+            labels = ["Reload OverExile", "Report bug", "Panel opacity", "Highlight planned passives in PoE2",
+                      "Draw unallocated nodes and their paths in the Needs allocation color alongside the in-game guide."]
             expected = [OVERLAY_LOCALES.get(code, {}).get(key, key) for key in labels]
             assert state["languageLabels"] == expected, state["languageLabels"]
             if draft:
