@@ -209,7 +209,7 @@
     const implicit='[data-testid="tt-implicit-group"],.tt-implicit-group';
     for (const row of frame.querySelectorAll('.tt-body p.tt-line.text-rarity-magic,'+
         ':is('+explicit+','+implicit+') .tt-line')) {
-      if (row.closest('.tt-alt-only,[data-disabled-mod="true"]') ||
+      if (row.closest('.tt-alt-only,[data-disabled-mod="true"],[data-flask-display="active-buff"]') ||
           row.matches('[data-testid="tt-affix-tier"],[data-testid="tt-mirrored"],[data-testid="tt-corrupted"],[data-testid="tt-sanctified"]') ||
           row.querySelector('[data-disabled-mod="true"],[data-testid="mod-line-toggle"][aria-checked="false"]')) continue;
       // The whole row also contains the Δ inspect button, Alt roll ranges, and
@@ -224,7 +224,7 @@
       else if (row.closest('[data-mod-state="desecrated"],[data-desecrated="true"]')) kind='desecrated';
       else if (ink.includes('--mod-fractured')) kind='fractured';
       else if (row.closest(implicit)) kind='implicit';
-      else if (game==='poe2' && !row.closest(explicit) && ink.includes('--mod-crafted')) kind='rune';
+      else if (game==='poe2' && !row.closest(explicit) && ink.includes('--mod-crafted')) kind=/^Allocates /i.test(text)?'enchant':'rune';
       else if (ink.includes('--mod-crafted')) kind='crafted';
       else if (game==='poe1' && row.parentElement?.classList.contains('tt-body')) kind='implicit';
       lines.push([kind,text]);
@@ -235,22 +235,34 @@
 
   // The compact planner catalogue omits some searchable modifiers, including
   // bonded augments and granted skills. Keep their typed signatures for lookup.
-  function tradeStats(mods,lines,unmatched=[]) {
-    const key=text=>text.toLowerCase().replace(/[+]?\d+(?:\.\d+)?/g,'#').replace(/\+#/g,'#').replace(/\s+/g,' ').trim();
-    const index=new Map();
+  function tradeStats(mods,lines,unmatched=[],itemClass='') {
+    const key=text=>text.toLowerCase().replace(/\\n/g,' ').replace(/[+]?\d+(?:\.\d+)?/g,'#').replace(/\+#/g,'#').replace(/\s+/g,' ').trim();
+    const classes=itemClass==='Jewel'?['AnyJewel','BaseJewel','Jewel']:[itemClass];
+    const index=new Map(), byClass=new Map();
+    const add=(map,label,id)=>{
+      if (!map.has(label)) map.set(label,id);
+      else if (map.get(label)!==id) map.set(label,null);
+    };
     for (const mod of mods || []) {
       const text=mod?.t??mod?.text;
-      if (typeof text!=='string' || mod.option || !/^(explicit|implicit|rune|skill|enchant|crafted|fractured|desecrated)\.[a-z0-9_]+$/.test(mod.id)) continue;
+      if (typeof text!=='string' || mod.option || !/^(explicit|implicit|rune|skill|enchant|crafted|fractured|desecrated)\.[a-z0-9_]+(?:\|[0-9]{1,10})?$/.test(mod.id)) continue;
       const label=mod.id.split('.')[0]+' '+key(text);
-      if (!index.has(label)) index.set(label,mod.id);
-      else if (index.get(label)!==mod.id) index.set(label,null);
+      add(index,label,mod.id);
+      if (classes.some(kind=>Object.hasOwn(mod.c||{},kind))) add(byClass,label,mod.id);
     }
     const stats=new Map();
     for (const [kind,line] of lines) {
-      const template=key(line), id=index.get(kind+' '+template);
+      let template=key(line), reduced=false;
+      if (itemClass==='Flask' && template==='#% increased charges') template='#% increased maximum charges';
+      if (itemClass==='Flask' && template==='#% reduced charges per use') {
+        template='#% increased charges per use';reduced=true;
+      }
+      if (itemClass==='Charm') template=template.replace('gain a charges when','gain a charge when');
+      if (template==='has # charm slots') template='has # charm slot';
+      const label=kind+' '+template, id=byClass.has(label)?byClass.get(label):index.get(label);
       const numbers=line.match(/[+-]?\d+(?:\.\d+)?/g)||[];
       const min=numbers.length===1?Number(numbers[0]):0;
-      const roll=min>0 && min<=100000 ? {value:{min}} : {};
+      const roll=min>0 && min<=100000 ? {value:reduced?{max:-min}:{min}} : {};
       if (!id) { unmatched.push({kind,template,...roll});continue; }
       if (stats.has(id)) continue;
       stats.set(id,{id,...roll});
@@ -4486,6 +4498,72 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     }
   }
 
+  // Items in different loadouts can share a name. Use the inspector's stash
+  // ID or the item ID attached to its equipped slot before reading a recipe.
+  function inspectedItemSource(card,title) {
+    const action=card.querySelector('[data-testid^="items-text-stash-delete-"],[data-testid^="items-text-unequip-"]')?.dataset.testid||'';
+    const slot=action.match(/^items-text-unequip-(.+)$/)?.[1];
+    let id=Number(action.match(/^items-text-stash-delete-(\d+)$/)?.[1]);
+    if (slot) {
+      const equipped=doc.querySelector('[data-item-id][data-drop-slot="'+win.CSS.escape(slot)+'"]');
+      id=Number(equipped?.dataset.itemId);
+      if (!id) {
+        const linked=doc.querySelectorAll('[data-testid^="items-text-stash-slot-"][data-same-item="true"]');
+        if (linked.length===1) id=Number(linked[0].dataset.testid.match(/^items-text-stash-slot-(\d+)$/)?.[1]);
+      }
+    }
+    if (!Number.isSafeInteger(id)||id<1) return [];
+    const prefix=realmPrefix(win.location.pathname,'poe2');
+    const tab=win.sessionStorage,store=tab.getItem(prefix+'model_v1')!==null?tab:storage();
+    const model=parseModel(store?.getItem(prefix+'model_v1')),display=parseDisplay(store?.getItem(prefix+'display_v1'));
+    if (!matchesCalculation('poe2',model,display)) return [];
+    const items=model.meta?.meta?.poe2_items;
+    if (!Array.isArray(items)) return [];
+    const raw=items.find(row=>row?.[0]===id)?.[1];
+    if (typeof raw!=='string'||raw.length>32768) return [];
+    const rows=raw.split(/\r?\n/);
+    return rows[1]===title?rows.slice(0,128):[];
+  }
+
+  async function storedTradeLines(source,category) {
+    const recipe=category==='Jewel'&&source.includes('Crafted: true')?source.flatMap(line=>{
+      const match=/^(?:Prefix|Suffix):\s*(?:\{[^}]*\})*([A-Za-z0-9_]+)\s*$/.exec(line);
+      return match && match[1]!=='None'?[match[1]]:[];
+    }):[];
+    const runes=source.flatMap(line=>/^Rune(?: ID)?: (.+)$/.exec(line)?.slice(1)||[]);
+    const result=[];
+    if (recipe.length) {
+      const mods=await tradeCatalogue('/poe2-data/client-data/mods-jewel.json');
+      for (const affix of recipe) {
+        const entry=Array.isArray(mods)&&mods.find(m=>m.id===affix);
+        if (!entry?.stat_lines?.length) throw Error('Could not load the selected jewel modifiers. Please retry.');
+        for (const line of entry.stat_lines) result.push(['explicit',line.replace(/\(-?\d+(?:\.\d+)?\s*-\s*-?\d+(?:\.\d+)?\)/g,'#')]);
+      }
+    }
+    if (runes.length) {
+      const augments=await tradeCatalogue('/poe2-data/client-data/augments.json');
+      if (!Array.isArray(augments)) throw Error('Could not load socketed augment modifiers. Please retry.');
+      const slot=category.toLowerCase(), slots=[slot];
+      if (['gloves','boots','helmet','armour','shield'].includes(slot)) {
+        if (slot==='armour') slots.unshift('body armour');
+        slots.push('armour');
+      } else if (['wand','staff'].includes(slot)) slots.push('wand or staff');
+      else if (['axe','bow','claw','crossbow','dagger','flail','mace','quarterstaff','spear','sword'].includes(slot)) slots.push('martial weapon');
+      slots.push('all');
+      const key=s=>s.toLowerCase().replace(/['’]/g,'');
+      const seen=new Set();
+      for (const rune of runes) {
+        const entries=augments.filter(m=>m?.id===rune||(typeof m?.name==='string'&&key(m.name)===key(rune)));
+        const match=slots.map(s=>entries.find(m=>m.slot===s)).find(Boolean);
+        if (!match?.lines?.length) throw Error('Could not match a socketed augment to this item.');
+        if (seen.has(match.id)) continue;
+        seen.add(match.id);
+        for (const line of match.lines) result.push(['rune',line]);
+      }
+    }
+    return result;
+  }
+
   async function searchItemTrade(event) {
     if (!event.isTrusted || !liveRoute()) return;
     const button=event.currentTarget,card=button.closest('[data-testid="inspector-item"]');
@@ -4502,6 +4580,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const league=tradeLeague(storage(),game,select?.value);
     try {
       if (!['normal','magic','rare','unique','uniquefoil'].includes(rarity)) throw Error('Trade does not support this item rarity.');
+      const category=frame.querySelector('[data-testid="tooltip-item-class"]')?.textContent.split(':')[0].trim().split(/\s+/).pop()||'';
+      if (game==='poe2'&&!lines.length) lines.push(...await storedTradeLines(inspectedItemSource(card,title),category));
       const [catalog,bases]=await Promise.all([
         !lines.length?null:tradeCatalogue(game==='poe1'?'/client-data/trade-stats-poe1.json':'/client-data/trade-query-mods-poe2.json'),
         !base&&rarity==='magic'?tradeCatalogue((game==='poe2'?'/poe2-data':'')+'/client-data/base-items.json'):null
@@ -4513,7 +4593,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         if (!base) throw Error('Could not identify the base type of this magic item.');
       }
       if (game!==selectedGame || !button.isConnected) { tradeFinished(id,null);return; }
-      const unmatched=[], stats=tradeStats(catalog?.entries??catalog?.mods,lines,unmatched);
+      const unmatched=[], stats=tradeStats(catalog?.entries??catalog?.mods,lines,unmatched,category);
       const item={base:base||(!unique?title:''),name:unique?title:null,rarity,league,stats,unmatched};
       tradeTimeout=win.setTimeout(()=>tradeFinished(id,'Trade took too long to open. Try again.'),45000);
       if (!post({type:'item-trade',request:id,game,item})) throw Error('Could not reach OverExile. Try again.');

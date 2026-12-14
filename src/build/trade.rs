@@ -30,19 +30,21 @@ pub struct ItemSearch {
 pub struct Stat {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub value: Option<Minimum>,
+    pub value: Option<Roll>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Minimum {
-    pub min: f64,
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Roll {
+    Minimum { min: f64 },
+    Maximum { max: f64 },
 }
 
 #[derive(Clone, Debug, Deserialize)]
 struct UnmatchedStat {
     kind: String,
     template: String,
-    value: Option<Minimum>,
+    value: Option<Roll>,
 }
 
 fn trade_kind(kind: &str) -> bool {
@@ -61,16 +63,29 @@ fn trade_kind(kind: &str) -> bool {
 
 fn valid_stat(id: &str) -> bool {
     id.split_once('.').is_some_and(|(kind, key)| {
+        // The trade catalogue identifies individual anoints and Mage's
+        // Legacies with a numeric option after the base stat identifier.
+        let (key, option) = key
+            .split_once('|')
+            .map_or((key, None), |(key, n)| (key, Some(n)));
         trade_kind(kind)
             && !key.is_empty()
             && key.len() <= 80
             && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            && option.is_none_or(|n| {
+                !n.is_empty() && n.len() <= 10 && n.bytes().all(|c| c.is_ascii_digit())
+            })
     })
 }
 
-fn valid_roll(roll: &Option<Minimum>) -> bool {
-    roll.as_ref()
-        .is_none_or(|v| v.min.is_finite() && v.min.abs() <= 100000.)
+fn valid_roll(roll: &Option<Roll>) -> bool {
+    roll.as_ref().is_none_or(|v| {
+        let value = match v {
+            Roll::Minimum { min } => min,
+            Roll::Maximum { max } => max,
+        };
+        value.is_finite() && value.abs() <= 100000.
+    })
 }
 
 // Path of Building distributes the full public trade catalogue. Read only its
@@ -342,6 +357,29 @@ mod tests {
     }
 
     #[test]
+    fn trade_accepts_catalogue_option_ids_and_signed_roll_limits() {
+        let mut item: ItemSearch=serde_json::from_value(json!({
+            "base":"Utility Belt","rarity":"rare","league":"Standard",
+            "stats":[{"id":"explicit.stat_264262054|6"},{"id":"explicit.stat_388617051","value":{"max":-21}}]
+        })).unwrap();
+        assert!(item.valid());
+        let url = item.url(Game::Poe1).unwrap();
+        let q: Value = serde_json::from_str(&url.query_pairs().next().unwrap().1).unwrap();
+        assert_eq!(
+            q["query"]["stats"][0]["filters"][1]["value"],
+            json!({"max":-21.})
+        );
+        for bad in [
+            "explicit.stat_1|",
+            "explicit.stat_1|n",
+            "explicit.stat_1|2|3",
+        ] {
+            item.stats[0].id = bad.into();
+            assert!(!item.valid());
+        }
+    }
+
+    #[test]
     fn season_prefers_the_current_public_softcore_economy() {
         let index = json!({"oldEconomyLeagues":[{"name":"Old"}],"economyLeagues":[{"name":"Standard"},
             {"name":"Private","isPrivate":true},{"name":"Hardcore Foo"},{"name":"Foo"}]});
@@ -363,14 +401,10 @@ mod tests {
         "#;
         let stats = item.resolved_stats(&index_trade_export(catalogue)).unwrap();
         assert_eq!(stats.len(), 4);
-        assert_eq!(
-            (&*stats[2].id, stats[2].value.as_ref().unwrap().min),
-            ("rune.stat_2430860292", 60.)
-        );
-        assert_eq!(
-            (&*stats[3].id, stats[3].value.as_ref().unwrap().min),
-            ("skill.sigil_of_power", 18.)
-        );
+        assert_eq!(stats[2].id, "rune.stat_2430860292");
+        assert_eq!(stats[2].value, Some(Roll::Minimum { min: 60. }));
+        assert_eq!(stats[3].id, "skill.sigil_of_power");
+        assert_eq!(stats[3].value, Some(Roll::Minimum { min: 18. }));
         let missing: ItemSearch =
             serde_json::from_value(json!({"base":"Chiming Staff","rarity":"rare",
             "unmatched":[{"kind":"explicit","template":"missing from catalogue"}]}))

@@ -3455,6 +3455,12 @@ def unique_trade(state):
     assert item["unmatched"] == [], item
 
 
+def recipe_trade(state):
+    item = state["tradeItem"]
+    assert item["base"] == "Sapphire" and item["unmatched"] == [], item
+    assert item["stats"] == [{"id": "explicit.stat_1782086450"}], item
+
+
 trade_checks = [
     ("mount the current Solved Exile Chiming Staff inspector", """
      history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');window.__overexile.setMode('planner');
@@ -3469,7 +3475,10 @@ trade_checks = [
        ['implicit.stat_3299347043','+# to maximum Life'],
        ['explicit.stat_2250533757','#% increased Movement Speed'],
      ]);
-     window.fetch=async()=>new Response(JSON.stringify({mods:catalogue.map(([id,t])=>({id,t}))}));
+     catalogue.push(['explicit.stat_1782086450','#% faster start of Energy Shield Recharge']);
+     window.fetch=async url=>new Response(JSON.stringify(String(url).endsWith('/mods-jewel.json')?
+       [{id:'JewelEnergyShieldDelay',stat_lines:['(10-15)% faster start of Energy Shield Recharge']}]:
+       {mods:catalogue.map(([id,t])=>({id,t}))}));
      card.innerHTML='<div data-rarity="rare"><p class="tt-title">Chiming Staff</p><div class="tt-body"><div data-testid="tt-explicit-lines">'+
        mods.map(([,,text])=>'<p class="tt-line text-rarity-magic"><span class="se-mod-inspectable-text">'+text+
        '</span><button data-testid="mod-line-hotspot">Δ</button></p>').join('')+
@@ -3488,6 +3497,35 @@ trade_checks = [
        '<p class="tt-line"><button data-testid="mod-line-toggle" aria-checked="false">91% increased chance to Shock</button></p></div></div>';
      card.querySelector('[data-overexile-item-trade]').focus();""", lambda s: None),
     ("Trade uses the new item, includes implicit and unique rolls, and skips disabled modifiers", "@button-enter", unique_trade),
+    ("inspect the second of two same-name Sapphire recipes", r"""
+     const request=window.messages.filter(m=>m.type==='item-trade').at(-1).request;
+     window.__overexile.tradeFinished(request,null);
+     const card=document.getElementById('trade-test-inspector'),frame=card.querySelector('[data-rarity]');
+     const model={v:1,game:'poe2',token:'fixture',item_view:'fixture',meta:{meta:{poe2_items:[
+       [1,'Rarity: RARE\nSapphire\nSapphire\nCrafted: true\nPrefix: {range:0.5}None\nImplicits: 0'],
+       [2,'Rarity: RARE\nSapphire\nSapphire\nCrafted: true\nPrefix: {range:0.5}JewelEnergyShieldDelay\nImplicits: 0']]}}};
+     sessionStorage.setItem('solved_exile_poe2_model_v1',JSON.stringify(model));
+     sessionStorage.setItem('solved_exile_poe2_display_v1',JSON.stringify({v:1,token:'fixture',item_view:'fixture',shown:{view:{reply:'view'}}}));
+     frame.dataset.rarity='rare';frame.innerHTML='<p class="tt-title">Sapphire</p><div class="tt-body"><p data-testid="tooltip-item-class">Jewel</p></div>';
+     const action=document.createElement('button');action.dataset.testid='items-text-stash-delete-2';card.append(action);
+     card.querySelector('[data-overexile-item-trade]').focus();""", lambda s: None),
+    ("Trade resolves only the selected jewel's declared recipe", "@button-enter", recipe_trade),
+    ("move the selected recipe into an equipped socket", """
+     const request=window.messages.filter(m=>m.type==='item-trade').at(-1).request;
+     window.__overexile.tradeFinished(request,null);
+     const card=document.getElementById('trade-test-inspector');
+     card.querySelector('[data-testid="items-text-stash-delete-2"]').dataset.testid='items-text-unequip-Socket 7960';
+     const row=document.createElement('div');row.dataset.dropSlot='Socket 7960';row.dataset.itemId='2';
+     document.body.append(row);
+     card.querySelector('[data-overexile-item-trade]').focus();""", lambda s: None),
+    ("Trade finds the same recipe in the equipped item row", "@button-enter", recipe_trade),
+    ("switch to an equipment layout that marks the matching stash row", """
+     const request=window.messages.filter(m=>m.type==='item-trade').at(-1).request;
+     window.__overexile.tradeFinished(request,null);
+     const row=document.querySelector('[data-drop-slot="Socket 7960"]');delete row.dataset.itemId;
+     row.dataset.testid='items-text-stash-slot-2';row.dataset.sameItem='true';
+     document.querySelector('#trade-test-inspector [data-overexile-item-trade]').focus();""", lambda s: None),
+    ("Trade recovers the exact item from its linked stash row", "@button-enter", recipe_trade),
 ]
 
 if "--current-toolbar-only" in sys.argv:
