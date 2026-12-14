@@ -1,4 +1,5 @@
 use crate::game::Game;
+pub mod ascendancy;
 mod panels;
 mod titles;
 pub use panels::{
@@ -206,15 +207,19 @@ impl FeatureImage {
     }
 
     fn points_mode(&self, game_ui: bool, dense: bool) -> Vec<Point> {
-        let w = self.width;
-        let h = self.height;
-        let mut scores = vec![0.0f32; w * h];
-        let mut radii = vec![0u8; w * h];
-        let radii_to_check: &[i32] = if dense {
+        let radii: &[i32] = if dense {
             &[1, 2, 3, 4, 5, 7, 10, 14]
         } else {
             &RADII
         };
+        self.points_at_radii(game_ui, dense, radii)
+    }
+
+    fn points_at_radii(&self, game_ui: bool, dense: bool, radii_to_check: &[i32]) -> Vec<Point> {
+        let w = self.width;
+        let h = self.height;
+        let mut scores = vec![0.0f32; w * h];
+        let mut radii = vec![0u8; w * h];
         for &rad in radii_to_check {
             let outer_radius = rad as f64 + (rad as f64 * 0.30).max(1.5);
             let pad = outer_radius.ceil() as usize;

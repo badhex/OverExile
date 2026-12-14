@@ -196,7 +196,7 @@ impl Helper {
     }
     fn clear_projection(&mut self) -> Result<()> {
         self.script(
-            "window.__overexile?.setProjection(null);window.__overexile?.setPlanTargets([])".into(),
+            "window.__overexile?.setProjection(null);window.__overexile?.setPlanTargets([]);window.__overexile?.setObservedAscendancy?.(null)".into(),
         )?;
         if std::env::var_os("OVEREXILE_DISABLE_PROJECTION").is_none() {
             self.send(json!({"cmd":"projection","projection":Value::Null,"generation":0}))?;
@@ -1055,13 +1055,14 @@ pub(super) fn run(
             status = next_status.to_owned();
         }
         let state = format!(
-            "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} guide={:?} power={} scoring={} build={}",
+            "game={} tree={} focused={} overlay={} page={} registration={} ascendancy_nodes={} mode={:?} panel={:?} guide={:?} power={} scoring={} build={}",
             frame.target.is_some(),
             frame.tree,
             game_focused,
             visible,
             ready,
             frame.registration.is_some(),
+            frame.ascendancy.as_ref().map_or(0, |w|w.nodes.len()),
             snapshot.as_ref().map(|s| s.mode),
             frame.game_panel.map(|p| p.kind),
             snapshot.as_ref().and_then(|s| s.game_panel),

@@ -258,6 +258,7 @@ capture = """(() => {
  const options=document.querySelector('[data-overexile-control]');
  const status=document.querySelector('[data-overexile-status]');
  const ascGuide=document.querySelector('[data-overexile-ascendancy-guide]');
+ const wheel=document.querySelector('[data-overexile-wheel]');
  const cameraProgress=document.querySelector('[data-overexile-camera-progress]');
  const treeTools=document.querySelector('[data-tree-hud-tools-col]');
  const treeLeftHud=document.querySelector('[data-testid=tree-hud-topleft]');
@@ -409,6 +410,8 @@ capture = """(() => {
    currentConfigLinks:[...document.querySelectorAll('[data-testid=config-section-index] > [aria-current=true]')].map(e=>e.textContent),
    currentConfigCards:[...document.querySelectorAll('[data-testid=config-chapter] > [data-section-active=true]')].map(e=>e.id||e.dataset.browseAnchor),
    statusText:status?.textContent,statusTitle:status?.title,statusVisible:realVisible(status),versionTitle:versionButton?.title,
+   wheel:{visible:realVisible(wheel),names:[...(wheel?.querySelectorAll('section > div')||[])].map(n=>n.textContent),
+     maps:wheel?.querySelectorAll('svg').length||0,rect:r(wheel?.querySelector('svg')),button:r(wheel?.querySelector('button'))},
    ascGuide:{visible:realVisible(ascGuide),rect:r(ascGuide),
      title:ascGuide?.querySelector('summary')?.textContent,
      warning:ascGuide?.querySelector('[data-overexile-ascendancy-warning]')?.textContent,
@@ -2483,7 +2486,7 @@ def ascendancy_guide_visible(state):
     guide=state["ascGuide"]
     assert state["actionResult"] is True and state["sectionVisible"] and guide["visible"],state
     assert "Fixture guide ascendancy" in guide["title"],state
-    assert "not matched" in guide["warning"].lower() and "reference" in guide["warning"].lower(),state
+    assert "open your ascendancy wheel" in guide["warning"].lower(),state
     assert guide["selected"]==2 and guide["paths"]==2,state
     assert "Planned small" in guide["nodeNames"] and "Planned notable" in guide["nodeNames"],state
     x,y,w,h=guide["rect"]
@@ -2527,6 +2530,35 @@ ascendancy_guide_checks=[
     ("restore linked fixture and close the reference",
      "localStorage.setItem('solved_exile_poe2_display_v1',window.oldAscDisplay);"+TREE_TOGGLE,
      toolbar_closed),
+]
+
+def wheel_visible(state):
+    wheel=state["wheel"]
+    assert state["actionResult"] and wheel["maps"]==2 and wheel["visible"], wheel
+    assert wheel["names"]==["Character wheel","Fixture guide ascendancy"],wheel
+    x,y,w,h=wheel["rect"]
+    assert covers(state["s"]["panel_rects"],x+w/2,y+h/2) and not covers(state["s"]["rects"],x+w/2,y+h/2),wheel
+    x,y,w,h=wheel["button"]
+    assert covers(state["s"]["rects"],x+w/2,y+h/2),wheel
+
+def wheel_chosen(state):
+    assert state["s"].get("wheel_choice")=={"session":"test.1","name":"Character variant"},state["s"]
+
+def wheel_hidden(state):
+    assert not state["wheel"]["visible"], state["wheel"]
+
+ascendancy_guide_checks += [
+    ("an expanded wheel displays character allocations and another guide side by side with click-through maps",
+     "const api=window.__overexile; const rev="+SEARCH_SNAPSHOT+".revision;"+
+     "api.setAscendancyGuide(window.fixtureAscendancyGuide,rev);"+
+     "window.wheelData={session:'test.1',x:.8,names:['Character wheel','Character variant'],diagram:{...window.fixtureAscendancyGuide,name:'Character wheel'}};"+
+     "window.actionResult=api.setObservedAscendancy(window.wheelData,rev)",wheel_visible),
+    ("shared wheel confirmation is scoped to the observed character tree",
+     "document.querySelectorAll('[data-overexile-wheel] button')[1].click()",wheel_chosen),
+    ("closing or moving the wheel clears both diagrams and their hit regions",
+     "window.__overexile.setObservedAscendancy(null)",wheel_hidden),
+    ("a delayed wheel from the previous revision cannot reopen the card",
+     "window.actionResult=window.__overexile.setObservedAscendancy(window.wheelData,0)",wheel_hidden),
 ]
 
 def assert_ascendancy_guide_hidden(state):

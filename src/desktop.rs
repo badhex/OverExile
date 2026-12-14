@@ -208,6 +208,7 @@ struct FrameUpdate {
     tooltip_node: Option<VisibleNode>,
     registration: Option<Registration>,
     nodes: Vec<VisibleNode>,
+    ascendancy: Option<Arc<vision::ascendancy::ObservedWheel>>,
     guide_evidence: Option<Arc<GuideEvidence>>,
     // Confirmed allocation endpoints retained beyond the visible icon
     // area. They are comparison geometry only, never input targets.
@@ -234,6 +235,7 @@ impl FrameUpdate {
             tooltip_node: None,
             registration: None,
             nodes: Vec::new(),
+            ascendancy: None,
             guide_evidence: None,
             known_endpoints: Vec::new(),
             active_links: BTreeSet::new(),
@@ -241,8 +243,16 @@ impl FrameUpdate {
         }
     }
 
+    fn wheel_graph<'a>(&'a self, planner: &'a TreeGraph) -> &'a TreeGraph {
+        self.guide_evidence
+            .as_ref()
+            .and_then(|e| e.alternate_layout.as_deref())
+            .unwrap_or(planner)
+    }
+
     fn clear_tree_geometry(&mut self) {
         self.registration = None;
+        self.ascendancy = None;
         self.nodes.clear();
         self.guide_evidence = None;
         self.known_endpoints.clear();
@@ -990,6 +1000,7 @@ fn start_capture(
         let mut tracker = None::<vision::QuickTracker>;
         let mut previous = None;
         let mut previous_target = None;
+        let mut wheel_anchor = None;
         let mut presented_tree = None;
         let mut cached_tree: Option<(FrameUpdate, Arc<image::RgbImage>)> = None;
         let mut screens = ScreenHistory::new(game);
@@ -1018,6 +1029,7 @@ fn start_capture(
             if requested != generation {
                 generation = requested;
                 (positions, comparison) = workers(&geometry);
+                wheel_anchor = None;
                 previous = None;
                 tracker = None;
             }
@@ -1069,6 +1081,7 @@ fn start_capture(
                         tracker = None;
                         previous = None;
                         comparison.reset();
+                        wheel_anchor = None;
                         previous_target = Some(expected);
                     }
                     if capture.is_none() {
@@ -1146,6 +1159,16 @@ fn start_capture(
                     update.tooltip_node = update.tooltip_pointer.and_then(|p| {
                         comparison.poe2_tooltip_node(&image, &geometry.world, &reg, surface, p)
                     });
+                    update.ascendancy = geometry.graph.as_ref().and_then(|graph| {
+                        vision::ascendancy::observe(
+                            &image,
+                            update.wheel_graph(graph),
+                            reg,
+                            surface,
+                            &mut wheel_anchor,
+                        )
+                        .map(Arc::new)
+                    });
                     update.registration = Some(reg);
                 } else {
                     comparison.camera_lost(now);
@@ -1172,6 +1195,7 @@ fn start_capture(
                 previous_target = None;
             }
             if !frame.tree {
+                wheel_anchor = None;
                 presented_tree = None;
                 tracker = None;
                 comparison.reset();
@@ -1488,7 +1512,7 @@ fn set_status(view: &WebView, status: &str) {
 }
 fn clear_projection(view: &WebView) {
     let _ = view.evaluate_script(
-        "window.__overexile?.setProjection(null);window.__overexile?.setPlanTargets([])",
+        "window.__overexile?.setProjection(null);window.__overexile?.setPlanTargets([]);window.__overexile?.setObservedAscendancy?.(null)",
     );
 }
 fn invalidate_planning(view: &WebView, planning: &mut PlanningState, snapshot: Option<&Snapshot>) {
@@ -2377,13 +2401,14 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                         last_regions = regions;
                     }
                     let log = format!(
-                        "game={} tree={} focused={} overlay={} page={} registration={} mode={:?} panel={:?} guide={:?} build={}",
+                        "game={} tree={} focused={} overlay={} page={} registration={} ascendancy_nodes={} mode={:?} panel={:?} guide={:?} build={}",
                         frame.target.is_some(),
                         frame.tree,
                         game_focused,
                         visible,
                         page_ready,
                         frame.registration.is_some(),
+            frame.ascendancy.as_ref().map_or(0, |w|w.nodes.len()),
                         snapshot.as_ref().map(|s|s.mode),
                         frame.game_panel.map(|p| p.kind),
                         snapshot.as_ref().and_then(|s| s.game_panel),

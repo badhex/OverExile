@@ -837,8 +837,9 @@
     for (const node of data.nodes) {
       if (!node||!coordinate(node.x)||!coordinate(node.y)||
           typeof node.selected!=='boolean'||typeof node.start!=='boolean'||typeof node.notable!=='boolean'||
-          typeof node.name!=='string') return null;
-      nodes.push({x:node.x,y:node.y,name:boundedText(node.name,160),selected:node.selected,start:node.start,notable:node.notable});
+          typeof node.name!=='string'||(node.observed!==undefined&&typeof node.observed!=='boolean')) return null;
+      nodes.push({x:node.x,y:node.y,name:boundedText(node.name,160),selected:node.selected,start:node.start,notable:node.notable,
+        ...(node.observed===undefined?{}:{observed:node.observed})});
     }
     const paths=[];
     for (const path of data.paths) {
@@ -1297,6 +1298,19 @@ html[data-oe-panel-mask] body { mask: var(--oe-panel-mask) !important; }
 [data-overexile-rgb] label span { width: 42px; }
 [data-overexile-rgb] input { flex: 1; min-width: 0; }
 [data-overexile-control] button:disabled { opacity: .55; cursor: default !important; }
+[data-overexile-wheel] {
+  position:fixed !important; z-index:10000; display:grid; grid-auto-columns:minmax(0,1fr);
+  gap:6px 10px; padding:8px; box-sizing:border-box; pointer-events:none !important;
+  background:var(--se-surface-raised,#171a21); border:1px solid var(--border-card,#434954);
+  color:var(--se-ink-2,#d7dbe3); font:12px/1.3 system-ui,sans-serif;
+  opacity:var(--oe-projection-opacity,1);
+}
+[data-overexile-wheel] section {grid-row:1;min-width:0;overflow-wrap:anywhere;}
+[data-overexile-wheel] strong {display:block;font-size:11px;}
+[data-overexile-wheel] svg {display:block;width:100%;height:78px;}
+[data-overexile-wheel] .oe-wheel-choices {grid-column:1/-1;}
+[data-overexile-wheel] button {pointer-events:auto;margin:3px 4px 0 0;font:inherit;}
+[data-overexile-wheel] button[aria-pressed="true"] {outline:1px solid var(--se-ink-2,#d7dbe3);}
 [data-overexile-ascendancy-guide] {
   box-sizing: border-box !important; flex: 0 0 100% !important; min-width: 0 !important;
   padding-top: 7px !important; margin: 0 !important;
@@ -1562,6 +1576,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   for (const option of poe2GuideOptions) option.enabled=readOptIn(option.key);
   const nodeTooltipSwitches = new Map();
   let nodeTooltips = readNodeTooltips(selectedGame);
+  let wheelCard, observedWheel=null, wheelChoice=null, wheelPaint='';
   let ascendancyGuideSection, ascendancyGuide=null, ascendancyGuidePlanKey='', currentAscendancyPlanKey='';
   let showAllocated = readOptIn(SHOW_ALLOCATED_PREF);
   let nativeStatus = 'Waiting for linked build…';
@@ -3202,6 +3217,108 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return element;
   }
 
+  function ascendancyMap(guide,highlight,label,planned) {
+    const map=svg('svg',{viewBox:'0 0 100 100',role:'img','aria-label':label});
+    for (const path of guide.paths) {
+      map.append(svg('polyline',{
+        points:path.points.map(p=>p.map(v=>(v*100).toFixed(3)).join(',')).join(' '),
+        fill:'none',stroke:path.selected?highlight:'currentColor',
+        'stroke-width':path.selected?1.4:.65,opacity:path.selected?1:.35,
+        'stroke-linecap':'round','stroke-linejoin':'round'
+      }));
+    }
+    for (const node of guide.nodes) {
+      const radius=node.start?2.7:node.notable?2.8:1.65;
+      const marker=svg('circle',{
+        cx:node.x*100,cy:node.y*100,r:radius,
+        fill:node.selected?highlight:'var(--se-surface-solid, Canvas)',
+        stroke:node.selected?highlight:'currentColor',
+        'stroke-width':node.selected?1.1:.55,opacity:node.observed===false ? .35 : (node.selected||node.start?1:.62),
+        ...(node.observed===false?{'stroke-dasharray':'1 .8'}:{}),
+        'data-overexile-ascendancy-node':'','data-selected':node.selected,
+      });
+      const title=svg('title');
+      const name=node.name||t('Passive');
+      title.textContent=node.selected&&planned?t('{name} — planned',{name}):name;
+      marker.append(title);map.append(marker);
+    }
+    return map;
+  }
+
+  function setObservedAscendancy(data,sourceRevision) {
+    if (data==null) {
+      if (observedWheel) { observedWheel=null; wheelCard?.remove(); wheelPaint=''; schedule(); }
+      return true;
+    }
+    update();
+    if (sourceRevision!==revision || effectiveMode!=='game' || !Number.isFinite(data.x) ||
+        data.x<0 || data.x>1 || typeof data.session!=='string' || data.session.length>96 ||
+        !Array.isArray(data.names) || !data.names.length || data.names.length>12 ||
+        data.names.some(s=>typeof s!=='string'||!s.length||s.length>160)) return false;
+    const diagram=normalizeAscendancyGuide(data.diagram);
+    if (!diagram) return false;
+    observedWheel={diagram,names:data.names,session:data.session,x:data.x,revision:sourceRevision,
+      tooltip:Array.isArray(data.tooltip)&&data.tooltip.length===4&&data.tooltip.every(Number.isFinite)?data.tooltip:null};
+    if (wheelChoice && wheelChoice.session!==data.session) wheelChoice=null;
+    schedule();
+    return true;
+  }
+
+  function positionAscendancyCard(mode,centre,viewport,nodeTip) {
+    const wheel=observedWheel;
+    if (!wheel || mode!=='game' || cameraSync || !centre || centre.width<155 ||
+        wheel.revision!==revision || opacity.projection===0) {
+      if (wheelCard?.isConnected) wheelCard.remove();
+      return null;
+    }
+    if (!wheelCard) {
+      wheelCard=doc.createElement('aside');
+      wheelCard.setAttribute('data-overexile-wheel','');
+    }
+    const paint=JSON.stringify([wheel.diagram,ascendancyGuide,wheel.names,wheel.session,wheelChoice,highlightColors,i18n.locale]);
+    if (paint!==wheelPaint) {
+      wheelPaint=paint;
+      const column=(title,diagram,color,planned)=>{
+        const section=doc.createElement('section'), heading=doc.createElement('strong'), name=doc.createElement('div');
+        heading.textContent=title; name.textContent=diagram.name;
+        section.append(heading,name,ascendancyMap(diagram,color,title,planned));
+        return section;
+      };
+      wheelCard.replaceChildren(column(t('In-game ascendancy'),wheel.diagram,highlightColors.completed,false));
+      if (ascendancyGuide) wheelCard.append(column(t('Guide ascendancy'),ascendancyGuide,highlightColors.missing,true));
+      if (wheel.names.length>1) {
+        const choices=doc.createElement('div'), prompt=doc.createElement('div');
+        choices.className='oe-wheel-choices'; prompt.textContent=t('Shared wheel. Select your ascendancy.');
+        choices.append(prompt);
+        for (const name of wheel.names) {
+          const button=doc.createElement('button');
+          button.type='button';button.textContent=name;
+          button.setAttribute('aria-pressed',String(wheelChoice?.session===wheel.session&&wheelChoice.name===name));
+          button.addEventListener('click',()=>{
+            wheelChoice=wheelChoice?.session===wheel.session&&wheelChoice.name===name?null:{session:wheel.session,name};
+            update();
+          });
+          choices.append(button);
+        }
+        wheelCard.append(choices);
+      }
+    }
+    if (!wheelCard.isConnected) doc.body.append(wheelCard);
+    const width=Math.min(ascendancyGuide?254:160,centre.width-12);
+    const left=wheel.x*viewport[0] < centre.x+centre.width/2 ? centre.x+centre.width-width-6 : centre.x+6;
+    const style=(key,value)=>{if(wheelCard.style[key]!==value) wheelCard.style[key]=value;};
+    style('width',Math.round(width)+'px');
+    style('left',Math.round(left)+'px');
+    style('top',Math.round(centre.y+Math.min(centre.height*0.3,Math.max(0,centre.height-wheelCard.offsetHeight-5)))+'px');
+    const rect=box(wheelCard,viewport);
+    const overlap=r=>rect&&r&&rect.x<r.x+r.width&&rect.x+rect.width>r.x&&rect.y<r.y+r.height&&rect.y+rect.height>r.y;
+    const tip=wheel.tooltip;
+    const covered=overlap(nodeTip)|| (tip&&overlap({x:tip[0]*viewport[0],y:tip[1]*viewport[1],
+      width:(tip[2]-tip[0])*viewport[0],height:(tip[3]-tip[1])*viewport[1]}));
+    style('visibility',covered?'hidden':'visible');
+    return covered?null:rect;
+  }
+
   function renderAscendancyGuide() {
     if (!ascendancyGuideSection) return;
     const guide=ascendancyGuide;
@@ -3214,30 +3331,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     summary.textContent=t('Planned ascendancy: {name}',{name:guide.name});
     const warning=doc.createElement('div');
     warning.setAttribute('data-overexile-ascendancy-warning','');
-    warning.textContent=t('Reference only — the in-game ascendancy is not matched. Other ascendancies can have different passives and bonuses.');
-    const map=svg('svg',{viewBox:'0 0 100 100',role:'img','aria-label':t('Planned ascendancy locations, not actual allocations')});
-    for (const path of guide.paths) {
-      map.append(svg('polyline',{
-        points:path.points.map(p=>p.map(v=>(v*100).toFixed(3)).join(',')).join(' '),
-        fill:'none',stroke:path.selected?'#d69b45':'currentColor',
-        'stroke-width':path.selected?1.4:.65,opacity:path.selected?1:.35,
-        'stroke-linecap':'round','stroke-linejoin':'round'
-      }));
-    }
-    for (const node of guide.nodes) {
-      const radius=node.start?2.7:node.notable?2.8:1.65;
-      const marker=svg('circle',{
-        cx:node.x*100,cy:node.y*100,r:radius,
-        fill:node.selected?'#e7af50':'var(--se-surface-solid, Canvas)',
-        stroke:node.selected?'#9a601b':'currentColor',
-        'stroke-width':node.selected?1.1:.55,opacity:node.selected||node.start?1:.62,
-        'data-overexile-ascendancy-node':'','data-selected':node.selected,
-      });
-      const label=svg('title');
-      const name=node.name||t('Passive');
-      label.textContent=node.selected?t('{name} — planned',{name}):name;
-      marker.append(label);map.append(marker);
-    }
+    warning.textContent=t('Open your ascendancy wheel in Game tree to compare it with this guide.');
+    const map=ascendancyMap(guide,'#e7af50',t('Planned ascendancy locations, not actual allocations'),true);
     const names=doc.createElement('div');
     names.setAttribute('data-overexile-ascendancy-names','');
     const selectedNames=guide.nodes.filter(n=>n.selected&&!n.start).map(n=>n.name||t('Passive'));
@@ -5012,7 +5107,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       ...(guideContext?{guide_context:guideContext}:{}),
       ...(passiveButtons && !guide?{guide_buttons:passiveButtons.input}:{}),
       ...(guide?.editing?{guide_editing:true}:{}),
-      show_allocated:showAllocated, omit_allocated_passives:selectedGame==='poe2' && omitAllocated.enabled, highlight_colors:highlightColors, node_tooltips:nodeTooltips,
+      show_allocated:showAllocated, ...(wheelChoice?{wheel_choice:wheelChoice}:{}), omit_allocated_passives:selectedGame==='poe2' && omitAllocated.enabled, highlight_colors:highlightColors, node_tooltips:nodeTooltips,
       ...readNodePower(viewport),search_query,search_ids,planner_dirty,planner_game,planner_ptr,rects,panel_rects:inputPanels,build,viewport};
     // Floating menus and hints are masks on the existing tree. Opening or
     // moving them must not discard its registered canvas or pending Node Power.
@@ -5051,6 +5146,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // posted immediately but must not discard a verified renderer frame.
     const nodeCard=gameTooltipRect(viewport);
     if (nodeCard && visiblePanels.length<MAX_REGIONS) visiblePanels=[...visiblePanels,nodeCard];
+    const wheelRect=positionAscendancyCard(mode,centre,viewport,nodeCard);
+    if (wheelRect && visiblePanels.length<MAX_REGIONS) {
+      visiblePanels=[...visiblePanels,wheelRect];
+      const buttons=Array.from(wheelCard.querySelectorAll('button'),button=>box(button,viewport)).filter(Boolean);
+      if (state.rects.length+buttons.length<=MAX_REGIONS) state.rects=[...state.rects,...buttons];
+    }
     const fades=panelFades(mode,layout,viewport,hud,nodeCard,guide);
     // Fragmented layouts can exceed the native texture budget. The page
     // mask can represent the same regions without dropping a layout update.
@@ -5084,7 +5185,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       opacity=panelOpacity(null);
       try {storage()?.removeItem(OPACITY_PREF);} catch (_) {}
       applyPanelOpacity();schedule();
-    },tradeFinished,setGame,setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,recenterPowerTree,alignCamera,finishCameraSync,openSearch,
+    },tradeFinished,setGame,setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setObservedAscendancy,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,recenterPowerTree,alignCamera,finishCameraSync,openSearch,
       receiveGuideTracking:payload=>guideTracking?.receive(payload),
       receiveMobalytics:payload=>guideImport?.receive(payload)}),
     configurable: false, enumerable: false

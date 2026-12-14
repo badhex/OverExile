@@ -1,0 +1,20 @@
+{
+  "tree": "Default",
+  "classes": [{"ascendancies": [
+    {"id": "Base", "name": "Base wheel", "offsetX": 0, "offsetY": 500},
+    {"id": "Alt", "name": "Alternate wheel", "overridePairs": {"12": 210}},
+    {"id": "Other", "name": "Another ascendancy"}
+  ]}],
+  "skillOverrides": {"210": {"id": "different_skill", "skill": 210, "name": "Alternate skill", "ascendancyId": "Alt"}},
+  "nodes": {
+    "10": {"id": "skill10", "name": "Node 10", "skill": 10, "x": 15000, "y": -21000, "ascendancyId": "Base", "isAscendancyStart": true, "out": [11]},
+    "11": {"id": "skill11", "name": "Node 11", "skill": 11, "x": 14650, "y": -20860, "ascendancyId": "Base", "out": [12]},
+    "12": {"id": "skill12", "name": "Node 12", "skill": 12, "x": 15260, "y": -20780, "ascendancyId": "Base", "isNotable": true, "out": [13]},
+    "13": {"id": "skill13", "name": "Node 13", "skill": 13, "x": 14410, "y": -20610, "ascendancyId": "Base", "out": [14]},
+    "14": {"id": "skill14", "name": "Node 14", "skill": 14, "x": 15525, "y": -20500, "ascendancyId": "Base", "isNotable": true, "out": [15]},
+    "15": {"id": "skill15", "name": "Node 15", "skill": 15, "x": 14740, "y": -20250, "ascendancyId": "Base", "out": [16]},
+    "16": {"id": "skill16", "name": "Node 16", "skill": 16, "x": 15240, "y": -20170, "ascendancyId": "Base", "isNotable": true, "out": [17]},
+    "17": {"id": "skill17", "name": "Node 17", "skill": 17, "x": 15650, "y": -20040, "ascendancyId": "Base", "out": [18]},
+    "18": {"id": "skill18", "name": "Node 18", "skill": 18, "x": 15040, "y": -19900, "ascendancyId": "Base", "isNotable": true}
+  }
+}

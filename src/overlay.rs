@@ -180,6 +180,12 @@ impl Default for NodeTooltips {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+pub struct WheelChoice {
+    pub session: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct Snapshot {
     #[serde(default = "crate::build::legacy_planner_game")]
     pub planner_game: crate::game::Game,
@@ -218,6 +224,8 @@ pub struct Snapshot {
     pub planner_ptr: Option<bool>,
     #[serde(default)]
     pub show_allocated: bool,
+    #[serde(default)]
+    pub wheel_choice: Option<WheelChoice>,
     /// Draw OverExile's missing nodes and connections alongside PoE2's native guide.
     #[serde(default)]
     pub highlight_poe2_planned_path: bool,
@@ -422,6 +430,12 @@ fn decode_message(body: &str) -> Option<Message> {
         }
     }
     if let Message::Snapshot(s) = &message {
+        if s.wheel_choice
+            .as_ref()
+            .is_some_and(|c| c.session.len() > 96 || c.name.len() > 160)
+        {
+            return None;
+        }
         if let Some(buttons) = s.guide_buttons {
             let [w, h] = s.viewport?;
             if !matches!(s.mode, Mode::Game | Mode::Planning | Mode::Planner)
@@ -985,6 +999,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            wheel_choice: None,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: NodeTooltips::default(),

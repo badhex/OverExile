@@ -120,6 +120,10 @@ Choose which passives show Solved Exile tooltips using **Allocated in build**, *
 
 Enable **Config → OverExile → Highlight planned passives in PoE2** to draw the remaining nodes and their connections alongside the in-game Build Planner. The switch defaults to off. The **Needs allocation** color applies to OverExile’s planned path in both games.
 
+Expand your character’s ascendancy wheel to compare **In-game ascendancy** with **Guide ascendancy**. The first map uses the **Allocated** color for spent nodes and lit connections visible in the game. A faint dashed node means the capture could not establish its state. The second map uses **Needs allocation** for your guide’s selected route. The diagrams let clicks reach the game.
+
+When both ascendancies use the same skills, the usual highlight settings also apply directly to the expanded wheel. Different branches or tree revisions appear side by side. For a shared layout such as Lich and Abyssal Lich, choose your character’s ascendancy on the card to compare its variant-specific passives. The choice lasts for this opening of the tree. Panning or closing the wheel clears its overlay.
+
 Under **Highlight colors**, select a swatch to adjust its red, green, and blue values, or enter a six-digit hex color. **Incorrect allocation**, **Allocated**, and **Search matches** also apply to both games. Select **Reset colors** to restore the defaults.
 
 Use Solved Exile's **Node power** button to display its real DPS, Defence, or Both effects. The dots, percentage labels, and marker rings appear on the game tree. Type into **Search nodes** to mark matching passives. When you collapse the right sidebar in PoE1, the search controls move to the right edge. In PoE2 they stay inset to leave room for the game's controls.
@@ -132,7 +136,7 @@ Select **Tree** from another planner section to return to the game tree in Actua
 
 - **Ctrl+K:** open Solved Exile's search palette. The shortcut is active only when the expanded overlay is ready and the game or overlay has focus. It does not reach the game. OverExile leaves shortcuts already owned by another application unchanged.
 - **Panel opacity** includes a **Global opacity** slider and individual sliders for the side panels, toolbars, planner sections, guides, menus, tooltips, notifications, and footer. Each global step shifts every individual slider by one percentage point, within 0–100%. Lowering global opacity by 10 moves panels at 55% and 74% to 45% and 64%. At 0% the game shows through completely. Your profile saves each value. The **Game tree highlights and Node Power** slider dims OverExile’s drawings. PoE2 controls its native Build Planner path. Choose **Reset overlay opacity** in the system tray to restore all areas to 100%.
-- **Planned ascendancy:** view the selected guide's ascendancy locations. This diagram is a reference, not a comparison of the actual ascendancy wheel.
+- **Planned ascendancy** shows the selected guide’s ascendancy and its planned passives. The live comparison appears when you expand your character’s ascendancy wheel in **Game tree**.
 - **Report bug** opens the same form as the bug icon beside **Reload** in the top bar. You choose which details to include before submitting. [GitHub issue template](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
 
 On KDE Wayland, the overlay follows the active game window. Other windows, desktop panels, and the system tray can appear in front of it.
@@ -225,7 +229,7 @@ Checksum checks verify release integrity, not publisher signing or notarization.
 ## Troubleshooting and current limits
 
 - **No passive highlights:** OverExile follows the tree revision in the current Solved Exile calculation, including unsaved conversions. It supports PoE2 1.0 (revision 100), PoE2 0.5.5 (revision 5), and PoE1 3.30 (revision 330). The first time you switch revisions, OverExile downloads the matching public tree. PoE1 passives created by equipped cluster jewels have no fixed position in the public base tree.
-- **Missing or uncertain allocations:** comparison covers playable main-tree nodes and official replacement positions. Obscured or ambiguous nodes remain unknown unless recent verified evidence is available. Independent jewel allocations can use visible node-frame evidence. A matching position across ascendancies does not prove equal bonuses.
+- **Missing or uncertain allocations:** comparison covers playable main-tree nodes, recognized expanded ascendancy wheels, and official replacement positions. Obscured or ambiguous nodes remain unknown unless recent verified evidence is available. Independent jewel allocations can use visible node-frame evidence. A matching position across ascendancies does not prove equal bonuses.
 - **Alignment after pan or zoom:** large camera changes can require a new registration. OverExile clears marks when it cannot verify their position. If it starts at an extreme zoom, zoom out once to establish alignment.
 - **Tooltips and side windows:** the detector excludes native tooltips from allocation evidence. The overlay clips paths and highlights at tooltip and HUD boundaries. If tooltip bounds are uncertain, only the native highlights pause. The planner stays visible.
 - **Node power:** OverExile projects the site's calculated effect. It does not calculate separate scores. If the renderer or geometry cannot be verified, the effect is omitted.

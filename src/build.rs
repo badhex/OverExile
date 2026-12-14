@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tempfile::{NamedTempFile, TempDir};
 
+mod ascendancy;
+pub use ascendancy::{AscendancyWheel, WheelPlan};
 mod browser_bundle;
 pub mod guides;
 pub mod mobalytics;
@@ -182,6 +184,7 @@ pub struct TreeGraph {
     // explicit export relationships, not matches based on names or bonuses.
     ascendancy_bases: BTreeMap<String, String>,
     overrides: BTreeMap<u32, TreeOverride>,
+    pub ascendancy_wheels: Vec<AscendancyWheel>,
     pub edges: Vec<TreeEdge>,
     pub nodes: BTreeMap<u32, TreeNode>,
     pub tree_version: u32,
@@ -238,6 +241,10 @@ struct ExportClass {
 }
 #[derive(Deserialize)]
 struct ExportAscendancy {
+    #[serde(rename = "offsetX")]
+    offset_x: Option<f64>,
+    #[serde(rename = "offsetY")]
+    offset_y: Option<f64>,
     id: Option<String>,
     name: Option<String>,
     #[serde(default, rename = "overridePairs", deserialize_with = "override_pairs")]
@@ -672,7 +679,16 @@ impl TreeGraph {
                 }
             }
         }
+        let ascendancy_wheels = ascendancy::layouts(
+            game,
+            &raw.classes,
+            &nodes,
+            &graph_edges,
+            &ascendancy_bases,
+            &overrides,
+        );
         Ok(Self {
+            ascendancy_wheels,
             ascendancy_names,
             ascendancy_classes,
             ascendancy_bases,
@@ -1850,7 +1866,7 @@ fn guide_document(build_name: Option<&str>, passives: Vec<Value>) -> Value {
     json!({"name": GUIDE_NAME, "author": GUIDE_AUTHOR, "description": description, "passives": passives})
 }
 
-/// A standalone reference of the planner's intended ascendancy. Its
+/// A map of an ascendancy for the comparison card or Config. Its
 /// coordinates are relative to its own diagram, never the live game camera.
 #[derive(Debug, Serialize)]
 pub struct AscendancyGuide {
@@ -1861,6 +1877,8 @@ pub struct AscendancyGuide {
 
 #[derive(Debug, Serialize)]
 struct AscendancyGuideNode {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed: Option<bool>,
     x: f64,
     y: f64,
     name: String,
@@ -1871,6 +1889,8 @@ struct AscendancyGuideNode {
 
 #[derive(Debug, Serialize)]
 struct AscendancyGuidePath {
+    #[serde(skip)]
+    slots: (u32, u32),
     points: Vec<[f64; 2]>,
     selected: bool,
 }
@@ -1923,12 +1943,13 @@ pub fn planner_guides(
         Game::Poe1 => graph.can_project_selection(selection),
         Game::Poe2 => branch.is_ok(),
     };
-    let diagram = branch.and_then(|name| ascendancy_diagram(selection, graph, name.as_deref()));
+    let diagram =
+        branch.and_then(|name| ascendancy_diagram(&selection.nodes, graph, name.as_deref()));
     (projectable, diagram)
 }
 
 fn ascendancy_diagram(
-    selection: &BuildSelection,
+    selection: &[u32],
     graph: &TreeGraph,
     branch: Option<&str>,
 ) -> Result<Option<AscendancyGuide>> {
@@ -1967,7 +1988,6 @@ fn ascendancy_diagram(
         })
         .unwrap_or(branch);
     let selected: BTreeSet<_> = selection
-        .nodes
         .iter()
         .filter_map(|&id| graph.spatial_slot(id))
         .filter(|n| slots.contains_key(&n.id) && n.is_playable())
@@ -1985,6 +2005,7 @@ fn ascendancy_diagram(
         .map(|node| {
             let replacement = replacements.get(&node.id).copied();
             AscendancyGuideNode {
+                observed: None,
                 x: node.x,
                 y: node.y,
                 name: bounded_name(if node.is_ascendancy_start {
@@ -2008,6 +2029,7 @@ fn ascendancy_diagram(
             let a = slots.get(&edge.from)?;
             let b = slots.get(&edge.to)?;
             Some(AscendancyGuidePath {
+                slots: (a.id.min(b.id), a.id.max(b.id)),
                 points: guide_edge_points(edge, a, b)?,
                 selected: chosen(a) && chosen(b),
             })
