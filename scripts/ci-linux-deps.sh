@@ -22,7 +22,5 @@ sudo apt-get install -y --no-install-recommends \
   xvfb xauth dbus-x11 python3-dbus python3-gi x11-utils
 
 if [[ ${1:-} == --flatpak ]]; then
-  sudo apt-get install -y --no-install-recommends flatpak appstream-compose desktop-file-utils python3-xlib
-  sudo flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-  sudo flatpak install --system --noninteractive flathub org.gnome.Platform//51
+  sudo apt-get install -y --no-install-recommends flatpak ostree gnupg xdg-desktop-portal appstream-compose desktop-file-utils python3-xlib
 fi

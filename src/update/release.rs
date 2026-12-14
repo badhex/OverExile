@@ -211,6 +211,21 @@ pub fn check_latest(current: &str, platform: Platform) -> Result<ReleaseCheck> {
     select_release(current, platform, &response)
 }
 
+/// The Flatpak channel advances when its signed OSTree repository is deployed.
+/// The version file is a discovery hint. Flatpak verifies the actual package.
+pub fn check_flatpak_release(current: &str) -> Result<Option<String>> {
+    let repo = include_str!("../../packaging/flatpak/repository-url").trim_end();
+    let mut response = Vec::new();
+    ensure!(
+        download_https(&format!("{repo}/version"), 64, 20, false, &mut response)?,
+        "Flatpak update repository unavailable"
+    );
+    let version = std::str::from_utf8(&response)?.trim_end();
+    let remote = Version::parse(version).context("invalid Flatpak release version")?;
+    let current = Version::parse(current).context("invalid running version")?;
+    Ok((remote > current).then(|| version.to_owned()))
+}
+
 fn select_release(current: &str, platform: Platform, metadata: &[u8]) -> Result<ReleaseCheck> {
     let current =
         Version::parse(current).context("running version is not a stable release version")?;

@@ -5,7 +5,7 @@
 
 mod release;
 
-pub use release::{check_latest, ReleaseCandidate, ReleaseCheck};
+pub use release::{check_flatpak_release, check_latest, ReleaseCandidate, ReleaseCheck};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Platform {

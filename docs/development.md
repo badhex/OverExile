@@ -118,8 +118,8 @@ On Linux, `package` creates both distributions. Pass `--archive-only` to create 
 ```sh
 flatpak install --system flathub org.gnome.Platform//51
 cargo build --release --locked --bin overexile
-python3 scripts/package-release.py flatpak --version v0.5.8 --binary target/release/overexile --output dist
-bash scripts/test-tray-controller.sh --flatpak dist/overexile-v0.5.8-linux-x86_64.flatpak
+python3 scripts/package-release.py flatpak --version v0.5.9 --binary target/release/overexile --output dist
+bash scripts/test-tray-controller.sh --flatpak dist/overexile-v0.5.9-linux-x86_64.flatpak
 ```
 
 The packager checks the executable inside the runtime and exports the application menu entry, icon, and AppStream metadata. The tray test installs the bundle in a disposable user installation, captures a synthetic game window, checks access to game settings, and exercises the tray on a private X server and D-Bus session. That test uses Python Xlib and a system-wide copy of the runtime.

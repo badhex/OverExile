@@ -108,9 +108,8 @@ class ReleaseTests(unittest.TestCase):
             setup = [json.loads(line) for line in log.read_text().splitlines()][2:]
             self.assertIn("flatpak", setup[0])
             self.assertIn("appstream-compose", setup[0])
-            self.assertEqual(setup[1][:4], ["flatpak", "remote-add", "--system", "--if-not-exists"])
-            self.assertEqual(setup[2], ["flatpak", "install", "--system", "--noninteractive", "flathub",
-                                       "org.gnome.Platform//" + pack.FLATPAK_RUNTIME_BRANCH])
+            self.assertIn("ostree", setup[0])
+            self.assertEqual(len(setup), 1)
     def test_release_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             event=Path(tmp)/'event.json';event.write_text(json.dumps({'head_commit':{'message':f'Prepare release [release {TAG}]'}}))

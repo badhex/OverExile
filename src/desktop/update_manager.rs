@@ -1,4 +1,7 @@
 //! Native update scheduling and relaunch policy shared by both desktop hosts.
+#[cfg(target_os = "linux")]
+pub(super) mod flatpak;
+
 use anyhow::Result;
 use overexile::locale::Locale;
 use overexile::update::{
@@ -128,11 +131,27 @@ fn write_preference(dir: &Path, automatic: bool) -> Result<()> {
     Ok(())
 }
 
+enum ReadyUpdate {
+    Portable(PreparedUpdate),
+    #[cfg(target_os = "linux")]
+    Flatpak(String),
+}
+
+impl ReadyUpdate {
+    fn version(&self) -> &str {
+        match self {
+            Self::Portable(update) => update.version(),
+            #[cfg(target_os = "linux")]
+            Self::Flatpak(version) => version,
+        }
+    }
+}
+
 enum Outcome {
     Current,
     Unavailable,
     Manual(String),
-    Prepared(PreparedUpdate),
+    Prepared(ReadyUpdate),
 }
 
 enum WorkerEvent {
@@ -222,6 +241,7 @@ pub(super) struct UpdateManager {
     dir: PathBuf,
     platform: Option<Platform>,
     install: Option<ManagedInstall>,
+    flatpak: bool,
     // Keep the install shared lock for this controller's complete lifetime.
     _run_lock: Option<File>,
     automatic: bool,
@@ -229,7 +249,7 @@ pub(super) struct UpdateManager {
     next_check: Instant,
     next_notice: Instant,
     receiver: Option<mpsc::Receiver<WorkerEvent>>,
-    prepared: Option<PreparedUpdate>,
+    prepared: Option<ReadyUpdate>,
     offer: Option<UpdateOffer>,
     status: Status,
 }
@@ -266,7 +286,7 @@ impl UpdateManager {
                     status = "Install folder is not writable · manual updates".into();
                 }
             },
-            Ok(None) if flatpak => status = "Flatpak · install new bundles from Releases".into(),
+            Ok(None) if flatpak => {}
             Ok(None) => status = "Development build · manual release downloads".into(),
             Err(error)
                 if error
@@ -294,6 +314,7 @@ impl UpdateManager {
             dir: dir.to_path_buf(),
             platform: Platform::current(),
             install,
+            flatpak,
             _run_lock: run_lock,
             automatic,
             disabled_for_run,
@@ -327,7 +348,7 @@ impl UpdateManager {
     }
 
     pub(super) fn automatic_supported(&self) -> bool {
-        self.install.is_some() && !self.disabled_for_run
+        (self.install.is_some() || self.flatpak) && !self.disabled_for_run
     }
     pub(super) fn automatic(&self) -> bool {
         self.automatic_supported() && self.automatic
@@ -380,20 +401,37 @@ impl UpdateManager {
             return;
         };
         let install = self.install.clone();
+        #[cfg(target_os = "linux")]
+        let flatpak = self.flatpak;
         let (sender, receiver) = mpsc::channel();
         let started = thread::Builder::new()
             .name("overexile-release-check".into())
             .spawn(move || {
-                let result = (|| match update::check_latest(env!("CARGO_PKG_VERSION"), platform)? {
-                    ReleaseCheck::UpToDate => Ok(Outcome::Current),
-                    ReleaseCheck::Unavailable => Ok(Outcome::Unavailable),
-                    ReleaseCheck::Available(candidate) => {
-                        if let Some(install) = install {
-                            let _ = sender
-                                .send(WorkerEvent::Downloading(candidate.version().to_owned()));
-                            Ok(Outcome::Prepared(install.stage(&candidate)?))
-                        } else {
-                            Ok(Outcome::Manual(candidate.version().to_owned()))
+                let result = (|| {
+                    #[cfg(target_os = "linux")]
+                    if flatpak {
+                        let Some(version) =
+                            update::check_flatpak_release(env!("CARGO_PKG_VERSION"))?
+                        else {
+                            return Ok(Outcome::Current);
+                        };
+                        let _ = sender.send(WorkerEvent::Downloading(version.clone()));
+                        flatpak::stage(&version)?;
+                        return Ok(Outcome::Prepared(ReadyUpdate::Flatpak(version)));
+                    }
+                    match update::check_latest(env!("CARGO_PKG_VERSION"), platform)? {
+                        ReleaseCheck::UpToDate => Ok(Outcome::Current),
+                        ReleaseCheck::Unavailable => Ok(Outcome::Unavailable),
+                        ReleaseCheck::Available(candidate) => {
+                            if let Some(install) = install {
+                                let _ = sender
+                                    .send(WorkerEvent::Downloading(candidate.version().to_owned()));
+                                Ok(Outcome::Prepared(ReadyUpdate::Portable(
+                                    install.stage(&candidate)?,
+                                )))
+                            } else {
+                                Ok(Outcome::Manual(candidate.version().to_owned()))
+                            }
                         }
                     }
                 })();
@@ -403,7 +441,12 @@ impl UpdateManager {
         match started {
             Ok(_) => {
                 self.receiver = Some(receiver);
-                self.status = "Checking GitHub for updates…".into();
+                self.status = if self.flatpak {
+                    "Checking for Flatpak updates…"
+                } else {
+                    "Checking GitHub for updates…"
+                }
+                .into();
             }
             Err(error) => {
                 eprintln!("Cannot start update check: {error}");
@@ -485,7 +528,11 @@ impl UpdateManager {
 
     /// A successful launch means the worker is waiting for our install
     /// lock. The caller must now perform its normal orderly shutdown.
-    pub(super) fn restart(&mut self, explicit: bool, activity: Activity) -> bool {
+    pub(super) fn restart(
+        &mut self,
+        explicit: bool,
+        activity: Activity,
+    ) -> Option<super::SessionEnd> {
         self.restart_for_window(explicit, activity, None)
     }
 
@@ -494,12 +541,20 @@ impl UpdateManager {
         explicit: bool,
         activity: Activity,
         target: Option<super::GameWindow>,
-    ) -> bool {
+    ) -> Option<super::SessionEnd> {
         if !restart_allowed(explicit, self.automatic(), activity) {
-            return false;
+            return None;
         }
-        let Some(update) = self.prepared.take() else {
-            return false;
+        let update = match self.prepared.take()? {
+            ReadyUpdate::Portable(update) => update,
+            #[cfg(target_os = "linux")]
+            ReadyUpdate::Flatpak(_) => {
+                self.offer = None;
+                return Some(super::SessionEnd::FlatpakUpdate {
+                    target,
+                    paused: activity.paused,
+                });
+            }
         };
         self.offer = None;
         let mut args = relaunch_args(&std::env::args().skip(1).collect::<Vec<_>>());
@@ -507,13 +562,13 @@ impl UpdateManager {
             args.push("--start-paused".into());
         }
         match update.launch_for_game_window(&args, &self.dir, target) {
-            Ok(()) => true,
+            Ok(()) => Some(super::SessionEnd::Quit),
             Err(error) => {
                 self.status =
                     Status::Detail("Could not prepare restart · {detail}", short_error(&error));
                 eprintln!("Update restart failed: {error:#}");
                 self.next_check = Instant::now() + CHECK_INTERVAL;
-                false
+                None
             }
         }
     }
@@ -543,11 +598,9 @@ impl UpdateManager {
         token: &str,
         activity: Activity,
         target: Option<super::GameWindow>,
-    ) -> bool {
-        self.offer
-            .as_ref()
-            .is_some_and(|offer| offer.token == token)
-            && self.restart_for_window(true, activity, target)
+    ) -> Option<super::SessionEnd> {
+        self.offer.as_ref().filter(|offer| offer.token == token)?;
+        self.restart_for_window(true, activity, target)
     }
 }
 

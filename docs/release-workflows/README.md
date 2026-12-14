@@ -9,7 +9,13 @@ macOS, and Intel macOS distributions. In the Linux job, **Build Linux x86-64
 Flatpak** uses the same tested executable as the tarball. **Install the Flatpak
 and verify tray startup** installs that bundle in a disposable user installation
 and launches it before upload. Publication requires all four native archives,
-the Flatpak bundle, and matching SHA-256 checksums. A failed run keeps an unpublished draft.
+the Flatpak bundle, and matching SHA-256 checksums. The Linux job also upgrades a disposable installation through the real Flatpak portal with a temporary signing key.
+
+Linux checks cache compiled Rust dependencies. The release job caches the GNOME runtime by its Flathub commit and verifies its signature on restore. Preparing that runtime runs alongside the native Rust build.
+
+The publish job signs the tested Flatpak commit and repository metadata, embeds the update origin and public key in the release bundle, then checksums the final assets. Once GitHub publishes the release, the **flatpak-updates** job deploys the signed repository to GitHub Pages. If that deployment fails, rerun the failed job while the release is still the latest.
+
+Enable GitHub Pages with **GitHub Actions** as the source. The `flatpak-signing` Actions environment accepts deployments from `main` and holds the armored OpenPGP private key in `FLATPAK_SIGNING_KEY` and its public fingerprint in `FLATPAK_SIGNING_FINGERPRINT`. Keep an offline backup of the signing key. Existing installations trust its public key.
 
 ## Publish a release
 

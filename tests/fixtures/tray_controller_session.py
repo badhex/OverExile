@@ -147,7 +147,7 @@ def main(executable, managed=False, qt=False, flatpak=False):
             row(resumed)
             if flatpak:
                 row("OverExile v" + version.removeprefix("OverExile "))
-                row("Updates: Flatpak · install new bundles from Releases")
+                row("Updates: " + version)
             if not qt:
                 wait_for("visible isolated planner", mapped)
             assert not row("Automatic updates")[1].get("enabled", True)

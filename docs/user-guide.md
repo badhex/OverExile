@@ -41,13 +41,22 @@ From its download directory, use the filename for your version. The installer ca
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-flatpak install --user ./overexile-v0.5.8-linux-x86_64.flatpak
+flatpak install --user ./overexile-v0.5.9-linux-x86_64.flatpak
 flatpak run io.github.badhex.OverExile
 ```
 
 Use a windowed or borderless X11 or Proton/XWayland game. The Flatpak uses GTK for the overlay, including on KDE. The Linux tarball includes the native KDE Wayland helper for fullscreen stacking. On GNOME, a StatusNotifierItem tray extension makes the tray menu visible.
 
-The Flatpak keeps its own planner profile in `~/.var/app/io.github.badhex.OverExile/data/overexile`. To upgrade, quit OverExile and install the new bundle with the same command. The tray’s **Open release page** takes you to the downloads.
+From 0.5.9, a fresh release bundle registers the signed OverExile update source. Automatic updates check at startup and every six hours. Flatpak may ask permission to install the first update. The tray and **↻ Reload OverExile** can switch to the new version once Flatpak verifies and installs it. You can also update through your desktop software manager or run `flatpak update io.github.badhex.OverExile`.
+
+If you installed a 0.5.7 or 0.5.8 bundle, quit OverExile and switch its update source once, after 0.5.9 is released. For a per-user installation, run the following commands. Use `--system` in both commands for a system installation. Your planner profile stays in `~/.var/app/io.github.badhex.OverExile/data/overexile`.
+
+```sh
+flatpak remote-add --user --if-not-exists overexile https://badhex.github.io/OverExile/flatpak/overexile.flatpakrepo
+flatpak install --user --reinstall overexile io.github.badhex.OverExile
+```
+
+If a future release requests additional sandbox permissions, use your software manager or `flatpak update` to review them. [Flatpak update portal](https://github.com/flatpak/flatpak/blob/main/data/org.freedesktop.portal.Flatpak.xml)
 
 The sandbox can read PoE1 settings and write PoE2 guides in the standard Documents and Steam/Proton game-settings directories. For a custom Steam library or Wine prefix, grant the specific game settings directory. In the example below, replace the path with the existing directory on your machine.
 
@@ -200,7 +209,7 @@ The tray icon remains available when the game or tree is closed. On macOS it app
 | --- | --- |
 | Show / resume | Restore a collapsed or paused overlay. Normal tree visibility checks still apply. |
 | Pause overlay | Hide the panels and highlights until you resume them, even if you reopen the tree or install an update. |
-| Check for updates | Check GitHub for a release for your platform. |
+| Check for updates | Check the Flatpak update source or GitHub Releases for your installation. |
 | Automatic updates | Enable or disable automatic checks and restarts. OverExile saves this setting. |
 | Install update and restart | Install the verified downloaded release. Unavailable during sign-in. |
 | Open release page | Open GitHub Releases. |

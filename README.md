@@ -84,7 +84,7 @@ Download the package for your platform from [GitHub Releases](https://github.com
 
 | Platform | Start OverExile |
 | --- | --- |
-| Linux x86-64 Flatpak | Install the downloaded `.flatpak` with `flatpak install --user ./overexile-v0.5.8-linux-x86_64.flatpak`, then open **OverExile** from the application menu. |
+| Linux x86-64 Flatpak | Install the downloaded `.flatpak` with `flatpak install --user ./overexile-v0.5.9-linux-x86_64.flatpak`, then open **OverExile** from the application menu. |
 | Linux x86-64 | Extract the archive and run `./overexile`. |
 | Windows x64 | Extract the ZIP and double-click `overexile.exe`. OverExile starts in the system tray. |
 | macOS (Apple Silicon or Intel) | Open `OverExile.app` when a native archive is available. |
@@ -100,7 +100,7 @@ Linux is the primary tested platform. Windows and macOS support is experimental.
 
 OverExile uses the language selected in Solved Exile’s **Settings → Language** for its controls and guide buttons. It recognizes panel titles in the game client’s own language, so you can use a different language in each. [Language settings](docs/user-guide.md#planner-and-game-languages)
 
-The Flatpak supports windowed or borderless X11 and XWayland games. The Linux archive also includes the native KDE Wayland helper for fullscreen stacking. Install newer Flatpak bundles over the existing installation to keep your planner profile. See the [Flatpak setup instructions](docs/user-guide.md#linux-flatpak).
+The Flatpak supports windowed or borderless X11 and XWayland games. The Linux archive also includes the native KDE Wayland helper for fullscreen stacking. From 0.5.9, the Flatpak receives signed updates through the tray, the planner’s Reload button, or your desktop software manager. Older bundles need a one-time switch to the update source. [Flatpak setup and migration](docs/user-guide.md#linux-flatpak)
 
 The tray menu can pause or resume the overlay. The native archives also support verified updates from the tray. Save your build before you request a manual restart.
 
