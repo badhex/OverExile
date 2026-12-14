@@ -106,7 +106,7 @@ To show the remaining branches, enable **Config → OverExile → Hide allocated
 | Default highlight | Meaning |
 | --- | --- |
 | PoE2 Build Planner highlight | The active build or stage calls for this passive. PoE2 chooses its color. |
-| Cyan | Planned node or path in PoE1, or in PoE2 when the native export is disabled or unavailable. |
+| Cyan | Planned node or path that still needs allocation. OverExile draws it in PoE1, and in PoE2 when **Highlight planned passives in PoE2** is on or the native guide is unavailable. |
 | Red | Verified allocation outside the selected build. |
 | Soft cyan | Correctly allocated node or path when **Show allocated** is on. |
 | No highlight | Matching or unverified allocation, by default. |
@@ -118,7 +118,9 @@ Select the **OverExile** version button in the upper-right bar to open its secti
 
 Choose which passives show Solved Exile tooltips using **Allocated in build**, **Unallocated outside build**, **Unallocated in build**, and **Allocated outside build**. Switch a category off to use the game tooltip for those nodes. OverExile saves these four settings separately for PoE1 and PoE2.
 
-Under **Highlight colors**, **Needs allocation (PoE1 only)** sets the color of the planned path that OverExile draws in PoE1. **Incorrect allocation**, **Allocated**, and **Search matches** apply to both games. Select a swatch to adjust its red, green, and blue values, or enter a six-digit hex color. Select **Reset colors** to restore the defaults.
+Enable **Config → OverExile → Highlight planned passives in PoE2** to draw the remaining nodes and their connections alongside the in-game Build Planner. The switch defaults to off. The **Needs allocation** color applies to OverExile’s planned path in both games.
+
+Under **Highlight colors**, select a swatch to adjust its red, green, and blue values, or enter a six-digit hex color. **Incorrect allocation**, **Allocated**, and **Search matches** also apply to both games. Select **Reset colors** to restore the defaults.
 
 Use Solved Exile's **Node power** button to display its real DPS, Defence, or Both effects. The dots, percentage labels, and marker rings appear on the game tree. Type into **Search nodes** to mark matching passives. When you collapse the right sidebar in PoE1, the search controls move to the right edge. In PoE2 they stay inset to leave room for the game's controls.
 

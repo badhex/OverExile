@@ -961,7 +961,7 @@ pub(super) fn run(
                 last_update_offer = Some(offer);
             }
         }
-        planning.set_native_guide_current(guide_sync.current);
+        planning.set_native_guide(guide_sync.current, snapshot.as_ref());
         planning.set_camera_hidden(releases.hides_passives(frame));
         let commands = planning.tick(
             snapshot.as_ref(),

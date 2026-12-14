@@ -117,7 +117,6 @@
   }
   const pendingImportKey = game => game==='poe1'?'overexile:poe1:initial-build-pending':'overexile:initial-build-pending';
   const SHOW_ALLOCATED_PREF = 'overexile:show-allocated';
-  const OMIT_ALLOCATED_PREF = 'overexile:poe2:omit-allocated-passives';
   const HIGHLIGHT_PREF = 'overexile:highlight-colors';
   const OPACITY_PREF = 'overexile:panel-opacity';
   const PANEL_LABELS = {left:'Left panel',right:'Right panel',version:'Version bar',
@@ -1222,19 +1221,19 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   gap: 8px !important; padding: 0 4px !important; background: transparent !important;
   border: 0 !important; box-shadow: none !important;
 }
-:is([data-overexile-mode-switch],[data-overexile-node-tooltip],[data-overexile-omit-allocated]) .se-switch-glyph {
+:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"]) .se-switch-glyph {
   flex: none; display: inline-block; position: relative; box-sizing: border-box;
   width: 34px; height: 18px; border: 1px solid var(--wb-line-hi, #384054);
   border-radius: var(--wb-r, 2px); background: var(--wb-toggle-off-track, #08090c);
 }
-:is([data-overexile-mode-switch],[data-overexile-node-tooltip],[data-overexile-omit-allocated]) .se-switch-glyph > span {
+:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"]) .se-switch-glyph > span {
   position: absolute; inset: 2px auto auto 2px; width: 12px; height: 12px; border-radius: 1px;
   background: var(--wb-toggle-off-thumb, #6c7488);
 }
-:is([data-overexile-mode-switch],[data-overexile-node-tooltip],[data-overexile-omit-allocated])[aria-checked="true"] .se-switch-glyph {
+:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"])[aria-checked="true"] .se-switch-glyph {
   border-color: var(--wb-accent, #7cb8f6); background: var(--wb-sel-bed, #1c2231);
 }
-:is([data-overexile-mode-switch],[data-overexile-node-tooltip],[data-overexile-omit-allocated])[aria-checked="true"] .se-switch-glyph > span {
+:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"])[aria-checked="true"] .se-switch-glyph > span {
   transform: translateX(16px); background: var(--wb-accent, #7cb8f6);
 }
 [data-overexile-mode-switch]:focus-visible { outline: none !important; }
@@ -1242,7 +1241,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   outline: 2px solid var(--wb-accent, Highlight); outline-offset: 2px;
 }
 @media (prefers-reduced-motion: no-preference) {
-  html:not(.se-low-perf) :is([data-overexile-mode-switch],[data-overexile-node-tooltip],[data-overexile-omit-allocated]) .se-switch-glyph > span {
+  html:not(.se-low-perf) :is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"]) .se-switch-glyph > span {
     transition: transform 90ms, background-color 90ms;
   }
 }
@@ -1268,7 +1267,7 @@ header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
 }
 [data-overexile-actions] { display: flex; gap: 6px; flex-wrap: wrap; }
 [data-overexile-node-tooltips] { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(190px,100%),1fr)); gap: 6px 12px; }
-[data-overexile-control] button:is([data-overexile-node-tooltip],[data-overexile-omit-allocated]:not([hidden])) { display: flex; align-items: center; gap: 8px; text-align: start; white-space: normal; }
+[data-overexile-control] button[role="switch"]:not([hidden]) { display: flex; align-items: center; gap: 8px; text-align: start; white-space: normal !important; }
 button[data-overexile-item-trade] { width: auto !important; min-width: 3em; padding-inline: 6px !important; }
 [data-overexile-trade-error]:not([hidden]) { flex-basis: 100%; color: var(--se-ink-2,currentColor); }
 [data-overexile-control] details:has(> [data-overexile-opacity]) > summary { cursor: pointer; font-weight: 600; }
@@ -1548,13 +1547,23 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   const opacityEditors=new Map();
   let toolbarFit = {header:null, width:0, overlapSince:0};
   let inspectorLayout = null;
-  let allocatedToggle, omitAllocatedToggle;
-  let omitAllocated = readOmitAllocated();
+  let allocatedToggle;
+  const poe2PlannedPath = {
+    key:'overexile:poe2:highlight-planned-path', attribute:'data-overexile-highlight-planned-path',
+    label:'Highlight planned passives in PoE2',
+    help:'Draw unallocated nodes and their paths in the Needs allocation color alongside the in-game guide.'
+  };
+  const omitAllocated = {
+    key:'overexile:poe2:omit-allocated-passives', attribute:'data-overexile-omit-allocated',
+    label:'Hide allocated passives in the PoE2 in-game guide',
+    help:'Omit passives confirmed on the open game tree from OverExile.build. SolvedExile keeps the full plan.'
+  };
+  const poe2GuideOptions = [poe2PlannedPath, omitAllocated];
+  for (const option of poe2GuideOptions) option.enabled=readOptIn(option.key);
   const nodeTooltipSwitches = new Map();
   let nodeTooltips = readNodeTooltips(selectedGame);
   let ascendancyGuideSection, ascendancyGuide=null, ascendancyGuidePlanKey='', currentAscendancyPlanKey='';
-  let showAllocated = false;
-  try { showAllocated = win.localStorage.getItem(SHOW_ALLOCATED_PREF) === 'true'; } catch (_) {}
+  let showAllocated = readOptIn(SHOW_ALLOCATED_PREF);
   let nativeStatus = 'Waiting for linked build…';
   let layoutNotice = '';
   let markerData = [];
@@ -1616,8 +1625,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     try { return win.localStorage; } catch (_) { return null; }
   }
 
-  function readOmitAllocated() {
-    try { return storage()?.getItem(OMIT_ALLOCATED_PREF)==='true'; } catch (_) { return false; }
+  function readOptIn(key) {
+    try { return storage()?.getItem(key)==='true'; } catch (_) { return false; }
   }
 
   function readNodeTooltips(game) {
@@ -4206,7 +4215,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const grid=doc.createElement('div');
     grid.setAttribute('data-overexile-colors','');
     for (const [key,name] of Object.entries({
-      missing:'Needs allocation (PoE1\u00a0only)',incorrect:'Incorrect allocation',completed:'Allocated',search:'Search matches'
+      missing:'Needs allocation',incorrect:'Incorrect allocation',completed:'Allocated',search:'Search matches'
     })) {
       const row=doc.createElement('div'),label=doc.createElement('label'),field=doc.createElement('input');
       row.setAttribute('data-overexile-color-row','');
@@ -4653,18 +4662,21 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       allocatedToggle.type='button';allocatedToggle.setAttribute('data-overexile-show-allocated','');
       bind(allocatedToggle,'textContent','Show allocated');bind(allocatedToggle,'title','Show matching nodes and connections');
       allocatedToggle.addEventListener('click',toggleAllocated);
-      omitAllocatedToggle=doc.createElement('button');
-      omitAllocatedToggle.type='button';
-      omitAllocatedToggle.setAttribute('role','switch');
-      omitAllocatedToggle.setAttribute('data-overexile-omit-allocated','');
-      omitAllocatedToggle.append(switchTrack(),i18n.node('Hide allocated passives in the PoE2 in-game guide'));
-      bind(omitAllocatedToggle,'title','Omit passives confirmed on the open game tree from OverExile.build. SolvedExile keeps the full plan.');
-      omitAllocatedToggle.addEventListener('click',()=>{
-        if (selectedGame!=='poe2') return;
-        omitAllocated=!omitAllocated;
-        try { storage()?.setItem(OMIT_ALLOCATED_PREF,String(omitAllocated)); } catch (_) {}
-        update();
-      });
+      for (const option of poe2GuideOptions) {
+        const button=doc.createElement('button');
+        option.button=button;
+        button.type='button';
+        button.setAttribute('role','switch');
+        button.setAttribute(option.attribute,'');
+        button.append(switchTrack(),i18n.node(option.label));
+        bind(button,'title',option.help);
+        button.addEventListener('click',()=>{
+          if (selectedGame!=='poe2') return;
+          option.enabled=!option.enabled;
+          try { storage()?.setItem(option.key,String(option.enabled)); } catch (_) {}
+          update();
+        });
+      }
       const opacitySection=doc.createElement('details'),opacityTitle=doc.createElement('summary');
       bind(opacityTitle,'textContent','Panel opacity');
       const opacityHelp=doc.createElement('p');
@@ -4689,7 +4701,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       ascendancyGuideSection.hidden=true;
       ascendancyGuideSection.open=true;
       ascendancyGuideSection.addEventListener('toggle',schedule);
-      controls.append(brand,statusNode,opacitySection,colorsTitle,colors,actions,omitAllocatedToggle,tipsTitle,tips,ascendancyGuideSection);
+      controls.append(brand,statusNode,opacitySection,colorsTitle,colors,actions,poe2PlannedPath.button,omitAllocated.button,tipsTitle,tips,ascendancyGuideSection);
       if (guideTracking) controls.append(guideTracking.settings());
       renderAscendancyGuide();
       refreshStatus();
@@ -4923,8 +4935,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (holdingCamera) setAttr(doc.documentElement,'data-overexile-camera-hold','');
     else doc.documentElement.removeAttribute('data-overexile-camera-hold');
     setAttr(allocatedToggle,'aria-pressed',String(showAllocated));
-    omitAllocatedToggle.toggleAttribute('hidden',selectedGame!=='poe2');
-    setAttr(omitAllocatedToggle,'aria-checked',String(selectedGame==='poe2' && omitAllocated));
+    for (const option of poe2GuideOptions) {
+      option.button.toggleAttribute('hidden',selectedGame!=='poe2');
+      setAttr(option.button,'aria-checked',String(selectedGame==='poe2' && option.enabled));
+    }
     for (const [key,button] of nodeTooltipSwitches)
       setAttr(button,'aria-checked',String(nodeTooltips[key]));
 
@@ -4998,7 +5012,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       ...(guideContext?{guide_context:guideContext}:{}),
       ...(passiveButtons && !guide?{guide_buttons:passiveButtons.input}:{}),
       ...(guide?.editing?{guide_editing:true}:{}),
-      show_allocated:showAllocated, omit_allocated_passives:selectedGame==='poe2' && omitAllocated, highlight_colors:highlightColors, node_tooltips:nodeTooltips,
+      show_allocated:showAllocated, omit_allocated_passives:selectedGame==='poe2' && omitAllocated.enabled, highlight_colors:highlightColors, node_tooltips:nodeTooltips,
       ...readNodePower(viewport),search_query,search_ids,planner_dirty,planner_game,planner_ptr,rects,panel_rects:inputPanels,build,viewport};
     // Floating menus and hints are masks on the existing tree. Opening or
     // moving them must not discard its registered canvas or pending Node Power.
@@ -5043,6 +5057,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const nativeFades=win.__overexileNativePanelOpacity===true && fades.length<=MAX_REGIONS;
     maskPagePanels(nativeFades?[]:fades);
     const message = {type: 'snapshot', locale:i18n.locale, ...state, panel_rects:visiblePanels, revision,
+      highlight_poe2_planned_path:selectedGame==='poe2' && poe2PlannedPath.enabled,
       projection_opacity:opacity.projection,
       ...(nativeFades && fades.length?{panel_opacities:fades}:{}),
       ...(cameraSync&&!cameraSync.awaitingTree&&mode==='game'?{camera_sync:cameraSync.id}:{})};
@@ -5167,7 +5182,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     win.addEventListener('resize', refreshCameraLayout, {passive: true});
     win.addEventListener('storage',event=>{
       if (event.key===OPACITY_PREF || event.key===null) { opacity=readPanelOpacity();applyPanelOpacity(); }
-      if (event.key===OMIT_ALLOCATED_PREF || event.key===null) omitAllocated=readOmitAllocated();
+      for (const option of poe2GuideOptions) {
+        if (event.key===option.key || event.key===null) option.enabled=readOptIn(option.key);
+      }
       if (event.key===nodeTooltipsKey(selectedGame) || event.key===null)
         nodeTooltips=readNodeTooltips(selectedGame);
       if (event.key===HIGHLIGHT_PREF || event.key===null) {

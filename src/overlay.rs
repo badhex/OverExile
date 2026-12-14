@@ -218,6 +218,9 @@ pub struct Snapshot {
     pub planner_ptr: Option<bool>,
     #[serde(default)]
     pub show_allocated: bool,
+    /// Draw OverExile's missing nodes and connections alongside PoE2's native guide.
+    #[serde(default)]
+    pub highlight_poe2_planned_path: bool,
     #[serde(default)]
     pub omit_allocated_passives: bool,
     #[serde(default)]
@@ -982,6 +985,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: NodeTooltips::default(),
             highlight_colors: HighlightColors::default(),

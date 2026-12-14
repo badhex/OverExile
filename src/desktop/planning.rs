@@ -408,7 +408,7 @@ pub(super) struct PlanningState {
     // A discarded render key does not mean the native raster is gone.
     // Keep this state until sending a replacement or an explicit clear.
     projection_published: bool,
-    native_guide_current: bool,
+    native_path_only: bool,
     camera_hidden: bool,
     rendered_signature: Option<(u64, u64, i64, i64, i64, u64, i64, i64)>,
     rendered_panels: Vec<Rect>,
@@ -448,7 +448,7 @@ impl PlanningState {
             game_tooltip: None,
             last_tooltip_send: now,
             projection_published: false,
-            native_guide_current: false,
+            native_path_only: false,
             camera_hidden: false,
             rendered_signature: None,
             rendered_panels: Vec::new(),
@@ -1087,10 +1087,13 @@ impl PlanningState {
             }
         }
     }
-    pub(super) fn set_native_guide_current(&mut self, current: bool) {
-        if self.native_guide_current != current {
-            self.native_guide_current = current;
+    pub(super) fn set_native_guide(&mut self, current: bool, snapshot: Option<&Snapshot>) {
+        let native_only = current && !snapshot.is_some_and(|s| s.highlight_poe2_planned_path);
+        if self.native_path_only != native_only {
+            self.native_path_only = native_only;
             self.rendered_signature = None;
+            // Repaint the last authorized game frame without invalidating Node Power's site bitmap.
+            self.rendered_release = None;
         }
     }
 
@@ -1538,7 +1541,7 @@ impl PlanningState {
                 dims,
                 self.map.as_ref(),
                 &self.search.ids,
-                self.native_guide_current,
+                self.native_path_only,
             );
             self.projection_published = !projection.is_null();
             commands.push(HostCommand::Projection {
@@ -2150,7 +2153,7 @@ fn make_projection(
     dims: (f64, f64),
     site: Option<&SiteMap>,
     search: &HashSet<u32>,
-    native_guide_current: bool,
+    native_path_only: bool,
 ) -> Value {
     if !frame.surface.can_project() {
         return Value::Null;
@@ -2168,7 +2171,7 @@ fn make_projection(
     if snapshot.mode == Mode::Game {
         let clip_regions = actual_clip_regions(frame, snapshot, dims);
         let mut comparison = if let Some(selection) = selection {
-            let draw_missing = !(graph.game == Game::Poe2 && native_guide_current);
+            let draw_missing = graph.game != Game::Poe2 || !native_path_only;
             make_difference_projection(
                 frame,
                 selection,
@@ -3404,8 +3407,9 @@ mod tests {
     }
 
     #[test]
-    fn synced_native_guide_handles_missing_passives_and_keeps_the_other_layers() {
+    fn poe2_planned_path_switch_repaints_over_the_native_guide_on_the_same_game_frame() {
         let (graph, mut frame, selection, mut snapshot) = search_fixture();
+        frame.release_generation = Some(1);
         frame
             .nodes
             .iter_mut()
@@ -3414,15 +3418,17 @@ mod tests {
             .allocation = Allocation::Allocated;
         snapshot.search_query = Some("Life".into());
         snapshot.show_allocated = true;
+        snapshot.highlight_colors.missing = "#a781ff".into();
         snapshot.node_power = true;
         snapshot.node_power_key = Some("damage:fixture".into());
         let mut state = PlanningState::new(Arc::new(vec![]));
         state.revision = snapshot.revision;
         state.map = Some(captured_power_map(&frame));
-        let render = |state: &mut PlanningState| {
+        let render = |state: &mut PlanningState, snapshot: &Snapshot, native: bool| {
+            state.set_native_guide(native, Some(snapshot));
             state
                 .tick(
-                    Some(&snapshot),
+                    Some(snapshot),
                     Some(&selection),
                     Some(&graph),
                     &frame,
@@ -3435,17 +3441,27 @@ mod tests {
                     HostCommand::Projection { projection, .. } => Some(projection),
                     _ => None,
                 })
-                .expect("repaint the same camera when guide availability changes")
         };
-        let mut fallback = render(&mut state);
+        let mut fallback = render(&mut state, &snapshot, false).unwrap();
         for layer in ["nodes", "paths"] {
-            let shapes = fallback[layer].as_array_mut().unwrap();
-            assert!(shapes.iter().any(|s| s["kind"] == "missing"));
+            let shapes = fallback[layer].as_array().unwrap();
+            assert!(shapes
+                .iter()
+                .any(|s| s["kind"] == "missing" && s["color"] == "#a781ff"));
         }
-        state.set_native_guide_current(true);
-        let native = render(&mut state);
-        state.set_native_guide_current(false);
-        assert_eq!(render(&mut state), fallback);
+        let native = render(&mut state, &snapshot, true).unwrap();
+        snapshot.highlight_poe2_planned_path = true;
+        assert_eq!(
+            render(&mut state, &snapshot, true).as_ref(),
+            Some(&fallback)
+        );
+        assert!(render(&mut state, &snapshot, true).is_none());
+        snapshot.highlight_poe2_planned_path = false;
+        assert_eq!(render(&mut state, &snapshot, true).as_ref(), Some(&native));
+        assert_eq!(
+            render(&mut state, &snapshot, false).as_ref(),
+            Some(&fallback)
+        );
         for layer in ["nodes", "paths"] {
             fallback[layer]
                 .as_array_mut()
@@ -4290,6 +4306,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),
@@ -4424,6 +4441,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),
@@ -4854,6 +4872,7 @@ mod tests {
             planner_dirty: false,
             planner_ptr: None,
             show_allocated: false,
+            highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: Default::default(),
             highlight_colors: overlay::HighlightColors::default(),

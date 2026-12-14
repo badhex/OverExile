@@ -2402,7 +2402,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                         }
                     }
                 }
-                planning.set_native_guide_current(guide_sync.current);
+                planning.set_native_guide(guide_sync.current, snapshot.as_ref());
                 planning.set_camera_hidden(releases.as_ref().is_some_and(|r| r.hides_passives(frame)));
                 let commands=planning.tick(snapshot.as_ref(),selection.as_ref(),trees.active.graph.as_deref(),
                     frame,dims,visible&&page_ready&&!options.planner_only,frame_dirty);
@@ -3089,6 +3089,9 @@ mod tests {
         assert!(sync.current && path.is_file());
         assert!(!sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
         assert!(sync.needs_snapshot_update(Some(&snapshot), &snapshot, true));
+        let mut highlighted = snapshot.clone();
+        highlighted.highlight_poe2_planned_path = true;
+        assert!(!sync.needs_snapshot_update(Some(&snapshot), &highlighted, false));
         let mut filtered = snapshot.clone();
         filtered.omit_allocated_passives = true;
         assert!(sync.needs_snapshot_update(Some(&snapshot), &filtered, false));
