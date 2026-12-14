@@ -37,3 +37,6 @@ else
   echo "Verified package cache unavailable. Using the runner's normal APT downloads." >&2
 fi
 sudo apt-get install -y --no-install-recommends "${archive_args[@]}" "${packages[@]}"
+if [[ ${#archive_args[@]} -gt 0 && -n ${GITHUB_OUTPUT:-} ]] && compgen -G "$OE_APT_CACHE/*.deb" >/dev/null; then
+  echo 'cacheable=true' >> "$GITHUB_OUTPUT"
+fi

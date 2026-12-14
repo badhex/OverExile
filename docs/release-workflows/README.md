@@ -11,7 +11,7 @@ and verify tray startup** installs that bundle in a disposable user installation
 and launches it before upload. Publication requires all four native archives,
 the Flatpak bundle, and matching SHA-256 checksums. The Linux job also upgrades a disposable installation through the real Flatpak portal with a temporary signing key.
 
-Linux checks cache compiled Rust dependencies and Ubuntu packages. APT selects the package versions from the signed Ubuntu indices. Downloads run in parallel, verify SHA-512 or SHA-256, and retry a slow Ubuntu mirror against a second official mirror. The release job caches the GNOME runtime by its Flathub commit and verifies its signature on restore. Preparing that runtime runs alongside the native Rust build.
+Linux checks cache compiled Rust dependencies and Ubuntu packages. APT selects the package versions from the signed Ubuntu indices. Downloads run in parallel, verify SHA-512 or SHA-256, and retry a slow Ubuntu mirror against a second official mirror. GitHub saves verified packages before compilation so a later test failure can reuse them on retry. The release job caches the GNOME runtime by its Flathub commit and verifies its signature on restore. Preparing that runtime runs alongside the native Rust build.
 
 The publish job signs the tested Flatpak commit and repository metadata, embeds the update origin and public key in the release bundle, then checksums the final assets. Once GitHub publishes the release, the **flatpak-updates** job deploys the signed repository to GitHub Pages. If that deployment fails, rerun the failed job while the release is still the latest.
 

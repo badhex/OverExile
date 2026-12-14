@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# Only the newest revision of a branch or PR needs its checks. Release jobs
+# have a separate concurrency group and always finish independently.
+concurrency:
+  group: overexile-checks-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   desktop:
     # Release-marked main pushes perform the full test suite in release.yml.
