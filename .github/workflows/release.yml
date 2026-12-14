@@ -58,7 +58,7 @@ jobs:
         run: |
           gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
             -f state=pending -f context='OverExile native release' \
-            -f description='Building all four native distributions' \
+            -f description='Building native archives and the Linux Flatpak' \
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
   build:
@@ -112,9 +112,9 @@ jobs:
           rustup target add "$RUST_TARGET"
           rustc -vV
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$RUST_TARGET"
-      - name: Linux system development and runtime packages
+      - name: Install Linux native and Flatpak dependencies
         if: runner.os == 'Linux'
-        run: ./scripts/ci-linux-deps.sh
+        run: ./scripts/ci-linux-deps.sh --flatpak
       - name: Build locked native executables
         run: cargo build --locked --release --bins --target "$RUST_TARGET"
       - name: Make WebView2 loader available to Windows test binaries
@@ -141,11 +141,11 @@ jobs:
             ! grep -q 'not found' /tmp/overexile-ldd.txt
             ! readelf -d "$binary" | grep -E '(RPATH|RUNPATH).*\.deps/'
           done
-      - name: Package native distribution
+      - name: Package native archive
         run: |
           extra=()
           if [[ "$RUNNER_OS" == Linux ]]; then
-            extra+=(--kde-helper target/kde-overlay/overexile-kde-host)
+            extra+=(--archive-only --kde-helper target/kde-overlay/overexile-kde-host)
           fi
           python scripts/package-release.py package --version "$RELEASE_TAG" \
             --platform "$RELEASE_PLATFORM" --binary "$BINARY" --updater "$UPDATER" --output dist "${extra[@]}"
@@ -165,7 +165,13 @@ jobs:
           archive="dist/overexile-$RELEASE_TAG-$RELEASE_PLATFORM.tar.gz"
           ./scripts/test-tray-controller.sh "$archive"
           ./scripts/test-tray-controller.sh "$archive" --qt
-      - name: Upload native release asset
+      - name: Build Linux x86-64 Flatpak
+        if: runner.os == 'Linux'
+        run: python3 scripts/package-release.py flatpak --version "$RELEASE_TAG" --binary "$BINARY" --output dist
+      - name: Install the Flatpak and verify tray startup
+        if: runner.os == 'Linux'
+        run: ./scripts/test-tray-controller.sh --flatpak "dist/overexile-$RELEASE_TAG-$RELEASE_PLATFORM.flatpak"
+      - name: Upload native release files
         uses: actions/upload-artifact@v6.0.0
         with:
           name: release-asset-${{ matrix.platform }}
@@ -208,7 +214,7 @@ jobs:
           pattern: release-asset-*
           path: dist
           merge-multiple: true
-      - name: Verify complete matrix and calculate checksums
+      - name: Verify four native archives and the Linux Flatpak against SHA256SUMS
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 scripts/package-release.py checksums --version "$RELEASE_TAG" --output dist
@@ -220,7 +226,7 @@ jobs:
         run: |
           gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
             -f state=success -f context='OverExile native release' \
-            -f description='All four native distributions published' \
+            -f description='Published four native archives and the Linux Flatpak' \
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
 
   report-failure:
