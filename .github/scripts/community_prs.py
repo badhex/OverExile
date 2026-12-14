@@ -11,10 +11,8 @@ TARGET_RULESET = 29442501
 MAINTAINER_CHECK = "OverExile / maintainer PR source"
 
 
-def api(endpoint, method="GET", *, body=None, paginate=False):
+def api(endpoint, method="GET", *, body=None):
     command = ["gh", "api", "--method", method, endpoint]
-    if paginate:
-        command.extend(["--paginate", "--slurp"])
     if body is not None:
         command.extend(["--input", "-"])
     result = subprocess.run(
@@ -22,6 +20,15 @@ def api(endpoint, method="GET", *, body=None, paginate=False):
         text=True, stdout=subprocess.PIPE, check=True,
     )
     return json.loads(result.stdout)
+
+
+def open_pulls(repo):
+    # Collect the snapshot before closing anything so later pages don't shift.
+    output = subprocess.check_output([
+        "gh", "api", f"{repo}/pulls?state=open&per_page=100", "--paginate",
+        "--jq", ".[] | [.number, .base.ref] | @json",
+    ], text=True)
+    return [json.loads(line) for line in output.splitlines()]
 
 
 def active_targets(repo):
@@ -76,21 +83,19 @@ def mark_maintainer_source(repo, pull):
 def reconcile(repo):
     targets = active_targets(repo)
     print("Open community targets:", ", ".join(sorted(targets)) or "(none)")
-    pages = api(f"{repo}/pulls?state=open&per_page=100", paginate=True)
-    for page in pages:
-        for summary in page:
-            if summary["base"]["ref"] in targets:
-                continue
-            endpoint = f"{repo}/pulls/{summary['number']}"
-            # Re-read just before acting: the PR may have closed or been retargeted.
-            pull = api(endpoint)
-            if pull["state"] != "open" or pull["base"]["ref"] in targets:
-                continue
-            if from_maintainer(repo, pull):
-                mark_maintainer_source(repo, pull)
-            else:
-                api(endpoint, "PATCH", body={"state": "closed"})
-                print(f"Closed PR #{pull['number']} to {pull['base']['ref']}.")
+    for number, base in open_pulls(repo):
+        if base in targets:
+            continue
+        endpoint = f"{repo}/pulls/{number}"
+        # Re-read just before acting: the PR may have closed or been retargeted.
+        pull = api(endpoint)
+        if pull["state"] != "open" or pull["base"]["ref"] in targets:
+            continue
+        if from_maintainer(repo, pull):
+            mark_maintainer_source(repo, pull)
+        else:
+            api(endpoint, "PATCH", body={"state": "closed"})
+            print(f"Closed PR #{number} to {pull['base']['ref']}.")
 
 
 if __name__ == "__main__":
