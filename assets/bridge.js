@@ -203,24 +203,57 @@
   const ITEMS_SCROLL = '[data-testid="items-orrery"] :has(> [data-items-col="gear"])';
   const STASH_TOGGLE = 'button[data-testid="items-section-stash"][aria-expanded]';
 
-  // Match only unambiguous website affixes from the catalogue for this game.
-  // Random rare names cannot identify a listing, but base, rarity and rolls can.
-  function tradeStats(mods,lines) {
+  function itemTradeLines(frame,game) {
+    const lines=[];
+    const explicit='[data-testid="tt-explicit-lines"],.tt-explicit-lines,[data-testid="tt-unique-group"]';
+    const implicit='[data-testid="tt-implicit-group"],.tt-implicit-group';
+    for (const row of frame.querySelectorAll('.tt-body p.tt-line.text-rarity-magic,'+
+        ':is('+explicit+','+implicit+') .tt-line')) {
+      if (row.closest('.tt-alt-only,[data-disabled-mod="true"]') ||
+          row.matches('[data-testid="tt-affix-tier"],[data-testid="tt-mirrored"],[data-testid="tt-corrupted"],[data-testid="tt-sanctified"]') ||
+          row.querySelector('[data-disabled-mod="true"],[data-testid="mod-line-toggle"][aria-checked="false"]')) continue;
+      // The whole row also contains the Δ inspect button, Alt roll ranges, and
+      // calculation notices. Only the item's displayed roll belongs in Trade.
+      const label=(row.querySelector('.se-mod-inspectable-text,[data-testid="mod-line-toggle"]')||row).cloneNode(true);
+      label.querySelectorAll('button,.tt-mod-range,.tt-alt-only,[aria-hidden="true"],[data-testid="unsupported-calculation-indicator"],[data-testid="allocation-limit-rule"],[data-testid="ptr-line-note"]').forEach(el=>el.remove());
+      const text=label.textContent.trim();
+      if (!text || text.length>300) continue;
+      const ink=row.style.color;
+      let kind='explicit';
+      if (game==='poe2' && /^Grants Skill: Level \d+ /i.test(text)) kind='skill';
+      else if (row.closest('[data-mod-state="desecrated"],[data-desecrated="true"]')) kind='desecrated';
+      else if (ink.includes('--mod-fractured')) kind='fractured';
+      else if (row.closest(implicit)) kind='implicit';
+      else if (game==='poe2' && !row.closest(explicit) && ink.includes('--mod-crafted')) kind='rune';
+      else if (ink.includes('--mod-crafted')) kind='crafted';
+      else if (game==='poe1' && row.parentElement?.classList.contains('tt-body')) kind='implicit';
+      lines.push([kind,text]);
+      if (lines.length===96) break;
+    }
+    return lines;
+  }
+
+  // The compact planner catalogue omits some searchable modifiers, including
+  // bonded augments and granted skills. Keep their typed signatures for lookup.
+  function tradeStats(mods,lines,unmatched=[]) {
     const key=text=>text.toLowerCase().replace(/[+]?\d+(?:\.\d+)?/g,'#').replace(/\+#/g,'#').replace(/\s+/g,' ').trim();
     const index=new Map();
     for (const mod of mods || []) {
-      if (typeof mod?.t!=='string' || !/^(explicit|implicit)\.[a-z0-9_]+$/.test(mod.id)) continue;
-      const label=mod.id.split('.')[0]+' '+key(mod.t);
+      const text=mod?.t??mod?.text;
+      if (typeof text!=='string' || mod.option || !/^(explicit|implicit|rune|skill|enchant|crafted|fractured|desecrated)\.[a-z0-9_]+$/.test(mod.id)) continue;
+      const label=mod.id.split('.')[0]+' '+key(text);
       if (!index.has(label)) index.set(label,mod.id);
       else if (index.get(label)!==mod.id) index.set(label,null);
     }
     const stats=new Map();
     for (const [kind,line] of lines) {
-      const id=index.get(kind+' '+key(line));
-      if (!id || stats.has(id)) continue;
+      const template=key(line), id=index.get(kind+' '+template);
       const numbers=line.match(/[+-]?\d+(?:\.\d+)?/g)||[];
       const min=numbers.length===1?Number(numbers[0]):0;
-      stats.set(id,min>0 && min<=100000 ? {id,value:{min}} : {id});
+      const roll=min>0 && min<=100000 ? {value:{min}} : {};
+      if (!id) { unmatched.push({kind,template,...roll});continue; }
+      if (stats.has(id)) continue;
+      stats.set(id,{id,...roll});
       if (stats.size===12) break;
     }
     return [...stats.values()];
@@ -4461,9 +4494,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (!title || tradeButton) return;
     const game=selectedGame, id=tradeRequest=tradeRequest%0xffffffff+1;
     tradeButton=button;button.disabled=true;bind(button,'textContent','Opening…');
-    const lines=[...frame.querySelectorAll('.tt-explicit-lines .tt-line, [data-testid="tt-explicit-lines"] .tt-line, .tt-implicit-group .tt-line')]
-      .filter(line=>line.dataset.testid!=='tt-affix-tier'&&!line.closest('[data-disabled-mod="true"]'))
-      .slice(0,96).map(el=>[el.closest('.tt-implicit-group')?'implicit':'explicit',el.textContent.trim()]);
+    const lines=itemTradeLines(frame,game);
     const rarity=frame.dataset.rarity==='relic'?'uniquefoil':frame.dataset.rarity;
     const unique=rarity==='unique'||rarity==='uniquefoil';
     let base=boundedText(frame.querySelector('.tt-subtitle')?.textContent,160);
@@ -4472,7 +4503,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     try {
       if (!['normal','magic','rare','unique','uniquefoil'].includes(rarity)) throw Error('Trade does not support this item rarity.');
       const [catalog,bases]=await Promise.all([
-        unique||!lines.length?null:tradeCatalogue('/client-data/trade-query-mods-'+game+'.json'),
+        !lines.length?null:tradeCatalogue(game==='poe1'?'/client-data/trade-stats-poe1.json':'/client-data/trade-query-mods-poe2.json'),
         !base&&rarity==='magic'?tradeCatalogue((game==='poe2'?'/poe2-data':'')+'/client-data/base-items.json'):null
       ]);
       if (!base&&rarity==='magic') {
@@ -4482,7 +4513,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         if (!base) throw Error('Could not identify the base type of this magic item.');
       }
       if (game!==selectedGame || !button.isConnected) { tradeFinished(id,null);return; }
-      const item={base:base||(!unique?title:''),name:unique?title:null,rarity,league,stats:tradeStats(catalog?.mods,lines)};
+      const unmatched=[], stats=tradeStats(catalog?.entries??catalog?.mods,lines,unmatched);
+      const item={base:base||(!unique?title:''),name:unique?title:null,rarity,league,stats,unmatched};
       tradeTimeout=win.setTimeout(()=>tradeFinished(id,'Trade took too long to open. Try again.'),45000);
       if (!post({type:'item-trade',request:id,game,item})) throw Error('Could not reach OverExile. Try again.');
     } catch (error) { tradeFinished(id,error.message||'Could not open trade.'); }

@@ -96,7 +96,9 @@ OverExile reads your Inventory and Skills bindings from the active keyboard sche
 
 Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 
-Select an item and use **Trade** beside **Copy** to search in-person and instant-buyout listings on the official website. Unique items use their name and base. Other items use their base, rarity, and matching affixes from Solved Exile’s catalogue. **Trade → Search options → League** controls the destination for each game. With no league selected, OverExile looks up the current softcore trade league on poe.ninja.
+Select an item and use **Trade** beside **Copy** to search in-person and instant-buyout listings on the official website. The search uses the selected item's base, rarity, and enabled modifiers. A unique item also includes its name. Where the trade site supports a single positive roll, the item's roll becomes the minimum. Modifiers with a damage range are searched by their presence. The search distinguishes implicit, explicit, and crafted rolls, as well as PoE2 runes and granted skills.
+
+**Trade → Search options → League** controls the destination for each game. With no league selected, OverExile looks up the current softcore trade league on poe.ninja.
 
 The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.
 
