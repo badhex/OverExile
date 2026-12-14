@@ -41,7 +41,7 @@ From its download directory, use the filename for your version. The installer ca
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-flatpak install --user ./overexile-v0.5.7-linux-x86_64.flatpak
+flatpak install --user ./overexile-v0.5.8-linux-x86_64.flatpak
 flatpak run io.github.badhex.OverExile
 ```
 

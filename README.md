@@ -84,7 +84,7 @@ Download the package for your platform from [GitHub Releases](https://github.com
 
 | Platform | Start OverExile |
 | --- | --- |
-| Linux x86-64 Flatpak | Install the downloaded `.flatpak` with `flatpak install --user ./overexile-v0.5.7-linux-x86_64.flatpak`, then open **OverExile** from the application menu. |
+| Linux x86-64 Flatpak | Install the downloaded `.flatpak` with `flatpak install --user ./overexile-v0.5.8-linux-x86_64.flatpak`, then open **OverExile** from the application menu. |
 | Linux x86-64 | Extract the archive and run `./overexile`. |
 | Windows x64 | Extract the ZIP and double-click `overexile.exe`. OverExile starts in the system tray. |
 | macOS (Apple Silicon or Intel) | Open `OverExile.app` when a native archive is available. |
