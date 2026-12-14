@@ -516,6 +516,36 @@
     return Array.from(skills, ([id, linked]) => linked.size ? {id, support_skills:[...linked]} : {id});
   }
 
+  function isTelosToken(game, token) {
+    return game === 'poe2' && token.startsWith('telos:') && token.length > 6;
+  }
+
+  function validCalculationVersion(game, version) {
+    if (typeof version?.token !== 'string' || !version.token) return false;
+    return (typeof version.item_view === 'string' && !!version.item_view) ||
+      (version.item_view === undefined && isTelosToken(game, version.token));
+  }
+
+  function matchesCalculation(game, model, display) {
+    if (model?.v !== 1 || model.game !== game || display?.v !== 1 ||
+        !validCalculationVersion(game, model) || model.token !== display.token ||
+        model.item_view !== display.item_view) return false;
+    const shown = display.shown, view = shown?.view;
+    if (!view || typeof view !== 'object' || Array.isArray(view)) return false;
+    if (!isTelosToken(game, model.token)) return view.reply === 'view';
+
+    // Telos stores its view and outputs together under one calculation token.
+    // Optional item and inactive state must belong to that same revision.
+    const enginePrefix = 'poe2|poe2|';
+    return (view.reply === undefined || view.reply === 'view') &&
+      !!shown.outputs && typeof shown.outputs === 'object' && !Array.isArray(shown.outputs) &&
+      model.inactive === display.inactive &&
+      (model.inactive === undefined || typeof model.inactive === 'string') &&
+      typeof display.engine === 'string' && display.engine.startsWith(enginePrefix) &&
+      display.engine.length > enginePrefix.length &&
+      (model.pair === undefined || model.pair?.buildId === display.engine.slice(enginePrefix.length));
+  }
+
   function readSelection(storage, ui = {}, tabStorage = null, pathname = '/poe2', gemCatalogue = null, guideView = null) {
     const game=routeGame(pathname,ui.game);
     if (ui.loading || !game || (ui.game && ui.game!==game)) return null;
@@ -553,11 +583,7 @@
     // a different build (including the default draft on a fresh profile).
     // Compare opaque calculation state only within this page. Never send
     // its values, URLs, build codes, or unrelated storage through IPC.
-    if (!model || model.v !== 1 || model.game !== game ||
-        !display || display.v !== 1 ||
-        typeof model.token !== 'string' || !model.token || model.token !== display.token ||
-        typeof model.item_view !== 'string' || !model.item_view || model.item_view !== display.item_view ||
-        !view || view.reply !== 'view' ||
+    if (!matchesCalculation(game, model, display) ||
         (game==='poe2' ? view.game!==2 : view.game!==undefined && view.game!==1) ||
         !Number.isSafeInteger(view.tree_version) || view.tree_version < 1 ||
         view.tree_version > (game==='poe2'?255:65535)) return null;
@@ -609,9 +635,7 @@
       // A genuinely edited linked model can change its generated title.
       // A retained but clean baseline object alone is not a dirty edit.
       const baseline = model.saved;
-      const linkedDirty = !!baseline && typeof baseline==='object' && !Array.isArray(baseline) &&
-        typeof baseline.token==='string' && !!baseline.token &&
-        typeof baseline.item_view==='string' && !!baseline.item_view &&
+      const linkedDirty = validCalculationVersion(game, baseline) &&
         (model.savedClean===false || baseline.token!==model.token || baseline.item_view!==model.item_view);
       // The current site marks an auto-named saved build's generated
       // title as unnamed, just like a draft. It can differ from the
