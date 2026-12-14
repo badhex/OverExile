@@ -272,4 +272,4 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 
 On macOS, detecting in-game releases and wheel turns requires Input Monitoring permission for OverExile.
 
-When you report a problem, include the app version, platform, game patch, and reproduction steps. Remove private build data and account information from any screenshots or logs.
+The bug button opens an editable GitHub draft. It includes OverExile’s version, the available Solved Exile version identifiers, platform, rendering backend, game and realm, overlay mode, and planner viewport. When the site shows separate loaded and published versions, the report labels each one. Add the game patch and steps to reproduce before submitting. You choose which screenshots or logs to attach.

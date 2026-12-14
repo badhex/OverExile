@@ -113,7 +113,7 @@ The tray menu can pause or resume the overlay. The native archives also support 
 
 ## Support
 
-Select the bug icon beside **Reload** or **Report bug** in OverExile settings. Both open the issue template in your browser, where you choose what to include. [GitHub Issues](https://github.com/badhex/OverExile/issues)
+Select the bug icon beside **Reload** or **Report bug** in OverExile settings. Both open an editable GitHub report with the OverExile and Solved Exile versions, platform, game, and overlay mode filled in when available. [GitHub Issues](https://github.com/badhex/OverExile/issues)
 
 ## License
 

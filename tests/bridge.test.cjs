@@ -9,6 +9,21 @@ const bridgePath = path.join(__dirname, '../assets/bridge.js');
 const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
+test('bug reports distinguish the loaded planner build from the published version', async () => {
+  const {bugReportVersions}=load();
+  const flight='self.__next_f.push('+JSON.stringify([1,'0:'+JSON.stringify({b:'loaded_Web-123',q:'private-build'})+'\n'])+')';
+  const win={document:{querySelector:()=>null,querySelectorAll:()=>[{textContent:flight}]},
+    setTimeout,clearTimeout,fetch:async (path,options)=>{
+      assert.equal(path,'/version.json'); assert.equal(options.credentials,'omit');
+      return {ok:true,json:async()=>({version:'0123456789',account:'private-account'})};
+    }};
+  assert.deepEqual(await bugReportVersions(win),{web_build:'loaded_Web-123',published_version:'0123456789'});
+  win.fetch=async()=>{throw Error('offline')};
+  assert.deepEqual(await bugReportVersions(win),{web_build:'loaded_Web-123'});
+  win.document.querySelector=selector=>selector.includes('pob-version')?{textContent:'Version : 1234abcd'}:null;
+  assert.deepEqual(await bugReportVersions(win),{solved_version:'1234abcd'});
+});
+
 test('each Solved Exile UI language supplies the same controls, guide help and named substitutions', () => {
   const locales = require('../assets/overlay-locales.json');
   const sources = require('../assets/guide-sources.json');

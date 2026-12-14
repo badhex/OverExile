@@ -958,8 +958,43 @@
     },options);
   }
 
+  // The Nostalgia toolbar exposes the loaded release. Desk can identify the
+  // loaded Next.js build even when a newer release has already been published.
+  async function bugReportVersions(win) {
+    const doc=win.document;
+    const token=value=>typeof value==='string' && /^(?:dev|(?:[0-9a-f]{7,40}|v?\d+\.\d+\.\d+)(?:[-+][A-Za-z0-9.-]{1,24})?)$/i.test(value) ? value : undefined;
+    const versionLabel=doc.querySelector('[data-testid="pob-version"]')?.textContent || '';
+    const solved_version=token(doc.querySelector('meta[name="se-version"]')?.content) ||
+      token(versionLabel.trim().split(/[\s:：]+/).pop());
+    const result={};
+    if (solved_version) { result.solved_version=solved_version; return result; }
+    // Only extract the root document's build ID. No route, model or account
+    // fields from the hydration data belong in a public report.
+    for (const script of doc.querySelectorAll('script:not([src])')) {
+      const text=script.textContent;
+      if (!text?.startsWith('self.__next_f.push([1,') || !text.includes('0:{')) continue;
+      try {
+        const frame=JSON.parse(text.slice(text.indexOf('(')+1,text.lastIndexOf(')')))[1];
+        const root=frame.split('\n').find(row=>row.startsWith('0:{'));
+        const id=root && JSON.parse(root.slice(2)).b;
+        if (typeof id==='string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id)) result.web_build=id;
+      } catch {}
+      if (result.web_build) break;
+    }
+    const controller=new AbortController();
+    const timeout=win.setTimeout(()=>controller.abort(),1500);
+    try {
+      const response=await win.fetch('/version.json',{signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store'});
+      if (response.ok) {
+        const published=token((await response.json()).version);
+        if (published) result.published_version=published;
+      }
+    } catch {} finally { win.clearTimeout(timeout); }
+    return result;
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = {createOverlayText,readSelection,nativeGemCatalogue,loadNativeGemCatalogue,readHighlightColors,panelOpacity,adjustPanelOpacity,tradeStats,tradeLeague,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags,listenForPanEdges};
+    module.exports = {bugReportVersions,createOverlayText,readSelection,nativeGemCatalogue,loadNativeGemCatalogue,readHighlightColors,panelOpacity,adjustPanelOpacity,tradeStats,tradeLeague,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags,listenForPanEdges};
   }
 
   // This script is installed at document-start, including before app
@@ -3071,7 +3106,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     bind(button,'title','Open the OverExile bug-report form in your browser');
     button.addEventListener('click',event=>{
       event.stopPropagation();
-      if (event.isTrusted && visible(button,[win.innerWidth,win.innerHeight],true)) post({type:'report-bug'});
+      if (!event.isTrusted || button.disabled || !visible(button,[win.innerWidth,win.innerHeight],true)) return;
+      button.disabled=true;
+      bugReportVersions(win).catch(()=>({})).then(versions=>post({type:'report-bug',...versions}))
+        .finally(()=>{button.disabled=false;});
     });
     return button;
   }

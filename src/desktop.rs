@@ -30,6 +30,7 @@ use tao::{
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
 mod auth_window;
+mod bug_report;
 mod camera;
 mod game_screen;
 mod guide_import;
@@ -2083,9 +2084,10 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             Event::UserEvent(UserEvent::Website(Message::ItemTrade { game:requested,request,item })) => {
                 if requested == game && visible && authentication.is_none() { trade.start(request,game,item); }
             }
-            Event::UserEvent(UserEvent::Website(Message::ReportBug)) => {
+            Event::UserEvent(UserEvent::Website(Message::ReportBug(versions))) => {
                 if visible && authentication.is_none() {
-                    open_external(BUG_REPORT_URL);
+                    let backend = if cfg!(target_os="windows") { "WebView2" } else if cfg!(target_os="macos") { "WKWebView" } else { "GTK / WebKitGTK" };
+                    bug_report::open(&versions, game, snapshot.as_ref(), options.planner_only, backend);
                 }
             }
             Event::UserEvent(UserEvent::Website(Message::MobalyticsLoad { game: requested_game, request, url, tracking })) => {

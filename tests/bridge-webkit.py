@@ -27,7 +27,7 @@ BRIDGE = Path(__file__).resolve().parents[1] / "assets" / "bridge.js"
 GUIDE_SOURCES = json.loads(BRIDGE.with_name("guide-sources.json").read_text())
 OVERLAY_LOCALES = json.loads(BRIDGE.with_name("overlay-locales.json").read_text())
 FIXTURE = """<!doctype html><html>
-<head><style>
+<head><meta name="se-version" content="f00cafe123"><style>
  html,body{margin:0;width:100%;height:100%;background:#171819}
  :root{--se-surface-solid:#263038;--se-ink-2:#dce4e8;--border-card:#647485;--desk-insp-w:180px;--desk-gap:0px}
  @keyframes fixture-shell-entry{from{transform:scale(.98)}to{transform:none}}
@@ -527,7 +527,7 @@ TREE_TOGGLE="document.querySelector('[data-overexile-mode-switch]').click()"
 REPORT_BUG_SELECTOR="[data-overexile-control] [data-overexile-report-bug]"
 TOOLBAR_BUG_SELECTOR="[data-overexile-version-controls] [data-overexile-report-bug]"
 REPORT_BUG_BUTTON="document.querySelector("+json.dumps(REPORT_BUG_SELECTOR)+")"
-REPORT_BUG_REQUEST={"type":"report-bug","channel":"a"*64}
+REPORT_BUG_REQUEST={"type":"report-bug","channel":"a"*64,"solved_version":"f00cafe123"}
 
 def square_switch(state, checked):
     glyph=state.get("switchGlyph")

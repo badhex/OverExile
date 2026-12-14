@@ -590,9 +590,15 @@ pub(super) fn run(
                                 trade.start(request, game, item);
                             }
                         }
-                        Message::ReportBug => {
+                        Message::ReportBug(versions) => {
                             if visible && !authenticating && !native_dialog {
-                                open_external(BUG_REPORT_URL);
+                                bug_report::open(
+                                    &versions,
+                                    game,
+                                    snapshot.as_ref(),
+                                    options.planner_only,
+                                    "Qt WebEngine",
+                                );
                             }
                         }
                         Message::MobalyticsLoad {

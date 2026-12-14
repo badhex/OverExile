@@ -353,6 +353,14 @@ impl SiteLayoutGate {
     }
 }
 
+/// Only public version identifiers may enter the native bug report.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct BugReportVersions {
+    pub solved_version: Option<String>,
+    pub published_version: Option<String>,
+    pub web_build: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Message {
@@ -372,7 +380,7 @@ pub enum Message {
     #[serde(rename = "pan-edge", alias = "pan-corner")]
     PanEdge,
     #[serde(rename = "report-bug")]
-    ReportBug,
+    ReportBug(BugReportVersions),
     #[serde(rename = "item-trade")]
     ItemTrade {
         game: crate::game::Game,
@@ -804,7 +812,7 @@ mod tests {
         for url in [SITE, "https://app.solvedexile.com/poe2/ptr"] {
             assert!(matches!(
                 parse_authenticated_message(url, &body, &channel),
-                Some(Message::ReportBug)
+                Some(Message::ReportBug(_))
             ));
         }
         assert!(parse_authenticated_message(SITE, &body, &"b".repeat(64)).is_none());
