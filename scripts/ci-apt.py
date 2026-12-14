@@ -99,6 +99,11 @@ if __name__ == "__main__":
         cache = Path(args[0])
         cache.mkdir(exist_ok=True, parents=True)
         packages = json.loads(Path(manifest).read_bytes())
+        # A partial Actions cache hit can contain older versions or release-only tools.
+        selected = {item["name"] for item in packages}
+        for archive in cache.glob("*.deb"):
+            if archive.name not in selected:
+                archive.unlink()
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as workers:
             downloaded = sum(workers.map(lambda item: acquire(cache, item), packages))
         print(f"Verified {len(packages)} Ubuntu packages ({downloaded} downloaded, {len(packages)-downloaded} cached)")
