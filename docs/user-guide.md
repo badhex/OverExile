@@ -35,7 +35,7 @@ OverExile reads panel titles in the game client’s language. Both games have ma
 
 ### Linux Flatpak
 
-Download the x86-64 `.flatpak` file and its matching `SHA256SUMS` from the same release. [Flatpak preview and checksums](https://github.com/badhex/OverExile/releases/tag/v0.5.7-flatpak.2)
+Download the x86-64 `.flatpak` file and its matching `SHA256SUMS` from the same release. [Release downloads and checksums](https://github.com/badhex/OverExile/releases)
 
 From its download directory, use the filename for your version. The installer can add Flathub to obtain the GNOME runtime on any supported desktop.
 

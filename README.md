@@ -93,8 +93,6 @@ Linux is the primary tested platform. Windows and macOS support is experimental.
 5. Open the passive tree and select your build in Solved Exile. In PoE2, check that **Build Planner → Active Build** shows **OverExile**.
 6. Use the **Game tree** switch beside **Compare** to switch views. The **OverExile** version button in the upper-right opens its section in **Config**.
 
-The Linux Flatpak is available as a standalone GitHub download. [Flatpak preview and checksum](https://github.com/badhex/OverExile/releases/tag/v0.5.7-flatpak.2)
-
 OverExile uses the language selected in Solved Exile’s **Settings → Language** for its controls and guide buttons. It recognizes panel titles in the game client’s own language, so you can use a different language in each. [Language settings](docs/user-guide.md#planner-and-game-languages)
 
 The Flatpak supports windowed or borderless X11 and XWayland games. The Linux archive also includes the native KDE Wayland helper for fullscreen stacking. Install newer Flatpak bundles over the existing installation to keep your planner profile. See the [Flatpak setup instructions](docs/user-guide.md#linux-flatpak).
