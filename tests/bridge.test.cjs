@@ -9,6 +9,55 @@ const bridgePath = path.join(__dirname, '../assets/bridge.js');
 const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
+test('each Solved Exile UI language supplies the same controls, guide help and named substitutions', () => {
+  const locales = require('../assets/overlay-locales.json');
+  const sources = require('../assets/guide-sources.json');
+  const keys = Object.keys(locales.fr).sort();
+  const parameters = text => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();
+  assert.deepEqual(Object.keys(locales).sort(), ['de','es','fr','ja','ko','pt-BR','ru','th','tr','zh-CN','zh-TW']);
+  for (const source of sources) {
+    for (const message of [source.help, source.poe1].filter(Boolean)) assert.ok(keys.includes(message),message);
+  }
+  for (const [locale, messages] of Object.entries(locales)) {
+    assert.deepEqual(Object.keys(messages).sort(),keys,locale);
+    for (const [source, translation] of Object.entries(messages)) {
+      assert.ok(typeof translation==='string' && translation.trim(),locale+' / '+source);
+      assert.deepEqual(parameters(translation),parameters(source),locale+' / '+source);
+    }
+  }
+});
+
+test('localized messages preserve user input and follow only the planner interface language', () => {
+  const locales = require('../assets/overlay-locales.json');
+  const listeners = new Map();
+  const win = {
+    document:{documentElement:{lang:'en'}},
+    localStorage:{getItem:key=>key==='se:locale'?'de':null},
+    MutationObserver:class { observe() {} },
+    addEventListener:(event, listener)=>listeners.set(event,listener)
+  };
+  const i18n=load().createOverlayText(win,locales,()=>{});
+  assert.equal(i18n.locale,'de');
+  const node={textContent:''}, title='$& <Trade> {title}';
+  i18n.bind(node,'textContent','Opening “{title}”…',{title});
+  assert.equal(node.textContent,locales.de['Opening “{title}”…'].replace('{title}',()=>title));
+  assert.equal(listeners.has('se:gamelocalechange'),false);
+  const diagnostic=i18n.diagnostic('Import failed','upstream error $1');
+  assert.equal(diagnostic(),locales.de['Import failed']+' · upstream error $1');
+  const linked='Could not import the linked build '+title+'.';
+  assert.equal(i18n.diagnostic('Import failed',linked)(),
+    locales.de['Could not import the linked build {label}.'].replace('{label}',()=>title));
+  assert.equal(i18n.diagnostic('Import failed','Both linked builds must be for PoE2.')(),
+    locales.de['Both linked builds must be for {game}.'].replace('{game}','PoE2'));
+  listeners.get('se:localechange')({detail:'en'});
+  assert.equal(node.textContent,'Opening “'+title+'”…');
+  assert.equal(diagnostic(),'upstream error $1');
+  listeners.get('se:localechange')({detail:'zh-Hant-HK'});
+  assert.equal(i18n.locale,'zh-TW');
+  listeners.get('se:localechange')({detail:'unsupported'});
+  assert.equal(i18n.locale,'en');
+});
+
 test('panel opacity is independent, bounded and defaults to full opacity for older profiles', () => {
   const {panelOpacity,adjustPanelOpacity}=load();
   const defaults=panelOpacity(null);

@@ -224,8 +224,9 @@ function createGuideChecks(win, post, notify) {
 if (typeof module === 'object' && module.exports)
   module.exports = {createGuideChecks, guideKey, guideNoteUrl, readGuideNotes, writeGuideNotes, matchesGuideBuild, guideSaveConfirmed};
 
-function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, codeSource, savedBaselineSource) {
+function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, codeSource, savedBaselineSource, i18n) {
   const doc = win.document;
+  const {t}=i18n;
   const test = (id, root = doc) => root.querySelector('[data-testid="' + id + '"]');
   const shown = element => !!element?.getClientRects().length;
   const visible = (selector, root = doc) => [...root.querySelectorAll(selector)].find(shown);
@@ -380,11 +381,11 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
 
   function create(tag, text, parent) {
     const el = doc.createElement(tag);
-    el.textContent = text;
+    if (text) el.append(i18n.node(text));
     parent?.append(el);
     return el;
   }
-  function setText(node, value) { if (node.textContent !== value) node.textContent = value; }
+  function setText(node, key) { const value=t(key); if (node.textContent !== value) node.textContent = value; }
   function action(text, parent, callback) {
     const el = create('button',text,parent);
     el.type = 'button';
@@ -422,11 +423,11 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
     status.dataset.overexileGuideTrackingStatus = '';
     status.setAttribute('role','status');
     interval.addEventListener('change',() => {
-      try { checks.setMinutes(interval.valueAsNumber); interval.setCustomValidity(''); feedback = null; }
-      catch (e) { interval.setCustomValidity(e.message); interval.reportValidity(); }
+      try { checks.setMinutes(interval.valueAsNumber); i18n.bind(interval,'validationMessage',''); feedback = null; }
+      catch (e) { i18n.bind(interval,'validationMessage',e.message); interval.reportValidity(); }
       render();
     });
-    url.addEventListener('input',() => url.setCustomValidity(''));
+    url.addEventListener('input',() => i18n.bind(url,'validationMessage',''));
     url.addEventListener('keydown',e => {
       if (e.isTrusted && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); linkGuide(); }
     });
@@ -538,7 +539,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
     if (!ctx.key || operation) return;
     const url = unlink ? null : settings.url.value.trim();
     if (url !== null && !acceptsUrl(ctx.game)(url)) {
-      settings.url.setCustomValidity('Enter an HTTPS link to an individual guide from a supported site.');
+      i18n.bind(settings.url,'validationMessage','Enter an HTTPS link to an individual guide from a supported site.');
       settings.url.reportValidity(); return;
     }
     const job = {key:ctx.key, kind:unlink ? 'unlink' : 'link', generation};
@@ -563,7 +564,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
         checks.track(ctx.key,ctx.game,url,result,false);
         info(ctx.key,'Guide linked in Notes. Select Apply guide next to New to load this version.');
       }
-    } catch (error) { if (operation === job) info(ctx.key,error.message,true); }
+    } catch (error) { if (operation === job) info(ctx.key,i18n.diagnostic('Guide update failed',error.message),true); }
     finally { if (operation === job) operation = null; render(); }
   }
 
@@ -576,7 +577,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
     if (button) {
       setText(button,label);
       const title = changed ? 'Load this guide version into the open build' : 'Open build guide settings';
-      if (button.title !== title) button.title = title;
+      if (button.title !== t(title)) button.title = t(title);
       if (button.disabled !== !!busy) button.disabled = !!busy;
       button.toggleAttribute('data-guide-update',!!changed);
     }
@@ -586,7 +587,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
     if (fieldKey !== ctx.key || (fieldUrl !== trackedUrl && url.value === fieldUrl)) {
       fieldKey = ctx.key;
       url.value = trackedUrl;
-      url.setCustomValidity('');
+      i18n.bind(url,'validationMessage','');
     }
     fieldUrl = trackedUrl;
     if (doc.activeElement !== interval) interval.value = String(checks.minutes());
@@ -599,12 +600,13 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
     let text = 'Save this build in Solved Exile to link a guide.';
     if (ctx.key) text = 'Link one source guide to this build.';
     if (record) {
-      const title = record.title || 'Guide';
+      const title = record.title || t('Guide');
       const selection = record.target.kind === 'variant' && record.target.name ? ' · ' + record.target.name : '';
-      text = title + selection + ' · ' + (record.error || (!record.latest ? 'Waiting for the first source check.' :
-        !record.applied ? 'Ready to apply.' : changed ? 'Update found ' + new Date(record.foundAt).toLocaleString() + '.' :
-        'Up to date.'));
-      if (record.checkedAt) text += ' Last checked ' + new Date(record.checkedAt).toLocaleString() + '.';
+      const state=record.error ? i18n.diagnostic('Guide update failed',record.error) : (!record.latest ? 'Waiting for the first source check.' :
+        !record.applied ? 'Ready to apply.' : changed ? {key:'Update found {date}.',values:{date:new Date(record.foundAt).toLocaleString(i18n.locale)}} :
+        'Up to date.');
+      text = title + selection + ' · ' + t(state);
+      if (record.checkedAt) text += ' ' + t('Last checked {date}.',{date:new Date(record.checkedAt).toLocaleString(i18n.locale)});
     }
     const currentFeedback = feedback && feedback.key === ctx.key &&
       (!record || feedback.at >= record.checkedAt) ? feedback : null;
@@ -737,9 +739,9 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
       guard();
       await editSourceLine(ctx,record.url,guard);
       await saveCurrent(ctx,guard,record.url);
-      if (checks.applied(ctx.key,record.id,result)) showOutcome(ctx.key,'Updated this build from ' + result.title + '.',false);
+      if (checks.applied(ctx.key,record.id,result)) showOutcome(ctx.key,{key:'Updated this build from {title}.',values:{title:result.title}},false);
     } catch (error) {
-      if (operation === job) showOutcome(ctx.key,error.message,!job.canceled);
+      if (operation === job) showOutcome(ctx.key,i18n.diagnostic('Guide update failed',error.message),!job.canceled);
     } finally {
       if (operation === job) operation = null;
       render();

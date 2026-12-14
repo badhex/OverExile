@@ -1111,7 +1111,7 @@ try:
         show_auth_planner()
         exercise_auth(evaluate, wait_until, kwin_windows(root, host.pid),
                       lambda x,y: trusted_click((x-1,y-1,2,2)), show_auth_planner,
-                      lambda token="": send("request-reload", update_token=token), lambda: list(accepted_reloads))
+                      send, lambda: list(accepted_reloads))
         raise SystemExit(0)
     script = "window.__overexileStartMode='game';window.__overexileChannel='" + 'b' * 64 + "';\n"
     if os.getenv('OE_TEST_GAME_PANEL_GUIDES'):

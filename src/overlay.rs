@@ -183,6 +183,12 @@ impl Default for NodeTooltips {
 pub struct Snapshot {
     #[serde(default = "crate::build::legacy_planner_game")]
     pub planner_game: crate::game::Game,
+    /// The language selected in Solved Exile's Appearance settings.
+    #[serde(
+        default,
+        deserialize_with = "crate::locale::Locale::deserialize_optional"
+    )]
+    pub locale: Option<crate::locale::Locale>,
     pub mode: Mode,
     pub tree: bool,
     /// Native game panel whose launcher and guide own these rectangles.
@@ -817,6 +823,33 @@ mod tests {
     }
 
     #[test]
+    fn snapshots_keep_the_last_known_planner_language_through_navigation() {
+        use crate::locale::Locale;
+        fn read(field: &str) -> Option<Locale> {
+            let body = format!(r#"{{"type":"snapshot","mode":"game","tree":true{field}}}"#);
+            let Some(Message::Snapshot(snapshot)) = parse_message(SITE, &body) else {
+                panic!("a language field must not suppress the rest of the snapshot")
+            };
+            snapshot.locale
+        }
+        let mut locale = Locale::default();
+        assert!(locale.observe(read(r#","locale":"zh-TW""#)));
+        for field in [
+            "",
+            r#","locale":null"#,
+            r#","locale":"pt""#,
+            r#","locale":{}"#,
+        ] {
+            assert!(!locale.observe(read(field)));
+            assert_eq!(locale, Locale::parse("zh-TW").unwrap());
+        }
+        let oversized = format!(r#","locale":"{}""#, "x".repeat(1024));
+        assert!(!locale.observe(read(&oversized)));
+        assert!(locale.observe(read(r#","locale":"en""#)));
+        assert_eq!(locale, Locale::default());
+    }
+
+    #[test]
     fn camera_sync_requests_are_bounded_and_require_a_transparent_tree() {
         let valid =
             r#"{"type":"snapshot","mode":"game","tree":true,"revision":10,"camera_sync":20}"#;
@@ -939,6 +972,7 @@ mod tests {
     fn initial_loading_frame_cannot_become_an_opaque_overlay() {
         let snapshot = |mode, tree| Snapshot {
             planner_game: crate::game::Game::Poe2,
+            locale: None,
             game_panel: None,
             guide_context: 0,
             guide_buttons: None,

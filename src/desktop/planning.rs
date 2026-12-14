@@ -4280,6 +4280,7 @@ mod tests {
         };
         let snapshot = Snapshot {
             planner_game: overexile::game::Game::Poe2,
+            locale: None,
             game_panel: None,
             guide_context: 0,
             guide_buttons: None,
@@ -4413,6 +4414,7 @@ mod tests {
         };
         let snapshot = Snapshot {
             planner_game: overexile::game::Game::Poe2,
+            locale: None,
             game_panel: None,
             guide_context: 0,
             guide_buttons: None,
@@ -4842,6 +4844,7 @@ mod tests {
         state.rendered_signature = Some((1, 0, 1, 1, 1, 1, 0, 0));
         let snapshot = Snapshot {
             planner_game: overexile::game::Game::Poe2,
+            locale: None,
             game_panel: None,
             guide_context: 0,
             guide_buttons: None,

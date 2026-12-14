@@ -23,12 +23,15 @@ function guidePlannerErrors(doc, sheet) {
   if (inline) errors.set(inline, (inline.querySelector('p') || inline).textContent.trim());
   for (const toast of doc.querySelectorAll('[data-testid="toast"][data-toast-type="error"]')) {
     const text = toast.textContent.trim();
-    if (/import|build code|Path of Building/i.test(text)) errors.set(toast, text);
+    // Site toasts share one stream with cloud-save errors. An inline refusal
+    // belongs to this sheet; a global message needs an import term or code.
+    if (/poe[12]:[a-z_]+|import|build code|Path of Building|импорт|インポート|가져오|가져올|가져오기|นำเข้า|içe aktar|导入|匯入|導入/iu.test(text))
+      errors.set(toast, text);
   }
   return errors;
 }
 
-function createMobalyticsImport(win, post, getGame, tracking) {
+function createMobalyticsImport(win, post, getGame, tracking, i18n) {
   const doc = win.document;
   const sources = typeof guideSources === 'undefined' ? [] : guideSources;
   const pasteSection = '[data-testid="import-paste-section"]';
@@ -36,9 +39,10 @@ function createMobalyticsImport(win, post, getGame, tracking) {
   let pending = null;
   let notice = null;
 
-  function element(tag, text, parent) {
+  function element(tag, text, parent, verbatim = false) {
     const node = doc.createElement(tag);
-    if (text) node.textContent = text;
+    if (verbatim) node.textContent = text;
+    else if (text) i18n.bind(node,'textContent',text);
     parent.append(node);
     return node;
   }
@@ -51,7 +55,7 @@ function createMobalyticsImport(win, post, getGame, tracking) {
 
   function message(node, text, error = false) {
     node.setAttribute('role', error ? 'alert' : 'status');
-    node.textContent = text;
+    i18n.bind(node,'textContent',text);
   }
 
   function dismissNotice() {
@@ -78,7 +82,7 @@ function createMobalyticsImport(win, post, getGame, tracking) {
     notice = {root, line, close, game:state.game, path:state.path};
     pending = {title, sheet:state.sheet, seen:null, applied:false, deadline:Date.now() + 30000};
     placeNotice();
-    message(line, 'Opening “' + title + '”…');
+    message(line, {key:'Opening “{title}”…',values:{title}});
     return pending;
   }
 
@@ -101,8 +105,8 @@ function createMobalyticsImport(win, post, getGame, tracking) {
     for (const [node, text] of guidePlannerErrors(doc, sheet)) {
       if (!text || seen.get(node) === text) continue;
       const treeCode = text.match(/\bpoe[12]:invalid_tree_version\b/i);
-      finishNotice(treeCode ? 'Solved Exile couldn’t open “' + title +
-        '” because it uses an unsupported passive tree version (' + treeCode[0] + ').' : title + ' — ' + text, true);
+      finishNotice(treeCode ? {key:'Solved Exile couldn’t open “{title}” because it uses an unsupported passive tree version ({code}).',values:{title,code:treeCode[0]}} :
+        {key:'{title} — {error}',values:{title,error:text}}, true);
       return;
     }
     if (doc.querySelector('[data-testid="unsaved-changes-gate"]')?.getClientRects().length) {
@@ -114,26 +118,25 @@ function createMobalyticsImport(win, post, getGame, tracking) {
     }
     if (pending.waitingForChoice) {
       if (!pending.continued && !pending.applied) {
-        finishNotice('Canceled the import of “' + title + '”.', false);
+        finishNotice({key:'Canceled the import of “{title}”.',values:{title}}, false);
         return;
       }
       pending.waitingForChoice = false;
       pending.deadline = Date.now() + 30000;
-      message(notice.line, 'Opening “' + title + '”…');
+      message(notice.line, {key:'Opening “{title}”…',values:{title}});
     }
     if (pending.applied && !sheet.getClientRects().length) {
       const name = doc.querySelector('.desk-tb-name, [data-testid="build-name-button"]')?.textContent.trim();
       if (name) {
         if (pending.receipt) tracking?.imported(pending.receipt);
-        finishNotice('Opened “' + name + '” from “' + title + '”. Save it to keep this build.', false);
+        finishNotice({key:'Opened “{name}” from “{title}”. Save it to keep this build.',values:{name,title}}, false);
         return;
       }
     }
     if (Date.now() >= pending.deadline && notice.close.hidden) {
       // A slow import can still finish after this warning. Dismiss or retry
       // stops following it, otherwise the planner can replace the warning.
-      message(notice.line, 'Solved Exile hasn’t confirmed the import of “' + title +
-        '”. Check the open build before trying again.', true);
+      message(notice.line, {key:'Solved Exile hasn’t confirmed the import of “{title}”. Check the open build before trying again.',values:{title}}, true);
       notice.close.hidden = false;
       if (current) current.create.disabled = current.importFull.disabled = false;
     }
@@ -148,7 +151,7 @@ function createMobalyticsImport(win, post, getGame, tracking) {
     if (!pending?.seen) return;
     const choice = event.target.closest?.('[data-testid="unsaved-changes-gate"] button')?.dataset.testid;
     if (choice === 'unsaved-gate-save' || choice === 'unsaved-gate-discard') pending.continued = true;
-    if (choice === 'unsaved-gate-cancel') finishNotice('Canceled the import of “' + pending.title + '”.', false);
+    if (choice === 'unsaved-gate-cancel') finishNotice({key:'Canceled the import of “{title}”.',values:{title:pending.title}}, false);
   }, true);
 
   function reset(state) {
@@ -209,7 +212,7 @@ function createMobalyticsImport(win, post, getGame, tracking) {
     function deliver() {
       if (pending !== attempt) return;
       if (!connected(state) || request !== state.request) {
-        finishNotice('Import closed or changed before the planner received “' + title + '”. Open Import to try again.', true);
+        finishNotice({key:'Import closed or changed before the planner received “{title}”. Open Import to try again.',values:{title}}, true);
         return;
       }
       const input = state.sheet.querySelector(fileSelector);
@@ -252,8 +255,8 @@ function createMobalyticsImport(win, post, getGame, tracking) {
     const help = element('button', '?', urlHeading);
     help.type = 'button';
     help.dataset.overexileGuideHelp = '';
-    help.setAttribute('aria-label', 'Supported guide sites');
-    help.title = 'Supported guide sites';
+    i18n.bind(help,'aria-label','Supported guide sites');
+    i18n.bind(help,'title','Supported guide sites');
     const helpRegion = element('section', '', content);
     helpRegion.id = 'overexile-guide-sources';
     helpRegion.tabIndex = 0;
@@ -265,7 +268,7 @@ function createMobalyticsImport(win, post, getGame, tracking) {
     const sites = element('dl', '', helpRegion);
     const supported = game==='poe1'?sources.filter(source=>source.poe1):sources;
     for (const source of supported) {
-      element('dt', source.name, sites);
+      element('dt', source.name, sites, true);
       element('dd', game==='poe1'?source.poe1:source.help, sites);
     }
     function showHelp(open) {
@@ -338,22 +341,22 @@ function createMobalyticsImport(win, post, getGame, tracking) {
     state.load.disabled = false;
     state.fullGuide = typeof payload.fullGuide?.code === 'string' && payload.fullGuide.code ? payload.fullGuide : null;
     if (!Array.isArray(payload.variants) || (!payload.variants.length && !state.fullGuide)) {
-      message(state.status, payload.error || 'This guide has no importable build variants.', true);
+      message(state.status, payload.error ? i18n.diagnostic('Import failed',payload.error) : 'This guide has no importable build variants.', true);
       return;
     }
-    state.title = payload.title || 'Build guide';
+    state.title = payload.title || i18n.t('Build guide');
     state.variants = payload.variants;
     state.heading.textContent = state.title;
     state.variant.replaceChildren();
-    for (const item of state.variants) element('option', item.name, state.variant);
+    for (const item of state.variants) element('option', item.name, state.variant, true);
     state.variant.selectedIndex = Number.isInteger(payload.selected) && state.variants[payload.selected] ? payload.selected : 0;
     state.result.hidden = false;
     state.label.hidden = state.choiceRow.hidden = !state.variants.length;
     state.importFull.hidden = !state.fullGuide;
-    state.create.textContent = state.fullGuide ? 'Import selected variant' : 'Import as new build';
+    i18n.bind(state.create,'textContent',state.fullGuide ? 'Import selected variant' : 'Import as new build');
     state.create.disabled = state.importFull.disabled = !!pending && notice.close.hidden;
     const warning = !state.fullGuide && typeof payload.fullGuideError === 'string' ? payload.fullGuideError : '';
-    message(state.status, warning, !!warning);
+    message(state.status, warning ? i18n.diagnostic('Import failed',warning) : '', !!warning);
   }
   return {mount, receive};
 }
