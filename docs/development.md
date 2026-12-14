@@ -109,7 +109,7 @@ Keep the version in `Cargo.toml` and `Cargo.lock` in sync. Follow the repository
 
 An approved main-branch commit with a release marker such as `[release v0.2.1]` starts the native release workflow. A maintainer can also run **Native release** from GitHub Actions for the matching version. Ordinary commits and pull requests run the separate CI checks.
 
-The workflow builds and tests native Linux, Windows, Apple Silicon macOS, and Intel macOS archives. The Linux job also packages its tested executable as an x86-64 Flatpak. Publication requires all five downloads and their entries in `SHA256SUMS`. Failed builds leave the draft unpublished for retry.
+The workflow builds and tests native Linux, Windows, Apple Silicon macOS, and Intel macOS archives. The Linux job also builds an x86-64 Flatpak from the tested executable, installs the bundle in a disposable user installation, and verifies its tray startup before uploading it alongside the tarball. Publication requires all five downloads and their entries in `SHA256SUMS`. Failed builds leave the draft unpublished for retry.
 
 Use `scripts/package-release.py package` to create a local test archive. Supply the built Rust executable, updater, and required native helper or loader. The packager checks the binary format, architecture, and version. It includes only named binaries and public documents. The smoke test runs `--help` without accessing game or browser data. The Windows archive includes the official WebView2 loader redistribution license and notices.
 

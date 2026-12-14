@@ -5,9 +5,11 @@ This directory contains reference copies. GitHub requires **Workflows: Read
 and write** permission to change the active files.
 
 The release workflow builds and tests the native Linux, Windows, Apple Silicon
-macOS, and Intel macOS distributions. The Linux job also packages its executable
-as an installable Flatpak. Publication requires all four native archives, the
-Flatpak bundle, and matching SHA-256 checksums. A failed run keeps an unpublished draft.
+macOS, and Intel macOS distributions. In the Linux job, **Build Linux x86-64
+Flatpak** uses the same tested executable as the tarball. **Install the Flatpak
+and verify tray startup** installs that bundle in a disposable user installation
+and launches it before upload. Publication requires all four native archives,
+the Flatpak bundle, and matching SHA-256 checksums. A failed run keeps an unpublished draft.
 
 ## Publish a release
 
