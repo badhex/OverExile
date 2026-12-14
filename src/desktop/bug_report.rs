@@ -38,6 +38,15 @@ fn identifier(value: Option<&str>) -> Option<&str> {
     })
 }
 
+fn template_body(template: &str) -> String {
+    let normalized = template.replace("\r\n", "\n");
+    normalized
+        .split_once("\n---\n")
+        .map_or(normalized.as_str(), |(_, body)| body)
+        .trim()
+        .to_owned()
+}
+
 fn report_url(
     versions: &overexile::overlay::BugReportVersions,
     game: Game,
@@ -46,15 +55,12 @@ fn report_url(
     backend: &str,
 ) -> url::Url {
     let mut url = url::Url::parse(BUG_REPORT_URL).expect("fixed issue template URL");
-    let (_, template) = TEMPLATE
-        .split_once("\n---\n")
-        .expect("issue template front matter");
     let package = if flatpak_install() {
         "Flatpak"
     } else {
         "native"
     };
-    let mut body = template.trim().replace(
+    let mut body = template_body(TEMPLATE).replace(
         "- OverExile version:",
         &format!(
             "- OverExile version: {} ({package})",
@@ -130,6 +136,15 @@ fn report_url(
 mod tests {
     use super::*;
     use overexile::overlay::BugReportVersions;
+
+    #[test]
+    fn windows_and_unix_issue_templates_create_the_same_draft() {
+        let unix = TEMPLATE.replace("\r\n", "\n");
+        let windows = unix.replace('\n', "\r\n");
+        let draft = template_body(&windows);
+        assert_eq!(draft, template_body(&unix));
+        assert!(draft.contains("## Describe the bug") && !draft.contains("labels: bug"));
+    }
 
     #[test]
     fn both_report_buttons_open_an_editable_template_with_bounded_environment_fields() {
