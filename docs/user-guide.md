@@ -221,7 +221,7 @@ Version 0.2.0 is the first updater-enabled release. Upgrade older archives witho
 
 Managed installations check for newer stable releases at startup and every six hours by default. The updater verifies `SHA256SUMS` and GitHub's asset digest when available. It does not need a GitHub access token.
 
-The **↻ Reload OverExile** button sits beside the OverExile version. When a verified update is ready, the button shows an update indicator. Its tooltip names the new version. Select it to install that version and reopen your planner with the same profile. With no update ready, it reopens the current installation. If the planner asks about unsaved edits, **Stay** keeps your work open and the update ready. **Leave** continues the restart.
+The **↻ Reload OverExile** button sits beside the OverExile version. When a verified update is ready, the button shows an update indicator. Its tooltip names the new version. Select it to install that version and reopen your planner with the same profile. A regular Reload reopens the current installation. In a Flatpak it also picks up updates already installed by the desktop software manager. If the planner asks about unsaved edits, **Stay** keeps your work open and the update ready. **Leave** continues the restart.
 
 Automatic restarts wait until the overlay is idle and the planner has finished saving. You can also install a ready update from the tray. The standalone planner waits for you to request a restart.
 

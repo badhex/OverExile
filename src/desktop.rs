@@ -774,7 +774,10 @@ impl ReloadAction {
                 return end;
             }
         }
-        SessionEnd::Reload(target)
+        SessionEnd::Reload {
+            target,
+            paused: activity.paused,
+        }
     }
 }
 
@@ -1522,9 +1525,7 @@ fn invalidate_planning(view: &WebView, planning: &mut PlanningState, snapshot: O
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionEnd {
     Quit,
-    Reload(Option<GameWindow>),
-    #[cfg(target_os = "linux")]
-    FlatpakUpdate {
+    Reload {
         target: Option<GameWindow>,
         paused: bool,
     },
@@ -1581,20 +1582,10 @@ pub fn run() -> Result<()> {
         }
     }
     // Release the profile lock and browser before opening the new deployment.
-    let (mut command, paused) = match run_session(options?, startup_ack)? {
-        SessionEnd::Quit => return Ok(()),
-        SessionEnd::Reload(target) => {
-            let mut command = Command::new(executable.context("locate OverExile for reload")?);
-            if let Some(window) = target {
-                command.env(RELOAD_TARGET, serde_json::to_string(&window)?);
-            }
-            (command, false)
-        }
-        #[cfg(target_os = "linux")]
-        SessionEnd::FlatpakUpdate { target, paused } => {
-            (update_manager::flatpak::latest_command(target)?, paused)
-        }
+    let SessionEnd::Reload { target, paused } = run_session(options?, startup_ack)? else {
+        return Ok(());
     };
+    let mut command = reload_command(executable, target)?;
     command.args(update_manager::relaunch_args(
         &std::env::args().skip(1).collect::<Vec<_>>(),
     ));
@@ -1603,6 +1594,22 @@ pub fn run() -> Result<()> {
     }
     eprintln!("Reopening OverExile.");
     launch_controller(command).context("reopen OverExile")
+}
+
+fn reload_command(
+    executable: std::io::Result<PathBuf>,
+    target: Option<GameWindow>,
+) -> Result<Command> {
+    #[cfg(target_os = "linux")]
+    if update_manager::flatpak::is_stable_install(Path::new("/.flatpak-info")) {
+        // The software center can update the deployment between in-app checks.
+        return update_manager::flatpak::latest_command(target);
+    }
+    let mut command = Command::new(executable.context("locate OverExile for reload")?);
+    if let Some(window) = target {
+        command.env(RELOAD_TARGET, serde_json::to_string(&window)?);
+    }
+    Ok(command)
 }
 
 fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<SessionEnd> {
@@ -1800,7 +1807,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             platform::prepare_gtk_overlay()?;
         }
         event_builder.with_app_id(if flatpak_install() {
-            "io.github.badhex.OverExile"
+            update_manager::flatpak::APP_ID
         } else {
             "com.overexile.desktop"
         });

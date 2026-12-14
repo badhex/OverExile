@@ -8,6 +8,19 @@ const PORTAL: &str = "org.freedesktop.portal.Flatpak";
 const MONITOR: &str = "org.freedesktop.portal.Flatpak.UpdateMonitor";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/Flatpak";
 
+pub(in crate::desktop) const APP_ID: &str = "io.github.badhex.OverExile";
+
+pub(in crate::desktop) fn is_stable_install(info: &std::path::Path) -> bool {
+    let file = glib::KeyFile::new();
+    file.load_from_file(info, glib::KeyFileFlags::NONE).is_ok()
+        && file
+            .string("Application", "name")
+            .is_ok_and(|name| name == APP_ID)
+        && file
+            .string("Instance", "branch")
+            .is_ok_and(|branch| branch == "stable")
+}
+
 pub(in crate::desktop) fn latest_command(
     target: Option<super::super::GameWindow>,
 ) -> Result<Command> {
@@ -139,11 +152,41 @@ fn install(context: &glib::MainContext) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_the_overexile_stable_ref_uses_its_update_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".flatpak-info");
+        for (name, branch, expected) in [
+            (APP_ID, "stable", true),
+            (APP_ID, "beta", false),
+            ("com.valvesoftware.Steam", "stable", false),
+        ] {
+            std::fs::write(
+                &path,
+                format!("[Application]\nname={name}\n[Instance]\nbranch={branch}\n"),
+            )
+            .unwrap();
+            assert_eq!(is_stable_install(&path), expected);
+        }
+    }
+
     // In the integration test this binary runs inside a real, disposable Flatpak.
     #[test]
     #[ignore = "requires the signed Flatpak update fixture"]
     fn installed_update() {
-        stage(&std::env::var("OE_TEST_FLATPAK_VERSION").unwrap()).unwrap();
+        let expected = std::env::var("OE_TEST_FLATPAK_VERSION").unwrap();
+        stage(&expected).unwrap();
+        // A plain Reload must also select a deployment installed by another updater.
+        let output = crate::desktop::reload_command(std::env::current_exe(), None)
+            .unwrap()
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim(),
+            format!("OverExile {expected}")
+        );
     }
 
     #[test]

@@ -259,8 +259,12 @@ impl UpdateManager {
         let mut status = Status::Label(concat!("OverExile ", env!("CARGO_PKG_VERSION")));
         let mut install = None;
         let mut run_lock = None;
-        let flatpak = super::flatpak_install();
-        let detected = if flatpak {
+        let sandboxed = super::flatpak_install();
+        #[cfg(target_os = "linux")]
+        let flatpak = sandboxed && flatpak::is_stable_install(Path::new("/.flatpak-info"));
+        #[cfg(not(target_os = "linux"))]
+        let flatpak = false;
+        let detected = if sandboxed {
             Ok(None)
         } else {
             std::env::current_exe()
@@ -550,7 +554,7 @@ impl UpdateManager {
             #[cfg(target_os = "linux")]
             ReadyUpdate::Flatpak(_) => {
                 self.offer = None;
-                return Some(super::SessionEnd::FlatpakUpdate {
+                return Some(super::SessionEnd::Reload {
                     target,
                     paused: activity.paused,
                 });
@@ -812,6 +816,34 @@ mod tests {
             now,
             now + std::time::Duration::from_secs(1)
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flatpak_toolbar_restart_uses_the_verified_deployment_and_current_pause_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = UpdateManager::new(dir.path(), true).unwrap();
+        manager.prepared = Some(ReadyUpdate::Flatpak("0.5.9".into()));
+        manager.rotate_toolbar_offer();
+        let activity = Activity {
+            overlay_visible: true,
+            paused: true,
+            ..Activity::default()
+        };
+        let token = manager.toolbar_offer(activity).unwrap().token;
+        assert!(manager
+            .install_on_reload("wrong-token", activity, None)
+            .is_none());
+        assert!(manager.restart(false, activity).is_none());
+        assert!(manager.authorize_toolbar_update(&token, activity));
+        assert!(matches!(
+            manager.install_on_reload(&token, activity, None),
+            Some(super::super::SessionEnd::Reload {
+                target: None,
+                paused: true
+            })
+        ));
+        assert!(manager.toolbar_offer(activity).is_none());
     }
 
     #[test]
