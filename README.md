@@ -16,14 +16,14 @@ OverExile selects the Solved Exile planner and build Library for the active game
 
 ## Features
 
-- **Live planner:** Solved Exile's calculations, build selector, inspector, history, notes, items, and skills.
-- The **[Items overlay](#items-overlay)** shows your build’s equipped gear and stash beside your in-game inventory.
-- The **[Skills overlay](#skills-overlay)** shows the build’s skill and support gems beside your character’s skills.
-- **Actual allocation** shows verified off-build allocations in red in either game. In PoE1, change the planned-path color under **Config → OverExile → Highlight colors → Needs allocation (PoE1 only)**. PoE2 supplies its own planned-passive colors.
-- **Planning:** edit builds in the complete Solved Exile planner. Switch back to Actual allocation without moving the game camera.
-- **Tree tracking:** automatic pan and zoom alignment, Node power for DPS, Defence, and Both, plus node search highlights.
+- Use Solved Exile’s calculations, build selector, inspector, history, notes, items, and skills. In PoE2, OverExile automatically writes your active guide to `OverExile.build` for the in-game Build Planner.
+- Open the **[Items overlay](#items-overlay)** or **[Skills overlay](#skills-overlay)** with one click to see your build’s gear or gems beside your in-game inventory or skills. PoE2 uses the same `.build` file to suggest skill and support gems in **Gemcutting**.
+- Select **Trade** on an item in your build guide to search for it on the official trade site.
+- **Actual allocation** shows verified off-build allocations in red.
+- Use the **Game tree** switch to move between editing your build in the planner and viewing your character’s **Actual allocation** in game.
+- See Solved Exile’s **Node power** for **DPS**, **Defence**, or **Both**, along with node search highlights, directly on your passive tree.
 - The **[build importer](#build-importer)** accepts public build guides for the active game. Select **?** in the import screen to see supported sites and link types. You can also import saved builds from Firefox, Chrome, Chromium, Edge, and Opera.
-- **Desktop integration:** tray controls and verified automatic updates.
+- **Desktop integration** includes system tray controls and verified automatic updates.
 
 OverExile uses rendered game pixels and public tree data. It does not read game memory, inject code into the game, or automate gameplay.
 
