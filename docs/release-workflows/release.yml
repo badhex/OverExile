@@ -65,7 +65,7 @@ jobs:
     needs: prepare
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.platform == 'linux-x86_64' && 65 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -120,7 +120,9 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - name: Install Linux native and Flatpak dependencies
         if: runner.os == 'Linux'
-        run: ./scripts/ci-linux-deps.sh --flatpak
+        uses: ./.github/actions/linux-dependencies
+        with:
+          flatpak: 'true'
       - name: Resolve the signed GNOME runtime
         if: runner.os == 'Linux'
         id: runtime

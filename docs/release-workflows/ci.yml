@@ -35,7 +35,7 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - name: Linux native development packages
         if: runner.os == 'Linux'
-        run: ./scripts/ci-linux-deps.sh
+        uses: ./.github/actions/linux-dependencies
       - run: cargo test --locked --no-default-features --lib
       # Linux cargo test already compiles the package binaries and integration targets.
       - if: runner.os != 'Linux'
