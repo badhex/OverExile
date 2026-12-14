@@ -84,11 +84,13 @@ class ReleaseTests(unittest.TestCase):
             )
             sudo.chmod(0o700)
             env=dict(os.environ,PATH=str(directory)+os.pathsep+os.environ["PATH"],
-                     GITHUB_ACTIONS="false",GITHUB_WORKFLOW="Rust and bridge checks",OE_TEST_PACKAGE_LOG=str(log))
+                     GITHUB_ACTIONS="false",OE_TEST_PACKAGE_LOG=str(log))
             script=["bash",str(HERE/"ci-linux-deps.sh")]
             self.assertNotEqual(subprocess.run(script,env=env,capture_output=True).returncode,0)
             self.assertFalse(log.exists())
             env["GITHUB_ACTIONS"]="true"
+            self.assertEqual(subprocess.run([*script, "--unknown"], env=env, capture_output=True).returncode, 2)
+            self.assertFalse(log.exists())
             subprocess.run(script,env=env,check=True,capture_output=True)
             calls=[json.loads(line) for line in log.read_text().splitlines()]
             self.assertEqual(len(calls),2)
@@ -102,8 +104,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(name,packages)
                 self.assertIn(name,pack.LINUX_RUNTIME)
             log.unlink()
-            env["GITHUB_WORKFLOW"] = "Native release"
-            subprocess.run(script, env=env, check=True, capture_output=True)
+            subprocess.run([*script, "--flatpak"], env=env, check=True, capture_output=True)
             setup = [json.loads(line) for line in log.read_text().splitlines()][2:]
             self.assertIn("flatpak", setup[0])
             self.assertIn("appstream-compose", setup[0])
