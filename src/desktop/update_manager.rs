@@ -203,9 +203,14 @@ impl UpdateManager {
         let mut status = format!("OverExile {}", env!("CARGO_PKG_VERSION"));
         let mut install = None;
         let mut run_lock = None;
-        let detected = std::env::current_exe()
-            .map_err(anyhow::Error::from)
-            .and_then(|exe| ManagedInstall::detect(&exe, env!("CARGO_PKG_VERSION")));
+        let flatpak = super::flatpak_install();
+        let detected = if flatpak {
+            Ok(None)
+        } else {
+            std::env::current_exe()
+                .map_err(anyhow::Error::from)
+                .and_then(|exe| ManagedInstall::detect(&exe, env!("CARGO_PKG_VERSION")))
+        };
         match detected {
             Ok(Some(managed)) => match managed.try_run_lock() {
                 Ok(lock) => {
@@ -225,6 +230,7 @@ impl UpdateManager {
                     status = "Install folder is not writable · manual updates".into();
                 }
             },
+            Ok(None) if flatpak => status = "Flatpak · install new bundles from Releases".into(),
             Ok(None) => status = "Development build · manual release downloads".into(),
             Err(error)
                 if error

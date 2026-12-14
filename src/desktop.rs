@@ -1499,6 +1499,10 @@ enum SessionEnd {
     Reload(Option<GameWindow>),
 }
 
+fn flatpak_install() -> bool {
+    cfg!(target_os = "linux") && Path::new("/.flatpak-info").is_file()
+}
+
 fn should_follow_latest(options: &Result<Options>, updater_launch: bool) -> bool {
     // The worker needs the exact replacement or recovery executable to prove it starts.
     // Let a newer executable parse its own options if this one cannot recognize them.
@@ -1527,7 +1531,7 @@ pub fn run() -> Result<()> {
     // Consume the worker's private capability before launching any other process.
     let startup_ack = StartupAck::from_env();
     let options = Options::parse(std::env::args_os().skip(1));
-    if should_follow_latest(&options, startup_ack.is_some()) {
+    if !flatpak_install() && should_follow_latest(&options, startup_ack.is_some()) {
         if let Ok(exe) = &executable {
             let launched = latest::launch_newer(exe, env!("CARGO_PKG_VERSION"), |path| {
                 eprintln!(
@@ -1753,7 +1757,11 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
         if !options.planner_only {
             platform::prepare_gtk_overlay()?;
         }
-        event_builder.with_app_id("com.overexile.desktop");
+        event_builder.with_app_id(if flatpak_install() {
+            "io.github.badhex.OverExile"
+        } else {
+            "com.overexile.desktop"
+        });
     }
     let mut event_loop = event_builder.build();
     // Tao initializes GTK before WebKit creates its persistent context.

@@ -96,7 +96,7 @@ To test panel opacity in WebKit, run `GDK_BACKEND=x11 xvfb-run -a /usr/bin/pytho
 
 The fullscreen focus tests start a separate KWin/XWayland session with synthetic game and desktop panel windows. The clipboard focus test requires `wl-copy` and `wl-paste` from `wl-clipboard`. It uses private Xvfb and KWin with disposable text fixtures.
 
-`scripts/test-gtk-stacking.sh` runs the release GTK controller under both KWin/X11 and KWin/XWayland. It requires Python Tk, Xvfb and `xprop`. The `--authentication-return` browser test uses OpenSSL and local HTTPS pages to check cancelling sign-in and choosing whether to leave an unsaved planner.
+`scripts/test-gtk-stacking.sh` runs the release GTK controller under both KWin/X11 and KWin/XWayland. It requires Python Tk, Pillow, Python Xlib, Xvfb and `xprop`. The `--authentication-return` browser test uses OpenSSL and local HTTPS pages to check cancelling sign-in and choosing whether to leave an unsaved planner.
 
 The `--planner-windows` test opens the live planner in a disposable profile. It checks native file import, planner tabs, dialogs, and the return to Actual allocation. The test does not sign in or save to the user's build library.
 
@@ -108,9 +108,20 @@ Keep the version in `Cargo.toml` and `Cargo.lock` in sync. Follow the repository
 
 An approved main-branch commit with a release marker such as `[release v0.2.1]` starts the native release workflow. A maintainer can also run **Native release** from GitHub Actions for the matching version. Ordinary commits and pull requests run the separate CI checks.
 
-The workflow builds and tests native Linux, Windows, Apple Silicon macOS, and Intel macOS archives. It creates an unpublished progress draft, attaches all four verified archives and `SHA256SUMS`, and publishes only the complete set. Failed builds leave the draft unpublished for retry. Do not replace published releases or move existing tags.
+The workflow builds and tests native Linux, Windows, Apple Silicon macOS, and Intel macOS archives. The Linux job also packages its tested executable as an x86-64 Flatpak. Publication requires all five downloads and their entries in `SHA256SUMS`. Failed builds leave the draft unpublished for retry.
 
 Use `scripts/package-release.py package` to create a local test archive. Supply the built Rust executable, updater, and required native helper or loader. The packager checks the binary format, architecture, and version. It includes only named binaries and public documents. The smoke test runs `--help` without accessing game or browser data. The Windows archive includes the official WebView2 loader redistribution license and notices.
+
+On Linux, `package` creates both distributions. Pass `--archive-only` to create just the tarball. To build only the Flatpak, install Flatpak, `desktop-file-validate`, AppStream with its Compose add-on, and the GNOME 51 runtime from Flathub. The release uses the GTK backend and the sandbox-aware StatusNotifierItem tray. The following example uses the 0.5.7 source tree.
+
+```sh
+flatpak install --system flathub org.gnome.Platform//51
+cargo build --release --locked --bin overexile
+python3 scripts/package-release.py flatpak --version v0.5.7 --binary target/release/overexile --output dist
+bash scripts/test-tray-controller.sh --flatpak dist/overexile-v0.5.7-linux-x86_64.flatpak
+```
+
+The packager checks the executable inside the runtime and exports the application menu entry, icon, and AppStream metadata. The tray test installs the bundle in a disposable user installation, captures a synthetic game window, checks access to game settings, and exercises the tray on a private X server and D-Bus session. That test uses Python Xlib and a system-wide copy of the runtime.
 
 ## Source layout
 

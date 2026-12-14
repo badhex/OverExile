@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OverExile
+Comment=Use Solved Exile build guides in Path of Exile
+Exec=overexile
+Icon=io.github.badhex.OverExile
+Terminal=false
+Categories=Game;RolePlaying;
+Keywords=PoE;PoE2;Solved Exile;Build Planner;

@@ -16,3 +16,9 @@ sudo apt-get install -y --no-install-recommends \
   qml6-module-qtquick-controls qml6-module-qtquick-dialogs qml6-module-qtquick-templates \
   qml6-module-qtwebengine qml6-module-qtwebchannel \
   xvfb xauth dbus-x11 python3-dbus python3-gi x11-utils
+
+if [[ "${GITHUB_WORKFLOW:-}" == "Native release" ]]; then
+  sudo apt-get install -y --no-install-recommends flatpak appstream-compose desktop-file-utils python3-xlib
+  sudo flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  sudo flatpak install --system --noninteractive flathub org.gnome.Platform//51
+fi

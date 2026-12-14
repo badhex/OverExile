@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -18,8 +19,11 @@ import tempfile
 import tomllib
 import zipfile
 
+from release_assets import PLATFORMS, archive_name, expected_assets, flatpak_name
+
 ROOT = Path(__file__).resolve().parents[1]
-PLATFORMS = ("linux-x86_64", "windows-x86_64", "macos-arm64", "macos-x86_64")
+FLATPAK_ID = "io.github.badhex.OverExile"
+FLATPAK_RUNTIME_BRANCH = "51"
 VERSION = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 WEBVIEW2_LOADER_SHA256 = "86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5"
 MARKER = re.compile(r"\[release (v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\]")
@@ -49,10 +53,6 @@ def requested_version(requested: str, event: Path | None) -> str:
     if len(matches) != 1:
         raise ValueError("The main-branch commit must have exactly one [release vMAJOR.MINOR.PATCH] marker.")
     return matches[0]
-
-
-def archive_name(tag: str, platform: str) -> str:
-    return f"overexile-{tag}-{platform}" + (".tar.gz" if platform.startswith("linux-") else ".zip")
 
 
 def expect_binary(path: Path, platform: str) -> None:
@@ -375,10 +375,86 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def package_flatpak(args: argparse.Namespace) -> None:
+    version, tag = release_version(args.version)
+    binary = args.binary.resolve(strict=True)
+    expect_binary(binary, "linux-x86_64")
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    destination = output / flatpak_name(tag)
+    if destination.exists():
+        raise ValueError(f"Refusing to overwrite {destination}")
+    with tempfile.TemporaryDirectory(prefix=".flatpak-", dir=output) as temporary:
+        work = Path(temporary)
+        stage, repo = work / "app", work / "repo"
+        # The native release job already compiled the controller. Only the end-user
+        # runtime is needed to assemble the bundle and check its dynamic dependencies.
+        subprocess.run(["flatpak", "build-init", "--arch=x86_64", stage, FLATPAK_ID,
+                        "org.gnome.Platform", "org.gnome.Platform", FLATPAK_RUNTIME_BRANCH], check=True)
+        files = stage / "files"
+        share = files / "share"
+        packaging = ROOT / "packaging/flatpak"
+        desktop = share / "applications" / f"{FLATPAK_ID}.desktop"
+        metainfo = share / "metainfo" / f"{FLATPAK_ID}.metainfo.xml"
+        for source, target in (
+            (binary, files / "bin/overexile"),
+            (packaging / desktop.name, desktop),
+            (ROOT / "assets/overexile-icon.svg", share / f"icons/hicolor/scalable/apps/{FLATPAK_ID}.svg"),
+            (ROOT / "LICENSE", share / "licenses" / FLATPAK_ID / "LICENSE"),
+        ):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        (files / "bin/overexile").chmod(0o755)
+        companion = share / "overexile"
+        companion.mkdir()
+        copy_browser_companion(companion)
+        metainfo.parent.mkdir()
+        date = datetime.now(timezone.utc).date().isoformat()
+        template = (packaging / metainfo.name).read_text(encoding="utf-8")
+        metainfo.write_text(template.replace("@VERSION@", version).replace("@DATE@", date), encoding="utf-8")
+        subprocess.run(["desktop-file-validate", desktop], check=True)
+        subprocess.run(["appstreamcli", "validate", "--no-net", metainfo], check=True)
+        app_info = share / "app-info"
+        compose = ["appstreamcli", "compose"]
+        # 1.2 defaults to JPEG XL. Flatpak embeds PNG icons in single-file bundles.
+        if "--image-format" in subprocess.check_output([*compose, "--help"], text=True):
+            compose.append("--image-format=png")
+        subprocess.run([*compose, "--no-net", "--prefix=/", "--origin=" + FLATPAK_ID,
+                        "--data-dir", app_info / "xmls", "--icons-dir", app_info / "icons/flatpak",
+                        files], check=True)
+
+        # The game owns an X11 or XWayland window. Both capture and input tracking
+        # use X11 even on a Wayland desktop. Limit file access to game settings.
+        game_files = ["--filesystem=xdg-documents/My Games/Path of Exile:ro",
+                      "--filesystem=xdg-documents/My Games/Path of Exile 2"]
+        for steam in ("~/.local/share/Steam", "~/.steam/debian-installation",
+                      "~/.var/app/com.valvesoftware.Steam/.local/share/Steam"):
+            game_files.append(f"--filesystem={steam}/steamapps/libraryfolders.vdf:ro")
+            for game_id, settings in (("238960", "Path of Exile:ro"), ("2694490", "Path of Exile 2"),
+                                      ("2315204395", "Path of Exile 2")):
+                documents = f"{steam}/steamapps/compatdata/{game_id}/pfx/drive_c/users/steamuser/Documents"
+                game_files.append(f"--filesystem={documents}/My Games/{settings}")
+        subprocess.run(["flatpak", "build-finish", "--command=overexile",
+                        f"--sdk=org.gnome.Sdk/x86_64/{FLATPAK_RUNTIME_BRANCH}", "--socket=x11",
+                        "--share=ipc", "--device=dri", "--share=network", "--talk-name=org.kde.StatusNotifierWatcher",
+                        "--talk-name=org.freedesktop.ScreenSaver", *game_files, stage], check=True)
+        actual = subprocess.check_output(["flatpak", "build", "--runtime", "--readonly", stage,
+                                          "/app/bin/overexile", "--version"], text=True, timeout=30).strip()
+        if actual != f"OverExile {version}":
+            raise ValueError(f"Flatpak runtime returned unexpected version {actual!r}")
+        subprocess.run(["flatpak", "build-export", repo, stage, "stable"], check=True)
+        bundle = work / destination.name
+        subprocess.run(["flatpak", "build-bundle", "--arch=x86_64",
+                        "--runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo",
+                        repo, bundle, FLATPAK_ID, "stable"], check=True)
+        bundle.rename(destination)
+    print(f"Packaged {destination} ({destination.stat().st_size:,} bytes)")
+
+
 def checksums(args: argparse.Namespace) -> None:
     _, tag = release_version(args.version)
     output = args.output.resolve()
-    expected = {archive_name(tag, platform) for platform in PLATFORMS}
+    expected = set(expected_assets(tag)) - {"SHA256SUMS"}
     actual = {entry.name for entry in output.iterdir() if entry.is_file()}
     if actual != expected:
         raise ValueError(f"Release archives missing or unexpected: missing={sorted(expected-actual)}, extra={sorted(actual-expected)}")
@@ -389,7 +465,7 @@ def checksums(args: argparse.Namespace) -> None:
             raise ValueError(f"Empty release archive: {name}")
         lines.append(f"{digest(path)}  {name}\n")
     (output / "SHA256SUMS").write_text("".join(lines), encoding="ascii", newline="\n")
-    print("Verified all four release archives and wrote SHA256SUMS.")
+    print("Verified the four native archives and the Linux Flatpak and wrote SHA256SUMS.")
 
 
 def main() -> int:
@@ -408,7 +484,12 @@ def main() -> int:
     pack.add_argument("--webview2-loader", type=Path)
     pack.add_argument("--skip-smoke-test", action="store_true", help="Windows cross-build fallback only; never used in release CI.")
     pack.add_argument("--output", type=Path, default=ROOT / "dist")
-    sums = commands.add_parser("checksums", help="Require the four release archives and write checksums.")
+    pack.add_argument("--archive-only", action="store_true", help="Only build the native archive on Linux.")
+    flatpak = commands.add_parser("flatpak", help="Build the standalone Linux x86-64 Flatpak bundle.")
+    flatpak.add_argument("--version", required=True)
+    flatpak.add_argument("--binary", required=True, type=Path)
+    flatpak.add_argument("--output", type=Path, default=ROOT / "dist")
+    sums = commands.add_parser("checksums", help="Require every distribution and write checksums.")
     sums.add_argument("--version", required=True)
     sums.add_argument("--output", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
@@ -418,6 +499,10 @@ def main() -> int:
             print(f"version={version}\ntag={tag}")
         elif args.command == "package":
             package(args)
+            if args.platform == "linux-x86_64" and not args.archive_only:
+                package_flatpak(args)
+        elif args.command == "flatpak":
+            package_flatpak(args)
         else:
             checksums(args)
     except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:

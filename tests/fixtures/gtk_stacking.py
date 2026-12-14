@@ -1,10 +1,17 @@
 """Run the full GTK controller against a rendered passive tree in private KWin."""
 import os
+from contextlib import closing
+from io import BytesIO
 from pathlib import Path
 import re
 import subprocess
 import time
 import tkinter as tk
+from unittest.mock import patch
+
+from PIL import Image
+from Xlib import X, XK, display
+from Xlib.ext import xtest
 
 
 base = Path(os.environ["OE_GTK_TEST_DIR"])
@@ -15,6 +22,9 @@ assert re.fullmatch(r":\d+(?:\.\d+)?", os.environ["DISPLAY"])
 if os.environ.get("WAYLAND_DISPLAY"):
     assert os.environ["WAYLAND_DISPLAY"] == "overexile-gtk-stacking"
     assert (base / "runtime" / "overexile-gtk-stacking").is_socket()
+    assert Path(os.environ["OE_GTK_OUTER_AUTH"]).parent.name.startswith("xvfb-run.")
+    assert re.fullmatch(r":\d+(?:\.\d+)?", os.environ["OE_GTK_OUTER_DISPLAY"])
+    assert os.environ["OE_GTK_OUTER_DISPLAY"] != os.environ["DISPLAY"]
 else:
     assert Path(os.environ["XAUTHORITY"]).parent.name.startswith("xvfb-run.")
 
@@ -63,6 +73,29 @@ def owner(window):
     return match.group(1)
 
 
+def refresh_game(widget):
+    widget.lift()
+    widget.focus_force()
+    root.update()
+    # Input-triggered capture needs a release on this fixture's private display.
+    outer = os.environ.get("OE_GTK_OUTER_DISPLAY") if os.environ.get("WAYLAND_DISPLAY") else None
+    credentials = {"DISPLAY": outer, "XAUTHORITY": os.environ["OE_GTK_OUTER_AUTH"]} if outer else {}
+    with patch.dict(os.environ, credentials), closing(display.Display(outer)) as connection:
+        if outer:
+            windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
+            match = re.search(r'(0x[0-9a-f]+)\s+"KDE Wayland Compositor[^"\n]*".*1280x800', windows)
+            assert match, f"Private outer KWin window unavailable: {windows}"
+            compositor = connection.create_resource_object("window", int(match.group(1), 16))
+            compositor.set_input_focus(X.RevertToParent, X.CurrentTime)
+            compositor.warp_pointer(160, 160)
+        key = connection.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+        xtest.fake_input(connection, X.KeyPress, key)
+        connection.sync()
+        time.sleep(.05)
+        xtest.fake_input(connection, X.KeyRelease, key)
+        connection.sync()
+
+
 def client(title, tree=False, skills=False):
     widget = tk.Toplevel(root)
     widget.title(title)
@@ -81,6 +114,14 @@ def client(title, tree=False, skills=False):
                 canvas.create_rectangle(x, y, x+w, y+h, fill=color, outline="")
             box(0, 0, 333, 452, "#11100e")
             box(104, 27, 124, 15, "#e5c783")
+            with Image.open(Path(__file__).with_name("panel-title-glyphs.png")) as glyphs:
+                ink = glyphs.crop((0, 0, 180, 25)).convert("L").resize((68, 10), Image.Resampling.BILINEAR)
+            label = Image.new("RGB", ink.size, "#e5c783")
+            label.paste((0, 0, 0), mask=ink)
+            pixels = BytesIO()
+            label.save(pixels, format="PPM")
+            canvas.skills_title = tk.PhotoImage(data=pixels.getvalue(), format="PPM")
+            canvas.create_image(132, 30, anchor="nw", image=canvas.skills_title)
             box(309, 29, 10, 10, "#891f0c")
             box(7, 447, 319, 2)
             for y in (45, 47, 74, 78):
@@ -101,6 +142,8 @@ try:
             "--data-dir", str(base / "profile"), "--tree-data", str(base / "unused-graph.json"),
             "--firefox-profile", str(base / "home" / "empty-firefox")],
             stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        wait_for(lambda: "tray icon ready" in (base / "host.log").read_text(), "Controller did not start")
+        refresh_game(game)
         overlay = wait_for(lambda: named("OverExile"), "GTK overlay did not map on the synthetic tree", 25)
         assert owner(overlay) == game_id, "Overlay has no owner relationship to the game"
         wait_for(lambda: client_size(overlay) == (game.winfo_width(), game.winfo_height()),
@@ -114,9 +157,10 @@ try:
         wait_for(lambda: "panel=Some(Skills)" in (base / "host.log").read_text(), "Skills did not open")
         assert "input or input focus: False" in prop(overlay, "WM_HINTS"), "GTK re-enabled keyboard focus on first draw"
         foreign.destroy()
-        replacement = client("Path of Exile 2 (replacement)", tree=True)
+        replacement = client("Path of Exile 2 (replacement)", tree=True, skills=True)
         replacement_id = wait_for(lambda: named("Path of Exile 2 (replacement)"), "Missing replacement game")
         game.destroy()
+        refresh_game(replacement)
         wait_for(lambda: owner(overlay) == replacement_id, "Overlay retained the old game")
         replacement.destroy()
         wait_for(lambda: owner(overlay) is None, "Closed game remained the owner")

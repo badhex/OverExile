@@ -75,24 +75,27 @@ In the mouse-and-keyboard layout, the guide fits between the two game panels. Wh
 
 ## Download and setup
 
-Get the available archives from [GitHub Releases](https://github.com/badhex/OverExile/releases).
+Download the package for your platform from [GitHub Releases](https://github.com/badhex/OverExile/releases).
 
 | Platform | Start OverExile |
 | --- | --- |
+| Linux x86-64 Flatpak | Install the downloaded `.flatpak` with `flatpak install --user ./overexile-v0.5.7-linux-x86_64.flatpak`, then open **OverExile** from the application menu. |
 | Linux x86-64 | Extract the archive and run `./overexile`. |
 | Windows x64 | Extract the ZIP and double-click `overexile.exe`. OverExile starts in the system tray. |
 | macOS (Apple Silicon or Intel) | Open `OverExile.app` when a native archive is available. |
 
 Linux is the primary tested platform. Windows and macOS support is experimental. The Releases page lists the builds available for each version.
 
-1. Verify the archive against `SHA256SUMS`.
-2. Extract the complete archive into its own writable folder. Keep the bundled files together.
-3. Follow `RUNTIME.md` to install the required runtime packages.
+1. Verify the download against `SHA256SUMS`.
+2. For an archive, extract it into its own writable folder and keep the bundled files together.
+3. For an archive, follow `RUNTIME.md` for system requirements. The Flatpak installer obtains its shared runtime from Flathub.
 4. Start the game in windowed or borderless mode. Launch OverExile.
 5. Open the passive tree and select your build in Solved Exile. In PoE2, check that **Build Planner → Active Build** shows **OverExile**.
 6. Use the **Game tree** switch beside **Compare** to switch views. The **OverExile** version button in the upper-right opens its section in **Config**.
 
-The tray menu can pause or resume the overlay and install verified updates. Save your build before you request a manual restart.
+The Flatpak supports windowed or borderless X11 and XWayland games. The Linux archive also includes the native KDE Wayland helper for fullscreen stacking. Install newer Flatpak bundles over the existing installation to keep your planner profile. See the [Flatpak setup instructions](docs/user-guide.md#linux-flatpak).
+
+The tray menu can pause or resume the overlay. The native archives also support verified updates from the tray. Save your build before you request a manual restart.
 
 ## Documentation
 

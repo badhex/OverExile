@@ -84,7 +84,7 @@ class ReleaseTests(unittest.TestCase):
             )
             sudo.chmod(0o700)
             env=dict(os.environ,PATH=str(directory)+os.pathsep+os.environ["PATH"],
-                     GITHUB_ACTIONS="false",OE_TEST_PACKAGE_LOG=str(log))
+                     GITHUB_ACTIONS="false",GITHUB_WORKFLOW="Rust and bridge checks",OE_TEST_PACKAGE_LOG=str(log))
             script=["bash",str(HERE/"ci-linux-deps.sh")]
             self.assertNotEqual(subprocess.run(script,env=env,capture_output=True).returncode,0)
             self.assertFalse(log.exists())
@@ -101,6 +101,15 @@ class ReleaseTests(unittest.TestCase):
             for name in ("qml6-module-qtquick-controls","qml6-module-qtquick-dialogs","qml6-module-qtquick-templates"):
                 self.assertIn(name,packages)
                 self.assertIn(name,pack.LINUX_RUNTIME)
+            log.unlink()
+            env["GITHUB_WORKFLOW"] = "Native release"
+            subprocess.run(script, env=env, check=True, capture_output=True)
+            setup = [json.loads(line) for line in log.read_text().splitlines()][2:]
+            self.assertIn("flatpak", setup[0])
+            self.assertIn("appstream-compose", setup[0])
+            self.assertEqual(setup[1][:4], ["flatpak", "remote-add", "--system", "--if-not-exists"])
+            self.assertEqual(setup[2], ["flatpak", "install", "--system", "--noninteractive", "flathub",
+                                       "org.gnome.Platform//" + pack.FLATPAK_RUNTIME_BRANCH])
     def test_release_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             event=Path(tmp)/'event.json';event.write_text(json.dumps({'head_commit':{'message':f'Prepare release [release {TAG}]'}}))
@@ -149,6 +158,22 @@ class ReleaseTests(unittest.TestCase):
             directory=Path(tmp);self.files(directory,complete=False)
             with self.assertRaises(ValueError):pack.checksums(SimpleNamespace(version=TAG,output=directory))
             self.assertFalse((directory/'SHA256SUMS').exists())
+
+    def test_linux_tarball_without_flatpak_cannot_be_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.files(directory)
+            bundle = directory / f"overexile-{TAG}-linux-x86_64.flatpak"
+            self.assertIn(bundle.name, (directory / "SHA256SUMS").read_text())
+            bundle.unlink()
+            api = FakeGitHub()
+            release.prepare(api, self.args())
+            with self.assertRaises(RuntimeError):
+                release.publish(api, self.args(assets=directory))
+            self.assertTrue(api.items[1]["draft"])
+            (directory / "SHA256SUMS").unlink()
+            with self.assertRaisesRegex(ValueError, "flatpak"):
+                pack.checksums(self.args(version=TAG, output=directory))
 
     def test_companion_packaging_contains_only_public_exporter_files(self):
         with tempfile.TemporaryDirectory() as tmp:

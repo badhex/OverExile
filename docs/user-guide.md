@@ -6,14 +6,15 @@ OverExile detects Path of Exile 1 and 2. If both run, focus the game you want to
 
 ## Installation
 
-Download the archive for your platform from [GitHub Releases](https://github.com/badhex/OverExile/releases). See the release notes for the builds available and their test status.
+Download the package for your platform from [GitHub Releases](https://github.com/badhex/OverExile/releases). See the release notes for the builds available and their test status.
 
-Verify the download against `SHA256SUMS`. Extract the complete archive into a separate writable folder. Keep the executable, updater, release inventory, and dependent files together. Do not store personal files in this installation.
+Verify the download against `SHA256SUMS`. For a native archive, extract the complete archive into a separate writable folder. Keep the executable, updater, release inventory, and dependent files together.
 
-Each release contains a platform-specific `RUNTIME.md` with system requirements. A prebuilt archive does not require a Rust compiler.
+Each native archive contains a platform-specific `RUNTIME.md` with system requirements.
 
 | Platform | Requirements and launch |
 | --- | --- |
+| Linux x86-64 Flatpak | Install the bundle and open **OverExile** from the application menu. |
 | Linux x86-64 | Install the GTK/WebKitGTK and Qt/KDE runtime packages listed in `RUNTIME.md`. Start `./overexile`. Keep `overexile-kde-host` beside it. |
 | Windows x64 | Install the official Microsoft WebView2 Evergreen Runtime. Double-click `overexile.exe` to start it in the system tray. Keep `WebView2Loader.dll` beside it. |
 | macOS 15+ | Use a native archive for Apple Silicon or Intel when available. Open `OverExile.app` and grant Screen & System Audio Recording permission. Keep the complete app bundle intact in a writable Applications folder. |
@@ -23,6 +24,33 @@ The Linux adapter supports X11 and KDE Wayland with Proton/XWayland game windows
 Windows and macOS adapters remain experimental. Native compilation or automated tests do not establish live game compatibility. The macOS bundles use ad hoc signing, not notarization. Follow normal OS security checks for trusted downloads.
 
 For build instructions and development tools, see the [development guide](development.md).
+
+### Linux Flatpak
+
+Download the x86-64 `.flatpak` file. From its download directory, use the filename for your version. The installer can add Flathub to obtain the GNOME runtime on any supported desktop.
+
+```sh
+flatpak install --user ./overexile-v0.5.7-linux-x86_64.flatpak
+flatpak run io.github.badhex.OverExile
+```
+
+Use a windowed or borderless X11 or Proton/XWayland game. The Flatpak uses GTK for the overlay, including on KDE. The Linux tarball includes the native KDE Wayland helper for fullscreen stacking. On GNOME, a StatusNotifierItem tray extension makes the tray menu visible.
+
+The Flatpak keeps its own planner profile in `~/.var/app/io.github.badhex.OverExile/data/overexile`. To upgrade, quit OverExile and install the new bundle with the same command. The tray’s **Open release page** takes you to the downloads.
+
+The sandbox can read PoE1 settings and write PoE2 guides in the standard Documents and Steam/Proton game-settings directories. For a custom Steam library or Wine prefix, grant the specific game settings directory. In the example below, replace the path with the existing directory on your machine.
+
+```sh
+settings="/mnt/Games/SteamLibrary/steamapps/compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2"
+flatpak override --user --filesystem="$settings" io.github.badhex.OverExile
+flatpak run io.github.badhex.OverExile --build-planner "$settings/BuildPlanner"
+```
+
+To import device-local browser builds, export them with the browser companion, quit OverExile, and pass the selected file through Flatpak’s file portal.
+
+```sh
+flatpak run --file-forwarding io.github.badhex.OverExile --import-builds @@ "$HOME/Downloads/overexile-local-builds.json" @@
+```
 
 ## Use the overlay
 

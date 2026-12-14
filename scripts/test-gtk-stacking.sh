@@ -19,7 +19,7 @@ export XDG_CURRENT_DESKTOP=KDE
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY WAYLAND_SOCKET SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
 if [[ "$1" == x11 ]]; then
     export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb XDG_SESSION_TYPE=x11
-    command=(xvfb-run -a -s '-screen 0 1280x800x24' bash -euc '
+    command=(bash -euc '
         kwin_x11 --replace >"$OE_GTK_TEST_DIR/kwin.log" 2>&1 &
         kwin=$!
         trap "kill $kwin 2>/dev/null || true" EXIT
@@ -31,10 +31,14 @@ if [[ "$1" == x11 ]]; then
 else
     export WAYLAND_DISPLAY=overexile-gtk-stacking QT_QPA_PLATFORM=wayland XDG_SESSION_TYPE=wayland
     unset GDK_BACKEND
-    command=(kwin_wayland --virtual --width 1280 --height 800 --socket "$WAYLAND_DISPLAY"
-        --no-lockscreen --no-kactivities --xwayland --exit-with-session "/usr/bin/python3 tests/fixtures/gtk_stacking.py")
+    # A windowed compositor gives the nested Wayland seat real input events
+    # from our private Xvfb server, including releases observed by XWayland.
+    command=(bash -euc '
+        export OE_GTK_OUTER_DISPLAY="$DISPLAY" OE_GTK_OUTER_AUTH="$XAUTHORITY"
+        exec kwin_wayland --x11-display "$DISPLAY" --width 1280 --height 800 --socket "$WAYLAND_DISPLAY" \
+            --no-lockscreen --no-kactivities --xwayland --exit-with-session "/usr/bin/python3 tests/fixtures/gtk_stacking.py"')
 fi
-if ! timeout 65s dbus-run-session -- "${command[@]}" >"$tmp/test.log" 2>&1 || [[ ! -f "$tmp/passed" ]]; then
+if ! timeout 65s xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- "${command[@]}" >"$tmp/test.log" 2>&1 || [[ ! -f "$tmp/passed" ]]; then
     tail -n 25 "$tmp/test.log"
     tail -n 20 "$tmp/host.log" 2>/dev/null || true
     exit 1

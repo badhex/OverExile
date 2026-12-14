@@ -14,7 +14,33 @@ from gi.repository import GLib
 from tray_sni_session import MENU, SNI, Watcher
 
 
-def main(executable, managed=False, qt=False):
+def check_flatpak_game_capture(command, profile):
+    from Xlib import X, Xatom, display
+    from gi.repository import GdkPixbuf
+
+    # Publish a single game client on the fixture's private Xvfb display.
+    # The app must see a window created outside its PID and filesystem namespaces.
+    connection = display.Display()
+    root = connection.screen().root
+    clients = connection.intern_atom("_NET_CLIENT_LIST")
+    window = root.create_window(20, 30, 800, 600, 0, X.CopyFromParent, background_pixel=0x24783C)
+    try:
+        window.set_wm_name("Path of Exile 2")
+        window.map()
+        root.change_property(clients, Xatom.WINDOW, 32, [window.id])
+        connection.sync()
+        frame = profile / "game.png"
+        subprocess.run([*command, "--capture", str(frame)], check=True, timeout=15)
+        pixels = GdkPixbuf.Pixbuf.new_from_file(str(frame))
+        assert (pixels.get_width(), pixels.get_height()) == (800, 600)
+        assert bytes(pixels.get_pixels()[:3]) == bytes.fromhex("24783c")
+    finally:
+        root.delete_property(clients)
+        window.destroy()
+        connection.close()
+
+
+def main(executable, managed=False, qt=False, flatpak=False):
     root = Path(os.environ["OE_TRAY_CONTROLLER_TMP"])
     assert root.name.startswith("overexile-tray-controller.")
     assert Path(os.environ["HOME"]) == root / "home"
@@ -28,6 +54,33 @@ def main(executable, managed=False, qt=False):
     profile = root / "profile"
     launch_env = os.environ.copy()
     launch_args = []
+    command = [executable]
+    if flatpak:
+        # The fixture has its own X server and bus. There is no desktop document portal.
+        documents = root / "home/Documents"
+        games = documents / "My Games"
+        poe1 = games / "Path of Exile"
+        poe2 = games / "Path of Exile 2"
+        poe1.mkdir(parents=True)
+        poe2.mkdir()
+        (poe1 / "settings.ini").write_text("test binding")
+        (documents / "private.txt").write_text("outside the two game folders")
+        (root / "config/user-dirs.dirs").write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n')
+        flatpak_run = ["flatpak", "run", "--user", "--no-documents-portal"]
+        subprocess.run([*flatpak_run, "--command=sh", executable, "-eu", "-c", """
+            games="$HOME/Documents/My Games"
+            test "$(cat "$games/Path of Exile/settings.ini")" = "test binding"
+            test ! -w "$games/Path of Exile/settings.ini"
+            test ! -e "$HOME/Documents/private.txt"
+            mkdir "$games/Path of Exile 2/BuildPlanner"
+            echo "guide fixture" > "$games/Path of Exile 2/BuildPlanner/OverExile.build"
+        """], check=True)
+        assert (poe2 / "BuildPlanner/OverExile.build").read_text().strip() == "guide fixture"
+        profile.mkdir()
+        command = [*flatpak_run, f"--filesystem={profile}", executable]
+        version = subprocess.check_output([*command, "--version"], text=True).strip()
+        assert version.startswith("OverExile "), version
+        check_flatpak_game_capture(command, profile)
     if managed:
         parent = Path(executable).resolve().parent.parent
         assert parent == root / "install"
@@ -40,7 +93,7 @@ def main(executable, managed=False, qt=False):
     mode = ["--backend", "qt"] if qt else ["--planner-only"]
     with (root / "app.log").open("w") as log:
         child = subprocess.Popen([
-            executable, *mode, "--no-auto-update",
+            *command, *mode, "--no-auto-update",
             "--data-dir", str(profile), "--tree-data", str(root / "no-graph.json"),
             *launch_args,
         ], stdout=log, stderr=log, env=launch_env)
@@ -92,6 +145,9 @@ def main(executable, managed=False, qt=False):
                 click("Show / resume")
             resumed = "Overlay: Waiting for Passives, Inventory or Skills" if qt else "Overlay: Standalone planner"
             row(resumed)
+            if flatpak:
+                row("OverExile v" + version.removeprefix("OverExile "))
+                row("Updates: Flatpak · install new bundles from Releases")
             if not qt:
                 wait_for("visible isolated planner", mapped)
             assert not row("Automatic updates")[1].get("enabled", True)
@@ -111,7 +167,7 @@ def main(executable, managed=False, qt=False):
                 )
                 row("Updates: Updated · Native startup verified.")
                 assert not (profile / "update-result.json").exists()
-            else:
+            elif not flatpak:
                 initial_status = next(label for label in rows() if label.startswith("Updates: "))
                 click("Check for updates")
 
@@ -122,12 +178,13 @@ def main(executable, managed=False, qt=False):
 
                 wait_for("public release check completed", finished_check, 40)
                 assert not row("Install update and restart")[1].get("enabled", True), "Source tree exposed installation"
+            if flatpak:
+                assert not row("Install update and restart")[1].get("enabled", True)
             click("Quit OverExile")
             assert child.wait(timeout=10) == 0
             with (profile / "session.lock").open("r+") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            print("Private managed startup acknowledgment, tray pause/resume and clean quit passed"
-                  if managed else "Private controller tray pause, resume, release check, and clean quit passed")
+            print("Tray registration, planner visibility, pause/resume and clean quit passed.")
         finally:
             if child.poll() is None:
                 child.kill()
@@ -135,4 +192,4 @@ def main(executable, managed=False, qt=False):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], "--managed" in sys.argv[2:], "--qt" in sys.argv[2:])
+    main(sys.argv[1], "--managed" in sys.argv[2:], "--qt" in sys.argv[2:], "--flatpak" in sys.argv[2:])
