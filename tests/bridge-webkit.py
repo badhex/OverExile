@@ -25,6 +25,7 @@ from gi.repository import Gtk, Gdk, WebKit2, GLib
 
 BRIDGE = Path(__file__).resolve().parents[1] / "assets" / "bridge.js"
 GUIDE_SOURCES = json.loads(BRIDGE.with_name("guide-sources.json").read_text())
+OVERLAY_LOCALES = json.loads(BRIDGE.with_name("overlay-locales.json").read_text())
 FIXTURE = """<!doctype html><html>
 <head><style>
  html,body{margin:0;width:100%;height:100%;background:#171819}
@@ -282,6 +283,8 @@ capture = """(() => {
  const planMessage=window.messages.filter(m=>m.type==='plan-node').at(-1);
  const pngSize=url=>{if(!url)return null;const s=atob(url.slice(url.indexOf(',')+1));const u32=n=>((s.charCodeAt(n)*256+s.charCodeAt(n+1))*256+s.charCodeAt(n+2))*256+s.charCodeAt(n+3);return [u32(16),u32(20)];};
  return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),gameGuide:window.inspectGameGuide?.(),
+   languageLabels:[reload?.title, reportBug?.textContent, options?.querySelector('summary')?.textContent],
+   languageDraft:options?.querySelector('[data-overexile-track-url]')?.value,
    mobalytics:window.inspectMobalytics?.(), gameControls:window.inspectGameControls?.(),
    beforeMount:window.bridgeModifiedLoadingShell, transfer:window.fixtureTransferResult,
    savedFailure:window.inspectSavedFailure?.(), realmChoice:window.inspectRealmChoice?.(),
@@ -3468,6 +3471,36 @@ elif "--camera-sync-only" in sys.argv:
     checks=camera_checks
 elif "--toolbar-only" in sys.argv:
     checks=startup_checks+toolbar_checks
+elif "--locale-only" in sys.argv:
+    def localized(code, draft=None):
+        def verify(state):
+            assert state["s"]["locale"] == code, state["s"]["locale"]
+            labels = ["Reload OverExile", "Report bug", "Panel opacity"]
+            expected = [OVERLAY_LOCALES.get(code, {}).get(key, key) for key in labels]
+            assert state["languageLabels"] == expected, state["languageLabels"]
+            if draft:
+                assert state["languageDraft"] == draft, state["languageDraft"]
+        return verify
+
+    checks = [("the saved interface language is used on first open", OPEN_CONFIG, localized("fr"))]
+    draft = "https://example.test/guide-draft"
+    for code in [*OVERLAY_LOCALES, "en"]:
+        action = ("document.querySelector('[data-overexile-track-url]').value="+json.dumps(draft)+";"
+                  "document.documentElement.lang="+json.dumps(code)+";"
+                  "dispatchEvent(new CustomEvent('se:localechange',{detail:document.documentElement.lang}));"
+                  "dispatchEvent(new CustomEvent('se:gamelocalechange',{detail:'ja'}));")
+        checks.append((code+" updates existing controls and preserves the edit", action, localized(code, draft)))
+    checks.append(("the HTML language fallback also updates detached controls", "document.documentElement.lang='zh-Hant-HK'", localized("zh-TW", draft)))
+    german, japanese = OVERLAY_LOCALES["de"], OVERLAY_LOCALES["ja"]
+    checks += [
+        ("guide import uses the selected language for its own summary and help",
+         "document.documentElement.lang='de';"+MOBA_SETUP,
+         moba_expect(summary=german["Import a guide"],helpName=german["Supported guide sites"])),
+        ("open guide help keeps the publishers' names during a language change",
+         """const guide=document.querySelector('[data-overexile-guide]');guide.open=true;
+         guide.querySelector('[data-overexile-guide-help]').click();document.documentElement.lang='ja';""",
+         moba_expect(helpOpen="true",sources=[[s["name"],japanese[s["help"]]] for s in GUIDE_SOURCES])),
+    ]
 elif "--passive-shortcut-only" in sys.argv:
     def hidden(expected):
         def check_hide(state):
@@ -3530,7 +3563,8 @@ manager.add_script(WebKit2.UserScript.new(
     "\nwindow.fixtureCollectBuilds=collectLocalBuilds;window.fixtureImportBuilds=importPlannerBuilds;})();",
     WebKit2.UserContentInjectedFrames.TOP_FRAME, WebKit2.UserScriptInjectionTime.START, None, None))
 manager.add_script(WebKit2.UserScript.new(
-    seed_script + "window.messages=[];window.__overexileChannel='a'.repeat(64);window.ipc={postMessage(s){window.messages.push(JSON.parse(s));}};" +
+    seed_script + ("localStorage.setItem('se:locale','fr');" if "--locale-only" in sys.argv else "") +
+    "window.messages=[];window.__overexileChannel='a'.repeat(64);window.ipc={postMessage(s){window.messages.push(JSON.parse(s));}};" +
     "window.__overexileVersion='4.12.3-dev.2';" +
     ("window.__overexileReleaseCapture=true;" if "--passive-shortcut-only" in sys.argv else "") +
     ("window.__overexileStartMode='planner';" if "--planner" in sys.argv else "") +
@@ -3539,7 +3573,7 @@ manager.add_script(WebKit2.UserScript.new(
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))
 manager.add_script(WebKit2.UserScript.new(
-    "(()=>{const guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+BRIDGE.with_name("guide-tracking.js").read_text()+"\n"+BRIDGE.with_name("mobalytics.js").read_text()+"\n"+
+    "(()=>{const overlayLocales="+json.dumps(OVERLAY_LOCALES)+";\nconst guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+BRIDGE.with_name("guide-tracking.js").read_text()+"\n"+BRIDGE.with_name("mobalytics.js").read_text()+"\n"+
     BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))

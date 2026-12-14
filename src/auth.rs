@@ -89,7 +89,7 @@ pub fn authentication_origin(raw: &str) -> String {
         .ok()
         .filter(secure)
         .and_then(|url| url.host_str().map(|host| format!("https://{host}")))
-        .unwrap_or_else(|| "Preparing sign-in".into())
+        .unwrap_or_else(|| "Preparing sign-in…".into())
 }
 
 /// Wait for a completed document load as well as a stable clean return.

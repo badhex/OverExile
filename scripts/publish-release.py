@@ -18,7 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PLATFORMS = ("linux-x86_64", "windows-x86_64", "macos-arm64", "macos-x86_64")
+from release_assets import PLATFORMS, expected_assets, flatpak_name
 RELEASE_NOTES = Path(__file__).resolve().parents[1] / "docs" / "releases"
 
 
@@ -135,10 +135,6 @@ def prepare(api: GitHub, args) -> None:
     print(f"draft_id={release['id']}")
 
 
-def expected_assets(tag: str) -> list[str]:
-    return [f"overexile-{tag}-{p}" + (".tar.gz" if p.startswith("linux") else ".zip") for p in PLATFORMS] + ["SHA256SUMS"]
-
-
 def file_hash(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -150,7 +146,7 @@ def publish(api: GitHub, args) -> None:
     names = expected_assets(args.tag)
     assets = args.assets.resolve()
     if {p.name for p in assets.iterdir() if p.is_file()} != set(names):
-        raise RuntimeError("Not all native archives and SHA256SUMS are present")
+        raise RuntimeError("Missing or unexpected release files. Expected four native archives, the Linux Flatpak, and SHA256SUMS.")
     checksums = (assets / "SHA256SUMS").read_text(encoding="ascii").splitlines()
     expected_sums = sorted(f"{file_hash(assets / name)}  {name}" for name in names if name != "SHA256SUMS")
     if sorted(checksums) != expected_sums:
@@ -201,6 +197,7 @@ The archives include the managed updater and system tray controls. Installations
 ### Native builds
 
 - **Linux x86-64** (Ubuntu 26.04-compatible): KDE Wayland native Qt helper plus GTK/X11 adapter. Linux/KDE is the locally exercised gameplay environment.
+- **Linux Flatpak (x86-64)** uses the GTK overlay for X11 and XWayland. Install the download with `flatpak install --user ./{flatpak_name(args.tag)}` and launch OverExile from your application menu. Install a newer bundle the same way to update.
 - **Windows x86-64**: native Windows runner build and automated tests; WebView2 runtime required.
 - **macOS arm64 / x86-64**: separate native-runner builds and tests in ad hoc-signed `.app` bundles for macOS 15+. Not notarized.
 

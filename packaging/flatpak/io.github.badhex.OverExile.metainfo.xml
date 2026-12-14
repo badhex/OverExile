@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.badhex.OverExile</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>OverExile</name>
+  <summary>Follow Solved Exile build guides in Path of Exile</summary>
+  <description>
+    <p>Compare passive skills, equipment, and skill gems with your Solved Exile build while playing Path of Exile or Path of Exile 2. OverExile starts in the system tray and displays the guide when you open a supported game panel.</p>
+    <p>The Flatpak uses the GTK overlay with X11 and XWayland game windows. Use windowed or borderless mode.</p>
+  </description>
+  <developer id="io.github.badhex"><name>badhex</name></developer>
+  <launchable type="desktop-id">io.github.badhex.OverExile.desktop</launchable>
+  <url type="homepage">https://github.com/badhex/OverExile</url>
+  <url type="bugtracker">https://github.com/badhex/OverExile/issues</url>
+  <url type="help">https://github.com/badhex/OverExile/wiki</url>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="@VERSION@" date="@DATE@"/></releases>
+</component>

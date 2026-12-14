@@ -39,7 +39,9 @@ def windows():
 
 def find_window(title):
     for line in windows().splitlines():
-        if title in line.split(' (',1)[0]:
+        caption, _, properties = line.partition(' (')
+        # Qt also creates an unmapped 1x1 window titled "OverExile".
+        if title in caption and properties.startswith('"overexile-kde-host"'):
             match=re.search(r"0x[0-9a-fA-F]+",line)
             if match:return int(match.group(),16)
     return None
@@ -77,9 +79,13 @@ with tempfile.TemporaryDirectory(prefix="overexile-auth-test-") as folder:
         from test_auth_return import local_provider, exercise
         fixture,child_env=local_provider(tmp)
     host=subprocess.Popen([str(HOST)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,text=True,env=child_env)
-    events=queue.Queue();seen=[];seq=0
+    events=queue.Queue();seen=[];seq=0;accepted_reloads=[]
     def read():
-        for line in host.stdout: events.put(json.loads(line))
+        for line in host.stdout:
+            event=json.loads(line)
+            if event.get("kind")=="reload-accepted":
+                accepted_reloads.append(event.get("update_token",""))
+            events.put(event)
     threading.Thread(target=read,daemon=True).start()
     def send(cmd,**args):
         host.stdin.write(json.dumps({"cmd":cmd,**args})+"\n");host.stdin.flush()
@@ -123,7 +129,7 @@ with tempfile.TemporaryDirectory(prefix="overexile-auth-test-") as folder:
                     if value:=check():return value
                     time.sleep(.08)
                 raise AssertionError(message)
-            exercise(ev,wait_for,geometry,click_screen,show_main)
+            exercise(ev,wait_for,geometry,click_screen,show_main,send,lambda: list(accepted_reloads))
             sys.exit(0)
         wait_dom("!!document.querySelector('[data-testid=account-menu-button]')")
         # Complete the disposable first-run setup without importing any build.

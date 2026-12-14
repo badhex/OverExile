@@ -163,7 +163,17 @@ pub(super) fn surface(
     let measured = scales.into_iter().find(|scale| {
         let unit = hf * scale / 720.;
         heading(image, center, unit, step)
-            && (!require_title || skills_lettering(image, center, unit))
+            && (!require_title
+                || skills_lettering(image, center, unit)
+                || crate::vision::titles::printed(
+                    image,
+                    crate::vision::titles::Heading::Poe1Tree,
+                    center,
+                    46. * unit,
+                    unit,
+                    None,
+                )
+                .is_some())
     });
     if require_title && measured.is_none() {
         return None;

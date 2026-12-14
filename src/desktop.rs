@@ -3,6 +3,7 @@ use anyhow::{bail, ensure, Context, Result};
 use overexile::{
     build::{self, BuildSelection, TreeGraph},
     game::{Game, RELOAD_TARGET},
+    locale::Locale,
     overlay::{self, Message, Mode, Rect, Snapshot, Viewport, Visibility},
     update::{latest, StartupAck},
     vision::{self, Allocation, Registration, TreeSurface, VisibleNode, WorldEdge, WorldNode},
@@ -59,6 +60,8 @@ const PLANNER_BRIDGE: &str = concat!(
     include_str!("../assets/guide-sources.json"),
     ";\nconst poe2SupportAliases = ",
     include_str!("../assets/poe2-support-aliases.json"),
+    ";\nconst overlayLocales = ",
+    include_str!("../assets/overlay-locales.json"),
     ";\n",
     include_str!("../assets/guide-tracking.js"),
     "\n",
@@ -668,6 +671,7 @@ fn tray_state(
     gate: &Visibility,
     mode: Option<Mode>,
     ready: bool,
+    locale: Locale,
 ) -> TrayState {
     let overlay_status = if gate.paused() {
         "Paused"
@@ -687,9 +691,10 @@ fn tray_state(
         "Waiting for Passives, Inventory or Skills"
     };
     TrayState {
+        locale,
         paused: gate.paused(),
         overlay_status: overlay_status.into(),
-        update_status: updates.status().into(),
+        update_status: updates.status(locale),
         update_ready: updates.is_ready(),
         auto_update: updates.automatic(),
         auto_supported: updates.automatic_supported(),
@@ -1499,6 +1504,10 @@ enum SessionEnd {
     Reload(Option<GameWindow>),
 }
 
+fn flatpak_install() -> bool {
+    cfg!(target_os = "linux") && Path::new("/.flatpak-info").is_file()
+}
+
 fn should_follow_latest(options: &Result<Options>, updater_launch: bool) -> bool {
     // The worker needs the exact replacement or recovery executable to prove it starts.
     // Let a newer executable parse its own options if this one cannot recognize them.
@@ -1527,7 +1536,7 @@ pub fn run() -> Result<()> {
     // Consume the worker's private capability before launching any other process.
     let startup_ack = StartupAck::from_env();
     let options = Options::parse(std::env::args_os().skip(1));
-    if should_follow_latest(&options, startup_ack.is_some()) {
+    if !flatpak_install() && should_follow_latest(&options, startup_ack.is_some()) {
         if let Ok(exe) = &executable {
             let launched = latest::launch_newer(exe, env!("CARGO_PKG_VERSION"), |path| {
                 eprintln!(
@@ -1753,7 +1762,11 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
         if !options.planner_only {
             platform::prepare_gtk_overlay()?;
         }
-        event_builder.with_app_id("com.overexile.desktop");
+        event_builder.with_app_id(if flatpak_install() {
+            "io.github.badhex.OverExile"
+        } else {
+            "com.overexile.desktop"
+        });
     }
     let mut event_loop = event_builder.build();
     // Tao initializes GTK before WebKit creates its persistent context.
@@ -1832,6 +1845,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     }
     let mut frame = FrameUpdate::absent(false);
     let mut snapshot = None::<Snapshot>;
+    let mut locale = Locale::default();
     let mut selection = None::<BuildSelection>;
     let mut visibility = Visibility::default();
     if options.start_paused {
@@ -1906,7 +1920,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             Event::UserEvent(UserEvent::Authentication(url)) => {
                 if let Some(auth) = authentication.as_ref() {
                     auth.window.set_focus();
-                } else if let Ok(auth) = auth_window::AuthWindow::open(target, &mut context, &url) {
+                } else if let Ok(auth) = auth_window::AuthWindow::open(target, &mut context, &url, locale) {
                     search_hotkey.set_active(false);
                     if let Some(native) = surface.as_ref() {
                         native.apply_input(&window, &[]);
@@ -2055,6 +2069,11 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             }
             Event::UserEvent(UserEvent::Website(Message::Snapshot(message))) => {
                 if message.planner_game != game { return; }
+                if locale.observe(message.locale) {
+                    if let Some(auth) = authentication.as_mut() {
+                        auth.set_locale(locale);
+                    }
+                }
                 if game == Game::Poe2 { realm.observe(message.planner_ptr); }
                 site_layout.observe(&message);
                 if snapshot.is_none() {
@@ -2150,7 +2169,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 if let Some(tray) = tray.as_mut() {
                     if last_tray_refresh.elapsed() >= Duration::from_millis(100) {
                         tray.refresh(&tray_state(&updates, activity, &visibility,
-                            snapshot.as_ref().map(|s| s.mode), page_ready));
+                            snapshot.as_ref().map(|s| s.mode), page_ready, locale));
                         last_tray_refresh = Instant::now();
                     }
                     while let Some(action) = tray.poll() {

@@ -4,7 +4,9 @@ Requires Python's dbus and GLib bindings. Do not run against a desktop session.
 This fixture acts as a notification-area host, never as an OverExile controller.
 """
 
+import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -129,28 +131,34 @@ def run(executable, test_name, version):
         ready_label = "Update ready — restart OverExile"
         assert not enabled(ready_label)
 
-        def ready_icon():
+        def ready_icon(tooltip="OverExile — update ready"):
             current = sni.GetAll(SNI, timeout=4)
             pixels = bytes(current["IconPixmap"][0][2])
             if (
                 pixels != normal_icon
-                and current["ToolTip"][3] == "OverExile — update ready"
+                and current["ToolTip"][3] == tooltip
             ):
                 return pixels
             return None
 
         badge = wait_for("update-ready icon and tooltip", ready_icon)
 
+        catalog = Path(__file__).resolve().parents[2] / "assets/overlay-locales.json"
+        french = json.loads(catalog.read_text())["fr"]
+        restart_id = row(ready_label)[0]
         click("Automatic updates")
         wait_for(
             "unchecked automatic updates",
-            lambda: row("Automatic updates")[1]["toggle-state"] == 0,
+            lambda: row(french["Automatic updates"])[1]["toggle-state"] == 0,
         )
 
-        wait_for("enabled restart action", lambda: enabled(ready_label))
-        assert ready_icon() == badge
+        translated_ready = french[ready_label]
+        assert translated_ready != ready_label
+        wait_for("enabled localized restart action", lambda: enabled(translated_ready))
+        assert row(translated_ready)[0] == restart_id
+        assert wait_for("localized update tooltip", lambda: ready_icon(french["OverExile — update ready"])) == badge
 
-        click(ready_label)
+        click(translated_ready)
         assert not enabled("Updates: Installing")
         assert not enabled("Install update and restart")
 

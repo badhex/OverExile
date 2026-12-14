@@ -4,6 +4,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import ssl
 import subprocess
 import threading
@@ -72,12 +73,17 @@ def local_provider(tmp):
         f'{flags} --no-proxy-server --host-resolver-rules="{rules}" --ignore-certificate-errors-spki-list={pin}'))
 
 
-def exercise(evaluate, wait_for, window, click, show_main, request_reload, reload_accepted):
+def exercise(evaluate, wait_for, window, click, show_main, send, reload_accepted):
     """window(title) returns the visible client's x, y, width and height."""
     planner = '"OverExile"'
     provider = f"OverExile sign-in — https://{PROVIDER}"
     returned = f"OverExile sign-in — https://{SITE}"
     question = "Leave the planner?"
+    catalog = Path(__file__).resolve().parents[2] / "assets/overlay-locales.json"
+    french = json.loads(catalog.read_text())["fr"]
+
+    def request_reload(token=""):
+        send("request-reload", update_token=token)
 
     def press(title, x, y):
         left, top, width, height = wait_for(lambda: window(title), f"No visible {title} window")
@@ -96,8 +102,12 @@ def exercise(evaluate, wait_for, window, click, show_main, request_reload, reloa
     press(planner, 80, 26)
     wait_for(lambda: evaluate("window.edits") == 1, "Trusted edit did not reach the planner")
     sign_in()
-    press(provider, -85, 34)
-    wait_for(lambda: not window(provider), "Cancel kept the provider open")
+    send("language", messages=french)
+    localized_provider = french["OverExile sign-in — {origin}"].replace("{origin}", f"https://{PROVIDER}")
+    assert localized_provider != provider
+    press(localized_provider, -85, 34)
+    wait_for(lambda: not window(localized_provider), "Cancel kept the provider open")
+    send("language", messages={})
     assert_draft(1)
     press(planner, 80, 26)
     wait_for(lambda: evaluate("window.edits") == 2, "Cancel did not restore real planner input")
@@ -128,10 +138,15 @@ def exercise(evaluate, wait_for, window, click, show_main, request_reload, reloa
 
     document = evaluate("window.documentId")
     request_reload("a" * 64)
-    press(question, -148, -29)
-    wait_for(lambda: not window(question), "Stay left the reload confirmation open")
+    wait_for(lambda: window(question), "The planner did not ask before reloading")
+    send("language", messages=french)
+    localized_question = french[question]
+    assert localized_question != question
+    press(localized_question, -148, -29)
+    wait_for(lambda: not window(localized_question), "Stay left the reload confirmation open")
     assert not reload_accepted() and evaluate("window.documentId") == document
     assert evaluate("window.edits") == 1
+    send("language", messages={})
     request_reload()
     press(question, -58, -29)
     wait_for(lambda: reload_accepted() == [""], "Plain reload reused the canceled update")

@@ -1,6 +1,7 @@
 //! Native tray controls. The desktop controller is the sole owner of the
 //! application's lifecycle and update decisions; this module only emits actions.
 use anyhow::{Context, Result};
+use overexile::locale::Locale;
 use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
     Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -20,6 +21,7 @@ pub enum TrayAction {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrayState {
+    pub locale: Locale,
     pub paused: bool,
     pub overlay_status: String,
     pub update_status: String,
@@ -37,7 +39,7 @@ pub struct Tray {
     icon: TrayIcon,
     menu: TrayMenu,
     #[cfg(target_os = "macos")]
-    main_menu: Menu,
+    main_menu: ApplicationMenu,
 }
 
 impl Tray {
@@ -62,8 +64,8 @@ impl Tray {
             // follows the normal controller shutdown path.
             menu.quit
                 .set_accelerator(Some(Accelerator::new(Modifiers::META, Code::KeyQ)))?;
-            let main = application_menu(&menu.quit)?;
-            main.init_for_nsapp();
+            let main = ApplicationMenu::new(&menu.quit)?;
+            main.menu.init_for_nsapp();
             main
         };
         Ok(Self {
@@ -75,13 +77,20 @@ impl Tray {
     }
 
     pub fn refresh(&mut self, state: &TrayState) {
-        if self.menu.state.update_ready != state.update_ready {
-            self.refresh_ready_indicator(state.update_ready);
+        let language_changed = self.menu.state.locale != state.locale;
+        if self.menu.state.update_ready != state.update_ready
+            || (language_changed && state.update_ready)
+        {
+            self.refresh_ready_indicator(state.update_ready, state.locale);
+        }
+        #[cfg(target_os = "macos")]
+        if language_changed {
+            self.main_menu.set_locale(state.locale);
         }
         self.menu.refresh(state);
     }
 
-    fn refresh_ready_indicator(&self, ready: bool) {
+    fn refresh_ready_indicator(&self, ready: bool, locale: Locale) {
         let icon_result = native_icon(ready).and_then(|icon| {
             #[cfg(target_os = "macos")]
             let result = self.icon.set_icon_templated(Some(icon));
@@ -93,7 +102,7 @@ impl Tray {
             eprintln!("OverExile: {error:#}");
         }
         let tooltip = if ready {
-            "OverExile — update ready"
+            locale.text("OverExile — update ready")
         } else {
             "OverExile"
         };
@@ -116,27 +125,57 @@ impl Tray {
 /// usual Command+C/V/X/A shortcuts. These actions target the focused view;
 /// OverExile does not read the clipboard itself or grant JavaScript access.
 #[cfg(any(target_os = "macos", test))]
-fn application_menu(quit: &MenuItem) -> Result<Menu> {
-    use tray_icon::menu::Submenu;
-    let app = Submenu::with_items("OverExile", true, &[quit])?;
-    let edit = Submenu::with_items(
-        "Edit",
-        true,
-        &[
-            &PredefinedMenuItem::cut(Some("Cut")),
-            &PredefinedMenuItem::copy(Some("Copy")),
-            &PredefinedMenuItem::paste(Some("Paste")),
-            &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::select_all(Some("Select All")),
-        ],
-    )?;
-    Ok(Menu::with_items(&[&app, &edit])?)
+struct ApplicationMenu {
+    menu: Menu,
+    edit: tray_icon::menu::Submenu,
+    shortcuts: [(&'static str, PredefinedMenuItem); 4],
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl ApplicationMenu {
+    fn new(quit: &MenuItem) -> Result<Self> {
+        use tray_icon::menu::Submenu;
+        let app = Submenu::with_items("OverExile", true, &[quit])?;
+        let shortcuts = [
+            ("Cut", PredefinedMenuItem::cut(None)),
+            ("Copy", PredefinedMenuItem::copy(None)),
+            ("Paste", PredefinedMenuItem::paste(None)),
+            ("Select All", PredefinedMenuItem::select_all(None)),
+        ];
+        let [(_, cut), (_, copy), (_, paste), (_, select_all)] = &shortcuts;
+        let edit = Submenu::with_items(
+            "Edit",
+            true,
+            &[
+                cut,
+                copy,
+                paste,
+                &PredefinedMenuItem::separator(),
+                select_all,
+            ],
+        )?;
+        let menu = Menu::with_items(&[&app, &edit])?;
+        let result = Self {
+            menu,
+            edit,
+            shortcuts,
+        };
+        result.set_locale(Locale::default());
+        Ok(result)
+    }
+
+    fn set_locale(&self, locale: Locale) {
+        self.edit.set_text(locale.text("Edit"));
+        for (source, item) in &self.shortcuts {
+            item.set_text(locale.text(source));
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
 impl Drop for Tray {
     fn drop(&mut self) {
-        self.main_menu.remove_for_nsapp();
+        self.main_menu.menu.remove_for_nsapp();
     }
 }
 
@@ -212,13 +251,29 @@ impl TrayMenu {
     fn refresh(&mut self, state: &TrayState) {
         // Each native menu mutation can emit a D-Bus change notification.
         // Only write changed fields (this method runs on controller ticks).
-        if self.state.overlay_status != state.overlay_status {
-            self.overlay_status
-                .set_text(status_text("Overlay", &state.overlay_status));
+        let locale = state.locale;
+        let language_changed = self.state.locale != locale;
+        if language_changed {
+            self.resume.set_text(locale.text("Show / resume"));
+            self.pause.set_text(locale.text("Pause overlay"));
+            self.reset_opacity
+                .set_text(locale.text("Reset overlay opacity"));
+            self.check.set_text(locale.text("Check for updates"));
+            self.automatic.set_text(locale.text("Automatic updates"));
+            self.releases.set_text(locale.text("Open release page"));
+            self.quit.set_text(locale.text("Quit OverExile"));
         }
-        if self.state.update_status != state.update_status {
-            self.update_status
-                .set_text(status_text("Updates", &state.update_status));
+        if language_changed || self.state.overlay_status != state.overlay_status {
+            self.overlay_status.set_text(status_text(
+                locale.text("Overlay: {status}"),
+                locale.text(&state.overlay_status),
+            ));
+        }
+        if language_changed || self.state.update_status != state.update_status {
+            self.update_status.set_text(status_text(
+                locale.text("Updates: {status}"),
+                &state.update_status,
+            ));
         }
         if self.state.paused != state.paused {
             self.pause.set_enabled(!state.paused);
@@ -229,12 +284,12 @@ impl TrayMenu {
         if self.state.auto_supported != state.auto_supported {
             self.automatic.set_enabled(state.auto_supported);
         }
-        if self.state.update_ready != state.update_ready {
-            self.install.set_text(if state.update_ready {
+        if language_changed || self.state.update_ready != state.update_ready {
+            self.install.set_text(locale.text(if state.update_ready {
                 "Update ready — restart OverExile"
             } else {
                 "Install update and restart"
-            });
+            }));
         }
         if self.state.can_install != state.can_install {
             self.install.set_enabled(state.can_install);
@@ -273,9 +328,11 @@ impl TrayMenu {
 
 // Menu labels may include update errors or recovery messages. Keep them on
 // one line, without embedded NULs or accidental native keyboard mnemonics.
-fn status_text(prefix: &str, status: &str) -> String {
-    let status = status.replace(char::is_control, " ").replace('&', "&&");
-    format!("{prefix}: {status}")
+fn status_text(template: &str, status: &str) -> String {
+    template
+        .replace("{status}", status)
+        .replace(char::is_control, " ")
+        .replace('&', "&&")
 }
 
 const ICON_SIZE: u32 = 32;
@@ -346,8 +403,8 @@ mod tests {
     #[test]
     fn application_edit_menu_contains_native_paste_and_the_tray_quit_action() {
         let tray = TrayMenu::new().unwrap();
-        let menu = application_menu(&tray.quit).unwrap();
-        let items = menu.items();
+        let menu = ApplicationMenu::new(&tray.quit).unwrap();
+        let items = menu.menu.items();
         let app = items[0].as_submenu().unwrap();
         let edit = items[1].as_submenu().unwrap();
         assert_eq!(edit.text(), "Edit");
@@ -367,6 +424,7 @@ mod tests {
 
     fn active_state() -> TrayState {
         TrayState {
+            locale: Locale::default(),
             paused: false,
             overlay_status: "Waiting for game".into(),
             update_status: "Ready: v0.2.0".into(),
@@ -376,6 +434,54 @@ mod tests {
             can_install: true,
             update_ready: true,
         }
+    }
+
+    #[test]
+    fn a_planner_language_change_relabels_the_same_enabled_menu_actions() {
+        let mut menu = TrayMenu::new().unwrap();
+        let mut state = active_state();
+        let resume_id = menu.resume.id().clone();
+        let install_id = menu.install.id().clone();
+        let fr = Locale::parse("fr").unwrap();
+        state.locale = fr;
+        state.overlay_status = "Sign-in window open".into();
+        state.update_status = fr.text("You have the latest release").into();
+        menu.refresh(&state);
+        assert_ne!(fr.text("Show / resume"), "Show / resume");
+        assert_eq!(menu.resume.text(), fr.text("Show / resume"));
+        assert_eq!(
+            menu.install.text(),
+            fr.text("Update ready — restart OverExile")
+        );
+        assert_eq!(
+            menu.overlay_status.text(),
+            fr.text("Overlay: {status}")
+                .replace("{status}", fr.text("Sign-in window open"))
+        );
+        assert_eq!(
+            menu.update_status.text(),
+            fr.text("Updates: {status}")
+                .replace("{status}", &state.update_status)
+        );
+        assert!(menu.automatic.is_checked());
+        assert_eq!(menu.action(&resume_id), Some(TrayAction::Resume));
+        assert_eq!(menu.action(&install_id), Some(TrayAction::InstallUpdate));
+
+        let app = ApplicationMenu::new(&menu.quit).unwrap();
+        app.set_locale(fr);
+        assert_eq!(app.edit.text(), fr.text("Edit"));
+        for (source, item) in &app.shortcuts {
+            assert_eq!(item.text(), fr.text(source));
+        }
+        assert_eq!(
+            app.menu.items()[0].as_submenu().unwrap().items()[0].id(),
+            menu.quit.id()
+        );
+
+        state.locale = Locale::default();
+        menu.refresh(&state);
+        assert_eq!(menu.resume.text(), "Show / resume");
+        assert_eq!(menu.action(&resume_id), Some(TrayAction::Resume));
     }
 
     #[test]
@@ -657,10 +763,12 @@ mod tests {
                     TrayAction::ToggleAutoUpdate => {
                         state.auto_update = false;
                         state.can_install = true;
+                        state.locale = Locale::parse("fr").unwrap();
                     }
                     TrayAction::InstallUpdate => {
                         state.update_ready = false;
                         state.can_install = false;
+                        state.locale = Locale::default();
                         state.update_status = "Installing".into();
                     }
                     TrayAction::OpenReleases => {

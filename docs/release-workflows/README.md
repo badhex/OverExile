@@ -5,9 +5,9 @@ This directory contains reference copies. GitHub requires **Workflows: Read
 and write** permission to change the active files.
 
 The release workflow builds and tests the native Linux, Windows, Apple Silicon
-macOS, and Intel macOS distributions. It packages the appropriate runtime
-files and calculates SHA-256 checksums. It publishes only after all four
-archives are present and verified. A failed run keeps an unpublished draft.
+macOS, and Intel macOS distributions. The Linux job also packages its executable
+as an installable Flatpak. Publication requires all four native archives, the
+Flatpak bundle, and matching SHA-256 checksums. A failed run keeps an unpublished draft.
 
 ## Publish a release
 

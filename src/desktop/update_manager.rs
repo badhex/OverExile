@@ -1,5 +1,6 @@
 //! Native update scheduling and relaunch policy shared by both desktop hosts.
 use anyhow::Result;
+use overexile::locale::Locale;
 use overexile::update::{
     self, latest, ManagedInstall, Platform, PreparedUpdate, ReleaseCheck, StartupAck,
 };
@@ -158,16 +159,51 @@ fn take_notice(dir: &Path) -> Option<UpdateNotice> {
     Some(notice)
 }
 
-fn notice_status(notice: UpdateNotice) -> String {
+/// Keep the message and its argument separate so an existing status can
+/// immediately follow the planner language when the tray is next refreshed.
+enum Status {
+    Label(&'static str),
+    Version(&'static str, String),
+    Detail(&'static str, String),
+}
+
+impl From<&'static str> for Status {
+    fn from(label: &'static str) -> Self {
+        Self::Label(label)
+    }
+}
+
+impl Status {
+    fn text(&self, locale: Locale) -> String {
+        match self {
+            Self::Label(label) => locale.text(label).to_owned(),
+            Self::Version(label, version) => locale.text(label).replace("{version}", version),
+            Self::Detail(label, detail) => {
+                locale.text(label).replace("{detail}", locale.text(detail))
+            }
+        }
+    }
+}
+
+fn notice_status(notice: UpdateNotice) -> Status {
     eprintln!("Previous update: {}", notice.message);
-    format!(
-        "{} · {}",
+    let detail: String = notice.message.chars().take(100).collect();
+    // Both previously released and current update workers write this notice.
+    if notice.success {
+        if let Some(version) = detail
+            .strip_prefix("Installed OverExile ")
+            .and_then(|s| s.strip_suffix('.'))
+        {
+            return Status::Version("Updated · Installed OverExile {version}.", version.into());
+        }
+    }
+    Status::Detail(
         if notice.success {
-            "Updated"
+            "Updated · {detail}"
         } else {
-            "Update failed"
+            "Update failed · {detail}"
         },
-        notice.message.chars().take(100).collect::<String>()
+        detail,
     )
 }
 
@@ -195,17 +231,22 @@ pub(super) struct UpdateManager {
     receiver: Option<mpsc::Receiver<WorkerEvent>>,
     prepared: Option<PreparedUpdate>,
     offer: Option<UpdateOffer>,
-    status: String,
+    status: Status,
 }
 
 impl UpdateManager {
     pub(super) fn new(dir: &Path, disabled_for_run: bool) -> Result<Self> {
-        let mut status = format!("OverExile {}", env!("CARGO_PKG_VERSION"));
+        let mut status = Status::Label(concat!("OverExile ", env!("CARGO_PKG_VERSION")));
         let mut install = None;
         let mut run_lock = None;
-        let detected = std::env::current_exe()
-            .map_err(anyhow::Error::from)
-            .and_then(|exe| ManagedInstall::detect(&exe, env!("CARGO_PKG_VERSION")));
+        let flatpak = super::flatpak_install();
+        let detected = if flatpak {
+            Ok(None)
+        } else {
+            std::env::current_exe()
+                .map_err(anyhow::Error::from)
+                .and_then(|exe| ManagedInstall::detect(&exe, env!("CARGO_PKG_VERSION")))
+        };
         match detected {
             Ok(Some(managed)) => match managed.try_run_lock() {
                 Ok(lock) => {
@@ -225,6 +266,7 @@ impl UpdateManager {
                     status = "Install folder is not writable · manual updates".into();
                 }
             },
+            Ok(None) if flatpak => status = "Flatpak · install new bundles from Releases".into(),
             Ok(None) => status = "Development build · manual release downloads".into(),
             Err(error)
                 if error
@@ -237,7 +279,7 @@ impl UpdateManager {
             }
             Err(error) => {
                 eprintln!("Automatic installation unavailable: {error:#}");
-                status = format!("Manual updates · {}", short_error(&error));
+                status = Status::Detail("Manual updates · {detail}", short_error(&error));
             }
         }
         let automatic = read_preference(dir);
@@ -290,8 +332,8 @@ impl UpdateManager {
     pub(super) fn automatic(&self) -> bool {
         self.automatic_supported() && self.automatic
     }
-    pub(super) fn status(&self) -> &str {
-        &self.status
+    pub(super) fn status(&self, locale: Locale) -> String {
+        self.status.text(locale)
     }
     pub(super) fn can_check(&self) -> bool {
         self.platform.is_some() && self.receiver.is_none() && self.prepared.is_none()
@@ -384,9 +426,9 @@ impl UpdateManager {
         while let Some(result) = self.receiver.as_ref().map(|rx| rx.try_recv()) {
             match result {
                 Ok(WorkerEvent::Downloading(version)) => {
-                    self.status = format!(
-                        "Downloading and verifying v{}…",
-                        version.trim_start_matches('v')
+                    self.status = Status::Version(
+                        "Downloading and verifying v{version}…",
+                        version.trim_start_matches('v').into(),
                     );
                 }
                 Ok(WorkerEvent::Finished(outcome)) => {
@@ -398,22 +440,25 @@ impl UpdateManager {
                             self.status = "No public release available".into()
                         }
                         Ok(Outcome::Manual(version)) => {
-                            self.status = format!(
-                                "v{} available · download from Releases",
-                                version.trim_start_matches('v')
+                            self.status = Status::Version(
+                                "v{version} available · download from Releases",
+                                version.trim_start_matches('v').into(),
                             )
                         }
                         Ok(Outcome::Prepared(prepared)) => {
-                            self.status = format!(
-                                "v{} ready · restart to install",
-                                prepared.version().trim_start_matches('v')
+                            self.status = Status::Version(
+                                "v{version} ready · restart to install",
+                                prepared.version().trim_start_matches('v').into(),
                             );
                             self.prepared = Some(prepared);
                             self.rotate_toolbar_offer();
                         }
                         Err(error) => {
                             eprintln!("Update check failed: {error:#}");
-                            self.status = format!("Update unavailable · {}", short_error(&error));
+                            self.status = Status::Detail(
+                                "Update unavailable · {detail}",
+                                short_error(&error),
+                            );
                         }
                     }
                     break;
@@ -464,7 +509,8 @@ impl UpdateManager {
         match update.launch_for_game_window(&args, &self.dir, target) {
             Ok(()) => true,
             Err(error) => {
-                self.status = format!("Could not prepare restart · {}", short_error(&error));
+                self.status =
+                    Status::Detail("Could not prepare restart · {detail}", short_error(&error));
                 eprintln!("Update restart failed: {error:#}");
                 self.next_check = Instant::now() + CHECK_INTERVAL;
                 false
@@ -716,6 +762,28 @@ mod tests {
     }
 
     #[test]
+    fn staged_versions_and_update_results_follow_language_changes() {
+        let fr = Locale::parse("fr").unwrap();
+        let downloading = Status::Version("Downloading and verifying v{version}…", "0.5.7".into());
+        let success = notice_status(UpdateNotice {
+            success: true,
+            message: "Installed OverExile 0.5.7.".into(),
+        });
+        for status in [downloading, success] {
+            let translated = status.text(fr);
+            assert_ne!(translated, status.text(Locale::default()));
+            assert!(translated.contains("0.5.7") && !translated.contains("{version}"));
+        }
+        let detail = "read /tmp/OverExile: EIO";
+        let failure = notice_status(UpdateNotice {
+            success: false,
+            message: detail.into(),
+        });
+        assert_ne!(failure.text(fr), failure.text(Locale::default()));
+        assert!(failure.text(fr).contains(detail));
+    }
+
+    #[test]
     fn update_notice_arriving_after_controller_start_is_consumed() {
         let dir = tempfile::tempdir().unwrap();
         let mut manager = UpdateManager::new(dir.path(), true).unwrap();
@@ -725,7 +793,10 @@ mod tests {
         )
         .unwrap();
         manager.poll();
-        assert_eq!(manager.status(), "Updated · Installed OverExile 0.2.0.");
+        assert_eq!(
+            manager.status(Locale::default()),
+            "Updated · Installed OverExile 0.2.0."
+        );
         assert!(!dir.path().join(NOTICE_FILE).exists());
     }
 }

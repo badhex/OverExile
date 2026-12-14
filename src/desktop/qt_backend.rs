@@ -282,6 +282,7 @@ pub(super) fn run(
     );
     let mut frame = FrameUpdate::absent(false);
     let mut snapshot = None::<Snapshot>;
+    let mut locale = Locale::default();
     let mut selection = None::<BuildSelection>;
     let mut gate = Visibility::default();
     if options.start_paused && tray.is_some() {
@@ -661,6 +662,11 @@ pub(super) fn run(
                             if s.planner_game != game {
                                 continue;
                             }
+                            if locale.observe(s.locale) {
+                                helper.send(
+                                    json!({"cmd":"language", "messages":locale.messages()}),
+                                )?;
+                            }
                             if game == Game::Poe2 {
                                 realm.observe(s.planner_ptr);
                             }
@@ -789,6 +795,7 @@ pub(super) fn run(
                     &gate,
                     snapshot.as_ref().map(|s| s.mode),
                     ready,
+                    locale,
                 ));
                 last_tray_refresh = Instant::now();
             }

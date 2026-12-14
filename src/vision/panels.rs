@@ -1,3 +1,4 @@
+use super::titles::{self, Heading};
 use crate::game::Game;
 use image::RgbImage;
 
@@ -58,27 +59,7 @@ impl GuidePanelTracker {
     /// Inventory follows its printed heading on every capture. Skills and
     /// Gemcutting admit on their titles and can persist under a tooltip.
     pub fn detect_presented(&mut self, image: &RgbImage, game: Game) -> GuidePanels {
-        let same = self.size == image.dimensions() && self.game == Some(game);
-        let prior = [self.skills.is_some(), self.gemcutting.is_some()].map(|p| same && p);
-        let mut panels = self.detect_panels(image, game, true);
-        if !prior[0]
-            && self
-                .skills
-                .as_ref()
-                .is_some_and(|track| !english_skills_title(image, track.frame))
-        {
-            self.skills = None;
-            panels.skills = None;
-        }
-        if !prior[1]
-            && self
-                .gemcutting
-                .is_some_and(|frame| !frame.printed_title(image))
-        {
-            self.gemcutting = None;
-            panels.gemcutting = None;
-        }
-        panels
+        self.detect_panels(image, game, true)
     }
 
     pub fn detect_for(&mut self, image: &RgbImage, game: Game) -> GuidePanels {
@@ -98,7 +79,11 @@ impl GuidePanelTracker {
             return GuidePanels::default();
         }
         self.inventory = if presented {
-            inventory_heading(image, self.inventory)
+            let heading = match game {
+                Game::Poe1 => Heading::Poe1Inventory,
+                Game::Poe2 => Heading::Poe2Inventory,
+            };
+            side_heading(image, Side::Inventory, self.inventory, heading)
         } else if game == Game::Poe1 {
             poe1::inventory(image, self.inventory)
         } else {
@@ -112,11 +97,11 @@ impl GuidePanelTracker {
                 .or_else(|| inventory_under_tooltip(image))
         };
         if game == Game::Poe1 {
-            return poe1::detect(image, self.inventory, &mut self.poe1_character);
+            return poe1::detect(image, self.inventory, &mut self.poe1_character, presented);
         }
-        self.skills = TrackedSkills::detect(self.skills.take(), image);
+        self.skills = TrackedSkills::detect(self.skills.take(), image, presented);
         let skills = self.skills.as_ref().map(|tracked| tracked.frame);
-        self.gemcutting = gemcutting::detect(image, self.gemcutting);
+        self.gemcutting = gemcutting::detect_for(image, self.gemcutting, presented);
         let gemcutting = self.gemcutting.map(|frame| frame.panel(size));
         let Some(reference) = self.inventory.or(skills) else {
             return GuidePanels {
@@ -206,7 +191,7 @@ fn close_red([r, g, b]: [u8; 3]) -> bool {
     r >= 54 && r > g + 28 && r > b + 24 && 100 * g < 70 * r
 }
 
-fn in_bounds(value: f64, extent: u32) -> u32 {
+pub(super) fn in_bounds(value: f64, extent: u32) -> u32 {
     value.round().clamp(0., f64::from(extent - 1)) as u32
 }
 
@@ -616,12 +601,28 @@ fn inventory_under_tooltip(image: &RgbImage) -> Option<Frame> {
 }
 
 fn skills_frame(image: &RgbImage, frame: Frame) -> Option<Frame> {
-    if english_skills_title(image, frame) {
+    if skills_title(image, frame) {
         return Some(frame);
     }
     let rails = Rails::new(image, frame);
     let list = capacity_bar(&rails, frame)?;
     (skill_caption(image, frame) || repeated_skill_rows(&rails, frame, list)).then_some(frame)
+}
+
+fn localized_title(image: &RgbImage, frame: Frame, heading: Heading) -> bool {
+    titles::printed(
+        image,
+        heading,
+        frame.x(0.5),
+        frame.y(0.004),
+        frame.width / 444.,
+        None,
+    )
+    .is_some()
+}
+
+fn skills_title(image: &RgbImage, frame: Frame) -> bool {
+    english_skills_title(image, frame) || localized_title(image, frame, Heading::Poe2Skills)
 }
 
 // Match the lettering itself on the native gold plaque. The four rows give
@@ -694,32 +695,61 @@ fn english_skills_title(image: &RgbImage, frame: Frame) -> bool {
     matches_title_ink(&ink, SKILLS, 0.50)
 }
 
-fn inventory_heading(image: &RgbImage, previous: Option<Frame>) -> Option<Frame> {
+fn side_heading(
+    image: &RgbImage,
+    side: Side,
+    previous: Option<Frame>,
+    heading: Heading,
+) -> Option<Frame> {
     let (w, h) = (f64::from(image.width()), f64::from(image.height()));
     let width = h * (444. / 720.);
     let standard = Frame {
-        left: w - width,
+        left: match side {
+            Side::Inventory => w - width,
+            Side::Skills => 0.,
+        },
         width,
         close_y: h * (45. / 720.),
     };
-    let matches = |frame: Frame| inventory_title(image, frame).then_some(frame);
+    let mut measured: Vec<Frame> = Vec::new();
+    let mut matches = |frame: Frame| {
+        let english = match heading {
+            Heading::Poe1Inventory | Heading::Poe2Inventory => inventory_title(image, frame),
+            Heading::Poe2Skills => english_skills_title(image, frame),
+            _ => false,
+        };
+        if english {
+            return Some(frame);
+        }
+        // Consecutive rows of one plaque often yield the same frame. Its
+        // lettering already received the full localized alignment tolerance.
+        if measured.iter().any(|f| {
+            (f.x(0.5) - frame.x(0.5)).abs() < 0.004 * frame.width
+                && (f.close_y - frame.close_y).abs() < 0.007 * frame.width
+                && (f.width - frame.width).abs() < 0.025 * frame.width
+        }) {
+            return None;
+        }
+        measured.push(frame);
+        localized_title(image, frame, heading).then_some(frame)
+    };
     previous
-        .and_then(matches)
+        .and_then(&mut matches)
         .or_else(|| matches(standard))
         .or_else(|| {
-            scan_title_plates(image, Side::Inventory, |first, last, y| {
-                if let Some(frame) =
-                    frame_at(image, Side::Inventory, first, last, y).and_then(matches)
-                {
+            scan_title_plates(image, side, |first, last, y| {
+                if let Some(frame) = frame_at(image, side, first, last, y).and_then(&mut matches) {
                     return Some(frame);
                 }
                 // Estimate the panel from the plaque itself when the close button is covered.
                 let center = (f64::from(first) + f64::from(last)) / 2.;
                 let width = f64::from(last - first) / 0.37;
-                let width = if (center + width / 2. - w).abs() < 0.04 * width {
-                    2. * (w - center)
-                } else {
-                    width
+                let width = match side {
+                    Side::Inventory if (center + width / 2. - w).abs() < 0.04 * width => {
+                        2. * (w - center)
+                    }
+                    Side::Skills if (center - width / 2.).abs() < 0.04 * width => 2. * center,
+                    _ => width,
                 };
                 let frame = Frame {
                     left: center - width / 2.,
@@ -895,7 +925,7 @@ struct TrackedSkills {
 }
 
 impl TrackedSkills {
-    fn detect(previous: Option<Self>, image: &RgbImage) -> Option<Self> {
+    fn detect(previous: Option<Self>, image: &RgbImage, presented: bool) -> Option<Self> {
         let visible = previous.filter(|tracked| tracked.visible(image));
         if let Some(tracked) = &visible {
             if let Some(previous) = tracked.header {
@@ -904,6 +934,19 @@ impl TrackedSkills {
                     return visible;
                 }
             }
+        }
+        if presented {
+            let prior = visible.as_ref().map(|tracked| tracked.frame);
+            return side_heading(image, Side::Skills, prior, Heading::Poe2Skills)
+                .map(|frame| Self {
+                    frame,
+                    header: Some(Self::header_landmarks(image, frame)),
+                    rim: visible
+                        .as_ref()
+                        .filter(|t| t.frame == frame)
+                        .and_then(|t| t.rim),
+                })
+                .or(visible);
         }
         // Use the measured title as soon as it appears. A partial plaque or
         // close button also gets remeasured when more of its pixels return.
@@ -951,11 +994,12 @@ impl TrackedSkills {
     }
 
     fn visible(&self, image: &RgbImage) -> bool {
-        (capacity_bar(&Rails::new(image, self.frame), self.frame).is_some()
-            && skill_caption(image, self.frame))
-            || (self.header.is_some()
-                && english_skills_title(image, self.frame)
-                && Self::header_landmarks(image, self.frame)[1] >= 3)
+        let rails = Rails::new(image, self.frame);
+        capacity_bar(&rails, self.frame).is_some_and(|list| {
+            skill_caption(image, self.frame) || repeated_skill_rows(&rails, self.frame, list)
+        }) || (self.header.is_some()
+            && skills_title(image, self.frame)
+            && Self::header_landmarks(image, self.frame)[1] >= 3)
             || find_skill_cards(image, Some(self.frame)).is_some()
     }
 

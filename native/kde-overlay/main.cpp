@@ -791,6 +791,15 @@ private:
         }
         if (cmd == QStringLiteral("request-reload")) {
             invokeBrowser("nativeRequestReload", object.value("update_token").toString());
+        } else if (cmd == QStringLiteral("language") && object.value("messages").isObject()) {
+            // Only the controller supplies this bundled catalog. The website
+            // may select a supported locale, never a native label or template.
+            messages_ = object.value("messages").toObject().toVariantMap();
+            window_->rootObject()->setProperty("messages", messages_);
+            if (projection_)
+                projection_->setTitle(translated(QStringLiteral("OverExile projection")));
+            if (hotkeyAction_)
+                hotkeyAction_->setText(translated(QStringLiteral("Search Solved Exile")));
         } else if (cmd == QStringLiteral("configure")) {
             configure(object);
         } else if (cmd == QStringLiteral("unconfigure")) {
@@ -1410,6 +1419,11 @@ private:
         if (notify && attempted) hotkeyStatus(false);
     }
 
+    QString translated(const QString &source) const
+    {
+        return messages_.value(source, source).toString();
+    }
+
     void updateHotkey()
     {
         if (!hotkeyEligible()) {
@@ -1436,7 +1450,7 @@ private:
         // NoAutoloading requests this exact key; the KDE API drops clashes
         // rather than stealing them. Verify the granted binding explicitly.
         // Never call stealShortcutSystemwide or override foreign actions.
-        hotkeyAction_ = std::make_unique<QAction>(QStringLiteral("Search Solved Exile"));
+        hotkeyAction_ = std::make_unique<QAction>(translated(QStringLiteral("Search Solved Exile")));
         hotkeyAction_->setObjectName(QStringLiteral("overexile-search"));
         hotkeyAction_->setAutoRepeat(false);
         connect(hotkeyAction_.get(), &QAction::triggered, this, [this]() { openSearchHotkey(); });
@@ -1782,6 +1796,7 @@ private:
     bool hotkeyRequested_ = false, hotkeyAttempted_ = false, hotkeyRegistered_ = false;
     bool focusResetPending_ = false;
     std::unique_ptr<QAction> hotkeyAction_;
+    QVariantMap messages_;
     std::unique_ptr<QSocketNotifier> input_;
     QByteArray pending_;
     qsizetype pendingScan_ = 0;

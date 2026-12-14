@@ -44,7 +44,7 @@ OverExile is a Rust desktop companion. Its WebView hosts the actual Solved Exile
 
 While the window monitor waits for the game, it checks the sibling `poe2_production_Config.ini` for a completed save. The `[UI] active_builds` value is a JSON array of character names and game-visible guide paths. OverExile targets the single saved entry or the named `--guide-character`. It verifies its guide and the original config contents before replacing the settings file.
 
-The first-run passive graph downloads in the background while the hidden browser loads. The graph must match its pinned SHA-256 digest. OverExile does not bundle extracted game assets or a copy of the Solved Exile website.
+The first-run passive graph downloads in the background while the hidden browser loads. The graph must match its pinned SHA-256 digest. The browser loads the live Solved Exile site. For native panel detection, each release includes compact measurements of the lettering on the game’s title plaques. The generator uses the game fonts to update those measurements when a heading changes.
 
 ## Tests
 
@@ -74,6 +74,7 @@ For Linux browser interaction and compositor tests:
 
 ```bash
 GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py
+GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py --locale-only
 scripts/test-gtk-stacking.sh
 native/kde-overlay/test_virtual_wayland.sh
 native/kde-overlay/test_browser_alpha.sh
@@ -96,7 +97,7 @@ To test panel opacity in WebKit, run `GDK_BACKEND=x11 xvfb-run -a /usr/bin/pytho
 
 The fullscreen focus tests start a separate KWin/XWayland session with synthetic game and desktop panel windows. The clipboard focus test requires `wl-copy` and `wl-paste` from `wl-clipboard`. It uses private Xvfb and KWin with disposable text fixtures.
 
-`scripts/test-gtk-stacking.sh` runs the release GTK controller under both KWin/X11 and KWin/XWayland. It requires Python Tk, Xvfb and `xprop`. The `--authentication-return` browser test uses OpenSSL and local HTTPS pages to check cancelling sign-in and choosing whether to leave an unsaved planner.
+`scripts/test-gtk-stacking.sh` runs the release GTK controller under both KWin/X11 and KWin/XWayland. It requires Python Tk, Pillow, Python Xlib, Xvfb and `xprop`. The `--authentication-return` browser test uses OpenSSL and local HTTPS pages to check cancelling sign-in and choosing whether to leave an unsaved planner.
 
 The `--planner-windows` test opens the live planner in a disposable profile. It checks native file import, planner tabs, dialogs, and the return to Actual allocation. The test does not sign in or save to the user's build library.
 
@@ -108,9 +109,20 @@ Keep the version in `Cargo.toml` and `Cargo.lock` in sync. Follow the repository
 
 An approved main-branch commit with a release marker such as `[release v0.2.1]` starts the native release workflow. A maintainer can also run **Native release** from GitHub Actions for the matching version. Ordinary commits and pull requests run the separate CI checks.
 
-The workflow builds and tests native Linux, Windows, Apple Silicon macOS, and Intel macOS archives. It creates an unpublished progress draft, attaches all four verified archives and `SHA256SUMS`, and publishes only the complete set. Failed builds leave the draft unpublished for retry. Do not replace published releases or move existing tags.
+The workflow builds and tests native Linux, Windows, Apple Silicon macOS, and Intel macOS archives. The Linux job also packages its tested executable as an x86-64 Flatpak. Publication requires all five downloads and their entries in `SHA256SUMS`. Failed builds leave the draft unpublished for retry.
 
 Use `scripts/package-release.py package` to create a local test archive. Supply the built Rust executable, updater, and required native helper or loader. The packager checks the binary format, architecture, and version. It includes only named binaries and public documents. The smoke test runs `--help` without accessing game or browser data. The Windows archive includes the official WebView2 loader redistribution license and notices.
+
+On Linux, `package` creates both distributions. Pass `--archive-only` to create just the tarball. To build only the Flatpak, install Flatpak, `desktop-file-validate`, AppStream with its Compose add-on, and the GNOME 51 runtime from Flathub. The release uses the GTK backend and the sandbox-aware StatusNotifierItem tray. The following example uses the 0.5.7 source tree.
+
+```sh
+flatpak install --system flathub org.gnome.Platform//51
+cargo build --release --locked --bin overexile
+python3 scripts/package-release.py flatpak --version v0.5.7 --binary target/release/overexile --output dist
+bash scripts/test-tray-controller.sh --flatpak dist/overexile-v0.5.7-linux-x86_64.flatpak
+```
+
+The packager checks the executable inside the runtime and exports the application menu entry, icon, and AppStream metadata. The tray test installs the bundle in a disposable user installation, captures a synthetic game window, checks access to game settings, and exercises the tray on a private X server and D-Bus session. That test uses Python Xlib and a system-wide copy of the runtime.
 
 ## Source layout
 
@@ -122,6 +134,8 @@ Use `scripts/package-release.py package` to create a local test archive. Supply 
 | `src/vision/panels.rs`, `src/desktop/game_screen.rs` | Inventory and Skills recognition, guide placement, and ordering of open game screens. |
 | `src/overlay.rs` | IPC validation, input regions, and visibility rules. |
 | `assets/bridge.js` | Solved Exile overlay adapter. |
+| `assets/overlay-locales.json` | Translations shared by the browser overlay and native UI. Keys are the English messages. Each translation preserves the message’s named placeholders. |
+| `assets/game-headers/` | Localized game panel titles and recognition data. The Rust vision tests cover scaled headings and game captures. |
 | `src/platform/` | Desktop capture and native input/focus integration. |
 | `src/desktop.rs`, `src/desktop/` | Application controller, planning, camera alignment, motion cache, tray, and updates. |
 | `native/kde-overlay/` | KDE LayerShellQt/WebEngine presentation host. |

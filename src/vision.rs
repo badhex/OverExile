@@ -1,5 +1,6 @@
 use crate::game::Game;
 mod panels;
+mod titles;
 pub use panels::{
     guide_panels, guide_panels_for, GemcuttingPanel, GuidePanelPosition, GuidePanelTracker,
     GuidePanels,

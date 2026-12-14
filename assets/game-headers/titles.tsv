@@ -1,0 +1,28 @@
+game	language	passive	refund	inventory	skills_or_character	gemcutting
+poe1	english	Skills	Refund Passives	Inventory	Character
+poe1	french	Passifs	Remboursement	Inventaire	Personnage
+poe1	german	Passive Fertigkeiten	Punkte korrigieren	Inventar	Charakter
+poe1	japanese	パッシブスキル	パッシブを振り直す	インベントリ	キャラクター
+poe1	korean	스킬	패시브 스킬 반환	소지품창	캐릭터
+poe1	portuguese	Habilidades	Restituir Passivas	Inventário	Personagem
+poe1	russian	Умения	Сброс умений	Инвентарь	Герой
+poe1	spanish	Habilidades	Reintegrar pasivas	Inventario	Personaje
+poe1	thai	สกิล	รับคืนพาสซีฟ	ช่องเก็บของ	ตัวละคร
+poe1	traditional chinese	技能	重置天賦點數	道具	角色
+poe1	simplified chinese	天赋	天赋	道具	角色
+poe1	simplified chinese (international)	技能	重置天赋点数	道具	角色
+poe2	english	Passive Skills	Refund Passives	Inventory	Skills	Gemcutting
+poe2	french	Talents passifs	Remboursement	Inventaire	Aptitudes	Artisanat de gemmes
+poe2	german	Passive Fertigkeiten	Punkte korrigieren	Inventar	Fertigkeiten	Gemmenschneiden
+poe2	japanese	パッシブスキル	パッシブを振り直す	インベントリ	スキル	ジェム加工
+poe2	korean	패시브 스킬	패시브 스킬 반환	소지품창	스킬	젬 가공
+poe2	portuguese	Habilidades Passivas	Restituir Passivas	Inventário	Habilidades	Lapidação de Gemas
+poe2	russian	Пассивные умения	Сброс умений	Инвентарь	Умения	Обработка камня
+poe2	spanish	Habilidades pasivas	Reintegrar pasivas	Inventario	Habilidades	Tallado de gemas
+poe2	thai	พาสซีฟ	รับคืนพาสซีฟ	ช่องเก็บของ	สกิล	เจียระไนหิน
+poe2	traditional chinese	天賦技能	重置天賦點數	背包	技能	寶石切割
+poe2	turkish	Pasif Yetenekler	Pasifleri İade Et	Envanter	Yetenekler	Taş İşleme
+poe2	simplified chinese	天赋	重置天赋点数	背包	技能	宝石切割
+poe2	simplified chinese (international)	天赋技能	重置天赋点数	背包	技能	宝石切割
+poe2	simplified chinese (international legacy)			道具
+poe2	korean (legacy)				Skills

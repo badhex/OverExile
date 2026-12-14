@@ -6,6 +6,8 @@ import QtWebChannel
 
 Item {
     id: root
+    property var messages: ({})
+    function translated(source) { return messages[source] || source }
     property alias pageUrl: web.url
     property var visualRects: []
     property var guideFrameCrops: []
@@ -63,6 +65,7 @@ Item {
     // isolated site profile. It has no native web channel or injected script.
     property bool authenticationActive: false
     readonly property string authOrigin: authLoader.item ? nativeControl.authenticationOrigin(authLoader.item.url) : ""
+    property string authNoticeKey: "Sign in directly with the provider. OverExile never reads your credentials."
     function beginAuthentication(url, loadPage = true) {
         if (authenticationActive) {
             authWindow.requestActivate()
@@ -71,7 +74,7 @@ Item {
         authLoader.active = true
         authenticationActive = true
         nativeControl.authenticationVisibility(true)
-        authNotice.text = "Sign in directly with the provider. OverExile never reads your credentials."
+        authNoticeKey = "Sign in directly with the provider. OverExile never reads your credentials."
         if (loadPage) authLoader.item.url = url
         authWindow.show()
         authWindow.requestActivate()
@@ -177,7 +180,7 @@ Item {
     Window {
         id: authWindow
         visible: false
-        title: "OverExile sign-in — " + root.authOrigin
+        title: root.translated("OverExile sign-in — {origin}").replace("{origin}", root.translated(root.authOrigin))
         width: 920
         height: 760
         minimumWidth: 560
@@ -192,12 +195,15 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            height: 68
+            height: Math.max(68, authNotice.y + authNotice.implicitHeight + 8)
             color: "#171b23"
             Text {
-                x: 16; y: 8
-                width: parent.width - 205
-                text: root.authOrigin
+                y: 8
+                anchors.left: parent.left
+                anchors.leftMargin: 16
+                anchors.right: cancelButton.left
+                anchors.rightMargin: 12
+                text: root.translated(root.authOrigin)
                 color: "#dce7f1"
                 font.pixelSize: 15
                 font.bold: true
@@ -205,23 +211,28 @@ Item {
             }
             Text {
                 id: authNotice
-                x: 16; y: 35
-                width: parent.width - 205
+                y: 35
+                anchors.left: parent.left
+                anchors.leftMargin: 16
+                anchors.right: cancelButton.left
+                anchors.rightMargin: 12
+                text: root.translated(root.authNoticeKey)
                 color: "#aebbc8"
                 font.pixelSize: 12
-                elide: Text.ElideRight
+                wrapMode: Text.WordWrap
             }
             Rectangle {
+                id: cancelButton
                 anchors.right: parent.right
                 anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
-                width: 168; height: 40; radius: 5
+                width: Math.max(168, returnLabel.implicitWidth + 24); height: 40; radius: 5
                 color: cancelMouse.containsMouse ? "#465466" : "#2f3b4a"
                 Text {
                     anchors.centerIn: parent
                     color: "white"
                     id: returnLabel
-                    text: root.authOrigin === "https://app.solvedexile.com" ? "Return to OverExile" : "Cancel sign-in"
+                    text: root.translated(root.authOrigin === "https://app.solvedexile.com" ? "Return to OverExile" : "Cancel sign-in")
                 }
                 Accessible.role: Accessible.Button
                 Accessible.name: returnLabel.text
@@ -255,7 +266,7 @@ Item {
                         request.accept()
                     } else {
                         request.reject()
-                        authNotice.text = "An unexpected sign-in destination was blocked. You can cancel and return to the planner."
+                        root.authNoticeKey = "An unexpected sign-in destination was blocked. You can cancel and return to the planner."
                     }
                 }
                 onNewWindowRequested: request => {
@@ -270,7 +281,7 @@ Item {
                     if (root.authenticationActive && info.status === WebEngineView.LoadSucceededStatus && nativeControl.authenticationReturned(info.url))
                         authReturn.restart()
                     else if (root.authenticationActive && info.status === WebEngineView.LoadFailedStatus)
-                        authNotice.text = "The provider could not finish loading. Cancel to return to the planner."
+                        root.authNoticeKey = "The provider could not finish loading. Cancel to return to the planner."
                 }
                 onRenderProcessTerminated: (status, code) => root.finishAuthentication()
             }
@@ -290,7 +301,7 @@ Item {
     // and input mask. Use a regular window for a genuine navigation decision.
     Window {
         id: leaveWindow
-        title: qsTr("Leave the planner?")
+        title: root.translated("Leave the planner?")
         flags: Qt.Dialog
         modality: Qt.ApplicationModal
         transientParent: root.Window.window
@@ -341,7 +352,7 @@ Item {
                 anchors.bottom: actions.top
                 anchors.left: parent.left
                 anchors.right: parent.right
-                text: qsTr("Leaving this page may discard unsaved planner changes.")
+                text: root.translated("Leaving this page may discard unsaved planner changes.")
                 verticalAlignment: Text.AlignVCenter
                 wrapMode: Text.WordWrap
             }
@@ -350,8 +361,8 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.right: parent.right
                 spacing: 8
-                Button { id: stay; width: Math.max(80, implicitWidth); text: qsTr("Stay"); onClicked: leaveWindow.decide(false) }
-                Button { width: Math.max(80, implicitWidth); text: qsTr("Leave"); onClicked: leaveWindow.decide(true) }
+                Button { id: stay; width: Math.max(80, implicitWidth); text: root.translated("Stay"); onClicked: leaveWindow.decide(false) }
+                Button { width: Math.max(80, implicitWidth); text: root.translated("Leave"); onClicked: leaveWindow.decide(true) }
             }
         }
     }

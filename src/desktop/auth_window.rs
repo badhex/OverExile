@@ -13,6 +13,13 @@ pub(super) struct AuthWindow {
     last_check: Instant,
     return_gate: Rc<RefCell<auth::ReturnGate>>,
     last_origin: String,
+    locale: Locale,
+}
+
+fn title(locale: Locale, origin: &str) -> String {
+    locale
+        .text("OverExile sign-in — {origin}")
+        .replace("{origin}", locale.text(origin))
 }
 
 impl AuthWindow {
@@ -20,13 +27,14 @@ impl AuthWindow {
         target: &EventLoopWindowTarget<UserEvent>,
         context: &mut WebContext,
         url: &str,
+        locale: Locale,
     ) -> Result<Self> {
         if !auth::starts_site_authentication(url) {
             bail!("Unrecognized authentication destination");
         }
         let origin = auth::authentication_origin(url);
         let window = WindowBuilder::new()
-            .with_title(format!("OverExile sign-in — {origin}"))
+            .with_title(title(locale, &origin))
             .with_inner_size(PhysicalSize::new(920, 760))
             .with_min_inner_size(PhysicalSize::new(560, 440))
             .with_visible(false)
@@ -68,7 +76,13 @@ impl AuthWindow {
             last_check: Instant::now(),
             return_gate,
             last_origin: origin,
+            locale,
         })
+    }
+
+    pub(super) fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
+        self.window.set_title(&title(locale, &self.last_origin));
     }
 
     /// Wait for the provider's callback to return to a clean site route.
@@ -85,12 +99,27 @@ impl AuthWindow {
         };
         let origin = auth::authentication_origin(&url);
         if self.last_origin != origin {
-            self.window
-                .set_title(&format!("OverExile sign-in — {origin}"));
+            self.window.set_title(&title(self.locale, &origin));
             self.last_origin = origin;
         }
         self.return_gate
             .borrow_mut()
             .observe(auth::authentication_returned(&url), now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translated_titles_keep_the_provider_origin_intact() {
+        let locale = Locale::parse("de").unwrap();
+        let origin = "https://www.pathofexile.com";
+        let translated = title(locale, origin);
+        assert_ne!(translated, title(Locale::default(), origin));
+        assert!(translated.contains(origin));
+        assert!(!translated.contains("{origin}"));
+        assert!(title(locale, "Preparing sign-in…").contains(locale.text("Preparing sign-in…")));
     }
 }
