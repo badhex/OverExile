@@ -2,6 +2,23 @@ use super::{flatpak_install, open_external, Game, Mode, Snapshot, BUG_REPORT_URL
 
 const TEMPLATE: &str = include_str!("../../.github/ISSUE_TEMPLATE/bug_report.md");
 
+pub(super) fn system_webview() -> String {
+    let name = if cfg!(target_os = "windows") {
+        "WebView2"
+    } else if cfg!(target_os = "macos") {
+        "WKWebView"
+    } else {
+        "GTK / WebKitGTK"
+    };
+    match wry::webview_version()
+        .ok()
+        .filter(|v| identifier(Some(v)).is_some())
+    {
+        Some(version) => format!("{name} {version}"),
+        None => name.to_owned(),
+    }
+}
+
 pub(super) fn open(
     versions: &overexile::overlay::BugReportVersions,
     game: Game,

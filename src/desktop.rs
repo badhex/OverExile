@@ -2086,8 +2086,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             }
             Event::UserEvent(UserEvent::Website(Message::ReportBug(versions))) => {
                 if visible && authentication.is_none() {
-                    let backend = if cfg!(target_os="windows") { "WebView2" } else if cfg!(target_os="macos") { "WKWebView" } else { "GTK / WebKitGTK" };
-                    bug_report::open(&versions, game, snapshot.as_ref(), options.planner_only, backend);
+                    bug_report::open(&versions, game, snapshot.as_ref(), options.planner_only, &bug_report::system_webview());
                 }
             }
             Event::UserEvent(UserEvent::Website(Message::MobalyticsLoad { game: requested_game, request, url, tracking })) => {
