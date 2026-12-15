@@ -38,6 +38,7 @@ struct BrowserRegions {
     mode: Option<Mode>,
     revision: Option<u64>,
     guide_frame: Option<Rect>,
+    guide_colors: Option<[[u8; 3]; 2]>,
     guide_cutouts: Vec<Rect>,
     guide_editing: bool,
     guide_buttons: Option<[Rect; 2]>,
@@ -165,6 +166,7 @@ impl Helper {
             "panel_opacities": layout.panel_opacities,
             "projection_opacity": layout.projection_opacity,
             "mode": layout.mode, "revision": layout.revision, "guide_frame": layout.guide_frame, "guide_editing": layout.guide_editing,
+            "guide_colors": layout.guide_colors,
             "guide_buttons": layout.guide_buttons, "guide_cutouts": layout.guide_cutouts
         }))
     }
@@ -930,6 +932,7 @@ pub(super) fn run(
                     mode: Some(s.mode),
                     revision: s.revision,
                     guide_frame,
+                    guide_colors: s.guide_colors.filter(|_| guide_frame.is_some()),
                     guide_cutouts: if s.mode == Mode::Guide {
                         frame.guide_cutouts_at(dims.0, dims.1)
                     } else {

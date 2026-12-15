@@ -12,6 +12,11 @@ Item {
     property var visualRects: []
     property var guideFrameCrops: []
     property rect guideFrameRect: Qt.rect(0, 0, 0, 0)
+    property var guideColors: []
+    function guideColor(index, fallback) {
+        const rgb = guideColors[index] || fallback
+        return Qt.rgba(rgb[0]/255, rgb[1]/255, rgb[2]/255, 1)
+    }
 
     property bool reloadRequested: false
     property string reloadUpdateToken: ""
@@ -56,6 +61,7 @@ Item {
         visualRects = layout.crops
         guideFrameRect = layout.frame
         guideFrameCrops = layout.frameCrops
+        guideColors = layout.guideColors || []
     }
     function nativeFocus() { web.forceActiveFocus() }
     function nativeKeepActive() { web.lifecycleState = WebEngineView.LifecycleState.Active }
@@ -404,9 +410,10 @@ Item {
                 y: root.guideFrameRect.y - parent.y
                 width: root.guideFrameRect.width
                 height: root.guideFrameRect.height
-                color: Qt.rgba(18/255, 22/255, 30/255, 0.55)
+                opacity: 0.55
+                color: root.guideColor(0, [18, 22, 30])
                 border.width: 1
-                border.color: Qt.rgba(176/255, 160/255, 123/255, 0.55)
+                border.color: root.guideColor(1, [176, 160, 123])
             }
         }
     }

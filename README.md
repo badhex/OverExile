@@ -96,7 +96,7 @@ Linux is the primary tested platform. Windows and macOS support is experimental.
 3. For an archive, follow `RUNTIME.md` for system requirements. The Flatpak installer obtains its shared runtime from Flathub.
 4. Start the game in windowed or borderless mode. Launch OverExile.
 5. Open the passive tree and select your build in Solved Exile. In PoE2, check that **Build Planner → Active Build** shows **OverExile**.
-6. Use the **Game tree** switch beside **Compare** to switch views. The **OverExile** version button in the upper-right opens its section in **Config**.
+6. Use the **Game tree** switch to change views in Classic, Workstation, or Nostalgia. In Workstation, open a **Tree** tile to see the game alongside your other docked panels. The **OverExile** version button opens its section in **Config**.
 
 OverExile uses the language selected in Solved Exile’s **Settings → Language** for its controls and guide buttons. It recognizes panel titles in the game client’s own language, so you can use a different language in each. [Language settings](docs/user-guide.md#planner-and-game-languages)
 

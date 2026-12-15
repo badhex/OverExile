@@ -248,10 +248,10 @@ def reader():
                 latest = body
                 # Forward actual measured regions, as the desktop controller
                 # does on every real website mode/dialog transition.
-                current = (body['rects'], body['panel_rects'], body['mode'], body.get('guide_frame'), body.get('guide_editing', False), body.get('guide_buttons'))
+                current = (body['rects'], body['panel_rects'], body['mode'], body.get('guide_frame'), body.get('guide_editing', False), body.get('guide_buttons'), body.get('guide_colors'))
                 if current != layout:
                     try: send('regions', rects=current[0], visual_rects=current[1], mode=current[2],
-                              guide_frame=current[3], guide_editing=current[4], guide_buttons=current[5])
+                              guide_frame=current[3], guide_editing=current[4], guide_buttons=current[5], guide_colors=current[6])
                     except (BrokenPipeError, ValueError): return
                     layout = current
         events.put(event)
@@ -626,8 +626,10 @@ def planner_windows():
     wait_until(lambda: not native_dialog_active, 'File chooser did not accept the selected file')
     expected = [{'trusted': True, 'files': [[fixture_path.name, fixture_path.stat().st_size]]}]
     wait_until(lambda: evaluate('window.__privateFiles') == expected, 'The actual file input did not receive the file')
+    # Both planner tree versions report the imported travel passive. The newer
+    # renderer also includes the Ranger's starting node in its selection.
     wait_until(lambda: latest and latest.get('mode') == 'game' and
-               (latest.get('build') or {}).get('nodes') == [56651],
+               set((latest.get('build') or {}).get('nodes', [])) in ({56651}, {50459, 56651}),
                'Imported file did not load its calculated passive selection', 25)
     print('WINDOWS native File chooser imported a real disposable build and restored its guidance', flush=True)
 
@@ -650,13 +652,21 @@ def planner_windows():
     def click_label(label, parent='body'):
         click_control(lambda: button_label(label, parent), label)
 
-    center = (1100, 820, 1450, 1120)
-    game_patch = Image.new('RGB', (center[2]-center[0], center[3]-center[1]), game_color)
-
-    def actual(label):
+    def actual(label, stage_sample=False):
         try:
             wait_until(lambda: latest and latest.get('mode') == 'game' and latest.get('tree'),
                        f'{label}: Actual allocation did not return', 15)
+            center = (1100, 820, 1450, 1120)
+            if stage_sample:
+                x, y, width, height = evaluate("""(() => {
+                  const r=document.querySelector('[data-testid=tree-input-surface]').getBoundingClientRect();
+                  return [r.x,r.y,r.width,r.height]
+                })()""")
+                cx, cy = round(x + width / 2), round(y + height / 2)
+                center = (cx - 30, cy - 30, cx + 30, cy + 30)
+                assert not any(r['x'] <= cx < r['x']+r['width'] and r['y'] <= cy < r['y']+r['height']
+                               for r in latest['rects']), f'{label}: tree center intercepted game input'
+            game_patch = Image.new('RGB', (center[2]-center[0], center[3]-center[1]), game_color)
             wait_until(lambda: ImageChops.difference(private_screenshot().crop(center), game_patch).getbbox() is None,
                        f'{label}: stale website pixels remained over the actual tree', 10)
         except AssertionError:
@@ -718,14 +728,16 @@ def planner_windows():
         return evaluate(r"""(() => {
           const button=document.querySelector('[data-overexile-version]');
           const banner=document.querySelector('[data-testid="ptr-promo-banner"],[data-testid="ptr-active-banner"]');
-          if(!banner||!button||button.textContent!==LABEL||button.parentElement.closest('button,a')||
+          if(!button||button.textContent!==LABEL||button.parentElement.closest('button,a')||
              document.querySelectorAll('[data-overexile-version]').length!==1) return false;
-          const r=button.getBoundingClientRect(),b=banner.getBoundingClientRect();
+          const r=button.getBoundingClientRect();
+          if(!button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))) return false;
+          if(!banner) return !COMPACT && button.dataset.overexileVersion==='toolbar' && !!button.closest('header');
+          const b=banner.getBoundingClientRect();
           return r.x>innerWidth*.7 && b.top<=r.y+r.height/2 && r.y+r.height/2<=b.bottom &&
-            (COMPACT?b.right<=r.x+1:banner.contains(button)) &&
-            button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+            (COMPACT?b.right<=r.x+1:banner.contains(button));
         })()""".replace('LABEL',json.dumps('OverExile v'+package_version)).replace('COMPACT',json.dumps(compact)))
-    wait_until(version_in_strip, 'Running package version missing from the upper-right revision strip')
+    wait_until(version_in_strip, 'Running package version missing from the upper-right controls')
     click(version)
     full('Version shortcut opened Config',tree=False)
     wait_until(lambda:evaluate('document.activeElement?.id')=='overexile-options','Version shortcut did not open the Config section')
@@ -811,11 +823,12 @@ def planner_windows():
     print('WINDOWS settings and index directly below Notes, remaining actions, both square switch states match SolvedExile',flush=True)
     click('[data-overexile-mode-switch][aria-checked=false]')
     actual('Version shortcut')
-    control('ptr-banner-toggle')
-    wait_until(lambda:version_in_strip(True), 'Collapsed revision banner covered the version shortcut')
-    control('ptr-promo-banner')
-    wait_until(version_in_strip, 'Expanding the revision strip lost or duplicated the version button')
-    print(f'WINDOWS OverExile v{package_version} version shortcut opened Config; independent collapsed site banner passed',flush=True)
+    if rect(testid('ptr-banner-toggle')):
+        control('ptr-banner-toggle')
+        wait_until(lambda:version_in_strip(True), 'Collapsed revision banner covered the version shortcut')
+        control('ptr-promo-banner')
+        wait_until(version_in_strip, 'Expanding the revision strip lost or duplicated the version button')
+    print(f'WINDOWS OverExile v{package_version} version shortcut opened Config',flush=True)
     # Discover the site's real enabled navigation tabs, including Allies
     # if the current fixture supports it. Every return to Tree must clear
     # the old planner texture, not just change its DOM visibility.
@@ -854,7 +867,13 @@ def planner_windows():
     ]:
         control(opener)
         wait_until(lambda: rect(surface), f'{opener}: real dialog did not open')
-        full(opener)
+        if opener == 'sidebar-selected-skill-select':
+            actual(opener)
+            x, y, width, height = rect(surface)
+            assert any(r['x'] <= x + width/2 < r['x'] + r['width'] and
+                       r['y'] <= y + height/2 < r['y'] + r['height'] for r in latest['rects']), 'Skill menu lost native input'
+        else:
+            full(opener)
         if opener == 'desk-share-button':
             click_label('More export options', surface)
             full('More export options')
@@ -883,8 +902,7 @@ def planner_windows():
                                     ')?.getAttribute("aria-current")') == 'page', 'Settings did not select ' + section)
         full(section)
     print('WINDOWS settings sections:', ', '.join(sections), flush=True)
-    # Exercise the alternate looks in this disposable profile. Nostalgia
-    # uses a separate site layout and must remain an interactive full planner.
+    # The alternate looks use their own toolbar or docked Tree tile.
     control('settings-look-mode-light')
     control('settings-look-mode-dark')
     control('settings-look-classic')
@@ -894,9 +912,10 @@ def planner_windows():
     full('Classic settings')
     control('settings-look-nostalgia')
     control('settings-sheet-close')
-    full('Nostalgia', tree=False)
-    restricted_switch = 'button[role=switch][data-overexile-mode-switch]:disabled[aria-checked=false]'
-    assert evaluate('document.querySelector(' + json.dumps(restricted_switch) + ')?.textContent') == 'Planner'
+    actual('Nostalgia', stage_sample=True)
+    enabled_switch = 'button[role=switch][data-overexile-mode-switch]:enabled[aria-checked=true]'
+    assert rect(enabled_switch) and latest.get('build'), 'Nostalgia lost its switch or active build'
+    assert rect(testid('pob-tree-bar')), 'Nostalgia tree controls were hidden'
     assert evaluate(r"""(() => {
       const p=document.querySelector('[data-testid=pob-game-poe1]');
       return p?.getAttribute('aria-disabled')==='true'&&!p.hasAttribute('href');
@@ -905,8 +924,8 @@ def planner_windows():
     full('Nostalgia settings')
     control('settings-look-workstation')
     control('settings-sheet-close')
-    full('Workstation', tree=False)
-    assert evaluate('document.querySelector(' + json.dumps(restricted_switch) + ')?.textContent') == 'Planner'
+    actual('Workstation', stage_sample=True)
+    assert rect(enabled_switch) and latest.get('build'), 'Workstation lost its switch or active build'
     wait_until(lambda: rect('[data-testid="ws-dock"] button[role="tab"]'),
                'Docked Workstation panels were not accessible')
     control('account-menu-button')

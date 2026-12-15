@@ -106,7 +106,9 @@ The Items guide starts with **Stash** collapsed. Select **Stash** to see spare g
 
 **Actual allocation** leaves the game tree visible and click-through. Use the game's normal controls to pan, zoom, and allocate passives.
 
-For Actual allocation, select **Classic** in Solved Exile's appearance settings and open **Passives**. Atlas, Workstation, and Nostalgia use the full planner.
+Open **Passives** to use **Game tree** in Classic, Workstation, or Nostalgia. In Workstation, the game shows through the active **Tree** tile. You can resize it and use the other docked panels alongside it. If you’ve closed that tile, choose **Add panel → Tree**. In Nostalgia, the switch is in the left sidebar and the tree controls are along the bottom. **Atlas** opens in the full planner.
+
+Change the look, palette, or light and dark mode under **Settings → Appearance**. The Items and Skills guide buttons and their translucent frames follow the site colors automatically. **Config → OverExile** still controls panel opacity and your chosen passive highlight colors.
 
 In PoE2, open **Passive Skills** and use the **Build Planner** button at the upper left. If **Active Build** shows a different guide or **None**, choose **OverExile**. PoE2 highlights the passives to take. Switching builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game guide description shows the current build name. PoE2 watches this folder for changes. [GGG’s Build Planner guide](https://www.pathofexile.com/developer/docs/game#buildplanner)
 

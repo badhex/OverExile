@@ -209,6 +209,9 @@ pub struct Snapshot {
     /// Visual-only background beneath the guide's browser controls.
     #[serde(default)]
     pub guide_frame: Option<Rect>,
+    /// Resolved sRGB fill and border for hosts that composite the game guide themselves.
+    #[serde(default)]
+    pub guide_colors: Option<[[u8; 3]; 2]>,
     /// A user selected a visible guide field that accepts keyboard input.
     #[serde(default)]
     pub guide_editing: bool,
@@ -691,8 +694,10 @@ mod tests {
         message["guide_editing"] = true.into();
         assert!(parse_message(SITE, &message.to_string()).is_none());
         message["guide_frame"] = serde_json::json!({"x":400,"y":100,"width":480,"height":400});
+        message["guide_colors"] = serde_json::json!([[248, 244, 240], [75, 85, 96]]);
         assert!(
-            matches!(parse_message(SITE, &message.to_string()), Some(Message::Snapshot(s)) if s.guide_editing)
+            matches!(parse_message(SITE, &message.to_string()), Some(Message::Snapshot(s))
+                if s.guide_editing && s.guide_colors == Some([[248,244,240],[75,85,96]]))
         );
         message["panel_rects"] = serde_json::json!([{"x":0,"y":0,"width":1280,"height":720}]);
         assert!(parse_message(SITE, &message.to_string()).is_none());
@@ -1023,6 +1028,7 @@ mod tests {
             panel_opacities: vec![],
             projection_opacity: 100,
             guide_frame: None,
+            guide_colors: None,
             guide_editing: false,
             build: None,
             viewport: Some([2560., 1440.]),
