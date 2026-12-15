@@ -1,0 +1,260 @@
+// The reference is a separate Solved Exile document. Never send an import or an edit
+// to the worker that owns the open planner, even temporarily.
+const characterProfiles = (() => {
+  const libraryKey = 'solved_exile_poe2_builds_v1';
+  const ownerField = 'overexileCharacter';
+  const sizeLimit = 2 * 1024 * 1024;
+  const text = value => typeof value === 'string' && value.trim() && value.length <= 256;
+
+  function failure(code, wait = 0) {
+    return Object.assign(new Error(code), {code, wait});
+  }
+
+  async function request(win, path, signal) {
+    const response = await win.fetch(path, {credentials:'same-origin', mode:'same-origin', redirect:'error', cache:'no-store', signal});
+    const result = await response.json().catch(() => null);
+    if (response.status === 401 || response.status === 403) throw failure('link');
+    if (response.status === 429 || result?.rateLimited || result?.rateLimit?.blocked && !response.ok) {
+      const header = response.headers.get('Retry-After');
+      const seconds = Number(header) || (header ? (Date.parse(header) - Date.now()) / 1000 : 0);
+      throw failure('limit', Math.max(60, seconds || 0, Number(result?.retryAfter) || 0, Number(result?.rateLimit?.retryAfter) || 0) * 1000);
+    }
+    if (!response.ok || !result) throw failure('fetch');
+    return result;
+  }
+
+  async function roster(win, signal, fresh) {
+    const reply = await request(win, '/api/poe/me/characters?realm=poe2' + (fresh ? '&refresh=1' : ''), signal);
+    const marked = Array.isArray(reply.characters) ? reply.characters.filter(c => c && !c.deleted && !c.expired &&
+      (!c.realm || c.realm === 'poe2') && (c.current === true || c.lastActive === true)) : [];
+    if (!text(reply.accountName) || marked.length !== 1 || !text(marked[0].name)) throw failure('noCharacter');
+    return {account:reply.accountName, name:marked[0].name, id:marked[0].id || null};
+  }
+
+  async function character(win, who, signal) {
+    const reply = await request(win, '/api/poe/me/character?realm=poe2&name=' + encodeURIComponent(who.name), signal);
+    const c = reply.character;
+    if (!c || c.name !== who.name || (who.id && c.id && c.id !== who.id) ||
+        (reply.accountName && reply.accountName !== who.account) || (c.realm && c.realm !== 'poe2') ||
+        c.deleted || c.expired || c.current === false || !Number.isInteger(c.level) || !c.passives) throw failure('noCharacter');
+    // GGG omits empty collections. The planner importer expects arrays and
+    // dictionaries even for a new character with no jewels, gear or passives.
+    const normalizedItem = item => {
+      if (!item || typeof item !== 'object') throw failure('fetch');
+      return {...item, ilvl:Number.isFinite(item.ilvl) ? item.ilvl : 0,
+        ...(Array.isArray(item.socketedItems) ? {socketedItems:item.socketedItems.map(normalizedItem)} : {})};
+    };
+    const items = key => (c[key] ?? []).map(normalizedItem);
+    return {...c, equipment:items('equipment'), jewels:items('jewels'), skills:items('skills'),
+      passives:{hashes:[], mastery_effects:{}, specialisations:{}, skill_overrides:{}, jewel_data:{}, quest_stats:[], ...c.passives}};
+  }
+
+  // Resource Timing supplies the exact worker URL (including the release's chunk
+  // parameters). The private worker must acknowledge the planner boot protocol.
+  function engine(win) {
+    const candidates = new Set();
+    function remember(entry) {
+      if (!entry.name.includes('turbopack-worker-')) return;
+      try {
+        const u = new URL(entry.name);
+        if (u.origin === win.location.origin && u.pathname.startsWith('/_next/static/') && u.pathname.endsWith('.js')) {
+          candidates.add(u.href);
+          if (candidates.size > 8) candidates.delete(candidates.values().next().value);
+        }
+      } catch {}
+    }
+    let observer;
+    try {
+      observer = new win.PerformanceObserver(list => list.getEntries().forEach(remember));
+      observer.observe({type:'resource', buffered:true});
+    } catch {}
+    return {close:() => observer?.disconnect(), async run(signal, task) {
+      if (!candidates.size) win.performance.getEntriesByType('resource').forEach(remember);
+      for (const url of candidates) {
+        signal.throwIfAborted();
+        const worker = new win.Worker(url,{name:'overexile-character'});
+        let serial = 0, booted = false;
+        function send(op, data = {}) {
+          const id = ++serial;
+          return new Promise((resolve,reject) => {
+            function finish(action,value) {
+              win.clearTimeout(timer);
+              signal.removeEventListener('abort',abort);
+              worker.onmessage = worker.onerror = null;
+              action(value);
+            }
+            const abort = () => finish(reject, failure('aborted'));
+            const timer = win.setTimeout(() => finish(reject,failure('engine')), op ? 45000 : 6000);
+            signal.addEventListener('abort',abort,{once:true});
+            worker.onerror = () => finish(reject,failure('engine'));
+            worker.onmessage = ({data:reply}) => {
+              if (!op && reply?.op === 'booted') finish(resolve);
+              else if (op && reply?.id === id) finish(reply.ok ? resolve : reject, reply.ok ? reply.result : failure('engine'));
+            };
+            if (signal.aborted) abort();
+            else if (op) worker.postMessage({id,op,...data});
+          });
+        }
+        try {
+          await send(null);
+          booted = true;
+          return await task(send);
+        } catch (error) {
+          if (booted || signal.aborted) throw error;
+        } finally { worker.terminate(); }
+      }
+      throw failure('engine');
+    }};
+  }
+
+  async function pack(win, xml) {
+    if (typeof xml !== 'string' || !xml.includes('<PathOfBuilding2>') || xml.length > sizeLimit * 4) throw failure('engine');
+    const stream = new win.Blob([xml]).stream().pipeThrough(new win.CompressionStream('deflate'));
+    const bytes = new Uint8Array(await new win.Response(stream).arrayBuffer());
+    if (!bytes.length || bytes.length * 4 / 3 > sizeLimit) throw failure('storage');
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i,i+8192));
+    return win.btoa(binary).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  }
+
+  async function unpack(win, code) {
+    const binary = win.atob(code.replace(/-/g,'+').replace(/_/g,'/'));
+    const bytes = Uint8Array.from(binary,ch => ch.charCodeAt(0));
+    return new win.Response(new win.Blob([bytes]).stream().pipeThrough(new win.DecompressionStream('deflate'))).text();
+  }
+
+  function numbers(outputs) {
+    return Object.fromEntries(Object.entries(outputs || {}).filter(([,v]) => Number.isFinite(v)));
+  }
+
+  function resultStats(result) {
+    const main = result.main_skill;
+    const effects = result.view?.active_effects || [];
+    const selected = effects.find(e => e.group === main?.group && e.index === main?.active_index);
+    return {player:numbers(result.outputs), minion:numbers(result.minion), skill:selected?.granted_effect || '',
+      part:main?.stat_set || 1, full:result.full_dps?.combined_dps, mainMinion:!!main?.minion};
+  }
+
+  async function snapshot(win, calculator, who, c, signal) {
+    return calculator.run(signal, async send => {
+      const result = await send('importCharacter',{req:{character:{character:c},fresh:true,part:'all'}});
+      const {xml} = await send('exportXml');
+      const code = await pack(win,xml);
+      const effects = (result.view?.active_effects || []).filter(e => e.enabled && text(e.granted_effect) &&
+        result.view.groups.some(g => g.index === e.group && g.enabled)).map(e => ({
+          skill:e.granted_effect, group:e.group, gem:e.gem, index:e.index, part:e.stat_set || 1}));
+      const summary = {level:c.level, className:result.view?.class || c.class, mainSkill:result.main_skill?.name};
+      if (result.view?.ascend && result.view.ascend !== 'None') summary.ascendancy = result.view.ascend;
+      return {name:who.name, code, effects, base:resultStats(result), summary,
+        fetched:win.Date.now(), whoKey:JSON.stringify([who.account, who.id || c.id || who.name])};
+    });
+  }
+
+  function selection(model) {
+    const group = model?.skillGroups?.[model.mainSocketGroup - 1];
+    const active = group?.active_skills?.[(group.main_active_skill || 1)-1];
+    if (!active?.skill_id) return null;
+    const set = group.gems?.[active.gem_index]?.stat_sets?.find(s => s.effect_id === active.skill_id);
+    return {skill:active.skill_id, part:set?.selected || 1};
+  }
+
+  async function compareSkill(win, calculator, profile, sel, signal) {
+    const fx = profile.effects.find(e => e.skill === sel.skill);
+    if (!fx) return null;
+    if (profile.base.skill === sel.skill && profile.base.part === sel.part) return profile.base;
+    const xml = await unpack(win,profile.code);
+    return calculator.run(signal, async send => {
+      await send('loadXml',{xml});
+      const edits = [{op:'main_group',group:fx.group},{op:'main_active',group:fx.group,index:fx.index}];
+      if (fx.part !== sel.part) edits.push({op:'stat_set',group:fx.group,gem:fx.gem,index:sel.part,granted_effect:sel.skill});
+      const result = resultStats(await send('apply',{edits}));
+      return result.skill === sel.skill && result.part === sel.part ? result : null;
+    });
+  }
+
+  function activeIds(win) {
+    const ids = new Set();
+    for (const store of [win.localStorage,win.sessionStorage]) for (const prefix of ['solved_exile_poe2_','solved_exile_poe2_ptr_']) {
+      const raw = store.getItem(prefix+'active_build');
+      if (!raw) continue;
+      const a = JSON.parse(raw);
+      if (a?.scope === 'local') ids.add(a.id);
+    }
+    return ids;
+  }
+
+  // Only an intact row created by this feature can be refreshed. If the player
+  // edited or opened it, preserve that copy and give the new snapshot its own ID.
+  function merge(rows, profile, binding, selected, codeOf, newId, fingerprint) {
+    if (!Array.isArray(rows)) throw failure('storage');
+    const mark = fingerprint(profile.code);
+    const owner = row => row[ownerField]?.key === profile.identity ? row[ownerField] :
+      (row.id === binding?.id ? binding : null);
+    const intact = rows.find(row => {
+      const meta = owner(row);
+      if (!meta || row.name !== meta.name) return false;
+      const code=codeOf(row);
+      return typeof code === 'string' && fingerprint(code) === meta.mark;
+    });
+    if (intact && codeOf(intact) === profile.code && intact.name === profile.name)
+      return {rows,id:intact.id,mark,changed:false};
+    const old = intact && !selected.has(intact.id) ? intact : null;
+    const id = old?.id || newId();
+    if (!old && rows.some(row => row.id === id)) throw failure('storage');
+    const metadata = {key:profile.identity, name:profile.name, mark};
+    const row = {...old,id,name:profile.name,createdAt:old?.createdAt || profile.fetched,savedAt:profile.fetched,
+      summary:{...old?.summary,...profile.summary},code:profile.code,[ownerField]:metadata};
+    return {rows:old ? rows.map(r => r === old ? row : r) : [row,...rows], id, mark, changed:true, row};
+  }
+
+  async function save(win, profile, signal, helpers, fingerprint) {
+    const key = 'overexile:character:owner:'+profile.identity;
+    const binding = JSON.parse(win.localStorage.getItem(key) || 'null');
+    const newId = () => win.crypto.randomUUID();
+    const mergeRows = (rows, codeOf) => {
+      signal.throwIfAborted();
+      return merge(rows,profile,binding,activeIds(win),codeOf,newId,fingerprint);
+    };
+    const db = await helpers.openDeviceLibrary(win.indexedDB);
+    let plan;
+    if (db) {
+      try {
+        plan = await new Promise((resolve,reject) => {
+          const tx = db.transaction('libraries','readwrite'), store = tx.objectStore('libraries');
+          let update;
+          const abort = () => {try { tx.abort(); } catch {}};
+          signal.addEventListener('abort',abort,{once:true});
+          tx.oncomplete = () => {signal.removeEventListener('abort',abort); resolve(update);};
+          tx.onabort = tx.onerror = () => {signal.removeEventListener('abort',abort); reject(failure('storage'));};
+          const req = store.get(libraryKey);
+          req.onsuccess = () => {
+            try {
+              const record = req.result;
+              if (!record && win.localStorage.getItem(libraryKey)) return; // Legacy rows still await website migration.
+              update = mergeRows(record ? record.rows : [], r => helpers.deviceBuildCode(r.codeBytes,sizeLimit));
+              if (!update.changed) return;
+              const {code,...metadata} = update.row;
+              const bytes = new TextEncoder().encode(code), codeBytes = new Uint8Array(bytes.length+1);
+              codeBytes[0]=1; codeBytes.set(bytes,1);
+              store.put({...record, rows:update.rows.map(r => r === update.row ? {...metadata,codeBytes} : r),updatedAt:profile.fetched},libraryKey);
+            } catch { abort(); }
+          };
+        });
+      } finally { db.close(); }
+    }
+    if (!plan) {
+      const rows = JSON.parse(win.localStorage.getItem(libraryKey) || '[]');
+      plan = mergeRows(rows,r => r.code);
+      if (plan.changed) win.localStorage.setItem(libraryKey,JSON.stringify(plan.rows));
+    }
+    win.localStorage.setItem(key,JSON.stringify({id:plan.id,name:profile.name,mark:plan.mark}));
+    if (plan.changed && win.BroadcastChannel) {
+      const channel = new win.BroadcastChannel('solved_exile_local_builds_v1');
+      channel.postMessage({kind:'library',key:libraryKey});channel.close();
+    }
+    return plan.id;
+  }
+
+  return {roster,character,engine,snapshot,selection,compareSkill,merge,save,failure};
+})();
+if (typeof module === 'object' && module.exports) module.exports = characterProfiles;

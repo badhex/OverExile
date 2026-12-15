@@ -3871,7 +3871,9 @@ manager.add_script(WebKit2.UserScript.new(
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))
 manager.add_script(WebKit2.UserScript.new(
-    "(()=>{const overlayLocales="+json.dumps(OVERLAY_LOCALES)+";\nconst guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+BRIDGE.with_name("guide-tracking.js").read_text()+"\n"+BRIDGE.with_name("mobalytics.js").read_text()+"\n"+
+    "(()=>{const overlayLocales="+json.dumps(OVERLAY_LOCALES)+";\nconst guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+
+    (companion/"device-library.js").read_text()+"\n"+
+    "\n".join(BRIDGE.with_name(name).read_text() for name in ("guide-tracking.js","character-profile.js","character-comparison.js","mobalytics.js"))+"\n"+
     BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))

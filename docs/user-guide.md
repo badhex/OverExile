@@ -158,6 +158,14 @@ On KDE Wayland, the overlay follows the active game window. Other windows, deskt
 
 Open **Builds → My builds** to switch between saved builds. When you open a Live build from the PTR, choose **Switch to 0.5 Live** to open the original or **Open copy in 1.0 PTR** to work in the test realm. For a slow account build, **Close My builds** returns to the planner. If a build fails to open, the message beside its name stays visible. Choose **Retry** to open it again, **Versions** to check its history, or **Import** if you have the original code or file.
 
+### Compare your PoE2 character with a guide
+
+In **Builds → Import**, connect the Path of Exile account you play on. OverExile follows the character the account marks as active and saves a separate build under that character’s name in **My builds** on this device. You can switch guides and loadouts while comparing the same character. If you edit a saved character snapshot, OverExile preserves your copy.
+
+In the left **Skill DPS** panel, **Current** shows your character’s value minus the planner’s value. A green plus means your character is ahead, a red minus means it is behind, and a dash means no matching value is available. Skill comparisons use the selected skill and its damage mode.
+
+**Config → OverExile → Current character** contains the tracking switch, the refresh interval and **Refresh now**. Tracking starts enabled and checks every 15 minutes while PoE2 is open. The refresh control reports account connection and rate-limit messages.
+
 ### Import builds
 
 The first launch can import builds saved in Firefox’s older local storage. Use the browser export companion below for device builds stored in IndexedDB. Each game has its own library. OverExile also remembers the last selected PoE2 realm.

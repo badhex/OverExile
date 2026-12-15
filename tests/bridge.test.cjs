@@ -9,6 +9,93 @@ const bridgePath = path.join(__dirname, '../assets/bridge.js');
 const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
+const characters = require('../assets/character-profile.js');
+const {createCharacterComparison} = require('../assets/character-comparison.js');
+
+test('the official account selection is independent of planner and roster order', async () => {
+  let reply;
+  const seen=[];
+  const win={fetch:async (path,opts)=>{seen.push(path);assert.equal(opts.credentials,'same-origin');return reply;}};
+  const signal=new AbortController().signal;
+  const send=(data,status=200,headers={})=>{reply=new Response(JSON.stringify(data),{status,headers});};
+  const who={account:'Account#1234',name:'Playing',id:'b'};
+  send({accountName:who.account,characters:[{name:'Guide name'},{name:'Old',current:true,deleted:true},
+    {name:who.name,id:'b',realm:'poe2',current:true}]});
+  assert.deepEqual(await characters.roster(win,signal,true),who);
+  assert.equal(seen[0],'/api/poe/me/characters?realm=poe2&refresh=1');
+  send({accountName:who.account,characters:[{name:'No current flag'}]});
+  await assert.rejects(characters.roster(win,signal,false),{code:'noCharacter'});
+  send({accountName:who.account,characters:[{name:'A',current:true},{name:'B',current:true}]});
+  await assert.rejects(characters.roster(win,signal,false),{code:'noCharacter'});
+  send({},401);await assert.rejects(characters.roster(win,signal,false),{code:'link'});
+  send({retryAfter:5},429,{'Retry-After':'120'});await assert.rejects(characters.roster(win,signal,true),{code:'limit',wait:120000});
+  send({character:{id:'c',name:who.name,level:15,passives:{}}});
+  await assert.rejects(characters.character(win,who,signal),{code:'noCharacter'});
+  send({character:{id:'b',name:who.name,level:15,passives:{hashes:[123]},skills:[{typeLine:'Spark',socketedItems:[{typeLine:'Support'}]}]}});
+  const result=await characters.character(win,who,signal);
+  assert.deepEqual(result.passives.hashes,[123]);assert.deepEqual(result.jewels,[]);
+  assert.equal(result.skills[0].socketedItems[0].ilvl,0);
+});
+
+test('character refresh preserves unrelated, edited, renamed, and open device builds', () => {
+  let id=0;
+  const profile={identity:'account/character',name:'Same name',code:'first snapshot',fetched:1000};
+  const user={id:'user',name:profile.name,code:'my own guide',savedAt:1};
+  const merge=(rows,code,active=[],binding=null)=>characters.merge(rows,{...profile,code},binding,
+    new Set(active),r=>r.code,()=>String(++id),s=>s);
+  const first=merge([user],profile.code), unchanged=merge(first.rows,profile.code);
+  assert.deepEqual(first.rows[1],user);assert.equal(unchanged.changed,false);
+  const next=merge(first.rows,'new snapshot');
+  assert.equal(next.id,first.id);assert.equal(next.rows.length,2);assert.equal(next.rows[1],user);
+  for (const edit of [{code:'user changes'}, {name:'My edited character'}]) {
+    const keep={...next.row,...edit}, updated=merge([keep,user],'newer snapshot');
+    assert.notEqual(updated.id,keep.id);assert.equal(updated.rows[1],keep);assert.equal(updated.rows[2],user);
+  }
+  const held=merge(next.rows,'newer snapshot',[next.id]);
+  assert.notEqual(held.id,next.id);assert.equal(held.rows[1],next.row);
+  const {overexileCharacter,...siteCopy}=next.row;
+  const rebound=merge([siteCopy,user],'newer snapshot',[],{id:next.id,name:next.row.name,mark:next.mark});
+  assert.equal(rebound.id,next.id);assert.equal(rebound.rows.length,2);
+});
+
+test('changing guides does not fetch a new character, and the timer, switch and manual refresh share one request', async () => {
+  class Element {
+    constructor(tag) {this.tag=tag;this.children=[];this.attrs={};this.dataset={};this.textContent='';}
+    append(...children) {this.children.push(...children);}
+    setAttribute(k,v) {this.attrs[k]=v;}
+    getAttribute(k) {return this.attrs[k];}
+  }
+  let now=1000,seq=0,accountCalls=0,characterCalls=0,name='PlayerA',pause;
+  const tasks=new Map(),data=new Map(),saved=[];
+  const win={Date:{now:()=>now},AbortController,location:{pathname:'/poe2'},localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)},
+    document:{createElement:t=>new Element(t),querySelectorAll:()=>[]},addEventListener(){},
+    setTimeout(fn,ms){const id=++seq;tasks.set(id,{fn,at:now+ms});return id;},clearTimeout:id=>tasks.delete(id),
+    __seModel:{loaded:true,docEpoch:1}};
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  async function advance(ms) {
+    now+=ms;
+    for (const [id,job] of [...tasks]) if (job.at<=now) {tasks.delete(id);job.fn();await flush();}
+  }
+  const ui=createCharacterComparison(win,()=>'poe2',{t:s=>s,bind:(e,k,s)=>e[k]=s,node:s=>s,locale:'en'},()=>new Element('span'),s=>s,{},{
+    engine:()=>({}),roster:async()=>{accountCalls++;if(pause) await pause;return {account:'A',name,id:name};},
+    character:async()=>{characterCalls++;return {id:name};},snapshot:async()=>({name,whoKey:name,code:name,base:{},effects:[],fetched:now}),
+    save:async(w,p,s)=>{s.throwIfAborted();saved.push(p.name);}});
+  ui.mount();await advance(0);assert.equal(accountCalls,0);
+  ui.setPresence(true);await advance(0);assert.deepEqual(saved,['PlayerA']);
+  win.__seModel.docEpoch++;ui.mount();await advance(14*60000);assert.equal(accountCalls,1);
+  name='PlayerB';await advance(60000);assert.deepEqual(saved,['PlayerA','PlayerB']);
+  const settings=ui.settings(), refresh=settings.children.find(e=>e.dataset?.overexileCharacterRefresh!==undefined);
+  const toggle=settings.children.find(e=>e.dataset?.overexileCharacterEnabled!==undefined);
+  const input=settings.children.find(e=>e.tag==='label').children.find(e=>e.tag==='input');
+  input.valueAsNumber=2;input.onchange();await advance(119999);assert.equal(accountCalls,2);
+  await advance(1);assert.equal(accountCalls,3);
+  let release;pause=new Promise(r=>{release=r;});
+  refresh.onclick();refresh.onclick();assert.equal(accountCalls,4);
+  toggle.onclick();release();await flush();await advance(900000);
+  assert.equal(characterCalls,3);assert.deepEqual(saved,['PlayerA','PlayerB','PlayerB']);
+  assert.equal(JSON.parse(data.get('overexile:poe2:current:enabled')),false);
+});
+
 test('bug reports distinguish the loaded planner build from the published version', async () => {
   const {bugReportVersions}=load();
   const flight='self.__next_f.push('+JSON.stringify([1,'0:'+JSON.stringify({b:'loaded_Web-123',q:'private-build'})+'\n'])+')';

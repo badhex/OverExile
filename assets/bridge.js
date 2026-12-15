@@ -1075,7 +1075,23 @@
     createGuideTracking(win, post, guideGame, realmPrefix, openConfig,
       value => sourceHash(value) + sourceHash(value,0x050c5d1f), codeSource, savedBaselineSource, i18n) : null;
   const guideImport = typeof createMobalyticsImport === 'function' ? createMobalyticsImport(win, post, guideGame, guideTracking, i18n) : null;
+  const currentCharacter = typeof createCharacterComparison === 'function' ?
+    createCharacterComparison(win,guideGame,i18n,switchTrack,codeSource,{openDeviceLibrary,deviceBuildCode}) : null;
   const CSS = `
+[data-overexile-character-settings] { display:grid; gap:6px; margin-block:10px; }
+[data-overexile-character-settings] label { display:flex; align-items:center; gap:8px; }
+[data-overexile-character-settings] input { width:5em; background:var(--se-surface-solid,#202630); color:inherit; border:1px solid var(--border-card,#595662); padding:2px 4px; }
+[data-overexile-character-settings] a { text-decoration:underline; cursor:pointer; }
+[data-overexile-character-settings][hidden], [data-overexile-character-settings] [hidden] { display:none !important; }
+[data-overexile-current-cell] { display:inline-flex; justify-content:flex-end; margin-inline-start:8px; min-width:4.5em; text-align:end; font-size:12px; font-variant-numeric:tabular-nums; color:var(--ink-muted,#b6bbc4); }
+[data-overexile-current-heading] { position:relative; }
+[data-overexile-current-heading] [data-testid="desk-hero-dps"] { max-width:calc(100% - 4.75rem); }
+[data-overexile-current-cell="headline"] { position:absolute; inset-block-start:0; inset-inline-end:0; display:grid; margin:0; pointer-events:none; }
+[data-sidebar-stat-row]:has(> [data-overexile-current-cell]) > :first-child { flex:1 1 auto; min-width:0; }
+[data-sidebar-stat-row] > [data-overexile-current-cell] { flex:0 0 4.5em; }
+[data-overexile-current-cell] small { font:inherit; color:var(--ink-muted,#b6bbc4); }
+[data-overexile-current-cell][data-sign="positive"] > span { color:var(--color-positive,#67ce86); }
+[data-overexile-current-cell][data-sign="negative"] > span { color:var(--color-negative,#fb707a); }
 [data-overexile-track-guide] {
   flex: none; align-self: center; white-space: nowrap; padding: 3px 7px; border-radius: 4px;
   border: 1px solid var(--border-card,#595662); background: transparent; color: inherit;
@@ -1897,6 +1913,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (!['poe1','poe2'].includes(game)) return false;
     if (selectedGame!==game) {
       selectedGame=game;
+      currentCharacter?.mount();
       nodeTooltips=readNodeTooltips(game);
       nativeTreeOpening=null;handledTreeOpening=0;clickedTreeButton=null;
       win.__overexileGame=game;
@@ -5042,6 +5059,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       ascendancyGuideSection.addEventListener('toggle',schedule);
       controls.append(brand,statusNode,opacitySection,colorsTitle,colors,actions,poe2PlannedPath.button,omitAllocated.button,tipsTitle,tips,ascendancyGuideSection);
       if (guideTracking) controls.append(guideTracking.settings());
+      if (currentCharacter) controls.append(currentCharacter.settings());
       renderAscendancyGuide();
       refreshStatus();
     }
@@ -5215,6 +5233,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     mountItemTrade();
     showSavedOpenError();
     guideTracking?.mount();
+    currentCharacter?.mount();
     guideImport?.mount(liveRoute() && preferredMode !== 'collapsed');
     const viewport = [win.innerWidth, win.innerHeight];
     if (cameraSync&&!cameraSourceMatches(cameraSync,viewport)) clearCameraSync();
@@ -5432,6 +5451,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       applyPanelOpacity();schedule();
     },tradeFinished,setGame,setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setObservedAscendancy,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,recenterPowerTree,alignCamera,finishCameraSync,openSearch,
       receiveGuideTracking:payload=>guideTracking?.receive(payload),
+      setCharacterGamePresent:value=>currentCharacter?.setPresence(value),
       receiveMobalytics:payload=>guideImport?.receive(payload)}),
     configurable: false, enumerable: false
   });

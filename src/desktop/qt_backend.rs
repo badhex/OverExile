@@ -256,6 +256,7 @@ pub(super) fn run(
     let mut tray = create_tray();
     let mut last_tray_refresh = Instant::now() - Duration::from_secs(1);
     let mut last_update_offer: Option<Option<UpdateOffer>> = None;
+    let mut character_game_present = None;
     let profile = dir.join("webview-qt");
     fs::create_dir_all(&profile)?;
     let channel = private_channel()?;
@@ -457,6 +458,7 @@ pub(super) fn run(
                     guide_presentation = GuidePresentation::default();
                     updates.rotate_toolbar_offer();
                     last_update_offer = None;
+                    character_game_present = None;
                     site_layout.reset();
                     if let Some(script) =
                         planning.invalidate(snapshot.as_ref().and_then(|s| s.camera_sync))
@@ -964,6 +966,11 @@ pub(super) fn run(
             search_hotkey_enabled = wanted_hotkey;
         }
         if ready && !authenticating && !native_dialog && snapshot.is_some() {
+            let present = frame.target.is_some();
+            if character_game_present != Some(present) {
+                helper.script(format!("window.__overexile?.setCharacterGamePresent({present})"))?;
+                character_game_present = Some(present);
+            }
             let offer = updates.toolbar_offer(activity);
             if last_update_offer.as_ref() != Some(&offer) {
                 helper.script(update_button_script(offer.as_ref()))?;

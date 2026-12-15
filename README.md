@@ -19,6 +19,7 @@ OverExile selects the Solved Exile planner and build Library for the active game
 - Use Solved Exile’s calculations, build selector, inspector, history, notes, items, and skills. In PoE2, OverExile automatically writes your active guide to `OverExile.build` for the in-game Build Planner.
 - Open the **[Items overlay](#items-overlay)** or **[Skills overlay](#skills-overlay)** with one click to see your build’s gear or gems beside your in-game inventory or skills. PoE2 uses the same `.build` file to suggest skill and support gems in **Gemcutting**.
 - Select **Trade** on an item in your build guide to search for it on the official trade site.
+- In PoE2, compare the active character on your linked account with any guide. **Current** shows the difference in the Skill DPS panel. The character snapshot appears under its own name in **My builds** on this device.
 - **Actual allocation** shows verified off-build allocations in red.
 - Use the **Game tree** switch to move between editing your build in the planner and viewing your character’s **Actual allocation** in game.
 - See Solved Exile’s **Node power** for **DPS**, **Defence**, or **Both**, along with node search highlights, directly on your passive tree.

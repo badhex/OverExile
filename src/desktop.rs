@@ -66,6 +66,12 @@ const PLANNER_BRIDGE: &str = concat!(
     ";\n",
     include_str!("../assets/guide-tracking.js"),
     "\n",
+    include_str!("../browser-import/device-library.js"),
+    "\n",
+    include_str!("../assets/character-profile.js"),
+    "\n",
+    include_str!("../assets/character-comparison.js"),
+    "\n",
     include_str!("../assets/mobalytics.js"),
     "\n",
     include_str!("../assets/bridge.js"),
@@ -1921,6 +1927,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     let mut tray: Option<Tray> = None;
     let mut last_tray_refresh = Instant::now() - Duration::from_secs(1);
     let mut last_update_offer: Option<Option<UpdateOffer>> = None;
+    let mut character_game_present = None;
     eprintln!("OverExile running. Open Passives, Inventory or Skills to show the overlay.");
     // Return once on shutdown so the browser/profile/native menu objects
     // are destroyed before the update worker acquires the install lock.
@@ -2010,6 +2017,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 guide_presentation = GuidePresentation::default();
                 updates.rotate_toolbar_offer();
                 last_update_offer = None;
+                character_game_present = None;
                 site_layout.reset();
                 invalidate_planning(&view,&mut planning,snapshot.as_ref());
                 snapshot = None;
@@ -2441,6 +2449,10 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     }
                 }
                 if snapshot.is_some() && (options.planner_only || page_ready) {
+                    let present = frame.target.is_some();
+                    if character_game_present != Some(present) && view.evaluate_script(&format!("window.__overexile?.setCharacterGamePresent({present})")).is_ok() {
+                        character_game_present = Some(present);
+                    }
                     let offer = updates.toolbar_offer(activity);
                     if last_update_offer.as_ref() != Some(&offer) {
                         if view.evaluate_script(&update_button_script(offer.as_ref())).is_ok() {

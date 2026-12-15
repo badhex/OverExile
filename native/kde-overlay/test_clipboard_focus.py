@@ -1143,7 +1143,10 @@ try:
     else:
         copy_from_external_source(tokens[0])
     script += 'window.__overexileVersion=' + json.dumps(package_version) + ';\n'
-    script += '(() => {\nconst guideSources=' + Path('assets/guide-sources.json').read_text() + ';\n' + Path('assets/guide-tracking.js').read_text() + '\n' + Path('assets/mobalytics.js').read_text() + '\n' + Path('assets/bridge.js').read_text() + '\n})();'
+    script += '(() => {\nconst guideSources=' + Path('assets/guide-sources.json').read_text() + ';\n'
+    script += Path('browser-import/device-library.js').read_text() + '\n'
+    script += '\n'.join((Path('assets') / name).read_text() for name in
+                        ('guide-tracking.js', 'character-profile.js', 'character-comparison.js', 'mobalytics.js', 'bridge.js')) + '\n})();'
     script += '\nwindow.__privatePastes=[];document.addEventListener("paste",e=>{' \
               'if(e.target.matches(' + json.dumps(field) + '))window.__privatePastes.push({' \
               'trusted:e.isTrusted,fixture:' + json.dumps(tokens) + '.includes(e.clipboardData?.getData("text/plain"))});},true);'
