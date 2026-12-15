@@ -37,6 +37,30 @@ test('the official account selection is independent of planner and roster order'
   assert.equal(result.skills[0].socketedItems[0].ilvl,0);
 });
 
+test('a signed-in Solved Exile account can read both character endpoints after claiming its PoE link', async () => {
+  const signal = new AbortController().signal, reads = [], factories = new Map();
+  const current = {id:'p', name:'Playing', realm:'poe2', current:true, level:74, passives:{}};
+  const json = (value, status=200) => new Response(JSON.stringify(value),{status});
+  const reader = async (path, options) => {
+    assert.equal(options.signal,signal);
+    assert.equal(options.mode,'same-origin');
+    assert.equal(options.redirect,'error');
+    assert.equal(options.headers,undefined);
+    reads.push(path);
+    return json(path.includes('/characters?') ? {accountName:'Linked',characters:[current]} : {character:current});
+  };
+  let registrations=0, bare=0;
+  const win={setTimeout,clearTimeout,fetch:async()=>{bare++;return json({},401);}, TURBOPACK:{push(chunk) {
+    if (chunk.length===3) {factories.set(chunk[1],chunk[2]);registrations++;return;}
+    for (const entry of chunk[1].runtimeModuleIds) factories.get(entry)({i:()=>({z:reader,_:()=>{}})});
+  }}};
+  const who=await characters.roster(win,signal,true);
+  assert.equal((await characters.character(win,who,signal)).name,current.name);
+  assert.deepEqual(reads,['/api/poe/me/characters?realm=poe2&refresh=1','/api/poe/me/character?realm=poe2&name=Playing']);
+  assert.equal(registrations,1);
+  assert.equal(bare,0);
+});
+
 test('character refresh preserves unrelated, edited, renamed, and open device builds', () => {
   let id=0;
   const profile={identity:'account/character',name:'Same name',code:'first snapshot',fetched:1000};
@@ -66,9 +90,9 @@ test('changing guides does not fetch a new character, and the timer, switch and 
     getAttribute(k) {return this.attrs[k];}
   }
   let now=1000,seq=0,accountCalls=0,characterCalls=0,name='PlayerA',pause;
-  const tasks=new Map(),data=new Map(),saved=[];
+  const tasks=new Map(),data=new Map(),saved=[],events=new Map();
   const win={Date:{now:()=>now},AbortController,location:{pathname:'/poe2'},localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)},
-    document:{createElement:t=>new Element(t),querySelectorAll:()=>[]},addEventListener(){},
+    document:{createElement:t=>new Element(t),querySelectorAll:()=>[]},addEventListener:(key,fn)=>events.set(key,fn),
     setTimeout(fn,ms){const id=++seq;tasks.set(id,{fn,at:now+ms});return id;},clearTimeout:id=>tasks.delete(id),
     __seModel:{loaded:true,docEpoch:1}};
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
@@ -94,6 +118,13 @@ test('changing guides does not fetch a new character, and the timer, switch and 
   toggle.onclick();release();await flush();await advance(900000);
   assert.equal(characterCalls,3);assert.deepEqual(saved,['PlayerA','PlayerB','PlayerB']);
   assert.equal(JSON.parse(data.get('overexile:poe2:current:enabled')),false);
+  events.get('se:poe-link-claimed')?.();await advance(0);
+  assert.equal(accountCalls,4);
+  pause=null;toggle.onclick();await advance(0);
+  const afterEnable=accountCalls;
+  name='NewlyLinked';events.get('se:poe-link-claimed')?.();await advance(0);
+  assert.equal(accountCalls,afterEnable+1);
+  assert.equal(saved.at(-1),'NewlyLinked');
 });
 
 test('bug reports distinguish the loaded planner build from the published version', async () => {

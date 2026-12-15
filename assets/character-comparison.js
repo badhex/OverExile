@@ -9,6 +9,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   let minutes = validMinutes(period) ? period : 15, enabled = read('enabled',true) === true;
   let present = false, route = false, timer, started = false, nextAt = 0, blockedUntil = Number(read('blocked',0)) || 0;
   let fetchJob = null, compareJob = null, requestedSkill = '', profile = null, metrics = null;
+  let linkChanged = false;
   let section, toggle, interval, refreshButton, link, status, message = '';
   const cells = new Set(), comparisonCache = new Map();
   let calculator, formatter, formattedLocale;
@@ -41,7 +42,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   }
   function cancel() {
     win.clearTimeout(timer); fetchJob?.abort(); fetchJob=null;
-    dropComparison(); profile=null; started=false; message='';
+    dropComparison(); profile=null; started=false; message='';linkChanged=false;
   }
   function reconcile() {
     if (!active()) {if (started || fetchJob || profile) cancel();return;}
@@ -63,12 +64,14 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   async function refresh(manual) {
     if (!active() || fetchJob || win.Date.now()<blockedUntil) return;
     const controller=new win.AbortController(), signal=controller.signal;
+    const relinked = linkChanged;
+    linkChanged = false;
     fetchJob=controller; win.clearTimeout(timer); message='';syncSettings();
     const deadline=win.setTimeout(() => controller.abort(),105000);
     try {
       const last = profile || read('last',null);
       const due = !last || win.Date.now() >= last.fetched + minutes * 60000;
-      const who = await api.roster(win,signal,manual || due);
+      const who = await api.roster(win,signal,manual || due || relinked);
       signal.throwIfAborted();
       // Use the roster identity only. Neither the loaded guide nor its class or
       // selected build name participates in reference selection.
@@ -102,7 +105,11 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
       nextAt=win.Date.now()+minutes*60000;
     } finally {
       win.clearTimeout(deadline);
-      if (fetchJob===controller) {fetchJob=null;syncSettings();render();schedule();}
+      if (fetchJob===controller) {
+        fetchJob=null;
+        if (linkChanged) nextAt=0;
+        syncSettings();render();schedule();
+      }
     }
   }
 
@@ -221,6 +228,10 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     if (route && enabled) getEngine();
     reconcile();syncSettings();render();
   }
+  win.addEventListener('se:poe-link-claimed',() => {
+    if (!active()) return;
+    linkChanged=true; nextAt=0; schedule();
+  });
   win.addEventListener('pagehide',()=>{cancel();calculator?.close();calculator=null;});
   return {settings,mount,setPresence(value){present=value===true;mount();}};
 }

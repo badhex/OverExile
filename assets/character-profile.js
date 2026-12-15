@@ -5,15 +5,47 @@ const characterProfiles = (() => {
   const ownerField = 'overexileCharacter';
   const sizeLimit = 2 * 1024 * 1024;
   const text = value => typeof value === 'string' && value.trim() && value.length <= 256;
+  const accountReaders = new WeakMap();
 
   function failure(code, wait = 0) {
     return Object.assign(new Error(code), {code, wait});
   }
 
+  // Solved Exile's account reader restores its signed-in session and renews
+  // it when necessary. A PoE link claimed by a site account requires this
+  // reader even when the embedded browser already accepts session cookies.
+  function accountReader(win) {
+    const runtime = win.TURBOPACK;
+    if (!runtime?.push || Array.isArray(runtime)) return null;
+    if (accountReaders.has(win)) return accountReaders.get(win);
+    const ready = new Promise(resolve => {
+      const entry = 'overexile:character-account-reader';
+      const chunk = 'static/chunks/overexile-character-account-reader.js';
+      const timer = win.setTimeout(() => resolve(null), 3000);
+      function finish(reader) { win.clearTimeout(timer); resolve(reader); }
+      try {
+        // Register only our entry. Resolve the same HTTP module used by the
+        // site's character importer and leave session handling inside it.
+        runtime.push([chunk,entry,context => finish(() => {
+          const http = context.i(951987);
+          return typeof http?.z === 'function' && typeof http._ === 'function' ? http.z : null;
+        })]);
+        Promise.resolve(runtime.push([chunk,{otherChunks:[],runtimeModuleIds:[entry]}])).catch(() => finish(null));
+      } catch { finish(null); }
+    });
+    accountReaders.set(win,ready);
+    return ready;
+  }
+
   async function request(win, path, signal) {
-    const response = await win.fetch(path, {credentials:'same-origin', mode:'same-origin', redirect:'error', cache:'no-store', signal});
+    const loadReader = await accountReader(win);
+    let reader;
+    try { reader = loadReader?.(); } catch { /* The website may be loading a new release. */ }
+    signal.throwIfAborted();
+    const options = {credentials:'same-origin', mode:'same-origin', redirect:'error', cache:'no-store', signal};
+    const response = reader ? await reader(path,options) : await win.fetch(path,options);
     const result = await response.json().catch(() => null);
-    if (response.status === 401 || response.status === 403) throw failure('link');
+    if (response.status === 401 || response.status === 403) throw failure(!reader && win.TURBOPACK ? 'fetch' : 'link');
     if (response.status === 429 || result?.rateLimited || result?.rateLimit?.blocked && !response.ok) {
       const header = response.headers.get('Retry-After');
       const seconds = Number(header) || (header ? (Date.parse(header) - Date.now()) / 1000 : 0);

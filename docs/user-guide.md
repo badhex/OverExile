@@ -160,7 +160,7 @@ Open **Builds → My builds** to switch between saved builds. When you open a Li
 
 ### Compare your PoE2 character with a guide
 
-In **Builds → Import**, connect the Path of Exile account you play on. OverExile follows the character the account marks as active and saves a separate build under that character’s name in **My builds** on this device. You can switch guides and loadouts while comparing the same character. If you edit a saved character snapshot, OverExile preserves your copy.
+In the overlay, open **Builds → Import** and connect the Path of Exile account you play on. After authorization, OverExile reads the active character and saves a separate build under that character’s name in **Builds → My builds → This device**, in the overlay’s browser profile. You can switch guides and loadouts while comparing the same character. If you edit a saved character snapshot, OverExile preserves your copy.
 
 In the left **Skill DPS** panel, **Current** shows your character’s value minus the planner’s value. A green plus means your character is ahead, a red minus means it is behind, and a dash means no matching value is available. Skill comparisons use the selected skill and its damage mode.
 
