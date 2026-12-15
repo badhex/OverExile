@@ -1,0 +1,83 @@
+name: Recover Flatpak updates
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Original Native release run ID for the latest published release
+        required: true
+        type: string
+
+concurrency:
+  group: overexile-native-release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - name: Verify the original release run
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[1-9][0-9]*$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          release="$RUNNER_TEMP/latest-release.json"
+          gh api "$repo/releases/latest" > "$release"
+          tag=$(jq -er .tag_name "$release")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit=$(gh api "$repo/commits/$tag" --jq .sha)
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"
+          jq -e --arg sha "$commit" --arg url "$url" '
+            .target_commitish == $sha and
+            (.body | split("\n") | index("Built from `\($sha)`. Native build run: \($url).") != null)
+          ' "$release" > /dev/null
+          gh api "$repo/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$commit" '
+            .path == ".github/workflows/release.yml" and .head_branch == "main" and .head_sha == $sha and
+            (.event == "push" or .event == "workflow_dispatch") and .status == "completed"
+          ' > /dev/null
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Download the original signed Pages artifact
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: github-pages
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: original
+      - name: Verify the archived channel version
+        env:
+          TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          test "$(tar -xOf original/artifact.tar ./flatpak/version)" = "${TAG#v}"
+          tar -xOf original/artifact.tar ./flatpak/summary.sig > "$RUNNER_TEMP/flatpak-summary.sig"
+          test -s "$RUNNER_TEMP/flatpak-summary.sig"
+      - name: Stage the original tar file for Pages
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: github-pages
+          path: original/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+      - name: Confirm the release is still current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.source.outputs.tag }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+      - name: Deploy the signed Flatpak update channel
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

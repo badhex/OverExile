@@ -148,6 +148,21 @@ class ReleaseTests(unittest.TestCase):
             event.write_text(json.dumps({'head_commit':{'message':f'[release {TAG}] [release {TAG}]'}}))
             with self.assertRaises(ValueError):pack.requested_version('',event)
             with self.assertRaises(ValueError):pack.release_version('v99.0.0')
+    def test_published_tag_can_become_visible_after_publication(self):
+        api = FakeGitHub()
+        with patch.object(release.time, "sleep", side_effect=lambda _: api.tags.update({TAG: COMMIT})):
+            release.assert_tag_target(api, TAG, COMMIT, required=True)
+
+    def test_published_tag_must_eventually_match_the_release_commit(self):
+        api = FakeGitHub()
+        with patch.object(release.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "tag"):
+                release.assert_tag_target(api, TAG, COMMIT, required=True)
+        api.tags[TAG] = NEXT
+        with patch.object(release.time, "sleep", side_effect=AssertionError("wrong target must fail immediately")):
+            with self.assertRaisesRegex(RuntimeError, "points elsewhere"):
+                release.assert_tag_target(api, TAG, COMMIT, required=True)
+
     def test_failed_draft_retry_then_complete_publish(self):
         api=FakeGitHub();release.prepare(api,self.args())
         self.assertTrue(api.items[1]['draft']);self.assertFalse(api.tags)
