@@ -15,7 +15,7 @@ Linux checks cache compiled Rust dependencies and Ubuntu packages. APT selects t
 
 The publish job signs the tested Flatpak commit and repository metadata, embeds the update origin and public key in the release bundle, then checksums the final assets. Once GitHub publishes the release, the **flatpak-updates** job deploys the signed repository to GitHub Pages. If that deployment fails, rerun the failed job while the release is still the latest.
 
-If the release is already public and **flatpak-updates** was skipped, run **Recover Flatpak updates** from `main`. Enter the run ID from the **Native build run** link at the bottom of the latest release notes. Recovery deploys the signed Pages artifact from that run while GitHub still retains it. [Recovery workflow](../../.github/workflows/recover-flatpak.yml)
+If the release is already public and **flatpak-updates** was skipped, run **Recover Flatpak updates** from `main`. Use the run ID from **Native build run** at the bottom of the release notes. From 0.6.1 onward, expand **Build details** to find it. Recovery deploys the signed Pages artifact from that run while GitHub still retains it. [Recovery workflow](../../.github/workflows/recover-flatpak.yml)
 
 Enable GitHub Pages with **GitHub Actions** as the source. The `flatpak-signing` Actions environment accepts deployments from `main` and holds the armored OpenPGP private key in `FLATPAK_SIGNING_KEY` and its public fingerprint in `FLATPAK_SIGNING_FINGERPRINT`. Keep an offline backup of the signing key. Existing installations trust its public key.
 
