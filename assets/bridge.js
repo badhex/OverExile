@@ -1302,14 +1302,14 @@ html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: blo
 [data-overexile-version-controls]:has(> [data-overexile-version="collapsed-strip"]) { position: fixed; z-index: 3; }
 /* Extend the site's own two-row desk toolbar layout only when adding
    our button leaves insufficient space for its real side controls. */
-.desk-shell:has(> header.desk-toolbar[data-overexile-toolbar-wrap="true"]) {
+.desk-shell:has(> ${DESK_HEADER}[data-overexile-toolbar-wrap="true"]) {
   --desk-tb-h: 86px !important;
 }
-header.desk-toolbar[data-overexile-toolbar-wrap="true"] {
+${DESK_HEADER}[data-overexile-toolbar-wrap="true"] {
   flex-wrap: wrap !important; height: auto !important; transition: none !important;
   padding: 9px 8px 8px !important; gap: 6px 12px !important;
 }
-header.desk-toolbar[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
+${DESK_HEADER}[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   order: 1 !important; flex: 1 0 100% !important; justify-content: center !important;
   background: transparent !important; border-color: transparent !important;
 }
@@ -3164,9 +3164,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     event.stopImmediatePropagation();
   }
 
-  function fitToolbar(header,tablist) {
+  function fitToolbar(header,tablist,font) {
     // Match only the real desk toolbar and its two side groups.
-    if (header?.getAttribute('data-testid')!=='desk-toolbar') return;
+    if (!header?.matches(DESK_HEADER)) return;
     const left=header.querySelector(':scope > .desk-tb-l');
     const right=header.querySelector(':scope > .desk-tb-r');
     if (!left||!right||!tablist) {
@@ -3175,10 +3175,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       return;
     }
     const width=Math.round(rawRect(header)?.width||0);
-    // On resize, let the site's own responsive layout try its normal
-    // one/two-row arrangement first. Do not keep a stale expanded row.
-    if (toolbarFit.header!==header||toolbarFit.width!==width) {
-      toolbarFit={header,width,overlapSince:0};
+    // Font and zoom changes can free or consume a row without resizing the window.
+    if (toolbarFit.header!==header||toolbarFit.width!==width||toolbarFit.font!==font) {
+      toolbarFit={header,width,font,overlapSince:0};
       header.removeAttribute('data-overexile-toolbar-wrap');
     }
     if (header.getAttribute('data-overexile-toolbar-wrap')==='true'||
@@ -3320,8 +3319,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const compareRect=visible(compare,viewport)?rawRect(compare):null;
     const legacy=layout.nostalgia ? doc.querySelector('[data-testid="pob-mode-history"]') : null;
     const reference=compareRect?compare:legacy || header?.querySelector('button');
+    let font;
     if (reference) {
       const computed=win.getComputedStyle(reference);
+      font=computed.fontSize+' '+computed.fontFamily;
       setCss(doc.documentElement,'--oe-font',computed.fontFamily);
       setCss(doc.documentElement,'--oe-font-size',computed.fontSize);
       setCss(doc.documentElement,'--oe-line-height',computed.lineHeight);
@@ -3342,7 +3343,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       setAttr(modeSwitch,'data-overexile-anchor','toolbar');
       modeSwitch.style.removeProperty('left');
       modeSwitch.style.removeProperty('top');
-      fitToolbar(header,tablist);
+      fitToolbar(header,tablist,font);
     } else {
       // Compact or unfamiliar layouts can omit the tab strip entirely.
       if (header) fitToolbar(header,null);
