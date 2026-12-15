@@ -81,10 +81,17 @@ def validate_identity(tag: str, commit: str) -> None:
 
 
 def assert_tag_target(api: GitHub, tag: str, commit: str, required=False) -> None:
-    ref = api.request("git/ref/tags/" + urllib.parse.quote(tag, safe=""), missing=True)
-    if not ref:
+    path = "git/ref/tags/" + urllib.parse.quote(tag, safe="")
+    # Publishing a draft can return before GitHub's refs API sees its tag.
+    for delay in ((0, 1, 2, 4, 8, 15, 30) if required else (0,)):
+        if delay:
+            time.sleep(delay)
+        ref = api.request(path, missing=True)
+        if ref:
+            break
+    else:
         if required:
-            raise RuntimeError("Published release did not create its tag")
+            raise RuntimeError(f"Published release tag {tag} is still unavailable after 60 seconds")
         return
     obj = ref["object"]
     for _ in range(8):
