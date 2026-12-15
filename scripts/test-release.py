@@ -181,11 +181,14 @@ class ReleaseTests(unittest.TestCase):
             directory=Path(tmp);self.files(directory)
             notes_dir = directory / 'notes'
             notes_dir.mkdir()
-            (notes_dir / f'{TAG}.md').write_text(f'# OverExile {TAG}\n\n## Changes\n\n- Release-specific change.\n')
+            bullets = '- First release change.\n- Second release change.'
+            (notes_dir / f'{TAG}.md').write_text(f'# OverExile {TAG}\n\n{bullets}\n', encoding='utf-8')
             with patch.object(release, 'RELEASE_NOTES', notes_dir):
                 release.publish(api,self.args(NEXT,assets=directory))
-        self.assertIn('## Changes\n\n- Release-specific change.', api.items[1]['body'])
-        self.assertNotIn(f'# OverExile {TAG}', api.items[1]['body'])
+        visible, _, details = api.items[1]['body'].partition('<details>')
+        self.assertEqual(visible.strip(), f'{release.marker(TAG)}\n\n{bullets}')
+        self.assertIn(f'Built from `{NEXT}`. Native build run: {release.run_url(api.repo)}.', details.splitlines())
+        self.assertTrue(details.rstrip().endswith('</details>'))
         self.assertFalse(api.items[1]['draft']);self.assertEqual(api.tags[TAG],NEXT)
         self.assertEqual({a['name'] for a in api.items[1]['assets']},set(release.expected_assets(TAG)))
         with self.assertRaises(RuntimeError):release.prepare(api,self.args(COMMIT))

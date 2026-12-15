@@ -285,6 +285,7 @@ capture = """(() => {
  const planMessage=window.messages.filter(m=>m.type==='plan-node').at(-1);
  const pngSize=url=>{if(!url)return null;const s=atob(url.slice(url.indexOf(',')+1));const u32=n=>((s.charCodeAt(n)*256+s.charCodeAt(n+1))*256+s.charCodeAt(n+2))*256+s.charCodeAt(n+3);return [u32(16),u32(20)];};
  return JSON.stringify({s,mode:document.documentElement.getAttribute('data-overexile-mode'),gameGuide:window.inspectGameGuide?.(),
+   modifierHit:document.elementFromPoint(392,352)?.id==='fixture-modifier-action',
    languageLabels:[reload?.title, reportBug?.textContent, options?.querySelector('summary')?.textContent,
      options?.querySelector('[data-overexile-highlight-planned-path]')?.textContent,
      options?.querySelector('[data-overexile-highlight-planned-path]')?.title],
@@ -1008,6 +1009,11 @@ def both_power(state):
     assert json.loads(state["s"]["node_power_key"])[0] == "both", state
     assert state["markerPixel"] == [238,54,30,255] and state["movedPixel"] == [30,173,255,255], state
 
+def changed_power_view(state, high_contrast, weapon_set):
+    assert json.loads(state["s"]["node_power_key"])[-2:] == [high_contrast, weapon_set], state["s"]["node_power_key"]
+    assert state["s"]["revision"] != state["layoutTest"]["beforeRevision"]
+    assert state["s"]["build"]["nodes"] == state["layoutTest"]["originalNodes"]
+
 def power_off(state):
     game(state)
     assert state["s"]["node_power"] is False and state["s"]["node_power_loading"] is False, state
@@ -1096,7 +1102,18 @@ checks.extend([
      "const c=document.querySelector('canvas[data-tree-stage=passive]').getContext('2d');c.fillStyle='#ee361e';c.fillRect(548,298,5,5);c.fillStyle='#1eadff';c.fillRect(628,298,5,5);const f=window.powerCapture=window.__overexile.captureTree(640,null,true);window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[{x:540,y:290,width:100,height:23}],nodes:[],paths:[]},f.revision,704)", both_power),
     ("empty verified power clip cannot draw the effect",
      "const f=window.powerCapture;window.__overexile.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,power_layer:true,power_clip:[],nodes:[],paths:[]},f.revision,705)", power_cleared),
-    ("disabling Node power clears renderer state", "document.querySelector('[data-testid=node-power-toggle]').setAttribute('aria-pressed','false')", power_off),
+    ("changing the site's high-contrast preference invalidates an existing power projection",
+     """window.layoutTest={beforeRevision:window.powerCapture.revision,originalNodes:window.messages.filter(m=>m.type==='snapshot').at(-1).build.nodes};
+     localStorage.setItem('se:tree:powerHighContrast','1');window.dispatchEvent(new CustomEvent('se:powerhighcontrastchange',{detail:true}))""",
+     lambda s: changed_power_view(s, True, 0)),
+    ("switching weapon set invalidates the old tree rendering without changing the planned nodes",
+     """window.layoutTest.beforeRevision=window.__overexile.captureTree(640).revision;
+     const b=document.createElement('button');b.dataset.testid='tree-alloc-mode-set-2';b.setAttribute('aria-pressed','true');document.querySelector('[data-tree-hud-band]').append(b)""",
+     lambda s: changed_power_view(s, True, 2)),
+    ("disabling Node power clears renderer state", """
+     document.querySelector('[data-testid=node-power-toggle]').setAttribute('aria-pressed','false');
+     document.querySelector('[data-testid=tree-alloc-mode-set-2]').remove();
+     localStorage.removeItem('se:tree:powerHighContrast');window.dispatchEvent(new CustomEvent('se:powerhighcontrastchange',{detail:false}))""", power_off),
     ("initial transparent tree with real panels", "", game),
     ("popover becomes interactive without blocking the center",
      "document.querySelector('#popover').hidden=false", popup),
@@ -1601,7 +1618,34 @@ def tooltip_hidden(state):
     assert not state["hintShown"] and state["s"]["panel_rects"]==state["layoutTest"]["tipPanels"],state
     assert state["layoutTest"]["tipFrameUnchanged"],state
 
+def comparison_tree(state, check):
+    check(state)
+    assert state["s"]["build"]["nodes"] == state["layoutTest"]["originalNodes"]
+
+MODIFIER_IMPACT = """
+ const pop=document.createElement('div');pop.dataset.testid='mod-inspect-popover';pop.setAttribute('role','dialog');
+ pop.style.cssText='position:fixed;left:350px;top:330px;width:130px;height:50px;z-index:120';
+ pop.innerHTML='<button id="fixture-modifier-action" style="width:84px;height:44px">Unpin</button>';
+ document.body.append(pop)"""
+CLOSE_IMPACT = "document.querySelector('[data-testid=mod-inspect-popover]').remove()"
+
+def modifier_impact(state, mode):
+    assert state["s"]["mode"] == mode and state["modifierHit"], (state["s"]["mode"], state["modifierHit"])
+    assert all(covers(state["s"][key], 392, 352) for key in ("rects", "panel_rects"))
+
 layout_checks=[
+    ("Show on tree reveals the site's comparison canvas and the active build", """
+     window.layoutTest={originalNodes:window.messages.filter(m=>m.type==='snapshot').at(-1).build.nodes};
+     const bar=document.createElement('div');bar.dataset.testid='compare-bar';bar.setAttribute('role','status');
+     bar.style.cssText='position:fixed;top:55px;left:240px;z-index:10';
+     bar.innerHTML='<button data-testid="compare-bar-exit">Stop comparing</button>';
+     bar.firstChild.onclick=()=>bar.remove();document.querySelector('header').after(bar)""",
+     lambda state: comparison_tree(state, planner)),
+    ("the Game tree switch leaves comparison through the site and restores pass-through",
+     TREE_TOGGLE, lambda state: comparison_tree(state, game)),
+    ("a modifier inspection card keeps the rest of the game tree exposed",
+     MODIFIER_IMPACT, lambda state: modifier_impact(state, "game")),
+    ("dismissing a modifier returns its pixels to the game", CLOSE_IMPACT, game),
     ("expanded inspector keeps the real HUD at its ordinary site position",LAYOUT_SETUP,hud_expanded),
     ("collapsing the inspector holds Search and Node power at their expanded inset and frees right-side game UI",
      LAYOUT+"toggle.click();window.storedCapture=api.captureTree(640);",hud_capture),
@@ -2911,6 +2955,9 @@ game_guide_checks=[
      GUIDE_SETUP+"window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.65})",
      lambda s:guide_launcher(s,"inventory")),
     ("Items controls are clickable while inter-row space and game inventory are exposed",TOGGLE_GUIDE,guide_items),
+    ("an item modifier opens its interactive impact card inside the guide",
+     MODIFIER_IMPACT, lambda state: modifier_impact(state, "guide")),
+    ("dismissing the impact card restores the Items guide", CLOSE_IMPACT, guide_items),
     ("An open guide immediately follows the new surface and border colors", """
      const root=document.documentElement;root.style.setProperty('--se-surface-solid','#f8f4f0');
      root.style.setProperty('--border-card','#4b5560')""", guide_theme),

@@ -18,7 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from release_assets import PLATFORMS, expected_assets, flatpak_name
+from release_assets import PLATFORMS, expected_assets
 RELEASE_NOTES = Path(__file__).resolve().parents[1] / "docs" / "releases"
 
 
@@ -191,29 +191,22 @@ def publish(api: GitHub, args) -> None:
     else:
         raise RuntimeError("GitHub draft asset verification did not complete")
     assert_tag_target(api, args.tag, args.commit)
+    sections = [marker(args.tag)]
     changes_path = RELEASE_NOTES / f"{args.tag}.md"
-    changes = ""
     if changes_path.is_file():
-        changes = changes_path.read_text(encoding="utf-8").removeprefix(f"# OverExile {args.tag}").strip() + "\n\n"
-    notes = f"""{marker(args.tag)}
+        changes = changes_path.read_text(encoding="utf-8").removeprefix(f"# OverExile {args.tag}").strip()
+        if changes:
+            sections.append(changes)
+    # Flatpak recovery verifies the source commit and run URL together on one line.
+    sections.append(f"""<details>
+<summary>Build details</summary>
 
-{changes}OverExile brings the Solved Exile planner into Path of Exile 1 and 2. It uses rendered game pixels and public passive tree data.
-
-The archives include the managed updater and system tray controls. Installations without the updater require a manual upgrade. The portable updater checks GitHub Releases. The Flatpak checks its signed update repository.
-
-### Native builds
-
-- **Linux x86-64** (Ubuntu 26.04-compatible): KDE Wayland native Qt helper plus GTK/X11 adapter. Linux/KDE is the locally exercised gameplay environment.
-- **Linux Flatpak (x86-64)** uses the GTK overlay for X11 and XWayland. Install the download with `flatpak install --user ./{flatpak_name(args.tag)}` and launch OverExile from your application menu. Fresh installations receive signed Flatpak updates. For a 0.5.7 or 0.5.8 installation, follow the [one-time migration](https://github.com/badhex/OverExile/blob/main/docs/user-guide.md#linux-flatpak).
-- **Windows x86-64**: native Windows runner build and automated tests; WebView2 runtime required.
-- **macOS arm64 / x86-64**: separate native-runner builds and tests in ad hoc-signed `.app` bundles for macOS 15+. Not notarized.
-
-Windows and macOS gameplay integration remains experimental; successful native builds/tests do not claim live gameplay compatibility. Extract the archive and read its `RUNTIME.md` and `README.md` before launching. Verify files with `SHA256SUMS`.
-
-Linux tests covered PoE2 tree alignment at zoom scales 0.072, 0.117, 0.162 and 0.207, plus a replay at 0.252. If the overlay cannot align the tree at an extreme zoom level, zoom out once. Highlights return when OverExile recognizes the tree.
+[Installation guide](https://github.com/{api.repo}/blob/{args.tag}/docs/user-guide.md#installation)
 
 Built from `{args.commit}`. Native build run: {run_url(api.repo)}.
-"""
+
+</details>""")
+    notes = "\n\n".join(sections) + "\n"
     result = api.request(f"releases/{args.draft_id}", "PATCH", {"tag_name":args.tag,"target_commitish":args.commit,
         "name":f"OverExile {args.tag}","body":notes,"draft":False,"prerelease":False,"make_latest":"true"})
     if result.get("draft"):

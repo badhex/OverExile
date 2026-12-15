@@ -177,6 +177,8 @@
   const GAME_SWITCH = {poe1:gameControls('poe1'),poe2:gameControls('poe2')};
   const TREE_TOOLS = '[data-tree-hud-band] > [data-tree-hud-tools-col]';
   const INSPECTOR_TOGGLE = '[data-testid="desk-toggle-inspector"]';
+  const COMPARE_BAR = '[data-testid="compare-bar"],[data-testid="ws-compare-indicator"]';
+  const EXIT_COMPARE = '[data-testid="compare-bar-exit"],[data-testid="ws-compare-stop"],[data-testid="compare-exit"]';
   const TREE_NODE_TIP = '[data-testid="tree-node-tooltip"][data-node]';
   const SITE_HINT = '#se-hint[data-testid="se-hint"][role="tooltip"][data-shown]';
   const SITE_NOTICES = '[data-testid="toast"],[data-consent-toast]';
@@ -185,7 +187,8 @@
   const NOTICE_ACTIONS = ':is([role="alert"],[role="status"]) :is('+ENABLED_CONTROL+',[role="button"]:not([aria-disabled="true"]))';
   const SITE_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
   const GUIDE_MENUS = '.se-floating-menu, .se-setmenu-panel, [data-overexile-select-menu], body > [role="listbox"]';
-  const FLOATING_POPUPS = GUIDE_MENUS + ', [data-ss-popover], [data-testid="gem-picker-popover"], [popover]:popover-open';
+  const MODIFIER_POPOVER = '[data-testid="mod-inspect-popover"]:not([aria-modal="true"])';
+  const FLOATING_POPUPS = GUIDE_MENUS + ', [data-ss-popover], [data-testid="gem-picker-popover"], [popover]:popover-open, ' + MODIFIER_POPOVER;
   // The live PoE2 travel-node chooser is a site-owned body portal with
   // these test IDs and a dialog role. Recognize the concrete surface even
   // if its ARIA role is briefly absent during a site transition.
@@ -338,13 +341,13 @@
     return typeof value === 'string' ? value.trim().slice(0, limit) : '';
   }
 
-  function boundedSearchQuery(value) {
+  function boundedUtf8(value, limit) {
     if (typeof value!=='string') return '';
     let query='',bytes=0;
     for (const character of value.trim()) {
       const code=character.codePointAt(0);
       const size=code<0x80?1:code<0x800?2:code<0x10000?3:4;
-      if (bytes+size>MAX_SEARCH_QUERY_BYTES) break;
+      if (bytes+size>limit) break;
       // Preserve whole Unicode code points and avoid an unpaired UTF-16
       // surrogate which cannot be decoded as a Rust JSON string.
       query+=code>=0xd800&&code<=0xdfff?'\ufffd':character;
@@ -745,7 +748,7 @@
     };
     if (skills.length) build.skills = skills;
     if (guideView) guideView.renamed = renamed;
-    const query = boundedSearchQuery(ui.searchQuery);
+    const query = boundedUtf8(ui.searchQuery,MAX_SEARCH_QUERY_BYTES);
     if (query) build.search_query = query;
     // The engine's class and ascendancy numbers are internal indexes.
     // Pass the actual current display name; Rust resolves it against the
@@ -1666,6 +1669,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   let passiveTabUntil = 0;
   let nativeTreeOpening=null, handledTreeOpening=0, clickedTreeButton=null;
   let highlightColors = {...DEFAULT_HIGHLIGHT_COLORS};
+  const powerContrastKey='se:tree:powerHighContrast';
+  let powerHighContrast=readOptIn(powerContrastKey,'1');
   try { highlightColors = readHighlightColors(win.localStorage.getItem(HIGHLIGHT_PREF)); } catch (_) {}
   let opacity=readPanelOpacity();
   const opacityEditors=new Map();
@@ -1752,8 +1757,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     try { return win.localStorage; } catch (_) { return null; }
   }
 
-  function readOptIn(key) {
-    try { return storage()?.getItem(key)==='true'; } catch (_) { return false; }
+  function readOptIn(key, value='true') {
+    try { return storage()?.getItem(key)===value; } catch (_) { return false; }
   }
 
   function readNodeTooltips(game) {
@@ -1963,7 +1968,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         return /^\d+$/.test(id || '') ? Number(id) : 0;
       });
     const searchInput=doc.querySelector('#tabpanel-tree :is([data-tree-hud-tools-col],'+POB_BAR+') input:is([type="search"],[type="text"],:not([type]))');
-    const searchQuery=boundedSearchQuery(searchInput?.value);
+    const searchQuery=boundedUtf8(searchInput?.value,MAX_SEARCH_QUERY_BYTES);
     // An empty query wins over retained/stale semantic match attributes.
     const searchIds=searchQuery?ids(collect(
       '#tabpanel-tree [data-node-id][data-search-match="true"], #tabpanel-tree [data-passive-id][data-search-match="true"]',
@@ -2029,15 +2034,18 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const mode=['dps','defence','both'].find(m=>test('node-power-mode-'+m)?.getAttribute('aria-pressed')==='true')||'';
     const value=id=>{
       const button=test(id);
-      return boundedText(button?.getAttribute('data-value'),80)||boundedText(button?.textContent,80);
+      const label=boundedText(button?.getAttribute('data-value'),80)||boundedText(button?.textContent,80);
+      return boundedUtf8(label.replace(/[\u0000-\u001f]/g,' '),80);
     };
-    const key=JSON.stringify([mode,value('node-power-metric'),value('node-power-main-skill')]).slice(0,240);
+    const weaponSet=[1,2].find(set=>test('tree-alloc-mode-set-'+set)?.getAttribute('aria-pressed')==='true')||0;
+    const key=JSON.stringify([mode,value('node-power-metric'),value('node-power-main-skill'),powerHighContrast,weaponSet]);
     return {node_power:true,node_power_loading:loading,node_power_key:key};
   }
 
   function siteDialogOpen(pane,viewport) {
     const insideHiddenTree=transparentMode(doc.documentElement.getAttribute('data-overexile-mode'));
     return [...doc.querySelectorAll(DIALOG)].some(element=>{
+      if (element.matches(MODIFIER_POPOVER)) return false;
       if (element.closest('[hidden],[inert]') ||
           (element.closest('[aria-hidden="true"]') && !element.matches('[data-testid="poe2-attribute-backdrop"]'))) return false;
       if (visible(element,viewport)) return true;
@@ -2143,7 +2151,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       visible(main,viewport)&&visible(dock,viewport)&&
       [...dock.querySelectorAll('button[role="tab"]:not(:disabled),button[data-testid^="ws-add-"]:not(:disabled)')]
         .some(control=>visible(control,viewport,true));
-    return {tree, dialog, interactive:tree||interactiveDialog||interactivePane||
+    // Compare colors the website canvas with differences between two builds.
+    // Its public comparison bar stays mounted on the Tree tab until Stop comparing.
+    const comparing=tree && [...doc.querySelectorAll(COMPARE_BAR)].some(bar=>visible(bar,viewport));
+    return {tree, dialog, comparing, interactive:tree||interactiveDialog||interactivePane||
       interactiveAtlas||interactiveNostalgia||interactiveWorkstation, header, main, nav, tab, compact, pane, canvas, shell, right,
       workstation,dock,treeArea,nostalgia:nostalgia||interactiveNostalgia,atlasSelected};
   }
@@ -4723,7 +4734,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     add('tips',nodeCard);
     for (const rect of visualRegions([],viewport)) add('tips',rect);
     measure('tips','[role="tooltip"]:not(#se-hint),[data-testid="item-hover-tooltip"],[data-overexile-guide-part="tip"]');
-    measure('menus',GUIDE_MENUS+', [role="menu"],[role="listbox"],[data-ss-popover],[data-testid="gem-picker-popover"]');
+    measure('menus',FLOATING_POPUPS+', [role="menu"],[role="listbox"]');
     measure('notices',SITE_NOTICES+', [data-overexile-guide-notice],[data-overexile-camera-progress]');
     measure('buttons','[data-overexile-guide-toggle]');
     if (guide) {
@@ -4956,6 +4967,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       modeSwitch.addEventListener('click',event=>{
         event.stopPropagation();
         const mode=modeSwitch.getAttribute('aria-checked')==='true'?'planner':'game';
+        if (mode==='game') clickSiteControl(EXIT_COMPARE,[win.innerWidth,win.innerHeight]);
         setMode(mode);
         if (mode==='planner') selectTreeForAllocation();
       });
@@ -5247,14 +5259,14 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const full = [{x: 0, y: 0, width: viewport[0], height: viewport[1]}];
     const cameraTree=cameraSync?siteTreeGeometry(layout,viewport):null;
     if (cameraSync && (win.__overexileCameraSyncEnabled!==true||cameraSync.mode!==preferredMode||
-        Date.now()>=cameraSync.deadline||!liveRoute()||layout.dialog||
+        Date.now()>=cameraSync.deadline||!liveRoute()||layout.dialog||layout.comparing||
         (!cameraTree&&!cameraSync.awaitingTree)||
         JSON.stringify(build)!==cameraSync.buildKey)) clearCameraSync();
     const holdingCamera=cameraSync?.mode==='planner';
     // Non-tree tabs and dialogs temporarily need the full website. This
     // does not change what the user selected in OverExile settings.
     let mode = guide?'guide':holdingCamera?'game':preferredMode==='collapsed'?'collapsed':
-      layout.tree && !layout.dialog && transparentMode(preferredMode) ? preferredMode : 'planner';
+      layout.tree && !layout.dialog && !layout.comparing && transparentMode(preferredMode) ? preferredMode : 'planner';
     mountConfig(viewport,layout.dialog);
     markTreeBackdrops(layout.tree?layout.pane:null);
     setAttr(doc.documentElement,'data-overexile-mode',mode);
@@ -5515,6 +5527,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // until the next periodic poll or native evaluation.
     win.addEventListener('resize', refreshCameraLayout, {passive: true});
     win.addEventListener('storage',event=>{
+      if (event.key===powerContrastKey || event.key===null) powerHighContrast=readOptIn(powerContrastKey,'1');
       if (event.key===OPACITY_PREF || event.key===null) { opacity=readPanelOpacity();applyPanelOpacity(); }
       for (const option of poe2GuideOptions) {
         if (event.key===option.key || event.key===null) option.enabled=readOptIn(option.key);
@@ -5535,6 +5548,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     doc.addEventListener('animationend',event=>{
       if (event.target instanceof win.Element && event.target.matches(SITE_NOTICES)) schedule();
     },true);
+    win.addEventListener('se:powerhighcontrastchange',event=>{
+      powerHighContrast=typeof event.detail==='boolean'?event.detail:readOptIn(powerContrastKey,'1');
+      schedule();
+    });
     doc.addEventListener('input', schedule, {capture: true, passive: true});
     doc.addEventListener('transitionend',event=>{
       if (event.target instanceof win.Element&&event.target.matches(SITE_HINT+', '+SITE_NOTICES)) schedule();
