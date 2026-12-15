@@ -201,9 +201,7 @@ The archives include the managed updater and system tray controls. Installations
 - **Windows x86-64**: native Windows runner build and automated tests; WebView2 runtime required.
 - **macOS arm64 / x86-64**: separate native-runner builds and tests in ad hoc-signed `.app` bundles for macOS 15+. Not notarized.
 
-Windows and macOS gameplay integration remains experimental; successful native builds/tests do not claim live gameplay compatibility. Extract the archive and read its `RUNTIME.md` and `README.md` before launching. Verify files with `SHA256SUMS`.
-
-Linux tests covered PoE2 tree alignment at zoom scales 0.072, 0.117, 0.162 and 0.207, plus a replay at 0.252. If the overlay cannot align the tree at an extreme zoom level, zoom out once. Highlights return when OverExile recognizes the tree.
+Extract the archive and read its `RUNTIME.md` and `README.md` before launching. Verify files with `SHA256SUMS`.
 
 Built from `{args.commit}`. Native build run: {run_url(api.repo)}.
 """
