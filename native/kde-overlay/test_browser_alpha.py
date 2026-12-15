@@ -188,6 +188,12 @@ try:
     send('regions', **guide)
     screenshot('guide-tooltip-closed')
     assert 110 < Image.open(tmp/'guide-tooltip-closed.png').convert('RGBA').getpixel((360,240))[3] < 165
+    send('regions', **guide, guide_colors=[[238, 246, 255], [120, 24, 40]])
+    screenshot('guide-light-theme')
+    light = Image.open(tmp/'guide-light-theme.png').convert('RGBA')
+    for point, wanted in [((360,240), (238,246,255)), ((499,240), (120,24,40))]:
+        pixel = light.getpixel(point)
+        assert 130 < pixel[3] < 151 and all(abs(a-b)<4 for a,b in zip(pixel,wanted)), (point, pixel, wanted)
 
     result = evaluate("(()=>{document.getElementById('native-alpha-pane').remove();return true})()")
     assert result is True

@@ -455,18 +455,21 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
     const textarea = '[data-testid="build-notes-textarea"]';
     const edit = '[data-testid="notes-tab-edit"],[data-testid="notes-drawer-edit"],[data-testid="notes-drawer-empty-edit"]';
     const tabs = '[data-testid="desk-rp-tab-notes"],[data-testid="notes-drawer-tab"]';
-    const oldTab = visible('[data-testid^="desk-rp-tab-"][aria-selected="true"],[role="tablist"] [role="tab"][aria-selected="true"][data-testid$="-drawer-tab"]');
+    let oldTab;
     const oldModal = visible('[data-testid="notes-fullscreen-modal"]');
     const oldTextarea = visible(textarea);
     let openedTab, expanded, editor, oldMode, readView;
     try {
       if (!oldTextarea && !visible(edit)) {
-        openedTab = visible(tabs);
+        openedTab = visible(tabs) || visible('[data-testid="pob-mode-notes"],[data-testid="ws-tab-notes"]');
         if (!openedTab) {
           const toggle = visible('[data-testid="desk-toggle-inspector"]');
           if (toggle && toggle.getAttribute('aria-expanded') !== 'true') { expanded = toggle; toggle.click(); }
           openedTab = await wait(() => visible(tabs),'Solved Exile’s Notes tab is unavailable.');
         }
+        const group = openedTab.closest('.ws-group,[data-testid="pob-sidebar"]');
+        oldTab = group ? group.querySelector('[role="tab"][aria-selected="true"],button[data-testid^="pob-mode-"][aria-pressed="true"]') :
+          visible('[data-testid^="desk-rp-tab-"][aria-selected="true"],[role="tablist"] [role="tab"][aria-selected="true"][data-testid$="-drawer-tab"]');
         openedTab.click();
       }
       for (let i = 0; i < 2 && !visible(textarea); i++) {
@@ -514,7 +517,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
   async function saveCurrent(ctx, guard, url) {
     guard();
     const epoch = liveModel(ctx.game)?.docEpoch;
-    const selector = '[data-testid="desk-save"],[data-testid="header-save-button"]';
+    const selector = '[data-testid="desk-save"],[data-testid="header-save-button"],[data-testid="build-file-save"]';
     let sent = false;
     await waitFor(guard,() => {
       const live = liveModel(ctx.game), control = visible(selector);
@@ -627,7 +630,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
       notice?.remove(); notice = null;
     }
     if (ctx.game) { checks.start(); followDraft(ctx); recoverFromNotes(ctx); }
-    const anchor = ctx.game && visible('button[data-testid="desk-new-build-button"],button[data-testid="ptr-new-build-button"]');
+    const anchor = ctx.game && visible('button[data-testid="desk-new-build-button"],button[data-testid="ptr-new-build-button"],button[data-testid="pob-back"]');
     if (anchor) {
       if (!button) {
         button = action('Track guide',null,() => {
@@ -681,7 +684,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
         throw new Error('The open build changed while the source was loading.');
       let sheet = visible('[data-testid="observatory"]');
       if (!sheet) {
-        const open = visible('[data-testid="desk-builds-button"],[data-testid="header-import-button"],[data-testid="header-import-cta"]');
+        const open = visible('[data-testid="desk-builds-button"],[data-testid="header-import-button"],[data-testid="header-import-cta"],[data-testid="pob-mode-import"]');
         if (!open || open.disabled) throw new Error('The planner’s Builds button is unavailable.');
         open.click();
         sheet = await wait(() => visible('[data-testid="observatory"]'),'Solved Exile did not open Builds.');

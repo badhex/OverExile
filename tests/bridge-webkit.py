@@ -35,6 +35,7 @@ FIXTURE = """<!doctype html><html>
  [data-build-root],.desk-shell{height:100%}
  .desk-shell{display:flex;flex-direction:column}
  .desk-toolbar{height:44px;background:#27313a;position:relative;z-index:3;display:flex;align-items:center;gap:8px}
+ .desk-toolbar button{font-family:var(--fixture-header-font,Arial,sans-serif)}
  .desk-tb-l{width:292px;flex:none;display:flex;align-items:center;gap:5px}
  .desk-seg{display:flex;align-items:center;gap:4px}
  .desk-tb-r{margin-left:auto;display:flex;gap:8px;padding-right:8px}
@@ -511,11 +512,72 @@ def noninteractive_loading(state):
     assert state["s"]["interactive"] is False, state
 
 def interactive_legacy_planner(state):
-    # Nostalgia has its own toolbar and viewport, without a desk layout
-    # suitable for aligning the actual game tree. Keep its full site usable.
+    # A partially mounted Nostalgia shell still exposes the website.
     interactive_login(state)
     assert state["legacyPoe1"] == {"disabled": "true", "href": None}, state
     assert state["switchVisible"] and state["switchDisabled"] and not state["switchAdjacent"], state
+
+def docked_tree(state):
+    assert state["s"]["mode"] == "game" and state["s"]["tree"], state["s"]["mode"]
+    assert state["s"]["interactive"] and state["switchText"] == "Game tree" and not state["switchDisabled"]
+    masks = state["s"]["rects"]
+    assert not covers(masks, 620, 240), "Workstation took input from the game inside its Tree tile"
+    for x, y in [(280, 240), (620, 575), (620, 62), (50, 240), (1000, 240)]:
+        assert covers(masks, x, y), f"The dock or sidebar lost input at {(x, y)}"
+
+def no_nostalgia_build(state):
+    assert state["mode"] == "game" and state["s"]["build"] is None
+
+def nostalgia_tree(state):
+    assert state["mode"] == "game" and state["s"]["tree"] and not state["switchDisabled"]
+    assert state["s"]["build"]["name"] == "Nostalgia draft" and state["s"]["build"]["nodes"] == [77]
+    masks = state["s"]["rects"]
+    assert covers(masks, 75, 280) and covers(masks, 600, 710), "Sidebar or bottom tree controls lost input"
+    assert not covers(masks, 600, 300), "Nostalgia intercepted the game tree"
+
+theme_checks = [
+    ("Workstation exposes its Tree tile and keeps the other tiles interactive", """
+     const main=document.querySelector('main.desk-work'), shell=document.querySelector('.desk-shell');
+     shell.dataset.ws='true'; main.dataset.deskTab='workspace';
+     const dock=document.createElement('div');dock.dataset.testid='ws-dock';dock.style.cssText='position:absolute;inset:0;background:#557';
+     dock.innerHTML='<section class="ws-group" style="position:absolute;left:245px;top:0;right:0;height:380px;background:#557"><div class="ws-strip"><button role="tab" data-testid="ws-tab-tree" aria-selected="true">Tree</button></div><div data-ws-host="tree" data-on style="height:350px"></div></section>';
+     main.append(dock);dock.querySelector('[data-ws-host]').append(document.querySelector('#tabpanel-tree'));
+     window.__overexile.setMode('game')""", docked_tree),
+    ("Switching to Planner restores the website's Workstation canvas",
+     "document.querySelector('[data-overexile-mode-switch]').click()", planner),
+    ("Switching back reopens only the Workstation Tree tile",
+     "document.querySelector('[data-overexile-mode-switch]').click()", docked_tree),
+    ("Closing the Tree tile restores the interactive Workstation", """
+     document.querySelector('[data-ws-host]').hidden=true;
+     document.querySelector('[data-testid=ws-tab-tree]').setAttribute('aria-selected','false')""",
+     interactive_login),
+    ("Returning to Classic restores its original tree area", """
+     const main=document.querySelector('main.desk-work');main.prepend(document.querySelector('#tabpanel-tree'));
+     main.querySelector('[data-testid=ws-dock]').remove();main.dataset.deskTab='tree';delete document.querySelector('.desk-shell').dataset.ws""", game),
+    ("Nostalgia uses its live build title, level, skill and points to identify an unsaved build", """
+     document.querySelector('.desk-shell').hidden=true;
+     const shell=document.createElement('div');shell.dataset.testid='pob-shell';
+     shell.style.cssText='position:absolute;inset:0;background:#ededed';
+     shell.innerHTML='<div data-testid="pob-top-band" style="height:40px"><span data-testid="build-file-name"><span class="se-hdr-name">Nostalgia draft</span> PoE 2</span><span data-testid="pob-points">1 / 25</span><input data-testid="pob-level" value="2"><button data-testid="pob-options">Options</button></div>'+
+       '<div data-testid="pob-sidebar" style="position:absolute;top:40px;bottom:0;width:240px"><div><button data-testid="pob-mode-tree" aria-pressed="true">Tree</button><button data-testid="pob-mode-history">History</button></div><button data-testid="sidebar-selected-skill-select" data-value="0:0:Spark">Spark</button></div>'+
+       '<main data-testid="pob-viewport" style="position:absolute;inset:40px 0 0 240px;background:#fafafa"></main>';
+     document.querySelector('[data-build-root]').append(shell);
+     const pane=document.querySelector('#tabpanel-tree');shell.querySelector('main').append(pane);
+     const bar=document.createElement('div');bar.dataset.testid='pob-tree-bar';bar.style.cssText='position:absolute;bottom:0;width:100%;height:38px';
+     bar.innerHTML='<button>Search</button>';pane.append(bar);
+     const prefix='solved_exile_poe2_',model=JSON.parse(localStorage.getItem(prefix+'model_v1')),display=JSON.parse(localStorage.getItem(prefix+'display_v1'));
+     delete model.savedSource;sessionStorage.setItem(prefix+'model_v1',JSON.stringify(model));
+     Object.assign(display.shown.view,{points_used:1,level:2,main_group:1,nodes:[77]});sessionStorage.setItem(prefix+'display_v1',JSON.stringify(display));
+     window.__overexile.setMode('game')""", nostalgia_tree),
+    ("Nostalgia rejects a calculation after the displayed level changes", """
+     document.querySelector('[data-testid=pob-level]').value='3';window.__overexile.setMode('game')""",
+     no_nostalgia_build),
+    ("Changing looks restores the original Classic build and input regions", """
+     const pane=document.querySelector('#tabpanel-tree');
+     pane.querySelector('[data-testid=pob-tree-bar]').remove();document.querySelector('main.desk-work').prepend(pane);
+     document.querySelector('[data-testid=pob-shell]').remove();document.querySelector('.desk-shell').hidden=false;
+     for (const suffix of ['model_v1','display_v1']) sessionStorage.removeItem('solved_exile_poe2_'+suffix)""", game),
+]
 
 def parked_items(state):
     game(state)
@@ -674,7 +736,11 @@ toolbar_checks=[
     ("clicking Tree from a temporary Items tab resumes the game overlay", "@tree-tab-click",actual_return_tree(3)),
     ("Actual allocation does not activate a disabled Tree tab", "document.querySelector('#tab-items').click();document.querySelector('#tab-tree').disabled=true;"+TREE_TOGGLE,blocked_tree_switch(3)),
     ("Actual allocation does not activate an aria-disabled Tree tab", "const tree=document.querySelector('#tab-tree');tree.disabled=false;tree.setAttribute('aria-disabled','true');"+TREE_TOGGLE,blocked_tree_switch(3)),
-    ("Actual allocation does not click through a popup covering the Tree tab", "document.querySelector('#tab-tree').removeAttribute('aria-disabled');const cover=document.createElement('div');cover.id='tree-tab-cover';cover.style.cssText='position:fixed;left:0;top:0;width:400px;height:44px;z-index:20';document.body.append(cover);"+TREE_TOGGLE,blocked_tree_switch(3)),
+    ("Actual allocation does not click through a popup covering the Tree tab", """
+     const tab=document.querySelector('#tab-tree');tab.removeAttribute('aria-disabled');
+     const r=tab.getBoundingClientRect(),cover=document.createElement('div');cover.id='tree-tab-cover';
+     Object.assign(cover.style,{position:'fixed',left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px',zIndex:20});
+     document.body.append(cover);"""+TREE_TOGGLE,blocked_tree_switch(3)),
     ("re-enabled Tree remains usable after the blocked mode switch", "document.querySelector('#tree-tab-cover').remove();"+TREE_TOGGLE,actual_return_tree(4)),
     ("Actual allocation leaves any open site dialog untouched", "document.querySelector('#tab-items').click();document.querySelector('#dialoghost').hidden=false;window.__overexile.setMode('game')",dialog_blocks_tree_switch),
     ("closing the dialog does not auto-navigate away from the site's Items pane", "document.querySelector('#dialoghost').hidden=true",items_mode),
@@ -1868,12 +1934,17 @@ def update_collapsed(state):
     assert not state["updateVisible"] and not state["updateLeaks"],state
     assert state["updateRequests"]==[UPDATE_REQUEST],state
 
-# The compact ready state fits beside the version at this width.
-UPDATE_TEST_WIDTH = 1120
+update_test_width = None
+
+def measure_update_toolbar(state):
+    global update_test_width
+    update_absent(state,[UPDATE_REQUEST])
+    update_test_width = state["layoutTest"]["updateWidth"]
+    assert update_test_width > 0,state
 
 def update_narrow(state, ready):
     game(state)
-    assert state["s"]["viewport"][0]==UPDATE_TEST_WIDTH,state
+    assert state["s"]["viewport"][0]==update_test_width,state
     if ready:
         update_ready(state,[UPDATE_REQUEST])
         assert state["updateDot"],"Only the compact update mark fits this measured toolbar"
@@ -2013,7 +2084,10 @@ version_checks=[
      b.dataset.testid='ptr-active-banner';b.style.cssText='display:block;width:100%;height:24px';b.textContent='1.0 PTR';old.replaceWith(b);
     """,lambda s:version_location(s,True)),
     ("removing the revision strip retains one visible version control in the actual desk toolbar",
-     "document.querySelector('[data-testid=ptr-active-banner]').remove()",lambda s:version_fallback(s)),
+     """document.documentElement.style.setProperty('--fixture-header-font','monospace');
+     document.querySelector('[data-testid=ptr-active-banner]').remove()""",lambda s:version_fallback(s)),
+    ("switching back to the regular toolbar font restores the single clickable row",
+     "document.documentElement.style.removeProperty('--fixture-header-font')",lambda s:single_version_row(s)),
 ]
 
 def version_fallback(state):
@@ -2022,6 +2096,10 @@ def version_fallback(state):
     x,y,w,h=state["versionRect"]
     hx,hy,hw,hh=state["headerRect"]
     assert hx<=x and x+w<=hx+hw+1 and hy<=y and y+h<=hy+hh+1,state
+
+def single_version_row(state):
+    version_fallback(state)
+    assert state["headerWrap"] is None,state["headerRect"]
 
 update_checks=[
     ("no update indicator without native readiness", "window.__overexile.setMode('game')",update_absent),
@@ -2097,7 +2175,14 @@ update_checks=[
      window.__overexile.setMode('game');window.__overexile.setUpdateReady(null,null);
      const header=document.querySelector('header.desk-toolbar');header.setAttribute('data-testid','desk-toolbar');
      header.querySelector('nav.desk-seg').style.flex='none';header.querySelector('.desk-tb-r').style.flex='none';
-    """,lambda s:update_absent(s,[UPDATE_REQUEST])),
+     // Pick a viewport that just fits the normal controls with this system's fonts.
+     const wrapped=header.hasAttribute('data-overexile-toolbar-wrap');
+     header.removeAttribute('data-overexile-toolbar-wrap');
+     header.style.width='max-content';
+     window.layoutTest={updateWidth:Math.ceil(header.getBoundingClientRect().width)+1};
+     header.style.removeProperty('width');
+     if (wrapped) header.setAttribute('data-overexile-toolbar-wrap','true');
+    """,measure_update_toolbar),
     ("toolbar fits the tree switch before an update is ready", "@update-width",lambda s:update_narrow(s,False),600),
     ("the ready reload button fits in the same narrow toolbar row", """
      const s=window.messages.filter(m=>m.type==='snapshot').at(-1);
@@ -2706,6 +2791,10 @@ def guide_launcher(state,kind):
 def check_guide_cutout(state):
     assert state['actionResult'] and state['gameGuide']['open']=='true', state['gameGuide']
 
+def guide_theme(state):
+    guide_items(state)
+    assert state['s'].get('guide_colors') == [[248,244,240],[75,85,96]], state['s'].get('guide_colors')
+
 def guide_items(state):
     guide=state["gameGuide"]
     assert guide["open"]=="true" and guide["tab"]=="items" and guide["gear"]==[True,True], guide
@@ -2822,6 +2911,12 @@ game_guide_checks=[
      GUIDE_SETUP+"window.__overexile.setGamePanel({kind:'inventory',anchor:[.67,.835],edge:.65})",
      lambda s:guide_launcher(s,"inventory")),
     ("Items controls are clickable while inter-row space and game inventory are exposed",TOGGLE_GUIDE,guide_items),
+    ("An open guide immediately follows the new surface and border colors", """
+     const root=document.documentElement;root.style.setProperty('--se-surface-solid','#f8f4f0');
+     root.style.setProperty('--border-card','#4b5560')""", guide_theme),
+    ("Restore the fixture palette while keeping Items open", """
+     document.documentElement.style.removeProperty('--se-surface-solid');
+     document.documentElement.style.removeProperty('--border-card')""", guide_items),
     ("native game tooltip cuts the Items row and its opaque canvas backing", r"""
       const row=document.getElementById('guide-item-0'),r=row.getBoundingClientRect();
       const x=r.x+r.width/2,y=r.y+r.height/2;
@@ -3615,6 +3710,8 @@ elif "--tooltip-only" in sys.argv:
     checks=tooltip_checks
 elif "--layout-only" in sys.argv:
     checks=layout_checks+tooltip_checks
+elif "--themes-only" in sys.argv:
+    checks=theme_checks
 elif "--camera-sync-only" in sys.argv:
     checks=camera_checks
 elif "--toolbar-only" in sys.argv:
@@ -3668,6 +3765,7 @@ elif "--passive-shortcut-only" in sys.argv:
 elif "--native-tree-only" in sys.argv:
     checks=native_tree_checks
 else:
+    checks[0:0] = theme_checks
     checks.extend(consent_checks+popup_checks+native_tree_checks)
     checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+panel_opacity_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
 
@@ -3715,6 +3813,8 @@ manager.add_script(WebKit2.UserScript.new(
     WebKit2.UserContentInjectedFrames.TOP_FRAME, WebKit2.UserScriptInjectionTime.START, None, None))
 manager.add_script(WebKit2.UserScript.new(
     seed_script + ("localStorage.setItem('se:locale','fr');" if "--locale-only" in sys.argv else "") +
+    # Moving controls into a crowded toolbar must finish on an idle page.
+    ("window.setInterval=()=>0;" if "--version-only" in sys.argv else "") +
     "window.messages=[];window.__overexileChannel='a'.repeat(64);window.ipc={postMessage(s){window.messages.push(JSON.parse(s));}};" +
     "window.__overexileVersion='4.12.3-dev.2';" +
     ("window.__overexileReleaseCapture=true;" if "--passive-shortcut-only" in sys.argv else "") +
@@ -3775,7 +3875,7 @@ def trusted_input(action,point=None):
             assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
             assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
     else:
-        px,py=point or {"@tree-tab-click":(320,22),"@trusted-header-click":(50,22),"@trusted-wheel":(50,300)}.get(action,(550,300))
+        px,py=point or {"@trusted-header-click":(50,22),"@trusted-wheel":(50,300)}.get(action,(550,300))
         assert xtst.XTestFakeMotionEvent(dpy,-1,x+round(px),y+round(py),0)
         if action not in ("@hover-toolbar-tooltip","@leave-toolbar-tooltip"):
             button=4 if action in ("@trusted-wheel","@trusted-center-wheel") else 1
@@ -3812,14 +3912,14 @@ def check(index):
         GLib.timeout_add(delay[0] if delay else 400, after_wait)
 
     if action in ("@resize-viewport", "@restore-viewport", "@layout-narrow", "@update-width", "@update-wide"):
-        app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":UPDATE_TEST_WIDTH,"@update-wide":1440}[action],740)
+        app.resize({"@resize-viewport":1120,"@restore-viewport":1100,"@layout-narrow":900,"@update-width":update_test_width,"@update-wide":1440}[action],740)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
-    elif action in ("@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@import-toggle-click","@report-bug-click","@toolbar-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click","@consent-decline","@consent-allow","@popup-dismiss","@popup-retry") or action.startswith("@guide-url:"):
+    elif action in ("@tree-tab-click","@reload-click","@hud-search-click","@hud-power-click","@hover-toolbar-tooltip","@import-toggle-click","@report-bug-click","@toolbar-bug-click","@moba-load","@moba-full","@moba-single","@items-guide-click","@skills-guide-click","@consent-decline","@consent-allow","@popup-dismiss","@popup-retry") or action.startswith("@guide-url:"):
         setup=""
         if action.startswith("@guide-url:"):
             setup="const url=document.querySelector('#overexile-guide-url');url.value="+json.dumps(action.removeprefix("@guide-url:"))+";url.dispatchEvent(new Event('input',{bubbles:true}));"
             action="@moba-load"
-        selector={"@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,"@toolbar-bug-click":TOOLBAR_BUG_SELECTOR,
+        selector={"@tree-tab-click":"#tab-tree","@reload-click":"[data-overexile-reload]","@hud-search-click":"#fixture-tree-search","@hud-power-click":"[data-testid=node-power-toggle]","@hover-toolbar-tooltip":"#tab-compare","@import-toggle-click":IMPORT_TOGGLE,"@report-bug-click":REPORT_BUG_SELECTOR,"@toolbar-bug-click":TOOLBAR_BUG_SELECTOR,
                   "@moba-load":"[data-overexile-guide-load]","@moba-full":"[data-overexile-guide-full]","@moba-single":"[data-overexile-guide-create]",
                   "@items-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-items]",
                   "@skills-guide-click":"[data-overexile-guide-toggle][aria-controls=tabpanel-skills]",
@@ -3846,7 +3946,7 @@ def check(index):
             except Exception as exc:
                 return fail(exc)
         view.evaluate_javascript("(()=>{const p=e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]};return JSON.stringify([p(document.querySelector("+json.dumps(IMPORT_TOGGLE)+")),p(document.querySelector('#fixture-import-other'))]);})()",-1,None,None,None,located)
-    elif action in ("@trusted-click", "@tree-tab-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@button-enter"):
+    elif action in ("@trusted-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@button-enter"):
         trusted_input(action)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
     else:

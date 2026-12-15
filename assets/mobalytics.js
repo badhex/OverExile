@@ -126,7 +126,7 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
       message(notice.line, {key:'Opening “{title}”…',values:{title}});
     }
     if (pending.applied && !sheet.getClientRects().length) {
-      const name = doc.querySelector('.desk-tb-name, [data-testid="build-name-button"]')?.textContent.trim();
+      const name = doc.querySelector('.desk-tb-name, [data-testid="build-name-button"], [data-testid="build-file-name"] .se-hdr-name')?.textContent.trim();
       if (name) {
         if (pending.receipt) tracking?.imported(pending.receipt);
         finishNotice({key:'Opened “{name}” from “{title}”. Save it to keep this build.',values:{name,title}}, false);

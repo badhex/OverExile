@@ -863,6 +863,7 @@ private:
             const auto buttons = object.value("guide_buttons").toArray();
             guideButtons_ = buttons.size() == 2 ? regionFromRects(buttons) : QRegion();
             guideFrame_ = mode == QStringLiteral("guide") ? object.value("guide_frame") : QJsonValue();
+            guideColors_ = object.value("guide_colors").toArray();
             guideCutouts_ = mode == QStringLiteral("guide") ? cutouts : QJsonArray();
             guideEditing_ = guideFrame_.isObject() && object.value("guide_editing").toBool();
             if (mode_ == QStringLiteral("collapsed")) {
@@ -1291,7 +1292,7 @@ private:
             clearProjection();
         }
         if (visual != lastVisualRegion_ || frame != lastGuideFrame_ || frameCrops != lastFrameCrops_
-            || panelOpacities_ != lastPanelOpacities_ || !visualInitialized_) {
+            || panelOpacities_ != lastPanelOpacities_ || guideColors_ != lastGuideColors_ || !visualInitialized_) {
             auto rectangles = [](const QRegion &region, int percent = 100) {
                 QVariantList list;
                 for (const QRect &r : region)
@@ -1327,7 +1328,9 @@ private:
                 crops.append(rectangles(i.value(), i.key()));
             for (auto i = frameRegions.cbegin(); i != frameRegions.cend(); ++i)
                 framePieces.append(rectangles(i.value(), i.key()));
-            invokeBrowser("nativeRegions", QVariantMap{{"crops", crops}, {"frame", frame}, {"frameCrops", framePieces}});
+            invokeBrowser("nativeRegions", QVariantMap{{"crops", crops}, {"frame", frame}, {"frameCrops", framePieces},
+                                                       {"guideColors", guideColors_.toVariantList()}});
+            lastGuideColors_ = guideColors_;
             lastPanelOpacities_ = panelOpacities_;
             lastFrameCrops_ = frameCrops;
             lastVisualRegion_ = visual;
@@ -1813,6 +1816,7 @@ private:
     QJsonArray regions_, visualRegions_, guideCutouts_, panelOpacities_, lastPanelOpacities_;
     QJsonValue regionRevision_;
     QJsonValue guideFrame_;
+    QJsonArray guideColors_, lastGuideColors_;
     QRect lastGuideFrame_;
     QString mode_;
     QRegion lastVisualRegion_, lastFrameCrops_;

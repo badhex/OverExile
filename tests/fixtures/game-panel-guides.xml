@@ -28,29 +28,29 @@ Implicits: 0</Item>
   <Skills activeSkillSet="1">
     <SkillSet id="1" title="Guide gems">
       <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true" label="Lightning Arrow with Scattershot for clearing large packs">
-        <Gem nameSpec="Lightning Arrow" enabled="true" level="2"/>
-        <Gem nameSpec="Scattershot" enabled="true" level="1"/>
+        <Gem nameSpec="Lightning Arrow" enabled="true" level="2" quality="0"/>
+        <Gem nameSpec="Multishot I" enabled="true" level="1" quality="0"/>
       </Skill>
       <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">
-        <Gem nameSpec="Entangle" enabled="true" level="1"/>
-        <Gem nameSpec="Rapid Casting I" enabled="true" level="1"/>
+        <Gem nameSpec="Entangle" enabled="true" level="1" quality="0"/>
+        <Gem nameSpec="Rapid Casting I" enabled="true" level="1" quality="0"/>
       </Skill>
       <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">
-        <Gem nameSpec="Volcano" enabled="true" level="1"/>
+        <Gem nameSpec="Volcano" enabled="true" level="1" quality="0"/>
       </Skill>
       <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">
-        <Gem nameSpec="Frost Bomb" enabled="true" level="1"/>
+        <Gem nameSpec="Frost Bomb" enabled="true" level="1" quality="0"/>
       </Skill>
       <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">
-        <Gem nameSpec="Ravenous Swarm" enabled="true" level="1"/>
+        <Gem nameSpec="Ravenous Swarm" enabled="true" level="1" quality="0"/>
       </Skill>
       <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">
-        <Gem nameSpec="Bonestorm" enabled="true" level="1"/>
+        <Gem nameSpec="Bonestorm" enabled="true" level="1" quality="0"/>
       </Skill>
     </SkillSet>
     <SkillSet id="2" title="Quick reference">
       <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">
-        <Gem nameSpec="Spark" enabled="true" level="2"/>
+        <Gem nameSpec="Spark" enabled="true" level="2" quality="0"/>
       </Skill>
     </SkillSet>
   </Skills>

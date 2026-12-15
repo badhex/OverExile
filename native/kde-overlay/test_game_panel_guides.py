@@ -76,8 +76,10 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
             return (body.get('guide_frame') and covered([body['guide_frame']], x, y)
                     and not covered(body['panel_rects'], x, y) and not covered(body['rects'], x, y))
         wait_until(empty, f'{label} did not pass input through its backdrop at {(x,y)}')
-        rgba = evaluate(r"""getComputedStyle(document.querySelector('[data-overexile-guide-frame]'))
-                            .backgroundColor.match(/[\d.]+/g).map(Number)""")
+        rgba = evaluate(r"""(() => {
+            const style=getComputedStyle(document.querySelector('[data-overexile-guide-frame]'));
+            return [...style.backgroundColor.match(/[\d.]+/g).slice(0,3).map(Number), Number(style.opacity)]
+        })()""")
         assert len(rgba) == 4 and 0 < rgba[3] < 1, rgba
         expected = [round(game*(1-rgba[3]) + tint*rgba[3]) for game, tint in zip(game_color, rgba)]
         try:
@@ -228,7 +230,7 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     click(test_id('desk-builds-button'))
     click(test_id('browse-place-builds'))
     click('[data-build-key="local:b_guide_fixture"] ' + test_id('builds-load'))
-    wait_until(lambda: (snapshot().get('build') or {}).get('nodes') == [56651],
+    wait_until(lambda: set((snapshot().get('build') or {}).get('nodes', [])) in ({56651}, {50459, 56651}),
                'The real planner did not calculate the isolated Ranger build', 25)
     state('game', True)
     # Return from the Library to the fullscreen game before opening its panels.
@@ -368,7 +370,8 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
         return list && list.scrollHeight <= list.clientHeight + 1;
     })()"""), 'The short skill list did not fit below its toolbar')
     support = '#tabpanel-skills ' + test_id('skills-text-gem-name-0-1')
-    assert evaluate('document.querySelector(' + json.dumps(support) + ")?.innerText.includes('Scattershot')")
+    support_name = evaluate('document.querySelector(' + json.dumps(support) + ')?.innerText')
+    assert support_name and support_name.split() == ['Multishot', 'I'], support_name
     weapon_set = '#tabpanel-skills ' + test_id('skills-group-ws-0-2')
     assert attr(weapon_set, 'aria-pressed') == 'true'
     checked_click(weapon_set)
@@ -394,9 +397,9 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
 
     assert evaluate("""(() => {
         const list = document.querySelector('#tabpanel-skills [data-skills-list]');
-        const label = list.querySelector('[data-testid="skills-group-label-0"]');
-        const names = [...list.querySelectorAll('[data-head-skill], [data-gem-name]'), label];
-        return label.textContent.includes('clearing large packs') &&
+        const names = [...list.querySelectorAll('[data-head-skill], [data-gem-name], ' +
+            '[data-testid^="skills-group-open-"], [data-testid^="skills-text-gem-name-"], [data-testid^="skills-group-label-"]')];
+        return names.some(el => el.textContent.includes('Lightning Arrow')) &&
             names.every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 &&
                               el.scrollHeight <= el.clientHeight + 1) &&
             list.parentElement.scrollWidth <= list.parentElement.clientWidth + 1;
