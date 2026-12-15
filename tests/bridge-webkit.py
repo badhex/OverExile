@@ -3789,6 +3789,8 @@ manager.add_script(WebKit2.UserScript.new(
     WebKit2.UserContentInjectedFrames.TOP_FRAME, WebKit2.UserScriptInjectionTime.START, None, None))
 manager.add_script(WebKit2.UserScript.new(
     seed_script + ("localStorage.setItem('se:locale','fr');" if "--locale-only" in sys.argv else "") +
+    # Moving controls into a crowded toolbar must finish on an idle page.
+    ("window.setInterval=()=>0;" if "--version-only" in sys.argv else "") +
     "window.messages=[];window.__overexileChannel='a'.repeat(64);window.ipc={postMessage(s){window.messages.push(JSON.parse(s));}};" +
     "window.__overexileVersion='4.12.3-dev.2';" +
     ("window.__overexileReleaseCapture=true;" if "--passive-shortcut-only" in sys.argv else "") +

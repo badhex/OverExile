@@ -3200,8 +3200,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     }
     // Wait for the site's own compact-label/resize pass. Only a genuine
     // continuing overlap justifies its familiar two-row arrangement.
-    if (!toolbarFit.overlapSince) toolbarFit.overlapSince=Date.now();
-    else if (Date.now()-toolbarFit.overlapSince>=200) {
+    if (!toolbarFit.overlapSince) {
+      toolbarFit.overlapSince=Date.now();
+      win.setTimeout(schedule,200);
+    } else if (Date.now()-toolbarFit.overlapSince>=200) {
       setAttr(header,'data-overexile-toolbar-wrap','true');
       reloadButton?.removeAttribute('data-overexile-update-compact');
     }

@@ -58,5 +58,7 @@ if(XVFB_RUN AND WEBKIT_TEST_PYTHON)
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/bridge-webkit.py" --locale-only)
         add_test(NAME bridge_appearance COMMAND "${XVFB_RUN}" -a "${WEBKIT_TEST_PYTHON}"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/bridge-webkit.py" --themes-only)
+        add_test(NAME bridge_version_controls COMMAND "${XVFB_RUN}" -a "${WEBKIT_TEST_PYTHON}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/bridge-webkit.py" --version-only)
     endif()
 endif()
