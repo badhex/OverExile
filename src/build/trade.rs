@@ -1,5 +1,5 @@
 //! Item searches open the official trade website in the user's browser.
-use super::guides::get_text_limit;
+use super::guides::{download, get_text_limit};
 use crate::game::Game;
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE, Engine};
@@ -22,18 +22,141 @@ pub struct ItemSearch {
     pub league: Option<String>,
     #[serde(default)]
     pub stats: Vec<Stat>,
+    #[serde(default)]
+    unmatched: Vec<UnmatchedStat>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Stat {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub value: Option<Minimum>,
+    pub value: Option<Roll>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Minimum {
-    pub min: f64,
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Roll {
+    Minimum { min: f64 },
+    Maximum { max: f64 },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct UnmatchedStat {
+    kind: String,
+    template: String,
+    value: Option<Roll>,
+}
+
+fn trade_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "explicit"
+            | "implicit"
+            | "rune"
+            | "skill"
+            | "enchant"
+            | "crafted"
+            | "fractured"
+            | "desecrated"
+    )
+}
+
+fn valid_stat(id: &str) -> bool {
+    id.split_once('.').is_some_and(|(kind, key)| {
+        // The trade catalogue identifies individual anoints and Mage's
+        // Legacies with a numeric option after the base stat identifier.
+        let (key, option) = key
+            .split_once('|')
+            .map_or((key, None), |(key, n)| (key, Some(n)));
+        trade_kind(kind)
+            && !key.is_empty()
+            && key.len() <= 80
+            && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            && option.is_none_or(|n| {
+                !n.is_empty() && n.len() <= 10 && n.bytes().all(|c| c.is_ascii_digit())
+            })
+    })
+}
+
+fn valid_roll(roll: &Option<Roll>) -> bool {
+    roll.as_ref().is_none_or(|v| {
+        let value = match v {
+            Roll::Minimum { min } => min,
+            Roll::Maximum { max } => max,
+        };
+        value.is_finite() && value.abs() <= 100000.
+    })
+}
+
+// Path of Building distributes the full public trade catalogue. Read only its
+// generated id and text string fields. The export is data and is never executed.
+type TradeIndex = HashMap<(String, String), Option<String>>;
+
+fn index_trade_export(source: &str) -> TradeIndex {
+    let mut index = TradeIndex::new();
+    let mut pending_id = None;
+    for line in source.lines() {
+        let line = line.trim();
+        if let Some(id) = line
+            .strip_prefix("[\"id\"] = \"")
+            .and_then(|s| s.strip_suffix("\","))
+        {
+            pending_id = valid_stat(id).then_some(id);
+        } else if let Some(text) = line
+            .strip_prefix("[\"text\"] = ")
+            .and_then(|s| s.strip_suffix(','))
+        {
+            let Some(id) = pending_id.take() else {
+                continue;
+            };
+            let Ok(text) = serde_json::from_str::<String>(text) else {
+                continue;
+            };
+            let template = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace("+#", "#")
+                .to_lowercase();
+            let kind = id.split_once('.').unwrap().0.to_owned();
+            index
+                .entry((kind, template))
+                .and_modify(|prior| {
+                    if prior.as_deref() != Some(id) {
+                        *prior = None;
+                    }
+                })
+                .or_insert_with(|| Some(id.to_owned()));
+        }
+    }
+    index
+}
+
+fn full_trade_index(game: Game) -> Result<&'static TradeIndex> {
+    static POE1: OnceLock<TradeIndex> = OnceLock::new();
+    static POE2: OnceLock<TradeIndex> = OnceLock::new();
+    let (cache, repo) = match game {
+        Game::Poe1 => (&POE1, "PathOfBuilding"),
+        Game::Poe2 => (&POE2, "PathOfBuilding-PoE2"),
+    };
+    if let Some(index) = cache.get() {
+        return Ok(index);
+    }
+    let source = "https://raw.githubusercontent.com/PathOfBuildingCommunity";
+    let url = Url::parse(&format!("{source}/{repo}/dev/src/Data/TradeSiteStats.lua"))?;
+    let data = download(
+        &url,
+        &["raw.githubusercontent.com"],
+        None,
+        6 * 1024 * 1024,
+        "6",
+    )?;
+    let index = index_trade_export(&data);
+    ensure!(
+        !index.is_empty(),
+        "The trade modifier catalogue is unavailable."
+    );
+    Ok(cache.get_or_init(|| index))
 }
 
 fn label(value: &str) -> bool {
@@ -53,20 +176,40 @@ impl ItemSearch {
                 "normal" | "magic" | "rare" | "unique" | "uniquefoil"
             )
             && self.stats.len() <= 12
-            && self.stats.iter().all(|stat| {
-                stat.id
-                    .strip_prefix("explicit.")
-                    .or_else(|| stat.id.strip_prefix("implicit."))
-                    .is_some_and(|id| {
-                        !id.is_empty()
-                            && id.len() <= 80
-                            && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                    })
-                    && stat
-                        .value
-                        .as_ref()
-                        .is_none_or(|v| v.min.is_finite() && v.min.abs() <= 100000.)
+            && self
+                .stats
+                .iter()
+                .all(|stat| valid_stat(&stat.id) && valid_roll(&stat.value))
+            && self.unmatched.len() <= 96
+            && self.unmatched.iter().all(|stat| {
+                trade_kind(&stat.kind)
+                    && !stat.template.is_empty()
+                    && stat.template.len() <= 1200
+                    && !stat.template.chars().any(char::is_control)
+                    && valid_roll(&stat.value)
             })
+    }
+
+    fn resolved_stats(&self, index: &TradeIndex) -> Result<Vec<Stat>> {
+        let mut stats = self.stats.clone();
+        for missing in &self.unmatched {
+            if stats.len() >= 12 {
+                break;
+            }
+            if let Some(Some(id)) = index.get(&(missing.kind.clone(), missing.template.clone())) {
+                if !stats.iter().any(|stat| stat.id == *id) {
+                    stats.push(Stat {
+                        id: id.clone(),
+                        value: missing.value.clone(),
+                    });
+                }
+            }
+        }
+        ensure!(
+            self.unmatched.is_empty() || !stats.is_empty(),
+            "None of this item's enabled modifiers could be matched to a trade filter."
+        );
+        Ok(stats)
     }
 
     pub fn url(&self, game: Game) -> Result<Url> {
@@ -78,13 +221,21 @@ impl ItemSearch {
             Some(league) => league.clone(),
             None => current_league(game)?,
         };
-        self.url_for(game, &league)
+        if self.unmatched.is_empty() || self.stats.len() == 12 {
+            return self.url_for(game, &league, &self.stats);
+        }
+        let index = match full_trade_index(game) {
+            Ok(index) => index,
+            Err(_) if !self.stats.is_empty() => return self.url_for(game, &league, &self.stats),
+            Err(_) => anyhow::bail!("Could not load the trade modifier catalogue. Please retry."),
+        };
+        self.url_for(game, &league, &self.resolved_stats(index)?)
     }
 
-    fn url_for(&self, game: Game, league: &str) -> Result<Url> {
+    fn url_for(&self, game: Game, league: &str, stats: &[Stat]) -> Result<Url> {
         let mut query = json!({"status":{"option":"available"},
             "filters":{"type_filters":{"filters":{"rarity":{"option":self.rarity}}}},
-            "stats":[{"type":"and","filters":self.stats}]});
+            "stats":[{"type":"and","filters":stats}]});
         if !self.base.is_empty() {
             query["type"] = json!(self.base);
         }
@@ -206,9 +357,58 @@ mod tests {
     }
 
     #[test]
+    fn trade_accepts_catalogue_option_ids_and_signed_roll_limits() {
+        let mut item: ItemSearch=serde_json::from_value(json!({
+            "base":"Utility Belt","rarity":"rare","league":"Standard",
+            "stats":[{"id":"explicit.stat_264262054|6"},{"id":"explicit.stat_388617051","value":{"max":-21}}]
+        })).unwrap();
+        assert!(item.valid());
+        let url = item.url(Game::Poe1).unwrap();
+        let q: Value = serde_json::from_str(&url.query_pairs().next().unwrap().1).unwrap();
+        assert_eq!(
+            q["query"]["stats"][0]["filters"][1]["value"],
+            json!({"max":-21.})
+        );
+        for bad in [
+            "explicit.stat_1|",
+            "explicit.stat_1|n",
+            "explicit.stat_1|2|3",
+        ] {
+            item.stats[0].id = bad.into();
+            assert!(!item.valid());
+        }
+    }
+
+    #[test]
     fn season_prefers_the_current_public_softcore_economy() {
         let index = json!({"oldEconomyLeagues":[{"name":"Old"}],"economyLeagues":[{"name":"Standard"},
             {"name":"Private","isPrivate":true},{"name":"Hardcore Foo"},{"name":"Foo"}]});
         assert_eq!(seasonal_league(&index), Some("Foo"));
+    }
+
+    #[test]
+    fn staff_augments_and_granted_skills_keep_their_own_trade_ids_and_rolls() {
+        let item: ItemSearch = serde_json::from_value(json!({"base":"Chiming Staff","rarity":"rare",
+            "stats":[{"id":"rune.stat_3278136794","value":{"min":20}},{"id":"explicit.stat_3278136794","value":{"min":34}}],
+            "unmatched":[{"kind":"rune","template":"bonded: #% increased magnitude of shock you inflict","value":{"min":60}},
+                         {"kind":"skill","template":"grants skill: level # sigil of power","value":{"min":18}}]})).unwrap();
+        assert!(item.valid());
+        let catalogue = r#"
+                ["id"] = "rune.stat_2430860292",
+                ["text"] = "Bonded: #% increased Magnitude of Shock you inflict",
+                ["id"] = "skill.sigil_of_power",
+                ["text"] = "Grants Skill: Level # Sigil of Power",
+        "#;
+        let stats = item.resolved_stats(&index_trade_export(catalogue)).unwrap();
+        assert_eq!(stats.len(), 4);
+        assert_eq!(stats[2].id, "rune.stat_2430860292");
+        assert_eq!(stats[2].value, Some(Roll::Minimum { min: 60. }));
+        assert_eq!(stats[3].id, "skill.sigil_of_power");
+        assert_eq!(stats[3].value, Some(Roll::Minimum { min: 18. }));
+        let missing: ItemSearch =
+            serde_json::from_value(json!({"base":"Chiming Staff","rarity":"rare",
+            "unmatched":[{"kind":"explicit","template":"missing from catalogue"}]}))
+            .unwrap();
+        assert!(missing.resolved_stats(&HashMap::new()).is_err());
     }
 }

@@ -1,0 +1,37 @@
+name: Install Linux development packages
+description: Verify and reuse Ubuntu packages across Linux checks and releases
+inputs:
+  flatpak:
+    description: Include Flatpak release tools
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: packages
+      shell: bash
+      env:
+        INCLUDE_FLATPAK: ${{ inputs.flatpak }}
+      run: |
+        flags=()
+        if [[ "$INCLUDE_FLATPAK" == true ]]; then flags+=(--flatpak); fi
+        OE_APT_PLAN="$RUNNER_TEMP/overexile-apt.json" ./scripts/ci-linux-deps.sh "${flags[@]}"
+    - id: archives
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/overexile-apt/*.deb
+        key: ubuntu-26.04-debs-${{ runner.arch }}-${{ steps.packages.outputs.digest }}
+        restore-keys: ubuntu-26.04-debs-${{ runner.arch }}-
+    - id: install
+      shell: bash
+      env:
+        INCLUDE_FLATPAK: ${{ inputs.flatpak }}
+      run: |
+        flags=()
+        if [[ "$INCLUDE_FLATPAK" == true ]]; then flags+=(--flatpak); fi
+        OE_APT_CACHE="$RUNNER_TEMP/overexile-apt" ./scripts/ci-linux-deps.sh "${flags[@]}"
+    # Keep verified dependencies even when a later compiler or packaging test fails.
+    - if: steps.archives.outputs.cache-hit != 'true' && steps.install.outputs.cacheable == 'true' && github.event_name != 'pull_request'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/overexile-apt/*.deb
+        key: ${{ steps.archives.outputs.cache-primary-key }}

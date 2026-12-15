@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   prepare:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release ') }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release ')) }}
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -65,7 +65,7 @@ jobs:
     needs: prepare
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.platform == 'linux-x86_64' && 65 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,11 +112,41 @@ jobs:
           rustup target add "$RUST_TARGET"
           rustc -vV
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$RUST_TARGET"
+      - name: Cache Linux Rust dependencies
+        if: runner.os == 'Linux'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-release
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Install Linux native and Flatpak dependencies
         if: runner.os == 'Linux'
-        run: ./scripts/ci-linux-deps.sh --flatpak
-      - name: Build locked native executables
-        run: cargo build --locked --release --bins --target "$RUST_TARGET"
+        uses: ./.github/actions/linux-dependencies
+        with:
+          flatpak: 'true'
+      - name: Resolve the signed GNOME runtime
+        if: runner.os == 'Linux'
+        id: runtime
+        run: bash scripts/ci-flatpak-runtime.sh resolve
+      - name: Cache GNOME runtime by Flathub commit
+        if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/overexile-gnome-runtime
+          key: flatpak-gnome-x86_64-${{ steps.runtime.outputs.commit }}
+      - name: Build native executables while preparing the Linux runtime
+        env:
+          GNOME_COMMIT: ${{ steps.runtime.outputs.commit }}
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bash scripts/ci-flatpak-runtime.sh install "$GNOME_COMMIT" &
+            runtime_pid=$!
+            trap 'kill "$runtime_pid" 2>/dev/null || true' EXIT
+          fi
+          cargo build --locked --release --bins --target "$RUST_TARGET"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            wait "$runtime_pid"
+            trap - EXIT
+          fi
       - name: Make WebView2 loader available to Windows test binaries
         if: runner.os == 'Windows'
         run: |
@@ -171,6 +201,12 @@ jobs:
       - name: Install the Flatpak and verify tray startup
         if: runner.os == 'Linux'
         run: ./scripts/test-tray-controller.sh --flatpak "dist/overexile-$RELEASE_TAG-$RELEASE_PLATFORM.flatpak"
+      - name: Verify signed Flatpak migration and portal update
+        if: runner.os == 'Linux'
+        run: |
+          probe=$(cargo test --locked --release --target "$RUST_TARGET" --bin overexile --no-run --message-format=json |
+            python3 -c 'import json,sys; print(next(m["executable"] for m in map(json.loads,sys.stdin) if m.get("profile",{}).get("test") and m.get("executable") and m["target"]["name"]=="overexile"))')
+          bash scripts/test-flatpak-update.sh "dist/overexile-$RELEASE_TAG-$RELEASE_PLATFORM.flatpak" "$probe" "$RELEASE_TAG"
       - name: Upload native release files
         uses: actions/upload-artifact@v6.0.0
         with:
@@ -197,6 +233,7 @@ jobs:
 
   publish:
     needs: [prepare, build]
+    environment: flatpak-signing
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -214,6 +251,20 @@ jobs:
           pattern: release-asset-*
           path: dist
           merge-multiple: true
+      - name: Install repository signing tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends flatpak ostree gnupg
+      - name: Sign the tested Flatpak and prepare the update repository
+        env:
+          FLATPAK_SIGNING_KEY: ${{ secrets.FLATPAK_SIGNING_KEY }}
+          FLATPAK_SIGNING_FINGERPRINT: ${{ vars.FLATPAK_SIGNING_FINGERPRINT }}
+        run: |
+          python3 scripts/sign-flatpak.py --bundle "dist/overexile-$RELEASE_TAG-linux-x86_64.flatpak" \
+            --version "${RELEASE_TAG#v}" --repo pages/flatpak
+      - name: Upload signed update repository for deployment
+        uses: actions/upload-pages-artifact@v5.0.0
+        with:
+          path: pages
+          retention-days: 14
       - name: Verify four native archives and the Linux Flatpak against SHA256SUMS
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -228,6 +279,26 @@ jobs:
             -f state=success -f context='OverExile native release' \
             -f description='Published four native archives and the Linux Flatpak' \
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
+
+  flatpak-updates:
+    needs: [prepare, publish]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check this is still the latest published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$RELEASE_TAG"
+      - name: Deploy the signed Flatpak update channel
+        id: deployment
+        uses: actions/deploy-pages@v5.0.1
 
   report-failure:
     needs: [prepare, build, publish]

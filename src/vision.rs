@@ -10,6 +10,7 @@ mod guide_tooltips;
 pub use guide_tooltips::{guide_tooltips, guide_tooltips_for};
 mod poe1_allocation;
 mod poe1_mastery;
+mod poe2_weapon_sets;
 mod power;
 pub use power::register_power_image;
 mod quick;
@@ -3359,6 +3360,7 @@ fn scan_allocations(
         }
     }
     let mut links = HashMap::new();
+    let mut weapon_sets = poe2_weapon_sets::WeaponSetScan::default();
     let mut result = Vec::new();
     let classic_surface = surface.game() == Game::Poe1;
     let classic = graph.filter(|g| classic_surface && g.game == Game::Poe1);
@@ -3400,7 +3402,7 @@ fn scan_allocations(
                 continue;
             }
             let k = key(node.id, id);
-            let evidence = if let Some(&(q, s, _)) = icons.get(&id) {
+            let evidence = if let Some(&(q, s, separation_q)) = icons.get(&id) {
                 if ambiguous_edges.contains(&k) {
                     LinkEvidence::Unknown
                 } else {
@@ -3409,7 +3411,29 @@ fn scan_allocations(
                     // pixel colors for a remaining straight connection.
                     let center = geometry.get(&k).copied().flatten();
                     *links.entry(k).or_insert_with(|| {
-                        link_evidence(image, p, q, center, r, s, unit, surface, hover.is_some())
+                        let state = link_evidence(
+                            image,
+                            p,
+                            q,
+                            center,
+                            r,
+                            s,
+                            unit,
+                            surface,
+                            hover.is_some(),
+                        );
+                        if classic_surface || state == LinkEvidence::Bright {
+                            return state;
+                        }
+                        weapon_sets.connection(
+                            image,
+                            registration.scale,
+                            unit,
+                            surface,
+                            [(node.id, p, separation), (id, q, separation_q)],
+                            center,
+                            state,
+                        )
                     })
                 }
             } else {
@@ -3452,7 +3476,7 @@ fn scan_allocations(
         let muted = !any_bright
             && (all_dim || partial_candidate)
             && icon_is_muted(image, p, r.outer, surface);
-        let frame = if any_bright {
+        let frame = if any_bright || weapon_sets.allocated.contains(&node.id) {
             FrameEvidence::Allocated
         } else if classic_surface {
             poe1_allocation::frame(
@@ -6479,6 +6503,116 @@ mod tests {
             1.,
             TreeSurface::default()
         ));
+    }
+
+    #[test]
+    fn native_weapon_metal_confirms_spent_icons_after_the_guide_is_removed() {
+        let camera = Registration {
+            scale: 0.075,
+            tx: 350.,
+            ty: 300.,
+            confidence: 1.,
+        };
+        let nodes: Vec<_> = (0..3)
+            .map(|id| WorldNode {
+                id,
+                x: f64::from(id) * 400.,
+                y: 0.,
+                neighbors: (0..3).filter(|n| id.abs_diff(*n) == 1).collect(),
+            })
+            .collect();
+        for metal in [[44, 46, 22], [104, 64, 41]] {
+            let mut im = scene(1100, 720);
+            for n in &nodes {
+                let (x, y) = camera.position(n.x, n.y);
+                paint_circle(&mut im, x, y, 4.5, metal);
+                paint_circle(
+                    &mut im,
+                    x,
+                    y,
+                    2.75,
+                    if n.id == 2 {
+                        [60, 54, 50]
+                    } else {
+                        [189, 185, 142]
+                    },
+                );
+            }
+            let scan =
+                scan_tree_allocations(&im, &nodes, &[], &camera, TreeSurface::default(), None);
+            assert_eq!(scan.observations.len(), 3);
+            for o in scan.observations {
+                assert_eq!(
+                    o.node.allocation == Allocation::Allocated,
+                    o.node.id != 2,
+                    "metal {metal:?} node {}",
+                    o.node.id
+                );
+            }
+            assert_ne!(scan.links.get(&(0, 1)), Some(&LinkEvidence::Bright));
+        }
+    }
+
+    #[test]
+    fn spent_weapon_set_branches_have_lit_icons_inside_the_guide_outlines() {
+        let camera = Registration {
+            scale: 0.075,
+            tx: 350.,
+            ty: 300.,
+            confidence: 1.,
+        };
+        let nodes: Vec<_> = (0..3)
+            .map(|i| WorldNode {
+                id: i,
+                x: f64::from(i) * 300.,
+                y: 0.,
+                neighbors: (0..3).filter(|j| i.abs_diff(*j) == 1).collect(),
+            })
+            .collect();
+        for (rail, core) in [
+            ([171, 27, 28], [133, 79, 51]),
+            ([58, 113, 30], [57, 82, 24]),
+        ] {
+            for spent in [false, true] {
+                let mut im = scene(1100, 720);
+                for dy in -1..=1 {
+                    paint_link(
+                        &mut im,
+                        (350., 300. + f64::from(dy)),
+                        (395., 300. + f64::from(dy)),
+                        if dy != 0 {
+                            rail
+                        } else if spent {
+                            core
+                        } else {
+                            [39, 33, 25]
+                        },
+                    );
+                }
+                for n in &nodes {
+                    let (x, y) = camera.position(n.x, n.y);
+                    paint_circle(&mut im, x, y, 4.5, rail);
+                    paint_circle(
+                        &mut im,
+                        x,
+                        y,
+                        3.,
+                        if spent { [154, 154, 108] } else { [65, 55, 47] },
+                    );
+                }
+                let scan =
+                    scan_tree_allocations(&im, &nodes, &[], &camera, TreeSurface::default(), None);
+                assert_eq!(scan.observations.len(), 3);
+                for o in scan.observations {
+                    assert_eq!(
+                        o.node.allocation == Allocation::Allocated,
+                        spent,
+                        "rail {rail:?} node {}",
+                        o.node.id
+                    );
+                }
+            }
+        }
     }
 
     #[test]

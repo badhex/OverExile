@@ -13,12 +13,13 @@ Describe the problem and when it occurs.
 
 ## Environment
 
-- OverExile version (`overexile --version`):
-- Operating system and version (Windows, Linux, or macOS):
-- Linux desktop and display protocol (KDE, X11, Wayland, etc.), if applicable:
-- Path of Exile 2 version and realm (Live or PTR):
-- OverExile mode (Actual allocation, Planning, or standalone planner):
-- Game window mode, screen resolution, and display scaling:
+- OverExile version:
+- Solved Exile version:
+- Platform and overlay backend:
+- Game and planner realm:
+- Overlay mode:
+- Planner viewport:
+- Game patch, window mode, and display scaling (if relevant):
 
 ## Steps to reproduce
 

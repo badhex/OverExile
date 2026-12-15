@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# Only the newest revision of a branch or PR needs its checks. Release jobs
+# have a separate concurrency group and always finish independently.
+concurrency:
+  group: overexile-checks-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   desktop:
     # Release-marked main pushes perform the full test suite in release.yml.
@@ -27,11 +33,19 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
+      - name: Cache Linux Rust dependencies
+        if: runner.os == 'Linux'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-checks
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Linux native development packages
         if: runner.os == 'Linux'
-        run: ./scripts/ci-linux-deps.sh
+        uses: ./.github/actions/linux-dependencies
       - run: cargo test --locked --no-default-features --lib
-      - run: cargo check --locked --all-targets
+      # Linux cargo test already compiles the package binaries and integration targets.
+      - if: runner.os != 'Linux'
+        run: cargo check --locked --all-targets
       - name: Make WebView2 loader available to Windows test binaries
         if: runner.os == 'Windows'
         shell: bash

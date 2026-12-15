@@ -30,6 +30,7 @@ use tao::{
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
 mod auth_window;
+mod bug_report;
 mod camera;
 mod game_screen;
 mod guide_import;
@@ -719,7 +720,7 @@ enum TrayControl {
     Resume,
     Pause,
     ResetOpacity,
-    Quit,
+    Quit(SessionEnd),
 }
 
 fn handle_tray_action(
@@ -731,7 +732,7 @@ fn handle_tray_action(
         TrayAction::Resume => TrayControl::Resume,
         TrayAction::ResetOpacity => TrayControl::ResetOpacity,
         TrayAction::Pause => TrayControl::Pause,
-        TrayAction::Quit => TrayControl::Quit,
+        TrayAction::Quit => TrayControl::Quit(SessionEnd::Quit),
         TrayAction::CheckUpdates => {
             updates.check_now();
             TrayControl::None
@@ -740,13 +741,9 @@ fn handle_tray_action(
             updates.toggle_automatic();
             TrayControl::None
         }
-        TrayAction::InstallUpdate => {
-            if updates.restart(true, activity) {
-                TrayControl::Quit
-            } else {
-                TrayControl::None
-            }
-        }
+        TrayAction::InstallUpdate => updates
+            .restart(true, activity)
+            .map_or(TrayControl::None, TrayControl::Quit),
         TrayAction::OpenReleases => {
             open_external(RELEASES_URL);
             TrayControl::None
@@ -773,11 +770,14 @@ impl ReloadAction {
         target: Option<GameWindow>,
     ) -> SessionEnd {
         if let Self::Update(token) = self {
-            if updates.install_on_reload(&token, activity, target) {
-                return SessionEnd::Quit; // The updater launches the replacement.
+            if let Some(end) = updates.install_on_reload(&token, activity, target) {
+                return end;
             }
         }
-        SessionEnd::Reload(target)
+        SessionEnd::Reload {
+            target,
+            paused: activity.paused,
+        }
     }
 }
 
@@ -1525,7 +1525,10 @@ fn invalidate_planning(view: &WebView, planning: &mut PlanningState, snapshot: O
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionEnd {
     Quit,
-    Reload(Option<GameWindow>),
+    Reload {
+        target: Option<GameWindow>,
+        paused: bool,
+    },
 }
 
 fn flatpak_install() -> bool {
@@ -1578,18 +1581,35 @@ pub fn run() -> Result<()> {
             }
         }
     }
-    if let SessionEnd::Reload(preferred) = run_session(options?, startup_ack)? {
-        let mut command = Command::new(executable.context("locate OverExile for reload")?);
-        command.args(update_manager::relaunch_args(
-            &std::env::args().skip(1).collect::<Vec<_>>(),
-        ));
-        if let Some(window) = preferred {
-            command.env(RELOAD_TARGET, serde_json::to_string(&window)?);
-        }
-        eprintln!("Reopening OverExile.");
-        launch_controller(command).context("reopen OverExile")?;
+    // Release the profile lock and browser before opening the new deployment.
+    let SessionEnd::Reload { target, paused } = run_session(options?, startup_ack)? else {
+        return Ok(());
+    };
+    let mut command = reload_command(executable, target)?;
+    command.args(update_manager::relaunch_args(
+        &std::env::args().skip(1).collect::<Vec<_>>(),
+    ));
+    if paused {
+        command.arg("--start-paused");
     }
-    Ok(())
+    eprintln!("Reopening OverExile.");
+    launch_controller(command).context("reopen OverExile")
+}
+
+fn reload_command(
+    executable: std::io::Result<PathBuf>,
+    target: Option<GameWindow>,
+) -> Result<Command> {
+    #[cfg(target_os = "linux")]
+    if update_manager::flatpak::is_stable_install(Path::new("/.flatpak-info")) {
+        // The software center can update the deployment between in-app checks.
+        return update_manager::flatpak::latest_command(target);
+    }
+    let mut command = Command::new(executable.context("locate OverExile for reload")?);
+    if let Some(window) = target {
+        command.env(RELOAD_TARGET, serde_json::to_string(&window)?);
+    }
+    Ok(command)
 }
 
 fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<SessionEnd> {
@@ -1787,7 +1807,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             platform::prepare_gtk_overlay()?;
         }
         event_builder.with_app_id(if flatpak_install() {
-            "io.github.badhex.OverExile"
+            update_manager::flatpak::APP_ID
         } else {
             "com.overexile.desktop"
         });
@@ -2071,9 +2091,9 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
             Event::UserEvent(UserEvent::Website(Message::ItemTrade { game:requested,request,item })) => {
                 if requested == game && visible && authentication.is_none() { trade.start(request,game,item); }
             }
-            Event::UserEvent(UserEvent::Website(Message::ReportBug)) => {
+            Event::UserEvent(UserEvent::Website(Message::ReportBug(versions))) => {
                 if visible && authentication.is_none() {
-                    open_external(BUG_REPORT_URL);
+                    bug_report::open(&versions, game, snapshot.as_ref(), options.planner_only, &bug_report::system_webview());
                 }
             }
             Event::UserEvent(UserEvent::Website(Message::MobalyticsLoad { game: requested_game, request, url, tracking })) => {
@@ -2189,7 +2209,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     unsaved_build: snapshot.as_ref().is_some_and(|s| s.planner_dirty),
                 };
                 updates.poll();
-                let mut quit = false;
+                let mut requested_end = None;
                 if let Some(tray) = tray.as_mut() {
                     if last_tray_refresh.elapsed() >= Duration::from_millis(100) {
                         tray.refresh(&tray_state(&updates, activity, &visibility,
@@ -2228,12 +2248,13 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                                 }
                                 frame_dirty = true;
                             }
-                            TrayControl::Quit => { quit = true; break; }
+                            TrayControl::Quit(end) => { requested_end = Some(end); break; }
                             TrayControl::None => {}
                         }
                     }
                 }
-                if quit || updates.restart(false, activity) {
+                if let Some(end) = requested_end.or_else(|| updates.restart(false, activity)) {
+                    session_end = end;
                     search_hotkey.set_active(false);
                     if let Some(native) = surface.as_ref() {
                         native.apply_input(&window, &[]);

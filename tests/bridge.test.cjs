@@ -9,6 +9,21 @@ const bridgePath = path.join(__dirname, '../assets/bridge.js');
 const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
+test('bug reports distinguish the loaded planner build from the published version', async () => {
+  const {bugReportVersions}=load();
+  const flight='self.__next_f.push('+JSON.stringify([1,'0:'+JSON.stringify({b:'loaded_Web-123',q:'private-build'})+'\n'])+')';
+  const win={document:{querySelector:()=>null,querySelectorAll:()=>[{textContent:flight}]},
+    setTimeout,clearTimeout,fetch:async (path,options)=>{
+      assert.equal(path,'/version.json'); assert.equal(options.credentials,'omit');
+      return {ok:true,json:async()=>({version:'0123456789',account:'private-account'})};
+    }};
+  assert.deepEqual(await bugReportVersions(win),{web_build:'loaded_Web-123',published_version:'0123456789'});
+  win.fetch=async()=>{throw Error('offline')};
+  assert.deepEqual(await bugReportVersions(win),{web_build:'loaded_Web-123'});
+  win.document.querySelector=selector=>selector.includes('pob-version')?{textContent:'Version : 1234abcd'}:null;
+  assert.deepEqual(await bugReportVersions(win),{solved_version:'1234abcd'});
+});
+
 test('each Solved Exile UI language supplies the same controls, guide help and named substitutions', () => {
   const locales = require('../assets/overlay-locales.json');
   const sources = require('../assets/guide-sources.json');
@@ -86,6 +101,29 @@ test('item trade uses the selected game league and only unambiguous catalogue af
   assert.deepEqual(tradeStats(mods,[['explicit','+40 to maximum Life'],['implicit','+10 to maximum Life'],
     ['explicit','+40 to maximum Life'],['explicit','Adds 4 to 8 Cold Damage'],['explicit','+20 to Dexterity']]),
     [{id:'explicit.stat_1',value:{min:40}},{id:'implicit.stat_2',value:{min:10}},{id:'explicit.stat_3'}]);
+});
+
+test('trade distinguishes local critical chance and translates flask and charm rolls', () => {
+  const {tradeStats}=load();
+  const mods=[
+    {id:'explicit.stat_2375316951',t:'#% increased Critical Hit Chance',c:{Dagger:[10,66]}},
+    {id:'explicit.stat_587431675',t:'#% increased Critical Hit Chance',c:{AnyJewel:[5,15],Amulet:[10,38]}},
+    {id:'explicit.stat_388617051',t:'#% increased Charges per use'},
+    {id:'explicit.stat_1366840608',t:'#% increased maximum Charges'},
+    {id:'explicit.stat_828533480',t:'#% Chance to gain a charge when you kill an enemy'},
+    {id:'implicit.stat_1416292992',t:'Has # Charm Slot'},
+    {id:'enchant.stat_2954116742|50562',t:'Allocates Barbaric Strength'},
+  ];
+  assert.deepEqual(tradeStats(mods,[['explicit','13% increased Critical Hit Chance']],[],'Jewel'),
+    [{id:'explicit.stat_587431675',value:{min:13}}]);
+  assert.deepEqual(tradeStats(mods,[['explicit','21% reduced Charges per use'],['explicit','34% increased Charges']],[],'Flask'),
+    [{id:'explicit.stat_388617051',value:{max:-21}},{id:'explicit.stat_1366840608',value:{min:34}}]);
+  assert.deepEqual(tradeStats(mods,[['explicit','25% Chance to gain a Charges when you kill an enemy']],[],'Charm'),
+    [{id:'explicit.stat_828533480',value:{min:25}}]);
+  assert.deepEqual(tradeStats(mods,[['implicit','Has 2 Charm Slots']],[],'Belt'),
+    [{id:'implicit.stat_1416292992',value:{min:2}}]);
+  assert.deepEqual(tradeStats(mods,[['enchant','Allocates Barbaric Strength']],[],'Amulet'),
+    [{id:'enchant.stat_2954116742|50562'}]);
 });
 
 test('safe mode reports trusted releases and vertical wheel input once from the planner', () => {

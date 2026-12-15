@@ -27,7 +27,7 @@ BRIDGE = Path(__file__).resolve().parents[1] / "assets" / "bridge.js"
 GUIDE_SOURCES = json.loads(BRIDGE.with_name("guide-sources.json").read_text())
 OVERLAY_LOCALES = json.loads(BRIDGE.with_name("overlay-locales.json").read_text())
 FIXTURE = """<!doctype html><html>
-<head><style>
+<head><meta name="se-version" content="f00cafe123"><style>
  html,body{margin:0;width:100%;height:100%;background:#171819}
  :root{--se-surface-solid:#263038;--se-ink-2:#dce4e8;--border-card:#647485;--desk-insp-w:180px;--desk-gap:0px}
  @keyframes fixture-shell-entry{from{transform:scale(.98)}to{transform:none}}
@@ -396,6 +396,7 @@ capture = """(() => {
      name:toolbarBug?.getAttribute('aria-label'),title:toolbarBug?.title,
      actions:window.messages.slice(window.bugStart).filter(m=>['report-bug','reload','install-update'].includes(m.type))},
    reportBugRequests:window.messages.filter(m=>m.type==='report-bug'),
+   tradeItem:window.messages.filter(m=>m.type==='item-trade').at(-1)?.item,
    updateLeaks:['b'.repeat(64),'c'.repeat(64)].some(token=>
      (document.documentElement.outerHTML+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)).includes(token)),
    headerRect:r(header),headerWrap:header?.getAttribute('data-overexile-toolbar-wrap'),
@@ -527,7 +528,7 @@ TREE_TOGGLE="document.querySelector('[data-overexile-mode-switch]').click()"
 REPORT_BUG_SELECTOR="[data-overexile-control] [data-overexile-report-bug]"
 TOOLBAR_BUG_SELECTOR="[data-overexile-version-controls] [data-overexile-report-bug]"
 REPORT_BUG_BUTTON="document.querySelector("+json.dumps(REPORT_BUG_SELECTOR)+")"
-REPORT_BUG_REQUEST={"type":"report-bug","channel":"a"*64}
+REPORT_BUG_REQUEST={"type":"report-bug","channel":"a"*64,"solved_version":"f00cafe123"}
 
 def square_switch(state, checked):
     glyph=state.get("switchGlyph")
@@ -3435,6 +3436,98 @@ def current_tree(state):
     assert state["switchAdjacent"] and state["switchHit"] and state["reload"]["hit"]
 
 
+def staff_trade(state):
+    item = state["tradeItem"]
+    assert item["base"] == "Chiming Staff", item
+    assert item["unmatched"] == [], item
+    assert [(s["id"], s["value"]["min"]) for s in item["stats"]] == [
+        ("explicit.stat_2231156303", 149), ("explicit.stat_3278136794", 28),
+        ("explicit.stat_1545858329", 5), ("explicit.stat_293638271", 91),
+    ], item
+
+
+def unique_trade(state):
+    item = state["tradeItem"]
+    assert (item["name"], item["base"], item["rarity"]) == ("Wanderlust", "Wrapped Sandals", "unique"), item
+    assert [(s["id"], s["value"]["min"]) for s in item["stats"]] == [
+        ("implicit.stat_3299347043", 8), ("explicit.stat_2250533757", 20),
+    ], item
+    assert item["unmatched"] == [], item
+
+
+def recipe_trade(state):
+    item = state["tradeItem"]
+    assert item["base"] == "Sapphire" and item["unmatched"] == [], item
+    assert item["stats"] == [{"id": "explicit.stat_1782086450"}], item
+
+
+trade_checks = [
+    ("mount the current Solved Exile Chiming Staff inspector", """
+     history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');window.__overexile.setMode('planner');
+     const card=document.createElement('div');card.dataset.testid='inspector-item';
+     const mods=[
+       ['explicit.stat_2231156303','#% increased Lightning Damage','149% increased Lightning Damage'],
+       ['explicit.stat_3278136794','Gain #% of Damage as Extra Lightning Damage','Gain 28% of Damage as Extra Lightning Damage'],
+       ['explicit.stat_1545858329','# to Level of all Lightning Spell Skills','+5 to Level of all Lightning Spell Skills'],
+       ['explicit.stat_293638271','#% increased chance to Shock','91% increased chance to Shock'],
+     ];
+     const catalogue=mods.concat([
+       ['implicit.stat_3299347043','+# to maximum Life'],
+       ['explicit.stat_2250533757','#% increased Movement Speed'],
+     ]);
+     catalogue.push(['explicit.stat_1782086450','#% faster start of Energy Shield Recharge']);
+     window.fetch=async url=>new Response(JSON.stringify(String(url).endsWith('/mods-jewel.json')?
+       [{id:'JewelEnergyShieldDelay',stat_lines:['(10-15)% faster start of Energy Shield Recharge']}]:
+       {mods:catalogue.map(([id,t])=>({id,t}))}));
+     card.innerHTML='<div data-rarity="rare"><p class="tt-title">Chiming Staff</p><div class="tt-body"><div data-testid="tt-explicit-lines">'+
+       mods.map(([,,text])=>'<p class="tt-line text-rarity-magic"><span class="se-mod-inspectable-text">'+text+
+       '</span><button data-testid="mod-line-hotspot">Δ</button></p>').join('')+
+       '</div></div></div><div><button data-testid="inspector-item-copy">Copy</button></div>';
+     card.id='trade-test-inspector';document.body.append(card);""", lambda s: None),
+    ("focus the item's Trade button", "document.querySelector('#trade-test-inspector [data-overexile-item-trade]').focus()", lambda s: None),
+    ("Trade sends all four Chiming Staff modifiers and rolls", "@button-enter", staff_trade),
+    ("switch the inspector to a unique item with advanced details visible", """
+     const request=window.messages.filter(m=>m.type==='item-trade').at(-1).request;
+     window.__overexile.tradeFinished(request,null);
+     const card=document.getElementById('trade-test-inspector'),frame=card.querySelector('[data-rarity]');
+     frame.dataset.rarity='unique';
+     frame.innerHTML='<p class="tt-title">Wanderlust</p><p class="tt-subtitle">Wrapped Sandals</p><div class="tt-body">'+
+       '<div data-testid="tt-implicit-group"><p class="tt-line"><span class="se-mod-inspectable-text">+8 to maximum Life</span></p></div>'+
+       '<div data-testid="tt-unique-group"><p class="tt-line"><span class="se-mod-inspectable-text">20<span class="tt-mod-range">(15–25)</span>% increased <span data-testid="mod-keyword">Movement Speed</span></span><button>Δ</button></p>'+
+       '<p class="tt-line"><button data-testid="mod-line-toggle" aria-checked="false">91% increased chance to Shock</button></p></div></div>';
+     card.querySelector('[data-overexile-item-trade]').focus();""", lambda s: None),
+    ("Trade uses the new item, includes implicit and unique rolls, and skips disabled modifiers", "@button-enter", unique_trade),
+    ("inspect the second of two same-name Sapphire recipes", r"""
+     const request=window.messages.filter(m=>m.type==='item-trade').at(-1).request;
+     window.__overexile.tradeFinished(request,null);
+     const card=document.getElementById('trade-test-inspector'),frame=card.querySelector('[data-rarity]');
+     const model={v:1,game:'poe2',token:'fixture',item_view:'fixture',meta:{meta:{poe2_items:[
+       [1,'Rarity: RARE\nSapphire\nSapphire\nCrafted: true\nPrefix: {range:0.5}None\nImplicits: 0'],
+       [2,'Rarity: RARE\nSapphire\nSapphire\nCrafted: true\nPrefix: {range:0.5}JewelEnergyShieldDelay\nImplicits: 0']]}}};
+     sessionStorage.setItem('solved_exile_poe2_model_v1',JSON.stringify(model));
+     sessionStorage.setItem('solved_exile_poe2_display_v1',JSON.stringify({v:1,token:'fixture',item_view:'fixture',shown:{view:{reply:'view'}}}));
+     frame.dataset.rarity='rare';frame.innerHTML='<p class="tt-title">Sapphire</p><div class="tt-body"><p data-testid="tooltip-item-class">Jewel</p></div>';
+     const action=document.createElement('button');action.dataset.testid='items-text-stash-delete-2';card.append(action);
+     card.querySelector('[data-overexile-item-trade]').focus();""", lambda s: None),
+    ("Trade resolves only the selected jewel's declared recipe", "@button-enter", recipe_trade),
+    ("move the selected recipe into an equipped socket", """
+     const request=window.messages.filter(m=>m.type==='item-trade').at(-1).request;
+     window.__overexile.tradeFinished(request,null);
+     const card=document.getElementById('trade-test-inspector');
+     card.querySelector('[data-testid="items-text-stash-delete-2"]').dataset.testid='items-text-unequip-Socket 7960';
+     const row=document.createElement('div');row.dataset.dropSlot='Socket 7960';row.dataset.itemId='2';
+     document.body.append(row);
+     card.querySelector('[data-overexile-item-trade]').focus();""", lambda s: None),
+    ("Trade finds the same recipe in the equipped item row", "@button-enter", recipe_trade),
+    ("switch to an equipment layout that marks the matching stash row", """
+     const request=window.messages.filter(m=>m.type==='item-trade').at(-1).request;
+     window.__overexile.tradeFinished(request,null);
+     const row=document.querySelector('[data-drop-slot="Socket 7960"]');delete row.dataset.itemId;
+     row.dataset.testid='items-text-stash-slot-2';row.dataset.sameItem='true';
+     document.querySelector('#trade-test-inspector [data-overexile-item-trade]').focus();""", lambda s: None),
+    ("Trade recovers the exact item from its linked stash row", "@button-enter", recipe_trade),
+]
+
 if "--current-toolbar-only" in sys.argv:
     # The site now nests its build tablist in a second row and uses generated
     # classes. Its toolbar test ID, tab roles and controlled panel IDs remain.
@@ -3498,6 +3591,8 @@ elif "--mobalytics-only" in sys.argv:
     checks=mobalytics_checks
 elif "--game-guides-only" in sys.argv:
     checks=game_guide_checks
+elif "--trade-only" in sys.argv:
+    checks=trade_checks
 elif "--consent-only" in sys.argv:
     checks=consent_checks+popup_checks
 elif "--edge-clip-only" in sys.argv:
@@ -3575,6 +3670,8 @@ elif "--native-tree-only" in sys.argv:
 else:
     checks.extend(consent_checks+popup_checks+native_tree_checks)
     checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+panel_opacity_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
+
+    checks.extend(trade_checks)
 
 # The live server renders a loading shell before React mounts the planner.
 # Retain fixture listeners while withholding its app DOM for the first frame.

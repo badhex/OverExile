@@ -105,12 +105,42 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(name,pack.LINUX_RUNTIME)
             log.unlink()
             subprocess.run([*script, "--flatpak"], env=env, check=True, capture_output=True)
-            setup = [json.loads(line) for line in log.read_text().splitlines()][2:]
+            setup = [json.loads(line) for line in log.read_text().splitlines()][1:]
             self.assertIn("flatpak", setup[0])
             self.assertIn("appstream-compose", setup[0])
-            self.assertEqual(setup[1][:4], ["flatpak", "remote-add", "--system", "--if-not-exists"])
-            self.assertEqual(setup[2], ["flatpak", "install", "--system", "--noninteractive", "flathub",
-                                       "org.gnome.Platform//" + pack.FLATPAK_RUNTIME_BRANCH])
+            self.assertIn("ostree", setup[0])
+            self.assertEqual(len(setup), 1)
+    def test_apt_cache_verifies_content_and_falls_back_to_an_official_mirror(self):
+        apt = load("ci-apt")
+        payload = b"verified package"
+        item = dict(name="test.deb", size=len(payload), digest="SHA512:" + hashlib.sha512(payload).hexdigest(),
+                    url="http://azure.archive.ubuntu.com/ubuntu/pool/test.deb")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / item["name"]
+            path.write_bytes(b"x" * len(payload))
+            def download(command, **kwargs):
+                source = command[-1]
+                if "azure.archive" in source:
+                    return SimpleNamespace(returncode=28)
+                self.assertEqual(source, "https://archive.ubuntu.com/ubuntu/pool/test.deb")
+                Path(command[command.index("--output") + 1]).write_bytes(payload)
+                return SimpleNamespace(returncode=0)
+            with patch.object(apt.subprocess, "run", side_effect=download) as curl:
+                self.assertTrue(apt.acquire(path.parent, item))
+                self.assertFalse(apt.acquire(path.parent, item))
+                self.assertEqual(curl.call_count, 2)
+
+    def test_apt_cache_resolves_hosted_runner_mirror_list(self):
+        apt = load("ci-apt")
+        with tempfile.TemporaryDirectory() as tmp:
+            mirror_list = Path(tmp) / "apt-mirrors.txt"
+            mirror_list.write_text("# Ubuntu runners\n\nhttp://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                                   "https://archive.ubuntu.com/ubuntu\tpriority:2\n")
+            archive = "/pool/main/q/qt6-webengine/qt6_1.0_amd64v3.deb"
+            sources = apt.archive_sources("mirror+" + mirror_list.as_uri() + archive)
+            self.assertEqual(sources, ["http://azure.archive.ubuntu.com/ubuntu" + archive,
+                                       "https://archive.ubuntu.com/ubuntu" + archive])
+
     def test_release_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             event=Path(tmp)/'event.json';event.write_text(json.dumps({'head_commit':{'message':f'Prepare release [release {TAG}]'}}))

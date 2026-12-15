@@ -590,9 +590,15 @@ pub(super) fn run(
                                 trade.start(request, game, item);
                             }
                         }
-                        Message::ReportBug => {
+                        Message::ReportBug(versions) => {
                             if visible && !authenticating && !native_dialog {
-                                open_external(BUG_REPORT_URL);
+                                bug_report::open(
+                                    &versions,
+                                    game,
+                                    snapshot.as_ref(),
+                                    options.planner_only,
+                                    "Qt WebEngine",
+                                );
                             }
                         }
                         Message::MobalyticsLoad {
@@ -821,17 +827,17 @@ pub(super) fn run(
                         activity.paused = true;
                         dirty = true;
                     }
-                    TrayControl::Quit => {
+                    TrayControl::Quit(end) => {
                         let _ = helper.send(json!({"cmd":"show","visible":false}));
-                        return Ok(SessionEnd::Quit);
+                        return Ok(end);
                     }
                     TrayControl::None => {}
                 }
             }
         }
-        if updates.restart(false, activity) {
+        if let Some(end) = updates.restart(false, activity) {
             let _ = helper.send(json!({"cmd":"show","visible":false}));
-            return Ok(SessionEnd::Quit);
+            return Ok(end);
         }
         let game_focused = target_focus;
         let target_focus = target_focus || options.preview || !options.focus_only;

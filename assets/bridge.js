@@ -203,24 +203,69 @@
   const ITEMS_SCROLL = '[data-testid="items-orrery"] :has(> [data-items-col="gear"])';
   const STASH_TOGGLE = 'button[data-testid="items-section-stash"][aria-expanded]';
 
-  // Match only unambiguous website affixes from the catalogue for this game.
-  // Random rare names cannot identify a listing, but base, rarity and rolls can.
-  function tradeStats(mods,lines) {
-    const key=text=>text.toLowerCase().replace(/[+]?\d+(?:\.\d+)?/g,'#').replace(/\+#/g,'#').replace(/\s+/g,' ').trim();
-    const index=new Map();
+  function itemTradeLines(frame,game) {
+    const lines=[];
+    const explicit='[data-testid="tt-explicit-lines"],.tt-explicit-lines,[data-testid="tt-unique-group"]';
+    const implicit='[data-testid="tt-implicit-group"],.tt-implicit-group';
+    for (const row of frame.querySelectorAll('.tt-body p.tt-line.text-rarity-magic,'+
+        ':is('+explicit+','+implicit+') .tt-line')) {
+      if (row.closest('.tt-alt-only,[data-disabled-mod="true"],[data-flask-display="active-buff"]') ||
+          row.matches('[data-testid="tt-affix-tier"],[data-testid="tt-mirrored"],[data-testid="tt-corrupted"],[data-testid="tt-sanctified"]') ||
+          row.querySelector('[data-disabled-mod="true"],[data-testid="mod-line-toggle"][aria-checked="false"]')) continue;
+      // The whole row also contains the Δ inspect button, Alt roll ranges, and
+      // calculation notices. Only the item's displayed roll belongs in Trade.
+      const label=(row.querySelector('.se-mod-inspectable-text,[data-testid="mod-line-toggle"]')||row).cloneNode(true);
+      label.querySelectorAll('button,.tt-mod-range,.tt-alt-only,[aria-hidden="true"],[data-testid="unsupported-calculation-indicator"],[data-testid="allocation-limit-rule"],[data-testid="ptr-line-note"]').forEach(el=>el.remove());
+      const text=label.textContent.trim();
+      if (!text || text.length>300) continue;
+      const ink=row.style.color;
+      let kind='explicit';
+      if (game==='poe2' && /^Grants Skill: Level \d+ /i.test(text)) kind='skill';
+      else if (row.closest('[data-mod-state="desecrated"],[data-desecrated="true"]')) kind='desecrated';
+      else if (ink.includes('--mod-fractured')) kind='fractured';
+      else if (row.closest(implicit)) kind='implicit';
+      else if (game==='poe2' && !row.closest(explicit) && ink.includes('--mod-crafted')) kind=/^Allocates /i.test(text)?'enchant':'rune';
+      else if (ink.includes('--mod-crafted')) kind='crafted';
+      else if (game==='poe1' && row.parentElement?.classList.contains('tt-body')) kind='implicit';
+      lines.push([kind,text]);
+      if (lines.length===96) break;
+    }
+    return lines;
+  }
+
+  // The compact planner catalogue omits some searchable modifiers, including
+  // bonded augments and granted skills. Keep their typed signatures for lookup.
+  function tradeStats(mods,lines,unmatched=[],itemClass='') {
+    const key=text=>text.toLowerCase().replace(/\\n/g,' ').replace(/[+]?\d+(?:\.\d+)?/g,'#').replace(/\+#/g,'#').replace(/\s+/g,' ').trim();
+    const classes=itemClass==='Jewel'?['AnyJewel','BaseJewel','Jewel']:[itemClass];
+    const index=new Map(), byClass=new Map();
+    const add=(map,label,id)=>{
+      if (!map.has(label)) map.set(label,id);
+      else if (map.get(label)!==id) map.set(label,null);
+    };
     for (const mod of mods || []) {
-      if (typeof mod?.t!=='string' || !/^(explicit|implicit)\.[a-z0-9_]+$/.test(mod.id)) continue;
-      const label=mod.id.split('.')[0]+' '+key(mod.t);
-      if (!index.has(label)) index.set(label,mod.id);
-      else if (index.get(label)!==mod.id) index.set(label,null);
+      const text=mod?.t??mod?.text;
+      if (typeof text!=='string' || mod.option || !/^(explicit|implicit|rune|skill|enchant|crafted|fractured|desecrated)\.[a-z0-9_]+(?:\|[0-9]{1,10})?$/.test(mod.id)) continue;
+      const label=mod.id.split('.')[0]+' '+key(text);
+      add(index,label,mod.id);
+      if (classes.some(kind=>Object.hasOwn(mod.c||{},kind))) add(byClass,label,mod.id);
     }
     const stats=new Map();
     for (const [kind,line] of lines) {
-      const id=index.get(kind+' '+key(line));
-      if (!id || stats.has(id)) continue;
+      let template=key(line), reduced=false;
+      if (itemClass==='Flask' && template==='#% increased charges') template='#% increased maximum charges';
+      if (itemClass==='Flask' && template==='#% reduced charges per use') {
+        template='#% increased charges per use';reduced=true;
+      }
+      if (itemClass==='Charm') template=template.replace('gain a charges when','gain a charge when');
+      if (template==='has # charm slots') template='has # charm slot';
+      const label=kind+' '+template, id=byClass.has(label)?byClass.get(label):index.get(label);
       const numbers=line.match(/[+-]?\d+(?:\.\d+)?/g)||[];
       const min=numbers.length===1?Number(numbers[0]):0;
-      stats.set(id,min>0 && min<=100000 ? {id,value:{min}} : {id});
+      const roll=min>0 && min<=100000 ? {value:reduced?{max:-min}:{min}} : {};
+      if (!id) { unmatched.push({kind,template,...roll});continue; }
+      if (stats.has(id)) continue;
+      stats.set(id,{id,...roll});
       if (stats.size===12) break;
     }
     return [...stats.values()];
@@ -958,8 +1003,43 @@
     },options);
   }
 
+  // The Nostalgia toolbar exposes the loaded release. Desk can identify the
+  // loaded Next.js build even when a newer release has already been published.
+  async function bugReportVersions(win) {
+    const doc=win.document;
+    const token=value=>typeof value==='string' && /^(?:dev|(?:[0-9a-f]{7,40}|v?\d+\.\d+\.\d+)(?:[-+][A-Za-z0-9.-]{1,24})?)$/i.test(value) ? value : undefined;
+    const versionLabel=doc.querySelector('[data-testid="pob-version"]')?.textContent || '';
+    const solved_version=token(doc.querySelector('meta[name="se-version"]')?.content) ||
+      token(versionLabel.trim().split(/[\s:：]+/).pop());
+    const result={};
+    if (solved_version) { result.solved_version=solved_version; return result; }
+    // Only extract the root document's build ID. No route, model or account
+    // fields from the hydration data belong in a public report.
+    for (const script of doc.querySelectorAll('script:not([src])')) {
+      const text=script.textContent;
+      if (!text?.startsWith('self.__next_f.push([1,') || !text.includes('0:{')) continue;
+      try {
+        const frame=JSON.parse(text.slice(text.indexOf('(')+1,text.lastIndexOf(')')))[1];
+        const root=frame.split('\n').find(row=>row.startsWith('0:{'));
+        const id=root && JSON.parse(root.slice(2)).b;
+        if (typeof id==='string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id)) result.web_build=id;
+      } catch {}
+      if (result.web_build) break;
+    }
+    const controller=new AbortController();
+    const timeout=win.setTimeout(()=>controller.abort(),1500);
+    try {
+      const response=await win.fetch('/version.json',{signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store'});
+      if (response.ok) {
+        const published=token((await response.json()).version);
+        if (published) result.published_version=published;
+      }
+    } catch {} finally { win.clearTimeout(timeout); }
+    return result;
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = {createOverlayText,readSelection,nativeGemCatalogue,loadNativeGemCatalogue,readHighlightColors,panelOpacity,adjustPanelOpacity,tradeStats,tradeLeague,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags,listenForPanEdges};
+    module.exports = {bugReportVersions,createOverlayText,readSelection,nativeGemCatalogue,loadNativeGemCatalogue,readHighlightColors,panelOpacity,adjustPanelOpacity,tradeStats,tradeLeague,clipRect,normalizeMarkers,normalizePlanTargets,nearestPlanTarget,subtractRects,extractNodePowerPixels,normalizeAscendancyGuide,listenForReleases,listenForTreeDrags,listenForPanEdges};
   }
 
   // This script is installed at document-start, including before app
@@ -3071,7 +3151,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     bind(button,'title','Open the OverExile bug-report form in your browser');
     button.addEventListener('click',event=>{
       event.stopPropagation();
-      if (event.isTrusted && visible(button,[win.innerWidth,win.innerHeight],true)) post({type:'report-bug'});
+      if (!event.isTrusted || button.disabled || !visible(button,[win.innerWidth,win.innerHeight],true)) return;
+      button.disabled=true;
+      bugReportVersions(win).catch(()=>({})).then(versions=>post({type:'report-bug',...versions}))
+        .finally(()=>{button.disabled=false;});
     });
     return button;
   }
@@ -4415,6 +4498,72 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     }
   }
 
+  // Items in different loadouts can share a name. Use the inspector's stash
+  // ID or the item ID attached to its equipped slot before reading a recipe.
+  function inspectedItemSource(card,title) {
+    const action=card.querySelector('[data-testid^="items-text-stash-delete-"],[data-testid^="items-text-unequip-"]')?.dataset.testid||'';
+    const slot=action.match(/^items-text-unequip-(.+)$/)?.[1];
+    let id=Number(action.match(/^items-text-stash-delete-(\d+)$/)?.[1]);
+    if (slot) {
+      const equipped=doc.querySelector('[data-item-id][data-drop-slot="'+win.CSS.escape(slot)+'"]');
+      id=Number(equipped?.dataset.itemId);
+      if (!id) {
+        const linked=doc.querySelectorAll('[data-testid^="items-text-stash-slot-"][data-same-item="true"]');
+        if (linked.length===1) id=Number(linked[0].dataset.testid.match(/^items-text-stash-slot-(\d+)$/)?.[1]);
+      }
+    }
+    if (!Number.isSafeInteger(id)||id<1) return [];
+    const prefix=realmPrefix(win.location.pathname,'poe2');
+    const tab=win.sessionStorage,store=tab.getItem(prefix+'model_v1')!==null?tab:storage();
+    const model=parseModel(store?.getItem(prefix+'model_v1')),display=parseDisplay(store?.getItem(prefix+'display_v1'));
+    if (!matchesCalculation('poe2',model,display)) return [];
+    const items=model.meta?.meta?.poe2_items;
+    if (!Array.isArray(items)) return [];
+    const raw=items.find(row=>row?.[0]===id)?.[1];
+    if (typeof raw!=='string'||raw.length>32768) return [];
+    const rows=raw.split(/\r?\n/);
+    return rows[1]===title?rows.slice(0,128):[];
+  }
+
+  async function storedTradeLines(source,category) {
+    const recipe=category==='Jewel'&&source.includes('Crafted: true')?source.flatMap(line=>{
+      const match=/^(?:Prefix|Suffix):\s*(?:\{[^}]*\})*([A-Za-z0-9_]+)\s*$/.exec(line);
+      return match && match[1]!=='None'?[match[1]]:[];
+    }):[];
+    const runes=source.flatMap(line=>/^Rune(?: ID)?: (.+)$/.exec(line)?.slice(1)||[]);
+    const result=[];
+    if (recipe.length) {
+      const mods=await tradeCatalogue('/poe2-data/client-data/mods-jewel.json');
+      for (const affix of recipe) {
+        const entry=Array.isArray(mods)&&mods.find(m=>m.id===affix);
+        if (!entry?.stat_lines?.length) throw Error('Could not load the selected jewel modifiers. Please retry.');
+        for (const line of entry.stat_lines) result.push(['explicit',line.replace(/\(-?\d+(?:\.\d+)?\s*-\s*-?\d+(?:\.\d+)?\)/g,'#')]);
+      }
+    }
+    if (runes.length) {
+      const augments=await tradeCatalogue('/poe2-data/client-data/augments.json');
+      if (!Array.isArray(augments)) throw Error('Could not load socketed augment modifiers. Please retry.');
+      const slot=category.toLowerCase(), slots=[slot];
+      if (['gloves','boots','helmet','armour','shield'].includes(slot)) {
+        if (slot==='armour') slots.unshift('body armour');
+        slots.push('armour');
+      } else if (['wand','staff'].includes(slot)) slots.push('wand or staff');
+      else if (['axe','bow','claw','crossbow','dagger','flail','mace','quarterstaff','spear','sword'].includes(slot)) slots.push('martial weapon');
+      slots.push('all');
+      const key=s=>s.toLowerCase().replace(/['’]/g,'');
+      const seen=new Set();
+      for (const rune of runes) {
+        const entries=augments.filter(m=>m?.id===rune||(typeof m?.name==='string'&&key(m.name)===key(rune)));
+        const match=slots.map(s=>entries.find(m=>m.slot===s)).find(Boolean);
+        if (!match?.lines?.length) throw Error('Could not match a socketed augment to this item.');
+        if (seen.has(match.id)) continue;
+        seen.add(match.id);
+        for (const line of match.lines) result.push(['rune',line]);
+      }
+    }
+    return result;
+  }
+
   async function searchItemTrade(event) {
     if (!event.isTrusted || !liveRoute()) return;
     const button=event.currentTarget,card=button.closest('[data-testid="inspector-item"]');
@@ -4423,9 +4572,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (!title || tradeButton) return;
     const game=selectedGame, id=tradeRequest=tradeRequest%0xffffffff+1;
     tradeButton=button;button.disabled=true;bind(button,'textContent','Opening…');
-    const lines=[...frame.querySelectorAll('.tt-explicit-lines .tt-line, [data-testid="tt-explicit-lines"] .tt-line, .tt-implicit-group .tt-line')]
-      .filter(line=>line.dataset.testid!=='tt-affix-tier'&&!line.closest('[data-disabled-mod="true"]'))
-      .slice(0,96).map(el=>[el.closest('.tt-implicit-group')?'implicit':'explicit',el.textContent.trim()]);
+    const lines=itemTradeLines(frame,game);
     const rarity=frame.dataset.rarity==='relic'?'uniquefoil':frame.dataset.rarity;
     const unique=rarity==='unique'||rarity==='uniquefoil';
     let base=boundedText(frame.querySelector('.tt-subtitle')?.textContent,160);
@@ -4433,8 +4580,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const league=tradeLeague(storage(),game,select?.value);
     try {
       if (!['normal','magic','rare','unique','uniquefoil'].includes(rarity)) throw Error('Trade does not support this item rarity.');
+      const category=frame.querySelector('[data-testid="tooltip-item-class"]')?.textContent.split(':')[0].trim().split(/\s+/).pop()||'';
+      if (game==='poe2'&&!lines.length) lines.push(...await storedTradeLines(inspectedItemSource(card,title),category));
       const [catalog,bases]=await Promise.all([
-        unique||!lines.length?null:tradeCatalogue('/client-data/trade-query-mods-'+game+'.json'),
+        !lines.length?null:tradeCatalogue(game==='poe1'?'/client-data/trade-stats-poe1.json':'/client-data/trade-query-mods-poe2.json'),
         !base&&rarity==='magic'?tradeCatalogue((game==='poe2'?'/poe2-data':'')+'/client-data/base-items.json'):null
       ]);
       if (!base&&rarity==='magic') {
@@ -4444,7 +4593,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         if (!base) throw Error('Could not identify the base type of this magic item.');
       }
       if (game!==selectedGame || !button.isConnected) { tradeFinished(id,null);return; }
-      const item={base:base||(!unique?title:''),name:unique?title:null,rarity,league,stats:tradeStats(catalog?.mods,lines)};
+      const unmatched=[], stats=tradeStats(catalog?.entries??catalog?.mods,lines,unmatched,category);
+      const item={base:base||(!unique?title:''),name:unique?title:null,rarity,league,stats,unmatched};
       tradeTimeout=win.setTimeout(()=>tradeFinished(id,'Trade took too long to open. Try again.'),45000);
       if (!post({type:'item-trade',request:id,game,item})) throw Error('Could not reach OverExile. Try again.');
     } catch (error) { tradeFinished(id,error.message||'Could not open trade.'); }

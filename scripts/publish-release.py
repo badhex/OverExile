@@ -192,12 +192,12 @@ def publish(api: GitHub, args) -> None:
 
 {changes}OverExile brings the Solved Exile planner into Path of Exile 1 and 2. It uses rendered game pixels and public passive tree data.
 
-The archives include the managed updater and system tray controls. Installations without the updater require a manual upgrade. Automatic update checks require access to a public GitHub release.
+The archives include the managed updater and system tray controls. Installations without the updater require a manual upgrade. The portable updater checks GitHub Releases. The Flatpak checks its signed update repository.
 
 ### Native builds
 
 - **Linux x86-64** (Ubuntu 26.04-compatible): KDE Wayland native Qt helper plus GTK/X11 adapter. Linux/KDE is the locally exercised gameplay environment.
-- **Linux Flatpak (x86-64)** uses the GTK overlay for X11 and XWayland. Install the download with `flatpak install --user ./{flatpak_name(args.tag)}` and launch OverExile from your application menu. Install a newer bundle the same way to update.
+- **Linux Flatpak (x86-64)** uses the GTK overlay for X11 and XWayland. Install the download with `flatpak install --user ./{flatpak_name(args.tag)}` and launch OverExile from your application menu. Fresh installations receive signed Flatpak updates. For a 0.5.7 or 0.5.8 installation, follow the [one-time migration](https://github.com/badhex/OverExile/blob/main/docs/user-guide.md#linux-flatpak).
 - **Windows x86-64**: native Windows runner build and automated tests; WebView2 runtime required.
 - **macOS arm64 / x86-64**: separate native-runner builds and tests in ad hoc-signed `.app` bundles for macOS 15+. Not notarized.
 

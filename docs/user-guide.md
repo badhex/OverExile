@@ -41,13 +41,22 @@ From its download directory, use the filename for your version. The installer ca
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-flatpak install --user ./overexile-v0.5.8-linux-x86_64.flatpak
+flatpak install --user ./overexile-v0.5.9-linux-x86_64.flatpak
 flatpak run io.github.badhex.OverExile
 ```
 
 Use a windowed or borderless X11 or Proton/XWayland game. The Flatpak uses GTK for the overlay, including on KDE. The Linux tarball includes the native KDE Wayland helper for fullscreen stacking. On GNOME, a StatusNotifierItem tray extension makes the tray menu visible.
 
-The Flatpak keeps its own planner profile in `~/.var/app/io.github.badhex.OverExile/data/overexile`. To upgrade, quit OverExile and install the new bundle with the same command. The tray’s **Open release page** takes you to the downloads.
+From 0.5.9, a fresh release bundle registers the signed OverExile update source. Automatic updates check at startup and every six hours. Flatpak may ask permission to install the first update. The tray and **↻ Reload OverExile** can switch to the new version once Flatpak verifies and installs it. You can also update through your desktop software manager or run `flatpak update io.github.badhex.OverExile`.
+
+If you installed a 0.5.7 or 0.5.8 bundle, quit OverExile and switch its update source once, after 0.5.9 is released. For a per-user installation, run the following commands. Use `--system` in both commands for a system installation. Your planner profile stays in `~/.var/app/io.github.badhex.OverExile/data/overexile`.
+
+```sh
+flatpak remote-add --user --if-not-exists overexile https://badhex.github.io/OverExile/flatpak/overexile.flatpakrepo
+flatpak install --user --reinstall overexile io.github.badhex.OverExile
+```
+
+If a future release requests additional sandbox permissions, use your software manager or `flatpak update` to review them. [Flatpak update portal](https://github.com/flatpak/flatpak/blob/main/data/org.freedesktop.portal.Flatpak.xml)
 
 The sandbox can read PoE1 settings and write PoE2 guides in the standard Documents and Steam/Proton game-settings directories. For a custom Steam library or Wine prefix, grant the specific game settings directory. In the example below, replace the path with the existing directory on your machine.
 
@@ -87,7 +96,9 @@ OverExile reads your Inventory and Skills bindings from the active keyboard sche
 
 Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
 
-Select an item and use **Trade** beside **Copy** to search in-person and instant-buyout listings on the official website. Unique items use their name and base. Other items use their base, rarity, and matching affixes from Solved Exile’s catalogue. **Trade → Search options → League** controls the destination for each game. With no league selected, OverExile looks up the current softcore trade league on poe.ninja.
+Select an item and use **Trade** beside **Copy** to search in-person and instant-buyout listings on the official website. The search uses the selected item's base, rarity, and enabled modifiers. A unique item also includes its name. A single positive roll becomes the minimum. Reduced flask charges per use sets a maximum on the trade site's signed value. Damage ranges and unrolled jewel recipe affixes are searched by presence. In PoE2, the search also includes anoints, equipped augment effects, granted skills, and individual Mage’s Legacies. Gear with no declared affixes or augments searches by base and rarity, plus its name if unique.
+
+**Trade → Search options → League** controls the destination for each game. With no league selected, OverExile looks up the current softcore trade league on poe.ninja.
 
 The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.
 
@@ -101,7 +112,7 @@ In PoE2, open **Passive Skills** and use the **Build Planner** button at the upp
 
 PoE2 saves each character’s guide choice on exit. Leave OverExile running in the tray, or start it before the game. Once its guide exists, OverExile sets **Active Build** for the next launch if exactly one character has a saved guide entry. For a new character or a profile with several entries, launch OverExile with `--guide-character "CharacterName"`. This targets that character and preserves the others. The in-game picker applies a choice immediately during a session.
 
-To show the remaining branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. This is off by default. OverExile checks the tree visible in the game, including when a saved build uses an older layout. A cyan outline around an upcoming path does not count as a spent point. Each remaining branch keeps its first connection to the allocated tree. Between unfinished branches in the same weapon set, PoE2 draws the already-lit connections between spent nodes. The guide keeps the endpoints of any span whose connection OverExile has yet to confirm is lit. When you restart OverExile or reopen the tree, it keeps the matching filtered game guide until a registered view can update it. Changing builds or disabling the filter updates the guide immediately. It keeps previously confirmed spent nodes when the new view matches, and checks unfinished branches again. For an older build, a confirmed game layout supplies the connections and available passives. Solved Exile keeps the full tree.
+To show the remaining branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. This is off by default. OverExile checks the tree visible in the game, including when a saved build uses an older layout. For points spent on Weapon Set I or II, OverExile checks the node artwork and its connections on both Passive Skills and Refund Passives. Planned nodes can also have a colored outline. Each remaining branch keeps its first connection to the allocated tree. Between unfinished branches in the same weapon set, PoE2 draws the already-lit connections between spent nodes. The guide keeps the endpoints of any span whose connection OverExile has yet to confirm is lit. When you restart OverExile or reopen the tree, it keeps the matching filtered game guide until a registered view can update it. Changing builds or disabling the filter updates the guide immediately. It keeps previously confirmed spent nodes when the new view matches, and checks unfinished branches again. For an older build, a confirmed game layout supplies the connections and available passives. Solved Exile keeps the full tree.
 
 | Default highlight | Meaning |
 | --- | --- |
@@ -200,7 +211,7 @@ The tray icon remains available when the game or tree is closed. On macOS it app
 | --- | --- |
 | Show / resume | Restore a collapsed or paused overlay. Normal tree visibility checks still apply. |
 | Pause overlay | Hide the panels and highlights until you resume them, even if you reopen the tree or install an update. |
-| Check for updates | Check GitHub for a release for your platform. |
+| Check for updates | Check the Flatpak update source or GitHub Releases for your installation. |
 | Automatic updates | Enable or disable automatic checks and restarts. OverExile saves this setting. |
 | Install update and restart | Install the verified downloaded release. Unavailable during sign-in. |
 | Open release page | Open GitHub Releases. |
@@ -212,7 +223,7 @@ Version 0.2.0 is the first updater-enabled release. Upgrade older archives witho
 
 Managed installations check for newer stable releases at startup and every six hours by default. The updater verifies `SHA256SUMS` and GitHub's asset digest when available. It does not need a GitHub access token.
 
-The **↻ Reload OverExile** button sits beside the OverExile version. When a verified update is ready, the button shows an update indicator. Its tooltip names the new version. Select it to install that version and reopen your planner with the same profile. With no update ready, it reopens the current installation. If the planner asks about unsaved edits, **Stay** keeps your work open and the update ready. **Leave** continues the restart.
+The **↻ Reload OverExile** button sits beside the OverExile version. When a verified update is ready, the button shows an update indicator. Its tooltip names the new version. Select it to install that version and reopen your planner with the same profile. A regular Reload reopens the current installation. In a Flatpak it also picks up updates already installed by the desktop software manager. If the planner asks about unsaved edits, **Stay** keeps your work open and the update ready. **Leave** continues the restart.
 
 Automatic restarts wait until the overlay is idle and the planner has finished saving. You can also install a ready update from the tray. The standalone planner waits for you to request a restart.
 
@@ -263,4 +274,4 @@ Use `./overexile --help` on Linux, `overexile.exe --help` on Windows, or the exe
 
 On macOS, detecting in-game releases and wheel turns requires Input Monitoring permission for OverExile.
 
-When you report a problem, include the app version, platform, game patch, and reproduction steps. Remove private build data and account information from any screenshots or logs.
+The bug button opens an editable GitHub draft. It includes OverExile’s version, the available Solved Exile version identifiers, platform, rendering backend, game and realm, overlay mode, and planner viewport. When the site shows separate loaded and published versions, the report labels each one. Add the game patch and steps to reproduce before submitting. You choose which screenshots or logs to attach.
