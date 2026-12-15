@@ -709,7 +709,9 @@ def planner_windows():
                   Math.round(thumb.getBoundingClientRect().left-track.getBoundingClientRect().left)];
         })()""".replace('SELECTOR',json.dumps(selector)))
     tree_switch='[data-overexile-mode-switch]'
-    site_switch='[data-testid="config-show-all-toggle"]'
+    # Compare against the site's shared switch without rendering thousands of
+    # unrelated Config preview rows in the software-rendered test compositor.
+    site_switch='[data-testid="config-changed-toggle"]'
     game_switch=wait_until(lambda:switch_appearance(tree_switch),'Missing Game tree switch glyph')
     assert evaluate("""(() => {
       const controls=document.querySelectorAll('[data-overexile-mode-switch]');
@@ -958,7 +960,9 @@ def planner_windows():
     assert library_locked()
     control('builds-import')
     for action in ('folder-import-choose', 'folder-import-files'):
-        if not rect(testid(action)):
+        folder_toggle = testid('folder-import-toggle')
+        wait_until(lambda: rect(folder_toggle), 'Missing folder import section')
+        if evaluate("document.querySelector(" + json.dumps(folder_toggle) + ").getAttribute('aria-expanded')") == 'false':
             control('folder-import-toggle')
         control(action)
         wait_until(lambda: native_dialog_active or rect(testid('signin-poe')),

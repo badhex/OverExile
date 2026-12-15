@@ -22,6 +22,7 @@ pub mod guides;
 pub mod mobalytics;
 pub mod native_selection;
 mod poe1_tree;
+mod search;
 pub mod trade;
 pub use browser_bundle::import_browser_bundle;
 
@@ -322,6 +323,22 @@ struct ExportNode {
     connections: Vec<ExportConnection>,
 }
 
+impl ExportNode {
+    fn search_kind(&self) -> &'static str {
+        if self.is_keystone {
+            "keystone"
+        } else if self.is_notable {
+            "notable"
+        } else if self.is_jewel_socket {
+            "jewel socket"
+        } else if self.is_mastery {
+            "mastery"
+        } else {
+            ""
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ExportNodeId {
@@ -424,6 +441,11 @@ impl TreeGraph {
                 continue;
             }
             let id: u32 = key.parse().context("Invalid numeric passive tree key")?;
+            let search_text = search::node_text(
+                node.name.as_deref().unwrap_or_default(),
+                node.stats.as_deref().unwrap_or_default(),
+                node.search_kind(),
+            );
             ensure!(
                 node.skill.is_none_or(|skill| skill == id),
                 "Conflicting passive node number"
@@ -464,12 +486,7 @@ impl TreeGraph {
                     passive_id,
                     x,
                     y,
-                    search_text: format!(
-                        "{} {}",
-                        node.name.as_deref().unwrap_or_default(),
-                        node.stats.as_deref().unwrap_or_default().join(" ")
-                    )
-                    .to_lowercase(),
+                    search_text,
                     name: node.name.context("Missing passive node name")?,
                     ascendancy: node.ascendancy_id.filter(|id| !id.is_empty()),
                     neighbors: Vec::new(),
@@ -664,12 +681,15 @@ impl TreeGraph {
                             slot,
                             passive_id: passive_id.clone(),
                             name: name.clone(),
-                            search_text: format!(
-                                "{} {}",
+                            search_text: search::node_text(
                                 name,
-                                replacement.stats.as_deref().unwrap_or_default().join(" ")
-                            )
-                            .to_lowercase(),
+                                replacement.stats.as_deref().unwrap_or_default(),
+                                if replacement.is_notable.unwrap_or(base.is_notable) {
+                                    "notable"
+                                } else {
+                                    ""
+                                },
+                            ),
                             class: class_index,
                             ascendancy: branch.map(str::to_owned),
                             is_notable: replacement.is_notable,
@@ -751,27 +771,25 @@ impl TreeGraph {
     /// planned class/branch, or only base skills if the class is unknown.
     /// A class replacement supersedes the base node's name and stats.
     pub fn search_nodes_for_plan(&self, query: &str, context: Option<&PlannedContext>) -> Vec<u32> {
-        if query.len() > 256 || query.trim().chars().count() < 2 {
+        let Some(query) = search::NodeQuery::parse(query) else {
             return Vec::new();
-        }
-        let q = query.to_lowercase();
-        let terms: Vec<_> = q.split_whitespace().take(12).collect();
+        };
         let replacements = context
             .map(|c| self.effective_replacements(c))
             .unwrap_or_default();
-        let mut matches: Vec<_> = self
-            .nodes
-            .values()
-            .filter(|n| n.is_playable())
-            .filter_map(|n| {
-                let (id, text) = replacements
-                    .get(&n.id)
-                    .map_or((n.id, n.search_text.as_str()), |(id, r)| {
-                        (*id, r.search_text.as_str())
-                    });
-                terms.iter().all(|term| text.contains(term)).then_some(id)
-            })
-            .collect();
+        let mut matches = Vec::new();
+        for node in self.nodes.values().filter(|n| n.is_playable()) {
+            let (id, text) = replacements
+                .get(&node.id)
+                .map_or((node.id, node.search_text.as_str()), |(id, replacement)| {
+                    (*id, replacement.search_text.as_str())
+                });
+            match query.matches(id, text) {
+                Some(true) => matches.push(id),
+                Some(false) => (),
+                None => return Vec::new(),
+            }
+        }
         matches.sort_unstable();
         matches
     }
@@ -2881,6 +2899,33 @@ mod tests {
         assert_eq!(graph.search_nodes("increased mana"), vec![10]);
         assert_eq!(graph.search_nodes("melee damage"), vec![11]);
         assert!(graph.search_nodes("x").is_empty());
+    }
+
+    #[test]
+    fn game_tree_search_follows_planner_expressions_and_exact_node_ids() {
+        let mut data: Value = serde_json::from_str(&graph_json()).unwrap();
+        data["nodes"]["10"]["stats"] = json!(["+15% increased Mana", "Gain Fire Damage"]);
+        let graph = TreeGraph::from_json(&data.to_string()).unwrap();
+        for (query, expected) in [
+            ("strength|melee", vec![10, 11]),
+            ("strength | melee !mana", vec![11]),
+            ("\"Melee Damage\"", vec![11]),
+            ("\"increased damage\"", vec![]),
+            (r"^\d+.*mana$", vec![10]),
+            ("damage !fire", vec![11]),
+            ("gain/mana", vec![10]),
+            ("(?=melee)melee", vec![11]),
+            ("#11", vec![11]),
+            ("11", vec![11]),
+            ("#110", vec![]),
+            ("+15%", vec![10]),
+            ("[fire", vec![]),
+            (".*", vec![]),
+            ("(ma+)+", vec![]),
+            ("melee|", vec![11]),
+        ] {
+            assert_eq!(graph.search_nodes(query), expected, "{query}");
+        }
     }
 
     #[test]
