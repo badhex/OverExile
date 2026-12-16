@@ -432,7 +432,8 @@ fn start_target_monitor(
     });
     monitor
 }
-// Configure the hidden browser at the game's real size before the first capture.
+// Game window metadata is available for planner preload and character tracking
+// before the first input-triggered capture.
 fn preload_target(monitor: &TargetMonitor, game: Game) -> Option<GameTarget> {
     let state = monitor.lock().ok()?;
     if state.locked || state.observed_at.elapsed() >= Duration::from_millis(550) {
@@ -2449,7 +2450,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     }
                 }
                 if snapshot.is_some() && (options.planner_only || page_ready) {
-                    let present = frame.target.is_some();
+                    let present = game == Game::Poe2 && warm_target.is_some();
                     if character_game_present != Some(present) && view.evaluate_script(&format!("window.__overexile?.setCharacterGamePresent({present})")).is_ok() {
                         character_game_present = Some(present);
                     }

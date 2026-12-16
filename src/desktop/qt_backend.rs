@@ -966,7 +966,7 @@ pub(super) fn run(
             search_hotkey_enabled = wanted_hotkey;
         }
         if ready && !authenticating && !native_dialog && snapshot.is_some() {
-            let present = frame.target.is_some();
+            let present = game == Game::Poe2 && warm_target.is_some();
             if character_game_present != Some(present) {
                 helper.script(format!("window.__overexile?.setCharacterGamePresent({present})"))?;
                 character_game_present = Some(present);
