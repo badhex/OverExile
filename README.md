@@ -16,10 +16,10 @@ OverExile selects the Solved Exile planner and build Library for the active game
 
 ## Features
 
+- **[Compare your current PoE2 character](#current-character-comparison)** with a guide in the **Skill DPS** panel. See the difference for each stat and hover over a value to inspect the calculation.
 - Use Solved Exile’s calculations, build selector, inspector, history, notes, items, and skills. In PoE2, OverExile automatically writes your active guide to `OverExile.build` for the in-game Build Planner.
 - Open the **[Items overlay](#items-overlay)** or **[Skills overlay](#skills-overlay)** with one click to see your build’s gear or gems beside your in-game inventory or skills. PoE2 uses the same `.build` file to suggest skill and support gems in **Gemcutting**.
 - Select **Trade** on an item in your build guide to search for it on the official trade site.
-- In PoE2, compare the active character on your linked account with any guide. **Current** shows the difference in the Skill DPS panel. The character snapshot appears under its own name in **My builds** on this device.
 - **Actual allocation** shows verified off-build allocations in red.
 - Use the **Game tree** switch to move between editing your build in the planner and viewing your character’s **Actual allocation** in game.
 - See Solved Exile’s **Node power** for **DPS**, **Defence**, or **Both**, along with node search highlights, directly on your passive tree.
@@ -29,6 +29,16 @@ OverExile selects the Solved Exile planner and build Library for the active game
 OverExile uses rendered game pixels and public tree data. It does not read game memory, inject code into the game, or automate gameplay.
 
 ## In action
+
+### Current character comparison
+
+Connect your Path of Exile account under **Builds → Import**. Open the PoE2 passive tree and select a guide. The **Current** column shows how far your active character is above or below the guide for the selected skill and weapon set.
+
+![OverExile on the PoE2 passive tree. The Thrashing Vines guide shows 32,663 Skill DPS and the Current column shows −22,261.](docs/screenshots/overexile-current-character.png)
+
+In this example, the guide deals **32,663 DPS**. The red **−22,261** means the character deals **10,402 DPS**. Hover over a cell to see the character’s total and available calculation steps. Click to keep the details open.
+
+OverExile saves the character separately in **My builds → This device**. To refresh it or adjust tracking, open **Settings → OverExile → Current character**. [How the comparison works](docs/user-guide.md#compare-your-poe2-character-with-a-guide)
 
 ### Passive tree
 
@@ -41,7 +51,6 @@ OverExile can select its guide for your next PoE2 launch. It uses the sole chara
 Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
 
 Expand your character’s ascendancy wheel in **Game tree** to see the allocations OverExile can identify alongside your guide’s ascendancy. If several ascendancies share the wheel, select your character’s ascendancy on the comparison card. To hide it, turn off **Settings → OverExile → Show ascendancy card**.
-
 
 Enable **Settings → OverExile → Highlight planned passives in PoE2** to draw OverExile’s colored path alongside the in-game Build Planner. Choose its color under **Needs allocation**. The switch defaults to off.
 
