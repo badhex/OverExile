@@ -37,11 +37,13 @@ const characterProfiles = (() => {
     const definitions=load(440301), project=load(764763).T, select=load(789259).X;
     if (!Array.isArray(definitions.S) || !Array.isArray(definitions.B) ||
         typeof project!=='function' || typeof select!=='function') return null;
-    return {player:definitions.S,minion:definitions.B,headline(metrics,full) {
+    return {player:definitions.S,minion:definitions.B,dpsFormat:load(993889).R,dpsKeys:load(789259).R,headline(metrics,full) {
       if (!full && ![metrics.player,metrics.minion].some(actor=>Number.isFinite(actor?.CombinedDPS) || Number.isFinite(actor?.TotalDPS))) return null;
       const stats=project(metrics.player,metrics.minion);
       const hero=select(stats,full);
-      return hero.isFullDps===full && !hero.promoted ? hero : null;
+      if (hero.isFullDps!==full || hero.promoted) return null;
+      const playerDps=stats.selected_combined_dps??stats.selected_display_dps??stats.combined_dps??stats.total_dps??0;
+      return {...hero,actor:!full && playerDps<=0 && hero.value>0?'minion':'player'};
     }};
   }
 
@@ -170,14 +172,18 @@ const characterProfiles = (() => {
     return Object.fromEntries(Object.entries(outputs || {}).filter(([,v]) => Number.isFinite(v)));
   }
 
-  function resultStats(result) {
+  function resultSelection(result) {
     const main = result.main_skill;
     const effects = result.view?.active_effects || [];
     const selected = effects.find(e => e.group === main?.group && e.index === main?.active_index);
+    return {skill:selected?.granted_effect || '',group:main?.group,
+      part:main?.stat_set || 1, weapon:result.view?.weapon_set ?? (result.view?.second_weapon_set ? 2:1)};
+  }
+
+  function resultStats(result) {
     const player=numbers(result.outputs);
     if (typeof result.outputs?.SeMainSkillShowAverage==='boolean') player.SeMainSkillShowAverage=result.outputs.SeMainSkillShowAverage;
-    return {player, minion:numbers(result.minion), skill:selected?.granted_effect || '',group:main?.group,
-      part:main?.stat_set || 1, weapon:result.view?.weapon_set ?? (result.view?.second_weapon_set ? 2:1)};
+    return {player,minion:numbers(result.minion),...resultSelection(result)};
   }
 
   async function snapshot(win, calculator, who, c, signal) {
@@ -214,16 +220,41 @@ const characterProfiles = (() => {
     const fx=matches[0];
     if (profile.base.skill===sel.skill && profile.base.part===sel.part && profile.base.weapon===sel.weapon &&
         profile.base.group===fx.group) return profile.base;
-    const xml = await unpack(win,profile.code);
+    return readCharacterSkill(win,calculator,profile,{...sel,group:fx.group},fx,signal,(_,result)=>resultStats(result));
+  }
+
+  async function readCharacterSkill(win, calculator, profile, sel, fx, signal, read) {
+    const xml=await unpack(win,profile.code);
     return calculator.run(signal, async send => {
-      const loaded=await send('loadXml',{xml});
-      const group=loaded.view?.groups?.find(g=>g.index===fx.group);
+      let result=await send('loadXml',{xml});
+      const group=result.view?.groups?.find(g=>g.index===sel.group);
       if (group?.['set'+sel.weapon]===false || group?.['valid'+sel.weapon]===false) return null;
-      const edits = [{op:'main_group',group:fx.group},{op:'main_active',group:fx.group,index:fx.index}];
-      if (loaded.view?.weapon_set!==sel.weapon) edits.unshift({op:'active_weapon_set',value:sel.weapon});
-      if (fx.part !== sel.part) edits.push({op:'stat_set',group:fx.group,gem:fx.gem,index:sel.part,granted_effect:sel.skill});
-      const result = resultStats(await send('apply',{edits}));
-      return result.skill===sel.skill && result.part===sel.part && result.weapon===sel.weapon ? result : null;
+      const matches=()=>{
+        const stats=resultSelection(result);
+        return stats.skill===sel.skill && stats.part===sel.part && stats.group===sel.group && stats.weapon===sel.weapon;
+      };
+      if (!matches()) {
+        if (!fx) return null;
+        const edits=[{op:'main_group',group:fx.group},{op:'main_active',group:fx.group,index:fx.index}];
+        if (result.view?.weapon_set!==sel.weapon) edits.unshift({op:'active_weapon_set',value:sel.weapon});
+        if (fx.part!==sel.part) edits.push({op:'stat_set',group:fx.group,gem:fx.gem,index:sel.part,granted_effect:sel.skill});
+        result=await send('apply',{edits});
+        if (!matches()) return null;
+      }
+      return read(send,result,xml);
+    });
+  }
+
+  async function breakdowns(win, calculator, profile, stats, signal, sheet) {
+    const fx=profile.effects.find(e=>e.skill===stats.skill && e.group===stats.group);
+    if (!fx && stats!==profile.base) return null;
+    sheet ??= await characterTooltip.sheet(await modules(win));
+    signal.throwIfAborted();
+    return readCharacterSkill(win,calculator,profile,stats,fx,signal,async (send,result,xml)=>{
+      const req={mode:'EFFECTIVE',group:stats.group,active:result.main_skill?.active_index,stat_set:stats.part,queries:sheet.queries};
+      const raw=await send('calcs',{req});
+      if (!raw.ok || (stats.skill && (raw.skill?.effect!==stats.skill || raw.group!==stats.group || raw.skill.stat_set!==stats.part))) return null;
+      return sheet.decode(raw,result,xml);
     });
   }
 
@@ -310,6 +341,6 @@ const characterProfiles = (() => {
     return plan.id;
   }
 
-  return {roster,character,engine,snapshot,selection,compareSkill,presentation,merge,save,failure};
+  return {roster,character,engine,snapshot,selection,compareSkill,breakdowns,presentation,modules,merge,save,failure};
 })();
 if (typeof module === 'object' && module.exports) module.exports = characterProfiles;

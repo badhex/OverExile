@@ -3908,6 +3908,36 @@ window.actionResult='waiting';
 })().catch(e=>window.actionResult=e.message);
 """,current_toggle_works,300))
 
+checks.insert(3,("Current tooltips keep snapshot totals and ignore late breakdowns after a selection or dismissal", """
+window.actionResult='waiting';
+(async()=>{
+  const host=document.createElement('div'), first=document.createElement('span'), second=document.createElement('span');
+  host.style.cssText='position:fixed;top:50px;left:40px';host.append(first,second);document.body.append(host);
+  first.textContent='+2';second.dataset.overexileCurrentCell='row';second.style.minWidth='20px';
+  let resolveFirst;
+  const renderer={styles:{},tr:s=>s,createRoot:el=>({render:v=>el.textContent=v,unmount:()=>el.replaceChildren()}),
+    content:(spec,sheet)=>({body:sheet?.detail})};
+  const tips=window.fixtureCharacterTooltip(window,{t:s=>s},async()=>renderer);
+  const spec={actor:'player',source:{},keys:['Str'],label:'Strength',value:9,display:'9'};
+  const card=()=>document.querySelector('[data-overexile-current-tip]'), tick=()=>new Promise(r=>setTimeout(r,0));
+  try {
+    tips.bind(first,spec,()=>new Promise(r=>resolveFirst=r),'Ranger');
+    tips.bind(second,{...spec,value:7,display:'7'},async()=>({detail:'Character gear'}),'Ranger');
+    first.click();await tick();
+    if (card()?.querySelector('[data-testid="stat-rollup-total"] > div')?.textContent!=='Strength9') throw Error('The pending tip must show the actual value');
+    first.click();second.focus();second.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await tick();
+    resolveFirst({detail:'Obsolete gear'});await tick();
+    if (second.textContent!=='' || !card()?.textContent.includes('Character gear') || card().textContent.includes('Obsolete')) throw Error('A stale read replaced an equal-value tooltip');
+    if (second.getAttribute('aria-describedby')!==card().id) throw Error('Missing keyboard description');
+    second.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    if (card() || second.hasAttribute('aria-describedby')) throw Error('Escape left the tooltip open');
+    second.click();await tick();tips.forget(second);
+    if (card() || second.hasAttribute('tabindex')) throw Error('A removed comparison is still interactive');
+    window.actionResult=true;
+  } finally {tips.close();host.remove()}
+})().catch(e=>window.actionResult=e.message);
+""",current_toggle_works,300))
+
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
     "solved_exile_poe2_builds_v1": [{"id":"b_fixture","name":"Fixture build","code":"SEB1:fixture"}],
@@ -3946,8 +3976,8 @@ manager.add_script(WebKit2.UserScript.new(
 manager.add_script(WebKit2.UserScript.new(
     "(()=>{const overlayLocales="+json.dumps(OVERLAY_LOCALES)+";\nconst guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+
     (companion/"device-library.js").read_text()+"\n"+
-    "\n".join(BRIDGE.with_name(name).read_text() for name in ("guide-tracking.js","character-profile.js","character-comparison.js","mobalytics.js"))+"\n"+
-    "window.fixtureCharacterComparison=createCharacterComparison;\n"+BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
+    "\n".join(BRIDGE.with_name(name).read_text() for name in ("guide-tracking.js","character-tooltip.js","character-profile.js","character-comparison.js","mobalytics.js"))+"\n"+
+    "window.fixtureCharacterComparison=createCharacterComparison;window.fixtureCharacterTooltip=characterTooltip.controller;\n"+BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))
 app.add(view)

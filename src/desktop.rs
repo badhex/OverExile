@@ -68,6 +68,8 @@ const PLANNER_BRIDGE: &str = concat!(
     "\n",
     include_str!("../browser-import/device-library.js"),
     "\n",
+    include_str!("../assets/character-tooltip.js"),
+    "\n",
     include_str!("../assets/character-profile.js"),
     "\n",
     include_str!("../assets/character-comparison.js"),

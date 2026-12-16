@@ -968,7 +968,9 @@ pub(super) fn run(
         if ready && !authenticating && !native_dialog && snapshot.is_some() {
             let present = game == Game::Poe2 && warm_target.is_some();
             if character_game_present != Some(present) {
-                helper.script(format!("window.__overexile?.setCharacterGamePresent({present})"))?;
+                helper.script(format!(
+                    "window.__overexile?.setCharacterGamePresent({present})"
+                ))?;
                 character_game_present = Some(present);
             }
             let offer = updates.toolbar_offer(activity);

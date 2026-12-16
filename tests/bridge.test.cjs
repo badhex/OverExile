@@ -13,7 +13,8 @@ const characters = require('../assets/character-profile.js');
 const {createCharacterComparison} = require('../assets/character-comparison.js');
 
 test('Current contains only signed differences in the units and precision shown by the planner', () => {
-  const {statDifference} = require('../assets/character-comparison.js');
+  const {currentStat} = require('../assets/character-comparison.js');
+  const statDifference=(...args)=>currentStat(...args)?.difference || '';
   const delta = (a,b,fmt,flags={}) => statDifference(a,b,{fmt,...flags},'en');
   assert.equal(delta(8650.2498,1469.1103,'.0f'),'+7,181');
   assert.equal(delta(2.88,2.35,'.0f%%',{pc:true}),'+53');
@@ -28,7 +29,8 @@ test('Current contains only signed differences in the units and precision shown 
 });
 
 test('Current reads the displayed stat and actor instead of the first breakdown alias', () => {
-  const {rowDifference} = require('../assets/character-comparison.js');
+  const {rowStat} = require('../assets/character-comparison.js');
+  const rowDifference=(...args)=>rowStat(...args)?.difference || '';
   const outputs={player:{AreaOfEffectRadius:28,AreaOfEffectRadiusMetres:2.8,MHAccuracy:17},minion:{MHAccuracy:20}};
   const row={actor:'player',key:'AreaOfEffectRadiusMetres',keys:['AreaOfEffectRadius'],value:3};
   assert.equal(rowDifference(row,{stat:row.key,fmt:'.1fm'},outputs,'en'),'-0.2');
@@ -55,6 +57,37 @@ test('character comparisons select and verify the guide weapon set in their priv
   assert.ok(calls.some(e=>e.op==='active_weapon_set' && e.value===2));
   assert.ok(calls.some(e=>e.op==='main_group' && e.group===2));
   assert.equal(await characters.compareSkill(globalThis,calc,{...profile,effects:[effect,{...effect,group:3}]},sel,new AbortController().signal),null);
+});
+
+test('Current tooltips keep the character total when the displayed difference is zero', () => {
+  const {currentStat} = require('../assets/character-comparison.js');
+  const result=currentStat(2.88,2.879,{fmt:'.0f%%',pc:true},'en');
+  assert.deepEqual(result,{value:2.88,display:'288%',difference:''});
+  assert.deepEqual(currentStat(1.28,1.1,{fmt:'+.1f%%',mod:true},'de'),
+    {value:1.28,display:'+28,0%',difference:'+18'});
+  assert.equal(currentStat(2.8,3,{fmt:'.1fm'},'en').display,'2.8m');
+  assert.equal(currentStat(0,12,{fmt:'d'},'en').display,'0');
+  assert.equal(currentStat(null,12,{fmt:'d'},'en'),null);
+});
+
+test('character breakdowns use the snapshot group, active effect, part and weapon for the private Calcs read', async () => {
+  const code=require('node:zlib').deflateSync('<PathOfBuilding2/>').toString('base64url');
+  const stats={skill:'Vines',group:2,part:2,weapon:2,player:{CombinedDPS:87}};
+  const effect={group:2,gem:1,index:3,skill:'Vines',part:1,weapons:[2]};
+  const profile={code,effects:[effect],base:{skill:'Spark',group:1,part:1,weapon:1}};
+  const calls=[], calc={run:async (_,task)=>task(async(op,data)=>{
+    calls.push([op,data]);
+    if (op==='loadXml') return {view:{weapon_set:1}};
+    if (op==='apply') return {main_skill:{group:2,active_index:3,stat_set:2},
+      view:{weapon_set:2,active_effects:[{group:2,index:3,granted_effect:'Vines'}]}};
+    return {ok:true,group:2,skill:{effect:'Vines',stat_set:2},outputs:{CombinedDPS:87}};
+  })};
+  const sheet={queries:[{names:['Damage']}],decode:async raw=>raw.outputs};
+  assert.deepEqual(await characters.breakdowns(globalThis,calc,profile,stats,new AbortController().signal,sheet),{CombinedDPS:87});
+  assert.deepEqual(calls.map(c=>c[0]),['loadXml','apply','calcs']);
+  assert.deepEqual(calls[2][1].req,{mode:'EFFECTIVE',group:2,active:3,stat_set:2,queries:sheet.queries});
+  assert.ok(calls[1][1].edits.some(e=>e.op==='active_weapon_set'&&e.value===2));
+  assert.equal(await characters.breakdowns(globalThis,calc,profile,{...stats,skill:'Other'},new AbortController().signal,sheet),null);
 });
 
 test('the official account selection is independent of planner and roster order', async () => {

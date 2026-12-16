@@ -188,6 +188,7 @@
   const SITE_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
   const GUIDE_MENUS = '.se-floating-menu, .se-setmenu-panel, [data-overexile-select-menu], body > [role="listbox"]';
   const MODIFIER_POPOVER = '[data-testid="mod-inspect-popover"]:not([aria-modal="true"])';
+  const ROLLUP_CARD = '[data-rollup-card]';
   const FLOATING_POPUPS = GUIDE_MENUS + ', [data-ss-popover], [data-testid="gem-picker-popover"], [popover]:popover-open, ' + MODIFIER_POPOVER;
   // The live PoE2 travel-node chooser is a site-owned body portal with
   // these test IDs and a dialog role. Recognize the concrete surface even
@@ -196,7 +197,7 @@
   const DIALOG = SITE_DIALOG + ', [data-modal-action-host], ' +
     TREE_MODAL + ', ' + SEARCH_PALETTE;
   const POPUP = '[role="menu"], [role="listbox"], [data-state="open"], [data-popover], ' +
-    '[aria-expanded="true"][aria-controls], [data-overexile-guide-notice], ' + FLOATING_POPUPS + ', ' + SITE_NOTICES + ', ' + NOTICE_ACTIONS;
+    '[aria-expanded="true"][aria-controls], [data-overexile-guide-notice], ' + ROLLUP_CARD + ', ' + FLOATING_POPUPS + ', ' + SITE_NOTICES + ', ' + NOTICE_ACTIONS;
   // The real tabs keep tall scrolling columns, empty grid cells and inactive
   // panels mounted. Only these content rows, labels and controls get a crop.
   const GUIDE_CONTENT = 'button, [role="button"], a[href], input, select, textarea, summary, header > h1, section > h2, ' +
@@ -1115,6 +1116,16 @@ aside.sidebar-chrome:not([inert]) > [data-testid="stats-sidebar-content"]:has([d
 }
 [data-overexile-current-anchor] { position:relative; }
 [data-overexile-current-cell="headline"] { inset-block-start:0; transform:none; }
+[data-overexile-current-cell][tabindex] { pointer-events:auto; cursor:help; min-block-size:1lh; }
+[data-overexile-current-cell][tabindex]:focus-visible { outline:1px solid var(--se-accent,Highlight); outline-offset:-1px; }
+[data-overexile-current-tip] {
+  position:fixed; z-index:2147483646; box-sizing:border-box; overflow:auto;
+  max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); pointer-events:auto;
+  background:var(--wb-s1,var(--se-surface-raised,#1a202b)); color:var(--wb-ink-1,inherit);
+}
+[data-overexile-current-tip] [data-testid="stat-rollup-total"] { position:sticky; top:0; }
+[data-overexile-current-tip] [hidden] { display:none; }
+[data-overexile-current-tip-open] [data-rollup-card]:not([data-overexile-current-tip]) { display:none; }
 /* The PoB skill selector sits outside the stat list's border and px-2.5 inset. */
 [data-testid="pob-main-skill"] > [data-overexile-current-cell="headline"] {
   inset-inline-start:calc(100% - 2.5 * var(--spacing,.25rem) - 1px);
@@ -4796,7 +4807,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (mode==='collapsed') {add('buttons',box(showControl,viewport));return fades;}
     add('tips',nodeCard);
     for (const rect of visualRegions([],viewport)) add('tips',rect);
-    measure('tips','[role="tooltip"]:not(#se-hint),[data-testid="item-hover-tooltip"],[data-overexile-guide-part="tip"]');
+    measure('tips','[role="tooltip"]:not(#se-hint),[data-testid="item-hover-tooltip"],[data-overexile-guide-part="tip"],'+ROLLUP_CARD);
     measure('menus',FLOATING_POPUPS+', [role="menu"],[role="listbox"]');
     measure('notices',SITE_NOTICES+', [data-overexile-guide-notice],[data-overexile-camera-progress]');
     measure('buttons','[data-overexile-guide-toggle]');
