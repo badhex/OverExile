@@ -155,10 +155,10 @@ fn select(directory: &Path, config: &Path, character: Option<&str>) -> Result<bo
     let Some(replacement) = updated(std::str::from_utf8(&original)?, directory, character)? else {
         return Ok(false);
     };
-    let Some(bytes) = existing_guide(&directory.join(GUIDE_FILENAME))? else {
+    let Some((_, guide)) = existing_guide(&directory.join(GUIDE_FILENAME))? else {
         return Ok(false);
     };
-    if serde_json::from_slice::<Value>(&bytes)?["name"] != GUIDE_NAME {
+    if guide["name"] != GUIDE_NAME {
         return Ok(false);
     }
     let mut temp = NamedTempFile::new_in(config.parent().context("PoE2 config parent")?)?;

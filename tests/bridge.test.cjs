@@ -28,6 +28,44 @@ test('Current contains only signed differences in the units and precision shown 
   assert.equal(statDifference(3.1,2.8,{fmt:'.1fm'},'de'),'+0,3');
 });
 
+test('Current uses the planner formatter for both operands and respects the separate DPS precision', async () => {
+  const {rowStat,headlineStat} = require('../assets/character-comparison.js');
+  const seen=[];
+  const definitions=[{stat:'AverageHit',fmt:'.1f'}];
+  const modules={
+    440301:{S:definitions,B:[]},764763:{T:()=>{}},789259:{X:()=>{}},993889:{R:()=>{}},
+    280270:{w(value,digits) {
+      seen.push([value,digits]);
+      // The planner rounds exact halfway values to the nearest even digit.
+      return value===1.25?'1.2':value.toFixed(digits);
+    }}
+  };
+  const win={setTimeout,clearTimeout,TURBOPACK:{push(chunk){
+    if (chunk.length===3) chunk[2]({i:id=>modules[id]});
+  }}};
+  const display=await characters.presentation(win);
+  const row={actor:'player',key:'AverageHit',value:1.25};
+  const stat=value=>rowStat(row,display.player[0],{player:{AverageHit:value}},'en',display.fixed);
+  assert.equal(stat(1.2).difference,'');
+  assert.deepEqual(seen,[[1.2,1],[1.25,1]]);
+  assert.equal(stat(1.25).display,'1.2');
+  assert.equal(stat(1.35).difference,'+0.2');
+  assert.equal(headlineStat(0.015,0.02,'en').difference,'');
+  assert.equal(headlineStat(0.345,0.005,'de').difference,'+0,34');
+  assert.equal(headlineStat(10401.9018,32663.3956,'en').difference,'-22,261');
+});
+
+test('Current reports resistance over the cap separately from the effective difference', () => {
+  const {rowStat} = require('../assets/character-comparison.js');
+  const def={stat:'LightningResist',fmt:'d%%',overCapStat:'LightningResistOverCap'};
+  const compare=(value,extra)=>rowStat({actor:'player',key:def.stat,value},def,
+    {player:{LightningResist:75,LightningResistOverCap:extra}},'en');
+  assert.deepEqual(compare(28,14),{value:75,display:'75% (+14%)',difference:'+47'});
+  assert.equal(compare(75,14).difference,'');
+  assert.equal(compare(75,0).display,'75%');
+  assert.equal(compare(75,undefined).display,'75%');
+});
+
 test('Current reads the displayed stat and actor instead of the first breakdown alias', () => {
   const {rowStat} = require('../assets/character-comparison.js');
   const rowDifference=(...args)=>rowStat(...args)?.difference || '';

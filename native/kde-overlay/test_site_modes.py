@@ -195,6 +195,23 @@ def check_panel_opacity():
         }})()"""), selector
         wait_snapshot(mode, timeout=8)
 
+    def open_settings():
+        # Wait for the real, asynchronously loaded drawer rather than a
+        # snapshot sent just as the previous planner tab was activated.
+        assert evaluate("document.querySelector('[data-overexile-version]').click();true")
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            drawer = evaluate("""(() => {
+              const sheet=document.querySelector('[data-testid=settings-sheet]');
+              const options=sheet?.querySelector('[data-overexile-control]');
+              return [sheet?.querySelector('nav [aria-current=page]')?.textContent,
+                !!options?.getClientRects().length,!!options?.querySelector('#overexile-opacity-left')];
+            })()""")
+            if drawer == ['OverExile', True, True]:
+                return
+            time.sleep(.1)
+        raise AssertionError(f"Version shortcut did not open OverExile in Settings: {drawer}")
+
     def panel_alpha(name):
         area = evaluate("""(() => {
             const r=document.getElementById('desk-side-pane').getBoundingClientRect();
@@ -207,7 +224,8 @@ def check_panel_opacity():
         return median
 
     for percent, expected in [(50, 128), (0, 0), (100, 255)]:
-        select('[data-overexile-version]', "planner")
+        select('[aria-controls="tabpanel-config"]', "planner")
+        open_settings()
         assert evaluate(f"""(() => {{
             const slider=document.getElementById('overexile-opacity-left');
             if (!slider) return false;
@@ -216,6 +234,7 @@ def check_panel_opacity():
         wait_snapshot("planner", tree=False, timeout=8,
                       matches=lambda s: any(p["percent"] == percent for p in s.get("panel_opacities", []))
                                          if percent < 100 else not s.get("panel_opacities"))
+        select('[data-testid="settings-sheet-close"]', "planner")
         config = panel_alpha(f"config-left-{percent}")
         select('[role="tab"][aria-controls="tabpanel-tree"]', "game")
         game = panel_alpha(f"game-left-{percent}")
@@ -224,7 +243,8 @@ def check_panel_opacity():
 
     # Measure the composited alpha in the real site's panels. Adjacent
     # areas begin at different values, then each shifts ten percentage points.
-    select('[data-overexile-version]', "planner")
+    select('[aria-controls="tabpanel-config"]', "planner")
+    open_settings()
     assert evaluate("""(() => {
         for (const [key,percent] of [['left',55],['right',74],['global',90]]) {
             const slider=document.getElementById('overexile-opacity-'+key);
@@ -232,6 +252,8 @@ def check_panel_opacity():
         }
         return true;
     })()""")
+    # The drawer covers the right panel until it has closed.
+    select('[data-testid="settings-sheet-close"]', "planner")
     wait_snapshot("planner", tree=False, timeout=8, matches=lambda s:
                   {45,64,90}.issubset(p['percent'] for p in s.get('panel_opacities',[])))
     image=screenshot("config-global-90")

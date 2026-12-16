@@ -65,7 +65,7 @@ FIXTURE = """<!doctype html><html>
 </style></head>
 <body><div data-build-root class="animate-shell-in"><div class="desk-shell" data-side="true" data-insp="true">
  <header class="desk-toolbar"><div class="desk-tb-l"><div class="desk-tb-name">Fixture build</div>
-  <button id="panel-button">Stats</button>
+  <button data-testid="account-menu-button">Settings</button>
   <button type="button" data-testid="desk-search" aria-label="Search">Search</button>
   </div><nav class="desk-seg" role="tablist" aria-label="Build sections">
    <button id="tab-tree" role="tab" data-desk-view="tree">Tree</button>
@@ -114,6 +114,15 @@ FIXTURE = """<!doctype html><html>
    <button data-testid="node-power-main-skill" data-value="5:0:SparkPlayer">Spark</button>
   </aside>
  </div></div></div>
+ <div data-testid="settings-sheet" role="dialog" aria-modal="true" hidden
+      style="position:fixed;z-index:50;inset:0 0 0 auto;width:560px;background:#111;overflow:auto">
+   <button data-testid="settings-sheet-close">Close</button>
+   <div><input data-testid="settings-search" type="search">
+     <nav><button data-testid="settings-nav-appearance" aria-current="page">Appearance</button>
+          <button data-testid="settings-nav-general">General</button></nav>
+   </div>
+   <div><div class="se-settings" data-testid="settings-section-appearance">Native appearance</div></div>
+ </div>
  <div id="popover" role="menu" hidden><button>Menu item</button></div>
  <div id="dialoghost" data-modal-action-host hidden><div role="dialog" aria-modal="true">Dialog</div></div>
  <div id="parked-portal" hidden><div role="menu">Retained invisible popup</div></div>
@@ -142,6 +151,23 @@ FIXTURE = """<!doctype html><html>
   window.inputEvents=[];
   window.searchOpens=0;
   window.toolbarActions={poe1:0,poe2:0,ptr:0,compare:0};
+  document.addEventListener('click',e=>{
+    const sheet=document.querySelector('[data-testid=settings-sheet]');
+    if(e.target.closest('[data-testid=account-menu-button]'))setTimeout(()=>sheet.hidden=false,40);
+    if(e.target.closest('[data-testid=settings-sheet-close]')) {
+      sheet.hidden=true;
+      // The real drawer removes labels and IDs from its closing content.
+      for(const el of sheet.querySelectorAll('[data-overexile-settings-tab],[data-overexile-control],[data-overexile-control] *'))
+        for(const name of ['id','for','role','aria-labelledby','title','aria-label'])el.removeAttribute(name);
+    }
+    const tab=e.target.closest('button[data-testid^="settings-nav-"]');
+    if(!tab)return;
+    for(const b of tab.parentElement.children)b.removeAttribute('aria-current');
+    tab.setAttribute('aria-current','page');
+    const pane=sheet.querySelector('.se-settings');
+    pane.dataset.testid=tab.dataset.testid.replace('-nav-','-section-');
+    pane.textContent=tab.textContent;
+  });
   window.navConfigClicks=0;
   window.hudSearchClicks=0;window.hudPowerClicks=0;
   document.querySelector('#fixture-tree-search').addEventListener('click',()=>window.hudSearchClicks++);
@@ -246,7 +272,9 @@ capture = """(() => {
  const modes=document.querySelector('[data-overexile-mode-switch]');
  const glyph=modes?.querySelector('.se-switch-glyph');
  const thumb=glyph?.firstElementChild;
- const configLink=document.querySelector('[data-overexile-config-link]');
+ const sheet=document.querySelector('[data-testid=settings-sheet]');
+ const tabs=[...sheet.querySelectorAll('nav button')];
+ const cardToggle=document.querySelector('[data-overexile-show-ascendancy]');
  const updateButton=document.querySelector('[data-overexile-update-ready]');
  const versionButton=document.querySelector('[data-overexile-version]');
  const reload=document.querySelector('[data-overexile-reload]');
@@ -288,7 +316,7 @@ capture = """(() => {
    modifierHit:document.elementFromPoint(392,352)?.id==='fixture-modifier-action',
    languageLabels:[reload?.title, reportBug?.textContent, options?.querySelector('summary')?.textContent,
      options?.querySelector('[data-overexile-highlight-planned-path]')?.textContent,
-     options?.querySelector('[data-overexile-highlight-planned-path]')?.title],
+     options?.querySelector('[data-overexile-highlight-planned-path]')?.title,cardToggle?.textContent],
    languageDraft:options?.querySelector('[data-overexile-track-url]')?.value,
    mobalytics:window.inspectMobalytics?.(), gameControls:window.inspectGameControls?.(),
    beforeMount:window.bridgeModifiedLoadingShell, transfer:window.fixtureTransferResult,
@@ -407,20 +435,22 @@ capture = """(() => {
      evidence:window.importFixture??null},
    navConfigClicks:window.navConfigClicks,
    configPicker:window.inspectConfigPicker?.(),
-   sectionBg:getComputedStyle(options).backgroundColor,sectionInConfig:!!options.closest('#tabpanel-config'),
-   settingsPosition:[options.previousElementSibling?.dataset.browseAnchor,options.nextElementSibling?.dataset.browseAnchor],
-   settingsIndexPosition:[configLink?.previousElementSibling?.dataset.testid,configLink?.nextElementSibling?.dataset.testid],
-   currentConfigLinks:[...document.querySelectorAll('[data-testid=config-section-index] > [aria-current=true]')].map(e=>e.textContent),
-   currentConfigCards:[...document.querySelectorAll('[data-testid=config-chapter] > [data-section-active=true]')].map(e=>e.id||e.dataset.browseAnchor),
+   inSettings:sheet.contains(options),configClean:!document.querySelector('#tabpanel-config [data-overexile-control],#tabpanel-config [data-overexile-config-link]'),
+   currentSettings:tabs.filter(e=>e.getAttribute('aria-current')==='page').map(e=>e.textContent),
+   settingsTabs:tabs.filter(e=>e.textContent==='OverExile' && e.getAttribute('aria-controls')===options.id).length,
+   nativeSection:realVisible(sheet.querySelector('.se-settings')),
+   cardToggle:cardToggle&&[cardToggle.getAttribute('aria-checked'),realHit(cardToggle)],
+   settingsAccessible:!!options.querySelector('#overexile-opacity-left[aria-label="Left panel opacity"]')
+     && !!options.querySelector('[data-overexile-rgb] input[aria-label="Incorrect allocation red"]')
+     && !!cardToggle?.matches('button[role=switch]')
+     && !!sheet.querySelector('nav [id="overexile-settings-tab"][aria-controls="overexile-options"]'),
+   cardPreference:localStorage.getItem('overexile:show-ascendancy-card'),
    statusText:status?.textContent,statusTitle:status?.title,statusVisible:realVisible(status),versionTitle:versionButton?.title,
    wheel:{visible:realVisible(wheel),names:[...(wheel?.querySelectorAll('section > div')||[])].map(n=>n.textContent),
      maps:wheel?.querySelectorAll('svg').length||0,rect:r(wheel?.querySelector('svg')),button:r(wheel?.querySelector('button'))},
-   ascGuide:{visible:realVisible(ascGuide),rect:r(ascGuide),
-     title:ascGuide?.querySelector('summary')?.textContent,
-     warning:ascGuide?.querySelector('[data-overexile-ascendancy-warning]')?.textContent,
-     selected:ascGuide?.querySelectorAll('[data-overexile-ascendancy-node][data-selected="true"]').length??0,
-     paths:ascGuide?.querySelectorAll('polyline').length??0,
-     nodeNames:ascGuide?.querySelector('[data-overexile-ascendancy-names]')?.textContent},
+   plannedSection:!!ascGuide,
+   wheelSelected:wheel?.querySelectorAll('section:last-of-type [data-overexile-ascendancy-node][data-selected="true"]').length,
+   wheelPaths:wheel?.querySelectorAll('section:last-of-type polyline').length,
    actions:[...options.querySelectorAll('[data-overexile-actions] button')].map(e=>e.textContent),
    chosenMode:({'true':'Actual allocation','false':'Planning'})[modes?.getAttribute('aria-checked')]??null,
    sectionHit:realHit(options),toolbarActions:window.toolbarActions,
@@ -585,7 +615,9 @@ def parked_items(state):
     assert state["parkedItemsVisibility"] == "hidden",state
     assert not covers(state["s"]["panel_rects"],550,300),state
 
-OPEN_CONFIG="document.querySelector('[data-overexile-version]').click()"
+OPEN_SETTINGS="document.querySelector('[data-overexile-version]').click()"
+CLOSE_SETTINGS="document.querySelector('[data-testid=settings-sheet-close]').click()"
+SETTINGS_TAB="document.querySelector('[data-overexile-settings-tab]').click()"
 TREE_TOGGLE="document.querySelector('[data-overexile-mode-switch]').click()"
 
 REPORT_BUG_SELECTOR="[data-overexile-control] [data-overexile-report-bug]"
@@ -618,19 +650,19 @@ def toolbar_closed(state):
     assert state["poe1"]=={"disabled":"true","title":"","tabIndex":-1,"href":None},state
     assert state["poe2Href"]=="/poe2",state
 
-def config_section(state):
-    assert state["s"]["mode"]=="planner" and state["activeTab"]=="config",state
-    assert state["sectionInConfig"] and state["sectionVisible"] and state["sectionHit"],state
-    assert state["navConfigClicks"]==0,state
-    assert state["settingsPosition"]==["notes","party"],state["settingsPosition"]
-    assert state["settingsIndexPosition"]==["config-index-notes","config-index-party"],state["settingsIndexPosition"]
+def settings_section(state):
+    assert state["s"]["mode"]=="planner" and state["activeTab"]=="tree",state
+    assert state["settingsAccessible"],"Missing settings IDs, switch semantics or slider labels"
+    assert state["inSettings"] and state["sectionVisible"] and state["sectionHit"],state
+    assert state["configClean"] and not state["nativeSection"] and state["navConfigClicks"]==0,state
+    assert state["currentSettings"]==["OverExile"] and state["settingsTabs"]==1,state
     assert state["actions"]==["Show allocated","Reset colors","Report bug"],state["actions"]
-    assert not state["hasColorKey"], "Config contains a duplicate highlight color key"
+    assert not state["hasColorKey"], "Settings contains a duplicate highlight color key"
     assert state["colorLabels"] == {"missing":"Needs allocation", "incorrect":"Incorrect allocation",
                                     "completed":"Allocated", "search":"Search matches"}, state["colorLabels"]
 
 def report_bug_open(state,requests=0):
-    config_section(state)
+    settings_section(state)
     assert state["reportBug"]["visible"] and state["reportBug"]["hit"],state
     assert state["reportBug"]["type"]=="button",state
     assert state["reportBugRequests"]==[REPORT_BUG_REQUEST]*requests,state
@@ -692,40 +724,34 @@ IMPORT_ERROR = "Unable to import browser builds: the saved library is too large.
 
 def visible_status(message):
     def expected(state):
-        config_section(state)
+        settings_section(state)
         assert state["statusVisible"],state
         assert state["statusText"]==state["statusTitle"]==message,state
         assert "Open OverExile settings" in state["versionTitle"],state
     return expected
 
-def assert_section_theme(state):
-    assert state["sectionBg"]=="rgb(71, 81, 91)",state
-
-def selected_config_entry(label,card):
+def native_settings(label):
     def expected(state):
-        assert state["currentConfigLinks"]==[label] and state["currentConfigCards"]==[card],(state["currentConfigLinks"],state["currentConfigCards"])
+        assert state["currentSettings"]==[label] and state["nativeSection"],state
+        assert state["settingsTabs"]==1 and not state["sectionVisible"] and state["configClean"],state
     return expected
 
 toolbar_checks=[
     ("the top bar has one checked Game tree switch beside Compare and one settings launcher", "", toolbar_closed),
-    ("OverExile opens its section in the real Config pane",OPEN_CONFIG,report_bug_open),
-    ("only OverExile is highlighted when its version shortcut opens Config","",selected_config_entry("OverExile","overexile-options")),
-    ("a late native scroll update keeps the selected OverExile entry exclusive",
-     "document.querySelector('[data-testid=config-index-party]').setAttribute('aria-current','true');document.querySelector('[data-browse-anchor=party]').setAttribute('data-section-active','true')",
-     selected_config_entry("OverExile","overexile-options")),
-    ("returning to the site's current section restores its native markers",
-     "document.querySelector('[data-testid=config-index-party]').click()",selected_config_entry("Party","party")),
-    ("the OverExile sidebar entry selects the same card","document.querySelector('[data-overexile-config-link]').click()",selected_config_entry("OverExile","overexile-options")),
-    ("settings follow Notes when the site remounts its Config sections",
-     """for (const [notes,party] of [['[data-browse-anchor=notes]','[data-browse-anchor=party]'],
-                                      ['[data-testid=config-index-notes]','[data-testid=config-index-party]']]) {
-       const previous=document.querySelector(notes),replacement=previous.cloneNode(true);
-       previous.remove();document.querySelector(party).before(replacement);
-     }""", config_section),
+    ("the version shortcut opens only the OverExile page in Settings",OPEN_SETTINGS,report_bug_open),
+    ("the previously selected native page still works", "document.querySelector('[data-testid=settings-nav-appearance]').click()",native_settings("Appearance")),
+    ("the Settings tab opens the same controls",SETTINGS_TAB,settings_section),
+    ("another native tab can take over", "document.querySelector('[data-testid=settings-nav-general]').click()",native_settings("General")),
+    ("replacing the site navigation keeps exactly one OverExile tab", """
+     const nav=document.querySelector('[data-testid=settings-sheet] nav');
+     const replacement=nav.cloneNode(true);replacement.querySelector('[data-overexile-settings-tab]').remove();
+     nav.replaceWith(replacement)""",native_settings("General")),
+    ("closing Settings restores the prior view",CLOSE_SETTINGS,toolbar_closed),
+    ("opening Settings normally keeps the site's selection","document.querySelector('[data-testid=account-menu-button]').click()",native_settings("General")),
+    ("the remounted tab still opens the full settings page",SETTINGS_TAB,settings_section),
     ("page-generated Report bug click cannot request browser navigation",REPORT_BUG_BUTTON+".click()",report_bug_open),
     ("trusted Report bug click requests only the bug-report action","@report-bug-click",lambda s:report_bug_open(s,1)),
-    ("the Config section follows the site theme","document.documentElement.style.setProperty('--se-surface-solid','#47515b')",lambda s:(config_section(s),assert_section_theme(s))),
-    ("switching from Config returns directly to Game tree", TREE_TOGGLE, toolbar_closed),
+    ("closing the drawer returns directly to Game tree", CLOSE_SETTINGS, toolbar_closed),
     ("the tree toggle opens the actual interactive planner",
      TREE_TOGGLE+";window.treeTabClicks=0",toolbar_planning),
     ("a real pointer click reaches the site's own tree in Planning", "@trusted-click",full_planner_clicked),
@@ -753,10 +779,10 @@ toolbar_checks=[
     ("replacing site's complete toolbar section reattaches one owned normal-flow button",
      "const nav=document.querySelector('nav.desk-seg');const replacement=nav.cloneNode(true);replacement.querySelectorAll('[data-overexile-mode-switch]').forEach(e=>e.remove());nav.replaceWith(replacement)",toolbar_closed),
     ("browser import failure remains visible despite ordinary native status updates",
-     "window.__overexileImportError="+json.dumps("  "+IMPORT_ERROR+"  ")+";window.__overexile.setStatus('Actual allocation · differences only');"+OPEN_CONFIG,visible_status(IMPORT_ERROR)),
+     "window.__overexileImportError="+json.dumps("  "+IMPORT_ERROR+"  ")+";window.__overexile.setStatus('Actual allocation · differences only');"+OPEN_SETTINGS,visible_status(IMPORT_ERROR)),
     ("ordinary status is visible when the browser import has no error",
      "delete window.__overexileImportError;window.__overexile.setStatus('Waiting for linked build…')",visible_status("Waiting for linked build…")),
-    ("Game tree returns from the Config status",TREE_TOGGLE,toolbar_closed)
+    ("Game tree returns from the Settings status",CLOSE_SETTINGS,toolbar_closed)
 ]
 
 startup_checks = [
@@ -840,7 +866,7 @@ checks.extend(startup_checks)
 checks.extend(toolbar_checks)
 
 def linked_game(state):
-    config_section(state)
+    settings_section(state)
     assert state["s"]["build"]["nodes"] == [11, 19], state
     assert state["pending"] is None, state
     assert isinstance(state["s"]["revision"], int), state
@@ -888,7 +914,7 @@ def captured(state):
     assert c["rect"]["width"] == 1100 and c["stage_rect"]["width"] == 740, state
 
 def allocated_on(state):
-    config_section(state)
+    settings_section(state)
     assert state["sectionVisible"], state
     assert state["s"].get("show_allocated") is True, state
     assert state["allocatedTogglePressed"] == "true", state
@@ -1033,11 +1059,11 @@ def attribute_closed(state):
     assert not state["attrVisible"] and state["s"]["build"]["nodes"] == [77,88], state
 
 checks.extend([
-    ("Config shows the linked build's highlight colors", OPEN_CONFIG, linked_game),
+    ("Settings shows the linked build's highlight colors", OPEN_SETTINGS, linked_game),
     ("show allocated includes completed guide nodes and stores preference", "document.querySelector('[data-overexile-show-allocated]')?.click()", allocated_on),
-    ("completed node preference survives full Planning mode", "window.__overexile.setMode('planner');window.__overexile.setMode('game');"+OPEN_CONFIG, allocated_on),
+    ("completed node preference survives full Planning mode", "window.__overexile.setMode('planner');window.__overexile.setMode('game');"+OPEN_SETTINGS, allocated_on),
     ("disable show allocated restores differences-only highlighting", "document.querySelector('[data-overexile-show-allocated]')?.click()", allocated_off),
-    ("close allocation options before projecting the guide", TREE_TOGGLE, toolbar_closed),
+    ("close allocation options before projecting the guide", CLOSE_SETTINGS, toolbar_closed),
     ("matching snapshot revision draws a filled fallback", "window.oldRevision=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;window.__overexile.setMarkers([{x:550,y:300,r:10,color:'#ffd36c'}],window.oldRevision)", painted),
     ("new calculation clears prior marks", "const key='solved_exile_poe2_display_v1';const d=JSON.parse(localStorage.getItem(key));d.shown.view.nodes=[77];d.shown.view.node_modes=[];localStorage.setItem(key,JSON.stringify(d))", invalidated),
     ("late old-revision marks cannot be painted", "window.__overexile.setMarkers([{x:550,y:300,r:10,color:'#ffd36c'}],window.oldRevision)", invalidated),
@@ -1201,6 +1227,9 @@ def search_refocused(state):
     search_opened(1)(state)
     assert state["searchValue"] == "fixture query", state
 
+def assert_tab(state, tab):
+    assert state['activeTab']==tab and state['s']['mode']=='planner',state
+
 def search_closed(expected_mode,clicks):
     def expected(state):
         expected_mode(state)
@@ -1228,10 +1257,10 @@ checks.extend([
     ("closing dialog after show returns to game",
      "document.querySelector('#dialoghost').hidden=true;document.querySelector('#popover').hidden=true", restored_game),
     ("native Ctrl+K request opens and focuses the real global search control once even during mount",
-     OPEN_CONFIG+";window.actionResult=window.__overexile.openSearch();window.__overexile.openSearch()", search_opened(1)),
+     "document.querySelector('#tab-config').click();window.actionResult=window.__overexile.openSearch();window.__overexile.openSearch()", search_opened(1)),
     ("search again refocuses rather than toggling or replacing the existing query",
      "const input=document.querySelector('[data-testid=desk-palette-input]');input.value='fixture query';input.blur();window.actionResult=window.__overexile.openSearch()", search_refocused),
-    ("site Escape returns to Config when search opened there", ESCAPE_SEARCH, search_closed(config_section,1)),
+    ("site Escape returns to Config when search opened there", ESCAPE_SEARCH, search_closed(lambda s: assert_tab(s,"config"),1)),
     ("native search opens the site palette from internal direct planning",
      TREE_TOGGLE+";window.__overexile.setMode('planning');window.actionResult=window.__overexile.openSearch()", search_opened(2)),
     ("site Escape restores internal direct-planning input capture after global search", ESCAPE_SEARCH, search_closed(planning,2)),
@@ -1887,7 +1916,7 @@ def poe2_guide_options(*, highlight=False, omit=False, visible=True, saved=None)
     return check
 
 tooltip_checks += [
-    ("Config offers four individually reachable passive tooltip switches",OPEN_CONFIG,tooltip_options([True,False,True,True])),
+    ("Settings offers four individually reachable passive tooltip switches",OPEN_SETTINGS,tooltip_options([True,False,True,True])),
     ("PoE2 uses its full native guide by default","",poe2_guide_options()),
     ("OverExile highlights can accompany the full native guide",
      "document.querySelector('[data-overexile-highlight-planned-path]').click()",poe2_guide_options(highlight=True,saved="true")),
@@ -1915,7 +1944,7 @@ tooltip_checks += [
     ("switching to PoE1 restores its tooltip defaults","history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');",tooltip_options([True,False,True,True])),
     ("returning to PoE2 reads its saved tooltip choices","history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');",tooltip_options([False,True,False,False])),
     ("reset the disposable tooltip choices and return to the game",
-     "".join(toggle_node_tip(key) for key in NODE_TOOLTIP_KEYS)+TREE_TOGGLE,game),
+     "".join(toggle_node_tip(key) for key in NODE_TOOLTIP_KEYS)+CLOSE_SETTINGS,game),
 ]
 
 def assert_hud_narrow(state):
@@ -2069,20 +2098,23 @@ def require_marker_opacity(state, percent):
     assert abs(float(state["markerOpacity"])*100-percent)<.01 and state["s"]["projection_opacity"]==percent
 
 panel_opacity_checks = [
-    ("Config blends both panels independently with the scenery", OPEN_CONFIG + """;
+    ("open the overlay settings from Config", "document.querySelector('#tab-config').click();"+OPEN_SETTINGS,
+     lambda s: assert_tab(s,"config")),
+    ("opacity settings blend both panels independently after the drawer closes", """
      window.__overexile.refreshLayout();
      document.querySelector('.desk-shell').dataset.insp='true';
      document.querySelector('.desk-panes').style.background='white';
      for(const [side,value] of [['left',50],['right',25]]){
        const slider=document.querySelector('#overexile-opacity-'+side);
        slider.value=value;slider.dispatchEvent(new Event('input',{bubbles:true}));
-     }""", panel_pixels((19,101,130),(10,127,167))),
+     }""" + CLOSE_SETTINGS, panel_pixels((19,101,130),(10,127,167))),
     ("Game tree preserves the same panel blend", "document.querySelector('#tab-tree').click();window.__overexile.setMode('game')",
      panel_pixels((19,101,130),(10,127,167))),
+    ("reopen the same opacity controls over the game", OPEN_SETTINGS, settings_section),
     ("a ten-point global adjustment preserves the panel offset on the game", """
      document.querySelector('#overexile-opacity-global').value=90;
      document.querySelector('#overexile-opacity-global').dispatchEvent(new Event('input',{bubbles:true}));
-     """, panel_pixels((15,111,145),(6,138,182))),
+     """ + CLOSE_SETTINGS, panel_pixels((15,111,145),(6,138,182))),
     ("the global opacity reaches the projected tree marks without moving the camera", "",
      lambda state: require_marker_opacity(state,90)),
     ("clearing the preferences restores fully opaque panels", """
@@ -2122,8 +2154,8 @@ version_checks=[
     ("a synthetic reload click leaves the overlay running",
      "document.querySelector('[data-overexile-reload]').click()",lambda s:expect_reload(s,0)),
     ("a user click beside the version requests one native reload", "@reload-click",lambda s:expect_reload(s,1)),
-    ("version button opens the same native Config section", "document.querySelector('[data-overexile-version]').click()",config_section),
-    ("a collapsed site revision remains clickable alongside its separate app version", TREE_TOGGLE+""";
+    ("version button opens the same OverExile settings", "document.querySelector('[data-overexile-version]').click()",settings_section),
+    ("a collapsed site revision remains clickable alongside its separate app version", CLOSE_SETTINGS+""";
      const old=document.querySelector('[data-testid=ptr-active-banner]'),b=document.createElement('button');
      b.dataset.testid='ptr-active-banner';b.style.cssText='display:block;width:100%;height:24px';b.textContent='1.0 PTR';old.replaceWith(b);
     """,lambda s:version_location(s,True)),
@@ -2611,26 +2643,16 @@ ASCENDANCY_GUIDE = {
     ],
 }
 
-def ascendancy_guide_visible(state):
-    config_section(state)
-    guide=state["ascGuide"]
-    assert state["actionResult"] is True and state["sectionVisible"] and guide["visible"],state
-    assert "Fixture guide ascendancy" in guide["title"],state
-    assert "open your ascendancy wheel" in guide["warning"].lower(),state
-    assert guide["selected"]==2 and guide["paths"]==2,state
-    assert "Planned small" in guide["nodeNames"] and "Planned notable" in guide["nodeNames"],state
-    x,y,w,h=guide["rect"]
-    assert covers(state["s"]["panel_rects"],x+w/2,y+h/2),state
-
-def ascendancy_guide_stale(state):
-    config_section(state)
-    assert state["actionResult"] is False and not state["ascGuide"]["visible"],state
+def ascendancy_switch(state,accepted=True):
+    settings_section(state)
+    assert state["actionResult"] is accepted and not state["plannedSection"],state
+    assert state["cardToggle"]==["true",True],state
 
 ascendancy_guide_checks=[
-    ("the guide-only ascendancy map is visible inside OverExile settings without claiming an actual match",
+    ("Settings offers the card switch by default without a separate planned map",
      "window.fixtureAscendancyGuide="+json.dumps(ASCENDANCY_GUIDE)+
      ";window.actionResult=window.__overexile.setAscendancyGuide?.(window.fixtureAscendancyGuide,"+
-     SEARCH_SNAPSHOT+".revision);"+OPEN_CONFIG,ascendancy_guide_visible),
+     SEARCH_SNAPSHOT+".revision);"+OPEN_SETTINGS,ascendancy_switch),
     ("a changed weapon assignment invalidates the previous reference even at the same node locations", """
      window.oldGuideWeapons=localStorage.getItem('solved_exile_poe2_display_v1');
      const display=JSON.parse(window.oldGuideWeapons);
@@ -2640,15 +2662,15 @@ ascendancy_guide_checks=[
      const oldRevision=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
      localStorage.setItem('solved_exile_poe2_display_v1',JSON.stringify(display));
      window.actionResult=window.__overexile.setAscendancyGuide?.(window.fixtureAscendancyGuide,oldRevision);
-    """,ascendancy_guide_stale),
+    """,lambda s:ascendancy_switch(s,accepted=False)),
     ("the current revision can restore a verified reference after the plan changes", """
      localStorage.setItem('solved_exile_poe2_display_v1',window.oldGuideWeapons);
      window.__overexile.setAscendancyGuide?.(null,0);
      window.actionResult=window.__overexile.setAscendancyGuide?.(
        window.fixtureAscendancyGuide,window.messages.filter(m=>m.type==='snapshot').at(-1).revision);
-    """,ascendancy_guide_visible),
-    ("closing settings removes the ascendancy reference from the visual and input surface",
-     TREE_TOGGLE,lambda state:(toolbar_closed(state),assert_ascendancy_guide_hidden(state))),
+    """,ascendancy_switch),
+    ("closing settings without an open wheel leaves the tree clear",
+     CLOSE_SETTINGS,lambda state:(toolbar_closed(state),wheel_hidden(state))),
     ("an obsolete guide cannot survive a changed selected build", """
      window.oldAscGuideRevision=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
      window.oldAscDisplay=localStorage.getItem('solved_exile_poe2_display_v1');
@@ -2656,9 +2678,9 @@ ascendancy_guide_checks=[
      display.shown.view.nodes=[11,42];
      localStorage.setItem('solved_exile_poe2_display_v1',JSON.stringify(display));
      window.actionResult=window.__overexile.setAscendancyGuide?.(window.fixtureAscendancyGuide,window.oldAscGuideRevision);
-     """+OPEN_CONFIG,ascendancy_guide_stale),
+     """+OPEN_SETTINGS,lambda s:ascendancy_switch(s,accepted=False)),
     ("restore linked fixture and close the reference",
-     "localStorage.setItem('solved_exile_poe2_display_v1',window.oldAscDisplay);"+TREE_TOGGLE,
+     "localStorage.setItem('solved_exile_poe2_display_v1',window.oldAscDisplay);"+CLOSE_SETTINGS,
      toolbar_closed),
 ]
 
@@ -2666,6 +2688,7 @@ def wheel_visible(state):
     wheel=state["wheel"]
     assert state["actionResult"] and wheel["maps"]==2 and wheel["visible"], wheel
     assert wheel["names"]==["Character wheel","Fixture guide ascendancy"],wheel
+    assert state["wheelSelected"]==2 and state["wheelPaths"]==2,state
     x,y,w,h=wheel["rect"]
     assert covers(state["s"]["panel_rects"],x+w/2,y+h/2) and not covers(state["s"]["rects"],x+w/2,y+h/2),wheel
     x,y,w,h=wheel["button"]
@@ -2691,8 +2714,28 @@ ascendancy_guide_checks += [
      "window.actionResult=window.__overexile.setObservedAscendancy(window.wheelData,0)",wheel_hidden),
 ]
 
-def assert_ascendancy_guide_hidden(state):
-    assert not state["ascGuide"]["visible"],state
+def saved_card(state,checked):
+    settings_section(state)
+    assert state["cardToggle"]==[str(checked).lower(),True],state
+    assert state['cardPreference']==str(checked).lower(),state
+
+CARD_TOGGLE="document.querySelector('[data-overexile-show-ascendancy]').click()"
+SHOW_WHEEL="window.actionResult=window.__overexile.setObservedAscendancy(window.wheelData,"+SEARCH_SNAPSHOT+".revision)"
+ascendancy_guide_checks += [
+    ("open card settings again",OPEN_SETTINGS,settings_section),
+    ("turn off the ascendancy comparison card",CARD_TOGGLE,lambda s:saved_card(s,False)),
+    ("close settings with the card disabled",CLOSE_SETTINGS,toolbar_closed),
+    ("a fresh wheel has no card or buttons when disabled",SHOW_WHEEL,
+     lambda s:(wheel_hidden(s),assert_no_wheel(s))),
+    ("reopening Settings retains the disabled choice",OPEN_SETTINGS,lambda s:saved_card(s,False)),
+    ("turn the card back on",CARD_TOGGLE,lambda s:saved_card(s,True)),
+    ("return to the tree before reading a new wheel",CLOSE_SETTINGS,toolbar_closed),
+    ("a fresh wheel draws both maps again",SHOW_WHEEL,wheel_visible),
+    ("closing the wheel clears its restored card","window.__overexile.setObservedAscendancy(null)",wheel_hidden),
+]
+
+def assert_no_wheel(state):
+    assert state["actionResult"] and not state["wheel"]["button"] and not state["wheel"]["maps"],state
 
 EDGE_CLIP_POINTS = [[400,610],[400,650],[475,690],[460,690],[600,734],
                     [400,300],[720,300],[550,300],[550,731],[550,737]]
@@ -3552,11 +3595,10 @@ realm_choice_checks=[
 ]
 
 def current_config(state):
-    config_section(state)
-    selected_config_entry("OverExile", "overexile-options")(state)
+    settings_section(state)
     assert state["s"]["interactive"]
-    assert state["configPicker"]["options"] == ["general", "notes", "overexile", "party"]
-    assert state["configPicker"]["value"] == "overexile", state["configPicker"]
+    assert state["configPicker"]["options"] == ["general", "notes", "party"]
+    assert state["configPicker"]["value"] == "general", state["configPicker"]
 
 
 def assert_native_config(state, value):
@@ -3711,11 +3753,10 @@ if "--current-toolbar-only" in sys.argv:
     </script></body>""")
     checks = [
         ("current toolbar keeps the central tree click-through and its switch on the navigation row", "", current_tree),
-        ("current toolbar opens interactive OverExile settings below Notes", OPEN_CONFIG, current_config),
-        ("the narrow Config picker returns control to Solved Exile for its own sections",
-         "window.chooseConfig('notes')", lambda s: assert_native_config(s, "notes")),
-        ("the narrow Config picker opens OverExile without sending its option to the site",
-         "window.chooseConfig('overexile')", lambda s: (current_config(s), assert_native_config(s, "overexile"))),
+        ("the Settings shortcut leaves the compact Config picker intact", OPEN_SETTINGS, current_config),
+        ("closing Settings restores the click-through tree", CLOSE_SETTINGS, current_tree),
+        ("the narrow Config picker still belongs to Solved Exile",
+         "document.querySelector('#tab-config').click();window.chooseConfig('notes')", lambda s: assert_native_config(s, "notes")),
         ("the switch returns from Config to the click-through game tree", TREE_TOGGLE, current_tree),
         ("Compare opens with the build link field as its only enabled control",
          "document.querySelector('#tab-compare').click()", compare_ready),
@@ -3768,14 +3809,14 @@ elif "--locale-only" in sys.argv:
         def verify(state):
             assert state["s"]["locale"] == code, state["s"]["locale"]
             labels = ["Reload OverExile", "Report bug", "Panel opacity", "Highlight planned passives in PoE2",
-                      "Draw unallocated nodes and their paths in the Needs allocation color alongside the in-game guide."]
+                      "Draw unallocated nodes and their paths in the Needs allocation color alongside the in-game guide.", "Show ascendancy card"]
             expected = [OVERLAY_LOCALES.get(code, {}).get(key, key) for key in labels]
             assert state["languageLabels"] == expected, state["languageLabels"]
             if draft:
                 assert state["languageDraft"] == draft, state["languageDraft"]
         return verify
 
-    checks = [("the saved interface language is used on first open", OPEN_CONFIG, localized("fr"))]
+    checks = [("the saved interface language is used on first open", OPEN_SETTINGS, localized("fr"))]
     draft = "https://example.test/guide-draft"
     for code in [*OVERLAY_LOCALES, "en"]:
         action = ("document.querySelector('[data-overexile-track-url]').value="+json.dumps(draft)+";"
@@ -3880,16 +3921,28 @@ window.actionResult='waiting';
  host.innerHTML='<button data-testid="desk-toggle-side" class="site-panel-icon" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button><div data-testid="stats-sidebar"><div data-testid="sidebar-hero-card"><div class="desk-hd-top" style="display:flex"><span>Skill DPS</span></div><span data-testid="desk-hero-dps" data-dps-value="100">100</span></div><div data-sidebar-stat-row data-breakdown-keys="Str" data-breakdown-shown="5"><span>Str</span><b>5</b></div></div>';
  document.body.append(host);
  const spinner=document.createElement('style');spinner.textContent='.desk-hd-top:has(> [data-overexile-current-toggle])::after{content:"";width:12px;height:12px;order:1}';host.append(spinner);
- const localStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)}, profile={code:'x',base:{weapon:1,player:{Str:8}},effects:[],name:'Example',fetched:Date.now()};
+ const resistance=document.createElement('div');
+ resistance.setAttribute('data-sidebar-stat-row','');
+ resistance.dataset.breakdownKeys='LightningResist';
+ resistance.dataset.breakdownShown='28';
+ resistance.innerHTML='<span>Lightning</span><b>28%</b>';
+ host.querySelector('[data-testid="stats-sidebar"]').append(resistance);
+ const localStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)}, profile={code:'x',base:{weapon:1,
+   player:{Str:8,LightningResist:75,LightningResistOverCap:14}},effects:[],name:'Example',fetched:Date.now()};
  const w={document:{createElement:t=>document.createElement(t),querySelector:s=>host.querySelector(s),querySelectorAll:s=>host.querySelectorAll(s)},localStorage,
    Date,AbortController,addEventListener(){},setTimeout:setTimeout.bind(window),clearTimeout:clearTimeout.bind(window),__seModel:{loaded:true,rev:2,replyRev:2}};
  const api={engine:()=>({}),selection:()=>null,roster:async()=>({account:'A',name:'Example'}),character:async()=>({}),snapshot:async()=>({...profile,whoKey:'example'}),save:async()=>{}};
+ w.__seModel.stats={poe2_display_stats:[{id:'player:0',key:'LightningResist',actor:'player',value:28}]};
+ api.presentation=async()=>({player:[{stat:'LightningResist',fmt:'d%%',overCapStat:'LightningResistOverCap'}]});
  const create=()=>window.fixtureCharacterComparison(w,()=>'poe2',{t:k=>k,bind:(e,k,s)=>e[k]=s,locale:'en'},()=>{},x=>x,{},api);
  const button=()=>host.querySelector('[data-overexile-current-toggle]'),delta=()=>host.querySelector('[data-overexile-current-cell=row]');
  let ui=create();
  try {
    ui.setPresence(true);await new Promise(r=>setTimeout(r,20));
    if (delta()?.textContent!=='+3' || button()?.getAttribute('aria-expanded')!=='true') throw Error('Missing open toggle');
+   const lightning=resistance.querySelector('[data-overexile-current-cell]');
+   if (lightning?.textContent!=='+47' || !lightning.getAttribute('aria-label')?.endsWith('75% (+14%)'))
+     throw Error('Compact resistance row lost its cap or counted excess resistance in the difference');
    const b=button(),native=host.querySelector('[data-testid="desk-toggle-side"]'),heading=host.querySelector('.desk-hd-top');
    if (b.parentElement!==heading || !b.querySelector('svg')?.isEqualNode(native.firstElementChild) ||
        !b.classList.contains('site-panel-icon') || Math.abs(b.getBoundingClientRect().right-heading.getBoundingClientRect().right)>1)

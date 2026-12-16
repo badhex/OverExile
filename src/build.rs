@@ -2099,7 +2099,9 @@ fn ascendancy_diagram(
     }))
 }
 
-fn existing_guide(path: &Path) -> Result<Option<Vec<u8>>> {
+// Compare the parsed guide to the requested contents, but retain the exact
+// bytes for the final concurrent-modification check before replacing a file.
+fn existing_guide(path: &Path) -> Result<Option<(Vec<u8>, Value)>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             ensure!(
@@ -2118,7 +2120,7 @@ fn existing_guide(path: &Path) -> Result<Option<Vec<u8>>> {
                 value["author"].as_str() == Some(GUIDE_AUTHOR) && managed,
                 "Refusing to overwrite an existing guide not owned by OverExile"
             );
-            Ok(Some(bytes))
+            Ok(Some((bytes, value)))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
@@ -2170,10 +2172,9 @@ impl NativeGuide {
     /// Keep an already filtered managed file until the first measured tree.
     /// All guide metadata and each retained passive's weapon set must match.
     pub fn filtered_copy_at(&self, directory: &Path) -> Result<Option<Self>> {
-        let Some(bytes) = existing_guide(&directory.join(GUIDE_FILENAME))? else {
+        let Some((_, saved)) = existing_guide(&directory.join(GUIDE_FILENAME))? else {
             return Ok(None);
         };
-        let saved: Value = serde_json::from_slice(&bytes)?;
         let (Some(stored), Some(full)) = (saved.as_object(), self.0.as_object()) else {
             return Ok(None);
         };
@@ -2194,6 +2195,12 @@ impl NativeGuide {
     }
 
     pub fn write_to(&self, directory: &Path) -> Result<PathBuf> {
+        self.write_if_changed(directory)?;
+        Ok(directory.join(GUIDE_FILENAME))
+    }
+
+    /// Return true only when the game will see a new file.
+    pub fn write_if_changed(&self, directory: &Path) -> Result<bool> {
         persist_guide(directory, Some(&self.0))
     }
 }
@@ -2203,24 +2210,27 @@ pub fn clear_native_passives(directory: &Path) -> Result<()> {
     persist_guide(directory, None).map(|_| ())
 }
 
-fn persist_guide(directory: &Path, guide: Option<&Value>) -> Result<PathBuf> {
-    if guide.is_some() {
-        fs::create_dir_all(directory).context("Cannot create the BuildPlanner directory")?;
-    }
+fn persist_guide(directory: &Path, guide: Option<&Value>) -> Result<bool> {
     let path = directory.join(GUIDE_FILENAME);
     let previous = existing_guide(&path)?;
-    if guide.is_none() && previous.is_none() {
-        return Ok(path);
-    }
-    let mut bytes = match guide {
-        Some(guide) => serde_json::to_vec_pretty(guide)?,
-        None => serde_json::to_vec_pretty(&guide_document(None, Vec::new()))?,
+    let empty;
+    let wanted = match guide {
+        Some(guide) => guide,
+        None if previous.is_none() => return Ok(false),
+        None => {
+            empty = guide_document(None, Vec::new());
+            &empty
+        }
     };
-    bytes.push(b'\n');
-    if previous.as_ref() == Some(&bytes) {
-        return Ok(path);
+    if previous.as_ref().is_some_and(|(_, saved)| saved == wanted) {
+        return Ok(false);
     }
 
+    if previous.is_none() {
+        fs::create_dir_all(directory).context("Cannot create the BuildPlanner directory")?;
+    }
+    let mut bytes = serde_json::to_vec_pretty(wanted)?;
+    bytes.push(b'\n');
     let mut temp = NamedTempFile::new_in(directory)?;
     temp.write_all(&bytes)?;
     temp.flush()?;
@@ -2236,7 +2246,7 @@ fn persist_guide(directory: &Path, guide: Option<&Value>) -> Result<PathBuf> {
         // existence check and our first write.
         temp.persist_noclobber(&path).map_err(|error| error.error)?;
     }
-    Ok(path)
+    Ok(true)
 }
 
 /// Invalidate a stale generated guide without touching any other build.
@@ -3403,6 +3413,24 @@ mod tests {
         build.weapon_sets.pop();
         build.weapon_sets.push(WeaponSet { id: 999, set: 1 });
         assert!(native_guide(&build, &graph).is_err());
+    }
+
+    #[test]
+    fn native_write_leaves_an_equivalent_guide_untouched_across_restarts() {
+        let dir = tempdir().unwrap();
+        let graph = TreeGraph::from_json(&graph_json()).unwrap();
+        let path = dir.path().join(GUIDE_FILENAME);
+        let document = native_guide(&selection(), &graph).unwrap();
+        let compact = serde_json::to_vec(&document).unwrap();
+        fs::write(&path, &compact).unwrap();
+        write_native_guide(dir.path(), &selection(), &graph).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), compact);
+
+        clear_native_passives(dir.path()).unwrap();
+        let cleared = serde_json::to_vec(&guide_document(None, Vec::new())).unwrap();
+        fs::write(&path, &cleared).unwrap();
+        clear_native_passives(dir.path()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), cleared);
     }
 
     #[test]

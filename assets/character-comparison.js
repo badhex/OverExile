@@ -1,14 +1,16 @@
 const currentFormats=new Map();
-function currentStat(current, planned, definition, locale) {
+function currentStat(current, planned, definition, locale, fixed) {
   if (!Number.isFinite(current) || !Number.isFinite(planned)) return null;
   const format=/^(\+)?(?:\.(\d+))?([df])(%%|[ms])?$/.exec(definition?.fmt || '');
   if (!format) return null;
   const digits=format[3]==='d'?0:Number(format[2]??6);
   const displayed=n=>{
     const value=n*(definition.pc || definition.mod ? 100:1)-(definition.mod ? 100:0);
-    return (format[3]==='d'?Math.trunc(value):Number(value.toFixed(digits))) || 0;
+    if (format[3]==='d') return Math.trunc(value) || 0;
+    return Number(typeof fixed==='function' ? fixed(value,digits) : value.toFixed(digits));
   };
   const actual=displayed(current),delta=actual-displayed(planned);
+  if (!Number.isFinite(delta)) return null;
   function number(n,places,signed) {
     const key=JSON.stringify([locale,places,signed]);
     if (!currentFormats.has(key)) currentFormats.set(key,new Intl.NumberFormat(locale,{
@@ -20,11 +22,23 @@ function currentStat(current, planned, definition, locale) {
     difference:delta?number(delta,null,'exceptZero'):''};
 }
 
-function rowStat(row, definition, metrics, locale) {
+// The DPS headline uses Intl rounding, with hundredths only below one.
+// Keep its numeric comparison independent of the chosen decimal separator.
+const smallDps=new Intl.NumberFormat('en-US',{maximumFractionDigits:2});
+function headlineStat(current, planned, locale) {
+  const rounded=n=>Math.abs(n)<1 ? Number(smallDps.format(n)) : Math.round(n);
+  return currentStat(rounded(current),rounded(planned),{fmt:'.2f'},locale);
+}
+
+function rowStat(row, definition, metrics, locale, fixed) {
   if (!definition?.stat || definition.stat!==row?.key) return null;
   const hand=definition.stat==='MainHand'?'MH':definition.stat==='OffHand'?'OH':null;
   const key=definition.childStat ? hand && hand+definition.childStat : definition.stat;
-  return currentStat(metrics?.[row.actor]?.[key],row.value,definition,locale);
+  const outputs=metrics?.[row.actor];
+  const result=currentStat(outputs?.[key],row.value,definition,locale,fixed);
+  const excess=outputs?.[definition.overCapStat];
+  if (result && Number.isFinite(excess) && excess>0) result.display+=' (+'+Math.trunc(excess)+'%)';
+  return result;
 }
 
 // Own the reference by account and character. A planner document change only
@@ -287,9 +301,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     const average=hero.dataset.metric==='average-hit' || !!hero.closest('[data-breakdown-keys="AverageHit"]');
     if (!current || !!current.averageHit!==average) return '';
     const planned=Number(hero.dataset.dpsValue);
-    // The native headline shows hundredths only for values smaller than one.
-    const rounded=n=>Math.abs(n)<1 ? Number(n.toFixed(2)) : Math.round(n);
-    const stat=currentStat(rounded(current.value),rounded(planned),{fmt:'.2f'},i18n.locale);
+    const stat=headlineStat(current.value,planned,i18n.locale);
     if (!stat) return null;
     return {...stat,value:current.value,display:presentation.dpsFormat(current.value),source:metrics,actor:current.actor,
       label:full?'Full DPS':average?'Average hit':'Skill DPS',keys:full?['FullDPS']:presentation.dpsKeys(average),
@@ -324,16 +336,17 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
         if (collapsed) continue;
         for (const row of side.querySelectorAll('[data-sidebar-stat-row][data-breakdown-shown][data-breakdown-keys]')) {
           const keys=row.dataset.breakdownKeys, shown=Number(row.dataset.breakdownShown);
-          const named=rowsByStat?.get(row.dataset.testid?.replace(/^sidebar-poe2-/,''));
+          // Compact attribute and resistance rows expose only their breakdown key.
+          const named=rowsByStat?.get(row.dataset.testid?.replace(/^sidebar-poe2-/,'') || keys);
           const descriptor=rowsById?.get(row.dataset.row) || (named?.value===shown && keys===named.key ? named:null);
           const key=descriptor?.key || keys;
           const source=metrics || ((!selection || profile.base.weapon===selection.weapon) && independent.test(key) ? profile.base:null);
           let stat=null;
           if (confirmed && descriptor) {
             const definition=presentation?.[descriptor.actor]?.[descriptor.id.split(':')[1]];
-            stat=rowStat(descriptor,definition,source,i18n.locale);
+            stat=rowStat(descriptor,definition,source,i18n.locale,presentation?.fixed);
           } else if (confirmed && /^(?:Str|Dex|Int|Life|Mana|Spirit|EnergyShield|(?:Fire|Cold|Lightning|Chaos)Resist)$/.test(key) && row.dataset.breakdownShown) {
-            stat=currentStat(source?.player?.[key],shown,{fmt:'d'},i18n.locale);
+            stat=currentStat(source?.player?.[key],shown,{fmt:key.endsWith('Resist')?'d%%':'d'},i18n.locale);
           }
           cell(row,false,stat && {...stat,source,actor:descriptor?.actor || 'player',
             label:row.dataset.breakdownLabel || descriptor?.label || key,keys:keys.split(',')},used);
@@ -354,4 +367,4 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   win.addEventListener('pagehide',()=>{cancel();calculator?.close();calculator=null;});
   return {settings,mount,setPresence(value){present=value===true;mount();}};
 }
-if (typeof module === 'object' && module.exports) module.exports={createCharacterComparison,currentStat,rowStat};
+if (typeof module === 'object' && module.exports) module.exports={createCharacterComparison,currentStat,rowStat,headlineStat};

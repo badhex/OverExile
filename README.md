@@ -40,16 +40,16 @@ OverExile can select its guide for your next PoE2 launch. It uses the sole chara
 
 Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
 
-Expand your character’s ascendancy wheel in **Game tree** to see the allocations OverExile can identify alongside your guide’s ascendancy. If several ascendancies share the wheel, select your character’s ascendancy on the comparison card.
+Expand your character’s ascendancy wheel in **Game tree** to see the allocations OverExile can identify alongside your guide’s ascendancy. If several ascendancies share the wheel, select your character’s ascendancy on the comparison card. To hide it, turn off **Settings → OverExile → Show ascendancy card**.
 
 
-Enable **Config → OverExile → Highlight planned passives in PoE2** to draw OverExile’s colored path alongside the in-game Build Planner. Choose its color under **Needs allocation**. The switch defaults to off.
+Enable **Settings → OverExile → Highlight planned passives in PoE2** to draw OverExile’s colored path alongside the in-game Build Planner. Choose its color under **Needs allocation**. The switch defaults to off.
 
-To hide completed branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. The switch defaults to off. Each remaining branch keeps its first connection to the allocated tree. PoE2 draws the already-lit connections between spent nodes. OverExile keeps the endpoints of any unlit span needed to join unfinished branches in the same weapon set. Refunded nodes return to the guide as you view the tree. Solved Exile keeps your full plan.
+To hide completed branches, enable **Settings → OverExile → Hide allocated passives in the PoE2 in-game guide**. The switch defaults to off. Each remaining branch keeps its first connection to the allocated tree. PoE2 draws the already-lit connections between spent nodes. OverExile keeps the endpoints of any unlit span needed to join unfinished branches in the same weapon set. Refunded nodes return to the guide as you view the tree. Solved Exile keeps your full plan.
 
 OverExile samples the game window on a key release, mouse-button release, or vertical wheel turn. This is the default for Passives, Items, and Skills. Solved Exile preloads at the game’s window size. Open the passive tree with its shortcut (default **P**) or the mouse. The planner appears when the header reads **Passive Skills** or **Refund Passives** in PoE2, or **Skills** in PoE1. **Esc** hides it immediately. Colored node highlights appear once the captured tree is aligned. Dragging the open tree hides its colored marks until mouse-up. Moving the pointer to any edge of the game window also hides the path and Node Power. After moving back inside, release a key or mouse button, or turn the wheel to redraw them. Quick wheel turns share a single redraw at the final zoom level. Solved Exile can refresh Node Power from that same game snapshot after a passive edit or a return from Planner.
 
-In **Config → OverExile → Panel opacity**, use **Global opacity** to move every slider by the same number of percentage points, from 0% to 100%. You can also adjust individual panels, planner sections, toolbars, guides, menus, tooltips, notifications, and the footer. The system tray’s **Reset overlay opacity** restores full visibility.
+In **Settings → OverExile → Panel opacity**, use **Global opacity** to move every slider by the same number of percentage points, from 0% to 100%. You can also adjust individual panels, planner sections, toolbars, guides, menus, tooltips, notifications, and the footer. The system tray’s **Reset overlay opacity** restores full visibility.
 
 In an item inspector, **Trade** beside **Copy** opens the official trade search for both in-person and instant-buyout listings. It uses your Solved Exile trade league or the current softcore challenge league.
 
@@ -97,7 +97,7 @@ Linux is the primary tested platform. Windows and macOS support is experimental.
 3. For an archive, follow `RUNTIME.md` for system requirements. The Flatpak installer obtains its shared runtime from Flathub.
 4. Start the game in windowed or borderless mode. Launch OverExile.
 5. Open the passive tree and select your build in Solved Exile. In PoE2, check that **Build Planner → Active Build** shows **OverExile**.
-6. Use the **Game tree** switch to change views in Classic, Workstation, or Nostalgia. In Workstation, open a **Tree** tile to see the game alongside your other docked panels. The **OverExile** version button opens its section in **Config**.
+6. Use the **Game tree** switch to change views in Classic, Workstation, or Nostalgia. In Workstation, open a **Tree** tile to see the game alongside your other docked panels. The **OverExile** version button opens **Settings → OverExile**.
 
 OverExile uses the language selected in Solved Exile’s **Settings → Language** for its controls and guide buttons. It recognizes panel titles in the game client’s own language, so you can use a different language in each. [Language settings](docs/user-guide.md#planner-and-game-languages)
 

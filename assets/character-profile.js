@@ -37,7 +37,10 @@ const characterProfiles = (() => {
     const definitions=load(440301), project=load(764763).T, select=load(789259).X;
     if (!Array.isArray(definitions.S) || !Array.isArray(definitions.B) ||
         typeof project!=='function' || typeof select!=='function') return null;
-    return {player:definitions.S,minion:definitions.B,dpsFormat:load(993889).R,dpsKeys:load(789259).R,headline(metrics,full) {
+    // Solved Exile's PoE2 stat rows use a fixed-point formatter with ties to even.
+    let fixed;
+    try { fixed=load(280270).w; } catch { /* Keep the rest of the sidebar usable across releases. */ }
+    return {player:definitions.S,minion:definitions.B,fixed,dpsFormat:load(993889).R,dpsKeys:load(789259).R,headline(metrics,full) {
       if (!full && ![metrics.player,metrics.minion].some(actor=>Number.isFinite(actor?.CombinedDPS) || Number.isFinite(actor?.TotalDPS))) return null;
       const stats=project(metrics.player,metrics.minion);
       const hero=select(stats,full);
