@@ -1083,15 +1083,45 @@
 [data-overexile-character-settings] input { width:5em; background:var(--se-surface-solid,#202630); color:inherit; border:1px solid var(--border-card,#595662); padding:2px 4px; }
 [data-overexile-character-settings] a { text-decoration:underline; cursor:pointer; }
 [data-overexile-character-settings][hidden], [data-overexile-character-settings] [hidden] { display:none !important; }
-[data-overexile-current-cell] { display:inline-flex; justify-content:flex-end; margin-inline-start:8px; min-width:4.5em; text-align:end; font-size:12px; font-variant-numeric:tabular-nums; color:var(--ink-muted,#b6bbc4); }
-[data-overexile-current-heading] { position:relative; }
-[data-overexile-current-heading] [data-testid="desk-hero-dps"] { max-width:calc(100% - 4.75rem); }
-[data-overexile-current-cell="headline"] { position:absolute; inset-block-start:0; inset-inline-end:0; display:grid; margin:0; pointer-events:none; }
-[data-sidebar-stat-row]:has(> [data-overexile-current-cell]) > :first-child { flex:1 1 auto; min-width:0; }
-[data-sidebar-stat-row] > [data-overexile-current-cell] { flex:0 0 4.5em; }
-[data-overexile-current-cell] small { font:inherit; color:var(--ink-muted,#b6bbc4); }
-[data-overexile-current-cell][data-sign="positive"] > span { color:var(--color-positive,#67ce86); }
-[data-overexile-current-cell][data-sign="negative"] > span { color:var(--color-negative,#fb707a); }
+/* Grow the open pane by one column. Native stat rows retain their original
+   width, alignment and hit areas as the character and guide values change. */
+.desk-panes, [data-testid="stats-sidebar"], [data-testid="pob-sidebar"], aside.sidebar-chrome { --oe-current-column:6.5rem; }
+.desk-panes:has(> .desk-side-pane[data-open] [data-overexile-current-heading]) {
+  grid-template-columns:calc(var(--desk-sw) + min(var(--desk-sw),var(--oe-current-column))) var(--desk-sg) minmax(0,1fr) var(--desk-ig) var(--desk-iw);
+}
+.desk-side-pane[data-open]:has([data-overexile-current-heading]) > .desk-side-in { inline-size:100%; }
+[data-testid="pob-sidebar"]:has([data-overexile-current-heading]) { min-inline-size:calc(308 * var(--pob-u) + var(--oe-current-column)); }
+[data-testid="pob-sidebar"]:has([data-overexile-current-heading]) > :first-child > :not([data-testid="pob-stat-box"]) {
+  margin-inline-end:var(--oe-current-column);
+}
+aside.sidebar-chrome:not([inert]):has([data-overexile-current-heading]),
+aside.sidebar-chrome:not([inert]) > [data-testid="stats-sidebar-content"]:has([data-overexile-current-heading]) {
+  width:min(100vw,calc(280px + var(--oe-current-column)));
+}
+[data-testid="stats-sidebar"]:has([data-overexile-current-heading]) :is([data-overexile-current-heading],[data-sidebar-stat-row]) {
+  position:relative; margin-inline-end:var(--oe-current-column); max-inline-size:calc(100% - var(--oe-current-column));
+}
+[data-testid="stats-sidebar"]:has([data-overexile-current-heading]) { position:relative; isolation:isolate; }
+[data-testid="stats-sidebar"]:has([data-overexile-current-heading])::after {
+  content:""; position:absolute; inset-block:0; inset-inline-end:0; inline-size:var(--oe-current-column);
+  z-index:1; pointer-events:none; background-color:rgb(0 0 0 / 12%);
+  border-inline-start:1px solid color-mix(in srgb,var(--ink-muted,currentColor) 18%,transparent);
+}
+[data-overexile-current-cell] {
+  position:absolute; inset-inline-start:100%; inset-block-start:50%; transform:translateY(-50%);
+  box-sizing:border-box; inline-size:var(--oe-current-column); padding-inline-start:.5rem;
+  display:grid; justify-items:end; pointer-events:none; white-space:nowrap;
+  z-index:2; text-align:end; font:inherit; color:inherit; font-variant-numeric:tabular-nums;
+}
+[data-overexile-current-cell="headline"] { inset-block-start:0; transform:none; }
+/* The PoB skill selector sits outside the stat list's border and px-2.5 inset. */
+[data-testid="pob-main-skill"] > [data-overexile-current-cell="headline"] {
+  inset-inline-start:calc(100% - 2.5 * var(--spacing,.25rem) - 1px);
+}
+[data-overexile-current-cell] small { font:inherit; color:var(--ink-muted,inherit); }
+[data-overexile-current-cell] > span { max-inline-size:100%; overflow:hidden; text-overflow:ellipsis; }
+[data-overexile-current-cell][data-sign="positive"] > span { color:var(--color-positive,var(--positive,#67ce86)); }
+[data-overexile-current-cell][data-sign="negative"] > span { color:var(--color-negative,var(--negative,#fb707a)); }
 [data-overexile-track-guide] {
   flex: none; align-self: center; white-space: nowrap; padding: 3px 7px; border-radius: 4px;
   border: 1px solid var(--border-card,#595662); background: transparent; color: inherit;

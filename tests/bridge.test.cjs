@@ -12,6 +12,51 @@ const KEY = 'solved_exile_poe2_';
 const characters = require('../assets/character-profile.js');
 const {createCharacterComparison} = require('../assets/character-comparison.js');
 
+test('Current contains only signed differences in the units and precision shown by the planner', () => {
+  const {statDifference} = require('../assets/character-comparison.js');
+  const delta = (a,b,fmt,flags={}) => statDifference(a,b,{fmt,...flags},'en');
+  assert.equal(delta(8650.2498,1469.1103,'.0f'),'+7,181');
+  assert.equal(delta(2.88,2.35,'.0f%%',{pc:true}),'+53');
+  assert.equal(delta(1.28,1.261,'+.1f%%',{mod:true}),'+1.9');
+  assert.equal(delta(2.8,3,'.1fm'),'-0.2');
+  assert.equal(delta(3.1009,3.099,'.1fm'),'');
+  assert.equal(delta(0,0,'d%%'),'');
+  assert.equal(delta(undefined,11,'d'),'');
+  assert.equal(delta(11,null,'d'),'');
+  assert.equal(delta(150,100,'unknown'),'');
+  assert.equal(statDifference(3.1,2.8,{fmt:'.1fm'},'de'),'+0,3');
+});
+
+test('Current reads the displayed stat and actor instead of the first breakdown alias', () => {
+  const {rowDifference} = require('../assets/character-comparison.js');
+  const outputs={player:{AreaOfEffectRadius:28,AreaOfEffectRadiusMetres:2.8,MHAccuracy:17},minion:{MHAccuracy:20}};
+  const row={actor:'player',key:'AreaOfEffectRadiusMetres',keys:['AreaOfEffectRadius'],value:3};
+  assert.equal(rowDifference(row,{stat:row.key,fmt:'.1fm'},outputs,'en'),'-0.2');
+  assert.equal(rowDifference(row,{stat:'AreaOfEffectRadius',fmt:'d'},outputs,'en'),'');
+  assert.equal(rowDifference({actor:'minion',key:'MainHand',value:17},{stat:'MainHand',childStat:'Accuracy',fmt:'d'},outputs,'en'),'+3');
+});
+
+test('character comparisons select and verify the guide weapon set in their private calculator', async () => {
+  const model={mainSocketGroup:1,secondWeaponSet:true,skillGroups:[{main_active_skill:1,active_skills:[{skill_id:'vines',gem_index:0}]}]};
+  const sel=characters.selection(model);
+  assert.deepEqual(sel,{skill:'vines',part:1,weapon:2});
+  const effect={skill:'vines',index:1,gem:1,group:1,part:1};
+  const profile={effects:[{...effect,weapons:[1]},{...effect,group:2,weapons:[2]}],base:{skill:'vines',part:1,weapon:1},
+    code:require('node:zlib').deflateSync('<PathOfBuilding2/>').toString('base64url')};
+  const calls=[];
+  const calc={run:async (signal,fn)=>fn(async (op,args)=>{
+    if (op==='loadXml') return {view:{weapon_set:1}};
+    calls.push(...args.edits);
+    return {outputs:{CombinedDPS:350},view:{weapon_set:2,active_effects:[{group:2,index:1,granted_effect:'vines'}]},
+      main_skill:{group:2,active_index:1,stat_set:1}};
+  })};
+  const output=await characters.compareSkill(globalThis,calc,profile,sel,new AbortController().signal);
+  assert.equal(output?.player.CombinedDPS,350);
+  assert.ok(calls.some(e=>e.op==='active_weapon_set' && e.value===2));
+  assert.ok(calls.some(e=>e.op==='main_group' && e.group===2));
+  assert.equal(await characters.compareSkill(globalThis,calc,{...profile,effects:[effect,{...effect,group:3}]},sel,new AbortController().signal),null);
+});
+
 test('the official account selection is independent of planner and roster order', async () => {
   let reply;
   const seen=[];

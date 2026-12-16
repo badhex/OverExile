@@ -5,42 +5,53 @@ const characterProfiles = (() => {
   const ownerField = 'overexileCharacter';
   const sizeLimit = 2 * 1024 * 1024;
   const text = value => typeof value === 'string' && value.trim() && value.length <= 256;
-  const accountReaders = new WeakMap();
+  const plannerModules = new WeakMap();
 
   function failure(code, wait = 0) {
     return Object.assign(new Error(code), {code, wait});
   }
 
-  // Solved Exile's account reader restores its signed-in session and renews
-  // it when necessary. A PoE link claimed by a site account requires this
-  // reader even when the embedded browser already accepts session cookies.
-  function accountReader(win) {
+  // Use the same account reader, sidebar definitions and DPS selector as the
+  // loaded planner. The registered entry and its loader stay private here.
+  function modules(win) {
     const runtime = win.TURBOPACK;
     if (!runtime?.push || Array.isArray(runtime)) return null;
-    if (accountReaders.has(win)) return accountReaders.get(win);
+    if (plannerModules.has(win)) return plannerModules.get(win);
     const ready = new Promise(resolve => {
-      const entry = 'overexile:character-account-reader';
-      const chunk = 'static/chunks/overexile-character-account-reader.js';
+      const entry = 'overexile:character';
+      const chunk = 'static/chunks/overexile-character.js';
       const timer = win.setTimeout(() => resolve(null), 3000);
-      function finish(reader) { win.clearTimeout(timer); resolve(reader); }
+      function finish(load) { win.clearTimeout(timer); resolve(load); }
       try {
-        // Register only our entry. Resolve the same HTTP module used by the
-        // site's character importer and leave session handling inside it.
-        runtime.push([chunk,entry,context => finish(() => {
-          const http = context.i(951987);
-          return typeof http?.z === 'function' && typeof http._ === 'function' ? http.z : null;
-        })]);
+        runtime.push([chunk,entry,context => finish(id => context.i(id))]);
         Promise.resolve(runtime.push([chunk,{otherChunks:[],runtimeModuleIds:[entry]}])).catch(() => finish(null));
       } catch { finish(null); }
     });
-    accountReaders.set(win,ready);
+    plannerModules.set(win,ready);
     return ready;
   }
 
+  async function presentation(win) {
+    const load=await modules(win);
+    if (!load) return null;
+    const definitions=load(440301), project=load(764763).T, select=load(789259).X;
+    if (!Array.isArray(definitions.S) || !Array.isArray(definitions.B) ||
+        typeof project!=='function' || typeof select!=='function') return null;
+    return {player:definitions.S,minion:definitions.B,headline(metrics,full) {
+      if (!full && ![metrics.player,metrics.minion].some(actor=>Number.isFinite(actor?.CombinedDPS) || Number.isFinite(actor?.TotalDPS))) return null;
+      const stats=project(metrics.player,metrics.minion);
+      const hero=select(stats,full);
+      return hero.isFullDps===full && !hero.promoted ? hero : null;
+    }};
+  }
+
   async function request(win, path, signal) {
-    const loadReader = await accountReader(win);
+    const load = await modules(win);
     let reader;
-    try { reader = loadReader?.(); } catch { /* The website may be loading a new release. */ }
+    try {
+      const http=load?.(951987);
+      if (typeof http?.z==='function' && typeof http._==='function') reader=http.z;
+    } catch { /* The website may be loading a new release. */ }
     signal.throwIfAborted();
     const options = {credentials:'same-origin', mode:'same-origin', redirect:'error', cache:'no-store', signal};
     const response = reader ? await reader(path,options) : await win.fetch(path,options);
@@ -163,8 +174,10 @@ const characterProfiles = (() => {
     const main = result.main_skill;
     const effects = result.view?.active_effects || [];
     const selected = effects.find(e => e.group === main?.group && e.index === main?.active_index);
-    return {player:numbers(result.outputs), minion:numbers(result.minion), skill:selected?.granted_effect || '',
-      part:main?.stat_set || 1, full:result.full_dps?.combined_dps, mainMinion:!!main?.minion};
+    const player=numbers(result.outputs);
+    if (typeof result.outputs?.SeMainSkillShowAverage==='boolean') player.SeMainSkillShowAverage=result.outputs.SeMainSkillShowAverage;
+    return {player, minion:numbers(result.minion), skill:selected?.granted_effect || '',group:main?.group,
+      part:main?.stat_set || 1, weapon:result.view?.weapon_set ?? (result.view?.second_weapon_set ? 2:1)};
   }
 
   async function snapshot(win, calculator, who, c, signal) {
@@ -172,9 +185,13 @@ const characterProfiles = (() => {
       const result = await send('importCharacter',{req:{character:{character:c},fresh:true,part:'all'}});
       const {xml} = await send('exportXml');
       const code = await pack(win,xml);
-      const effects = (result.view?.active_effects || []).filter(e => e.enabled && text(e.granted_effect) &&
-        result.view.groups.some(g => g.index === e.group && g.enabled)).map(e => ({
-          skill:e.granted_effect, group:e.group, gem:e.gem, index:e.index, part:e.stat_set || 1}));
+      const groups=new Map((result.view?.groups || []).filter(g=>g.enabled).map(g=>[g.index,g]));
+      const effects = (result.view?.active_effects || []).filter(e => e.enabled && text(e.granted_effect) && groups.has(e.group)).map(e => {
+        const group=groups.get(e.group);
+        const weapons=[1,2,3].filter(n=>group['set'+n] && group['valid'+n]!==false);
+        return {skill:e.granted_effect,group:e.group,gem:e.gem,index:e.index,part:e.stat_set || 1,
+          ...(typeof group.set1==='boolean' ? {weapons} : {})};
+      });
       const summary = {level:c.level, className:result.view?.class || c.class, mainSkill:result.main_skill?.name};
       if (result.view?.ascend && result.view.ascend !== 'None') summary.ascendancy = result.view.ascend;
       return {name:who.name, code, effects, base:resultStats(result), summary,
@@ -186,21 +203,27 @@ const characterProfiles = (() => {
     const group = model?.skillGroups?.[model.mainSocketGroup - 1];
     const active = group?.active_skills?.[(group.main_active_skill || 1)-1];
     if (!active?.skill_id) return null;
-    const set = group.gems?.[active.gem_index]?.stat_sets?.find(s => s.effect_id === active.skill_id);
-    return {skill:active.skill_id, part:set?.selected || 1};
+    const sets=group.gems?.[active.gem_index]?.stat_sets;
+    const set=Array.isArray(sets) ? sets.find(s=>s.effect_id===active.skill_id) : null;
+    return {skill:active.skill_id, part:set?.selected || 1, weapon:model.weaponSet || (model.secondWeaponSet ? 2:1)};
   }
 
   async function compareSkill(win, calculator, profile, sel, signal) {
-    const fx = profile.effects.find(e => e.skill === sel.skill);
-    if (!fx) return null;
-    if (profile.base.skill === sel.skill && profile.base.part === sel.part) return profile.base;
+    const matches=profile.effects.filter(e => e.skill===sel.skill && (!e.weapons || e.weapons.includes(sel.weapon)));
+    if (matches.length!==1) return null;
+    const fx=matches[0];
+    if (profile.base.skill===sel.skill && profile.base.part===sel.part && profile.base.weapon===sel.weapon &&
+        profile.base.group===fx.group) return profile.base;
     const xml = await unpack(win,profile.code);
     return calculator.run(signal, async send => {
-      await send('loadXml',{xml});
+      const loaded=await send('loadXml',{xml});
+      const group=loaded.view?.groups?.find(g=>g.index===fx.group);
+      if (group?.['set'+sel.weapon]===false || group?.['valid'+sel.weapon]===false) return null;
       const edits = [{op:'main_group',group:fx.group},{op:'main_active',group:fx.group,index:fx.index}];
+      if (loaded.view?.weapon_set!==sel.weapon) edits.unshift({op:'active_weapon_set',value:sel.weapon});
       if (fx.part !== sel.part) edits.push({op:'stat_set',group:fx.group,gem:fx.gem,index:sel.part,granted_effect:sel.skill});
       const result = resultStats(await send('apply',{edits}));
-      return result.skill === sel.skill && result.part === sel.part ? result : null;
+      return result.skill===sel.skill && result.part===sel.part && result.weapon===sel.weapon ? result : null;
     });
   }
 
@@ -287,6 +310,6 @@ const characterProfiles = (() => {
     return plan.id;
   }
 
-  return {roster,character,engine,snapshot,selection,compareSkill,merge,save,failure};
+  return {roster,character,engine,snapshot,selection,compareSkill,presentation,merge,save,failure};
 })();
 if (typeof module === 'object' && module.exports) module.exports = characterProfiles;

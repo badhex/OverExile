@@ -3835,6 +3835,41 @@ def hydrated(state):
 
 checks.insert(0,("the client mounts its own loading shell before overlay regions are published","",hydrated))
 
+checks.insert(1,("Current has a separate column and preserves planner number positions", """
+const panes=document.createElement('div');
+panes.className='desk-panes';
+panes.style.cssText='position:fixed;left:0;top:0;width:900px;display:grid;--desk-sw:300px;--desk-sg:1px;--desk-ig:0px;--desk-iw:0px';
+const sheet=document.createElement('style');
+sheet.textContent='.desk-panes[data-column-test]{grid-template-columns:var(--desk-sw) var(--desk-sg) minmax(0,1fr) var(--desk-ig) var(--desk-iw)} [data-column-test] .desk-side-in{width:var(--desk-sw)}';
+panes.dataset.columnTest='';
+panes.innerHTML='<aside class="desk-side-pane" data-open style="width:auto;min-width:0"><div class="desk-side-in"><div data-testid="stats-sidebar"><div class="hero">Skill DPS</div><div data-sidebar-stat-row style="display:flex;justify-content:space-between"><span>Crit chance</span><b>19.90%</b></div></div></div></aside>';
+document.head.append(sheet);document.body.append(panes);
+try {
+  const row=panes.querySelector('[data-sidebar-stat-row]'), number=row.querySelector('b'), hero=panes.querySelector('.hero');
+  const right=e=>e.getBoundingClientRect().right, original=right(number), nativeWidth=right(panes.firstElementChild);
+  hero.dataset.overexileCurrentHeading='';
+  const add=(parent,kind)=>{const c=document.createElement('span');c.dataset.overexileCurrentCell=kind;parent.append(c);return c};
+  const header=add(hero,'headline'), delta=add(row,'row');
+  for (const text of ['+1','-123,456','']) {
+    delta.textContent=text;
+    if (Math.abs(original-right(number))>1 || delta.getBoundingClientRect().left<original ||
+        Math.abs(right(delta)-right(header))>1 || right(delta)>right(panes.firstElementChild)+1)
+      throw Error('Planner number or Current column moved: '+[original,right(number),right(header),right(delta)]);
+  }
+  const side=panes.querySelector('[data-testid="stats-sidebar"]');
+  for (const [paper,ink,font] of [['#eee','#171717','17px serif'],['#181818','#ddd','14px monospace']]) {
+    side.style.backgroundColor=paper;side.style.color=ink;side.style.font=font;
+    const theme=getComputedStyle(side), cell=getComputedStyle(delta), shade=getComputedStyle(side,'::after');
+    if (cell.fontFamily!==theme.fontFamily || cell.fontSize!==theme.fontSize ||
+        shade.backgroundColor!=='rgba(0, 0, 0, 0.12)' || shade.pointerEvents!=='none')
+      throw Error('Current did not follow the sidebar theme');
+  }
+  panes.firstElementChild.removeAttribute('data-open');panes.style.setProperty('--desk-sw','0px');
+  if (panes.firstElementChild.offsetWidth>1) throw Error('Collapsed sidebar still reserves Current');
+  if (nativeWidth!==300) throw Error('Invalid sidebar baseline');
+} finally {panes.remove();sheet.remove()}
+""",lambda state: None,0))
+
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
     "solved_exile_poe2_builds_v1": [{"id":"b_fixture","name":"Fixture build","code":"SEB1:fixture"}],

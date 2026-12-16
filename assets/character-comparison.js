@@ -1,3 +1,31 @@
+// Round each operand as the planner displays it. A change smaller than the
+// visible precision should leave the comparison cell empty.
+let currentLocale, currentFormatter;
+function statDifference(current, planned, definition, locale) {
+  if (!Number.isFinite(current) || !Number.isFinite(planned)) return '';
+  const format=/^\+?(?:\.(\d+))?([df])(?:%%|[ms])?$/.exec(definition?.fmt || '');
+  if (!format) return '';
+  const digits=Number(format[1] ?? 6);
+  const displayed=n=>{
+    const value=n*(definition.pc || definition.mod ? 100:1)-(definition.mod ? 100:0);
+    return format[2]==='d' ? Math.trunc(value) : Number(value.toFixed(digits));
+  };
+  const delta=displayed(current)-displayed(planned);
+  if (!delta) return '';
+  if (!currentFormatter || currentLocale!==locale) {
+    currentLocale=locale;
+    currentFormatter=new Intl.NumberFormat(locale,{signDisplay:'exceptZero',maximumFractionDigits:6});
+  }
+  return currentFormatter.format(delta);
+}
+
+function rowDifference(row, definition, metrics, locale) {
+  if (!definition?.stat || definition.stat!==row?.key) return '';
+  const hand=definition.stat==='MainHand'?'MH':definition.stat==='OffHand'?'OH':null;
+  const key=definition.childStat ? hand && hand+definition.childStat : definition.stat;
+  return statDifference(metrics?.[row.actor]?.[key],row.value,definition,locale);
+}
+
 // Own the reference by account and character. A planner document change only
 // invalidates the displayed comparison and never schedules an account request.
 function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, library, api = characterProfiles) {
@@ -12,7 +40,8 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   let linkChanged = false;
   let section, toggle, interval, refreshButton, link, status, message = '';
   const cells = new Set(), comparisonCache = new Map();
-  let calculator, formatter, formattedLocale;
+  let calculator, presentation, loadingPresentation, lastRows, rowsById, rowsByStat;
+  const headlines=new WeakMap();
   const getEngine = () => calculator ||= api.engine(win);
   const messages = {link:'Connect Path of Exile in Builds → Import to refresh your character.',
     noCharacter:'The account has no active PoE2 character.', limit:'Path of Exile asked us to wait. Try again after {time}.',
@@ -30,7 +59,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     cells.clear();
   }
   function useProfile(value) {
-    if (profile?.identity === value?.identity && profile?.code === value?.code) {profile=value;return;}
+    if (profile?.identity === value?.identity && profile?.code === value?.code && profile?.base?.weapon===value?.base?.weapon) {profile=value;return;}
     dropComparison(); profile=value;
   }
   function schedule() {
@@ -141,11 +170,10 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   }
 
   function getMetrics(sel) {
-    const key=sel ? JSON.stringify([sel.skill,sel.part]) : '';
+    const key=sel ? JSON.stringify([sel.skill,sel.part,sel.weapon]) : '';
     if (requestedSkill===key) return;
     compareJob?.abort();compareJob=null;requestedSkill=key;metrics=null;
     if (!sel || !profile || !profile.effects.some(e=>e.skill===sel.skill)) return;
-    if (profile.base.skill===sel.skill && profile.base.part===sel.part) {metrics=profile.base;return;}
     if (comparisonCache.has(key)) {metrics=comparisonCache.get(key);return;}
     const controller=new win.AbortController();compareJob=controller;
     api.compareSkill(win,getEngine(),profile,sel,controller.signal).then(result=>{
@@ -164,7 +192,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     if (el.dataset.overexileCurrentCell==='headline') el.parentElement?.removeAttribute('data-overexile-current-heading');
     el.remove();
   }
-  function cell(parent,header,current,planned,percent,used) {
+  function cell(parent,header,value,used) {
     let el=Array.from(parent.children).find(child=>child.hasAttribute('data-overexile-current-cell'));
     if (!el) {
       el=doc.createElement('span');el.dataset.overexileCurrentCell=header?'headline':'row';
@@ -172,20 +200,12 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
         parent.setAttribute('data-overexile-current-heading','');
         const h=doc.createElement('small');bind(h,'textContent','Current');el.append(h);
       }
-      el.append(doc.createElement('span'));parent.append(el);cells.add(el);
+      el.append(doc.createElement('span'));
+      // Some themes target the native number with :last-child.
+      parent.insertBefore(el,header ? null : parent.children[1] || null);cells.add(el);
     }
     used.add(el);
-    const delta=Number.isFinite(current)&&Number.isFinite(planned) ? current-planned : null;
-    let value='—', sign='';
-    if (delta!==null) {
-      const n=Math.abs(delta)<0.005?0:delta;
-      sign=n>0?'positive':n<0?'negative':'';
-      if (formattedLocale!==i18n.locale || !formatter) {
-        formattedLocale=i18n.locale;
-        formatter=new Intl.NumberFormat(formattedLocale,{maximumFractionDigits:2,signDisplay:'exceptZero'});
-      }
-      value=formatter.format(n)+(percent?'%':'');
-    }
+    const sign=value ? (value.includes('+')?'positive':'negative') : '';
     if (el.dataset.sign!==sign) el.dataset.sign=sign;
     setText(el.lastElementChild,value);
     const title=profile ? t('Current minus planner · {name}',{name:profile.name}) :
@@ -193,31 +213,62 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     if (el.title!==title) el.title=title;
   }
 
+  function heroDifference(hero) {
+    if (!presentation || !metrics || !hero.dataset.dpsValue || hero.textContent.trim()==='—' ||
+        hero.dataset.lane==='mercenary' || hero.closest('[data-headline-source="mercenary"],[data-headline-stale="true"],[data-merc-working="true"]')) return '';
+    const full=hero.dataset.lane==='full' || !!hero.closest('[data-breakdown-keys="FullDPS"]');
+    let modes=headlines.get(metrics);
+    if (!modes) {modes=new Map();headlines.set(metrics,modes);}
+    if (!modes.has(full)) {
+      try {modes.set(full,presentation.headline(metrics,full));} catch {modes.set(full,null);}
+    }
+    const current=modes.get(full);
+    const average=hero.dataset.metric==='average-hit' || !!hero.closest('[data-breakdown-keys="AverageHit"]');
+    if (!current || !!current.averageHit!==average) return '';
+    const planned=Number(hero.dataset.dpsValue);
+    // The native headline shows hundredths only for values smaller than one.
+    const rounded=n=>Math.abs(n)<1 ? Number(n.toFixed(2)) : Math.round(n);
+    return statDifference(rounded(current.value),rounded(planned),{fmt:'.2f'},i18n.locale);
+  }
+
   function render() {
     if (!active()) return;
     const model=win.__seModel, used=new Set();
     const sidebars=doc.querySelectorAll('[data-testid="stats-sidebar"]');
-    if (model?.loaded && sidebars.length) {
+    if (profile && model?.loaded && sidebars.length) {
+      if (!loadingPresentation && api.presentation) {
+        loadingPresentation=api.presentation(win).then(value=>{presentation=value;render();}).catch(()=>{});
+      }
       const confirmed=!model.pending && !model.error && model.rev===model.replyRev;
       const selection=api.selection(model);getMetrics(selection);
+      const rows=model.stats?.poe2_display_stats;
+      if (rows!==lastRows) {
+        rowsById=new Map();rowsByStat=new Map();lastRows=rows;
+        for (const row of Array.isArray(rows)?rows:[]) {
+          rowsById.set(row.id,row);
+          if (row.actor==='player') rowsByStat.set(row.key,rowsByStat.has(row.key)?null:row);
+        }
+      }
       for (const side of sidebars) {
         const hero=side.querySelector('[data-testid="desk-hero-dps"],[data-testid="sidebar-hero-dps-value"]');
-        if (hero) {
-          const lane=hero.dataset.lane, full=lane==='full' || hero.closest('[data-headline-source="full"]');
-          const out=metrics?.mainMinion ? metrics.minion : metrics?.player;
-          const metric=hero.dataset.metric==='average-hit'?'AverageDamage':'CombinedDPS';
-          const current=full ? profile?.base.full : lane==='mercenary' ? null : out?.[metric];
-          const anchor=hero.closest('[data-testid="sidebar-hero-card"],[data-testid="sidebar-hero-row"]') || hero.parentElement;
-          cell(anchor,true,current,confirmed?Number(hero.dataset.dpsValue):null,false,used);
-        }
-        if (!profile) continue;
+        const anchor=hero?.closest('[data-testid="sidebar-hero-card"],[data-testid="sidebar-hero-row"]') ||
+          hero?.parentElement || side.querySelector('[data-testid="pob-main-skill"]');
+        if (!anchor) continue;
+        cell(anchor,true,confirmed && hero?heroDifference(hero):'',used);
         for (const row of side.querySelectorAll('[data-sidebar-stat-row][data-breakdown-shown][data-breakdown-keys]')) {
-          const keys=row.dataset.breakdownKeys.split(',');const key=keys[0];
-          const actor=row.dataset.row?.startsWith('minion:') ? 'minion':'player';
-          const source=metrics || (actor==='player' && independent.test(key) ? profile.base:null);
-          const shown=Number(row.dataset.breakdownShown);
-          const isPercent=row.querySelector('.desk-sr-n,.se-statrow-value')?.textContent.includes('%');
-          cell(row,false,source?.[actor]?.[key],confirmed?shown:null,isPercent,used);
+          const keys=row.dataset.breakdownKeys, shown=Number(row.dataset.breakdownShown);
+          const named=rowsByStat?.get(row.dataset.testid?.replace(/^sidebar-poe2-/,''));
+          const descriptor=rowsById?.get(row.dataset.row) || (named?.value===shown && keys===named.key ? named:null);
+          const key=descriptor?.key || keys;
+          const source=metrics || ((!selection || profile.base.weapon===selection.weapon) && independent.test(key) ? profile.base:null);
+          let value='';
+          if (confirmed && descriptor) {
+            const definition=presentation?.[descriptor.actor]?.[descriptor.id.split(':')[1]];
+            value=rowDifference(descriptor,definition,source,i18n.locale);
+          } else if (confirmed && /^(?:Str|Dex|Int|Life|Mana|Spirit|EnergyShield|(?:Fire|Cold|Lightning|Chaos)Resist)$/.test(key) && row.dataset.breakdownShown) {
+            value=statDifference(source?.player?.[key],shown,{fmt:'d'},i18n.locale);
+          }
+          cell(row,false,value,used);
         }
       }
     }
@@ -235,4 +286,4 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   win.addEventListener('pagehide',()=>{cancel();calculator?.close();calculator=null;});
   return {settings,mount,setPresence(value){present=value===true;mount();}};
 }
-if (typeof module === 'object' && module.exports) module.exports={createCharacterComparison};
+if (typeof module === 'object' && module.exports) module.exports={createCharacterComparison,statDifference,rowDifference};

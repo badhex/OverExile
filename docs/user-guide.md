@@ -162,7 +162,9 @@ Open **Builds → My builds** to switch between saved builds. When you open a Li
 
 In the overlay, open **Builds → Import** and connect the Path of Exile account you play on. After authorization, OverExile reads the active character and saves a separate build under that character’s name in **Builds → My builds → This device**, in the overlay’s browser profile. You can switch guides and loadouts while comparing the same character. If you edit a saved character snapshot, OverExile preserves your copy.
 
-In the left **Skill DPS** panel, **Current** shows your character’s value minus the planner’s value. A green plus means your character is ahead, a red minus means it is behind, and a dash means no matching value is available. Skill comparisons use the selected skill and its damage mode.
+In the left **Skill DPS** panel, the shaded **Current** column shows your character’s displayed value minus the guide’s displayed value. It follows the sidebar’s theme and opacity. A green plus means the character’s number is higher and a red minus means it is lower. Equal values and rows without a matching stat stay blank. Percentages show the difference in percentage points.
+
+Solved Exile calculates both DPS values for the selected skill, damage mode and weapon set. Each build supplies its own gem levels, supports, gear and configuration. Choosing another skill set in the guide can change the comparison. The in-game tooltip can also differ from Solved Exile’s estimate.
 
 **Config → OverExile → Current character** contains the tracking switch, the refresh interval and **Refresh now**. Tracking starts enabled and checks every 15 minutes while PoE2 is open. The refresh control reports account connection and rate-limit messages.
 
