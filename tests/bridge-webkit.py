@@ -3870,6 +3870,36 @@ try {
 } finally {panes.remove();sheet.remove()}
 """,lambda state: None,0))
 
+def current_toggle_works(state):
+    assert state["actionResult"] is True, state["actionResult"]
+
+checks.insert(2,("the Current toggle keeps the planner, focus and saved column preference", """
+window.actionResult='waiting';
+(async()=>{
+ const data=new Map(),host=document.createElement('div');
+ host.innerHTML='<div data-testid="stats-sidebar"><div data-testid="sidebar-hero-card"><span data-testid="desk-hero-dps" data-dps-value="100">100</span></div><div data-sidebar-stat-row data-breakdown-keys="Str" data-breakdown-shown="5"><span>Str</span><b>5</b></div></div>';
+ document.body.append(host);
+ const localStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)}, profile={code:'x',base:{weapon:1,player:{Str:8}},effects:[],name:'Example',fetched:Date.now()};
+ const w={document:{createElement:t=>document.createElement(t),querySelectorAll:s=>host.querySelectorAll(s)},localStorage,
+   Date,AbortController,addEventListener(){},setTimeout:setTimeout.bind(window),clearTimeout:clearTimeout.bind(window),__seModel:{loaded:true,rev:2,replyRev:2}};
+ const api={engine:()=>({}),selection:()=>null,roster:async()=>({account:'A',name:'Example'}),character:async()=>({}),snapshot:async()=>({...profile,whoKey:'example'}),save:async()=>{}};
+ const create=()=>window.fixtureCharacterComparison(w,()=>'poe2',{t:k=>k,bind:(e,k,s)=>e[k]=s,locale:'en'},()=>{},x=>x,{},api);
+ const button=()=>host.querySelector('[data-overexile-current-toggle]'),delta=()=>host.querySelector('[data-overexile-current-cell=row]');
+ let ui=create();
+ try {
+   ui.setPresence(true);await new Promise(r=>setTimeout(r,20));
+   if (delta()?.textContent!=='+3' || button()?.getAttribute('aria-expanded')!=='true') throw Error('Missing open toggle');
+   const b=button();b.focus();b.click();
+   if (delta() || button()!==b || document.activeElement!==b || host.querySelector('b').textContent!=='5') throw Error('Collapse disturbed planner or focus');
+   ui.setPresence(false);ui=create();ui.setPresence(true);await new Promise(r=>setTimeout(r,20));
+   if (button()?.getAttribute('aria-expanded')!=='false' || delta()) throw Error('Lost preference on remount');
+   button().click();
+   if (button().getAttribute('aria-expanded')!=='true' || delta()?.textContent!=='+3') throw Error('Failed to reopen');
+   window.actionResult=true;
+ } finally {ui.setPresence(false);host.remove()}
+})().catch(e=>window.actionResult=e.message);
+""",current_toggle_works,300))
+
 seed_state = {
     "solved_exile_poe2_active_build": {"id":"b_fixture","name":"Fixture build","scope":"local","sourceValue":"code:fixture","libraryCode":"SEB1:fixture"},
     "solved_exile_poe2_builds_v1": [{"id":"b_fixture","name":"Fixture build","code":"SEB1:fixture"}],
@@ -3909,7 +3939,7 @@ manager.add_script(WebKit2.UserScript.new(
     "(()=>{const overlayLocales="+json.dumps(OVERLAY_LOCALES)+";\nconst guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+
     (companion/"device-library.js").read_text()+"\n"+
     "\n".join(BRIDGE.with_name(name).read_text() for name in ("guide-tracking.js","character-profile.js","character-comparison.js","mobalytics.js"))+"\n"+
-    BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
+    "window.fixtureCharacterComparison=createCharacterComparison;\n"+BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))
 app.add(view)

@@ -164,6 +164,8 @@ In the overlay, open **Builds → Import** and connect the Path of Exile account
 
 In the left **Skill DPS** panel, the shaded **Current** column shows your character’s displayed value minus the guide’s displayed value. It follows the sidebar’s theme and opacity. A green plus means the character’s number is higher and a red minus means it is lower. Equal values and rows without a matching stat stay blank. Percentages show the difference in percentage points.
 
+Use the chevron at the top right of **Skill DPS** to collapse or expand **Current**. Solved Exile’s sidebar button hides the entire left panel. When you reopen it, OverExile remembers your column preference.
+
 Solved Exile calculates both DPS values for the selected skill, damage mode and weapon set. Each build supplies its own gem levels, supports, gear and configuration. Choosing another skill set in the guide can change the comparison. The in-game tooltip can also differ from Solved Exile’s estimate.
 
 **Config → OverExile → Current character** contains the tracking switch, the refresh interval and **Refresh now**. Tracking starts enabled and checks every 15 minutes while PoE2 is open. The refresh control reports account connection and rate-limit messages.

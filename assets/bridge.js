@@ -1113,11 +1113,29 @@ aside.sidebar-chrome:not([inert]) > [data-testid="stats-sidebar-content"]:has([d
   display:grid; justify-items:end; pointer-events:none; white-space:nowrap;
   z-index:2; text-align:end; font:inherit; color:inherit; font-variant-numeric:tabular-nums;
 }
-[data-overexile-current-cell="headline"] { inset-block-start:0; transform:none; }
+[data-overexile-current-anchor] { position:relative; }
+[data-overexile-current-cell="headline"] {
+  inset-block-start:0; transform:none; grid-template-columns:minmax(0,1fr) auto; gap:0 .2rem; align-items:center;
+}
+[data-overexile-current-cell="headline"] > span { grid-column:1 / -1; }
 /* The PoB skill selector sits outside the stat list's border and px-2.5 inset. */
 [data-testid="pob-main-skill"] > [data-overexile-current-cell="headline"] {
   inset-inline-start:calc(100% - 2.5 * var(--spacing,.25rem) - 1px);
 }
+[data-overexile-current-anchor]:not([data-overexile-current-heading]) > [data-overexile-current-cell="headline"] {
+  inset-inline-start:auto; inset-inline-end:0; inline-size:auto; padding:0; display:block;
+}
+[data-overexile-current-anchor]:not([data-overexile-current-heading]) > [data-overexile-current-cell="headline"] > :not(button) { display:none; }
+[data-overexile-current-toggle] {
+  pointer-events:auto; display:inline-grid; place-items:center; width:1.5rem; height:1.5rem; padding:0;
+  border:0; border-radius:var(--radius-sm,2px); background:transparent; color:var(--ink-muted,currentColor); cursor:pointer;
+}
+[data-overexile-current-toggle]::before {
+  content:""; width:.45rem; height:.45rem; border-block-start:1.5px solid; border-inline-start:1.5px solid; transform:rotate(-45deg);
+}
+[data-overexile-current-toggle][aria-expanded="false"]::before { transform:rotate(135deg); }
+[data-overexile-current-toggle]:hover { background:var(--se-surface-raised,rgba(128,128,128,.15)); color:inherit; }
+[data-overexile-current-toggle]:focus-visible { outline:2px solid var(--se-accent,Highlight); outline-offset:-2px; }
 [data-overexile-current-cell] small { font:inherit; color:var(--ink-muted,inherit); }
 [data-overexile-current-cell] > span { max-inline-size:100%; overflow:hidden; text-overflow:ellipsis; }
 [data-overexile-current-cell][data-sign="positive"] > span { color:var(--color-positive,var(--positive,#67ce86)); }

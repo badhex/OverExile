@@ -35,6 +35,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   const validMinutes = n => n >= 1 && Number.isSafeInteger(n) && Number.isSafeInteger(n * 60000);
   const period = read('minutes',15);
   let minutes = validMinutes(period) ? period : 15, enabled = read('enabled',true) === true;
+  let collapsed=read('collapsed',false)===true;
   let present = false, route = false, timer, started = false, nextAt = 0, blockedUntil = Number(read('blocked',0)) || 0;
   let fetchJob = null, compareJob = null, requestedSkill = '', profile = null, metrics = null;
   let linkChanged = false;
@@ -189,7 +190,10 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   // skill is absent. Offensive rows must belong to the same skill and part.
   const independent=/^(?:Str|Dex|Int|Life|Mana|Spirit|EnergyShield|Armour|Evasion|FireResist|ColdResist|LightningResist|ChaosResist|TotalEHP|EffectiveHitPool|MovementSpeedMod|PhysicalDamageReduction|BlockChance|SpellBlockChance)(?:$|Unreserved$|Reserved$|Regen(?:Rate)?$|Max$)/;
   function removeCell(el) {
-    if (el.dataset.overexileCurrentCell==='headline') el.parentElement?.removeAttribute('data-overexile-current-heading');
+    if (el.dataset.overexileCurrentCell==='headline') {
+      el.parentElement?.removeAttribute('data-overexile-current-heading');
+      el.parentElement?.removeAttribute('data-overexile-current-anchor');
+    }
     el.remove();
   }
   function cell(parent,header,value,used) {
@@ -197,14 +201,29 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     if (!el) {
       el=doc.createElement('span');el.dataset.overexileCurrentCell=header?'headline':'row';
       if (header) {
-        parent.setAttribute('data-overexile-current-heading','');
-        const h=doc.createElement('small');bind(h,'textContent','Current');el.append(h);
+        parent.setAttribute('data-overexile-current-anchor','');
+        const h=doc.createElement('small');bind(h,'textContent','Current');
+        const button=doc.createElement('button');button.type='button';button.dataset.overexileCurrentToggle='';
+        button.onclick=event=>{
+          event.stopPropagation();
+          collapsed=!collapsed;
+          try {write('collapsed',collapsed);} catch {}
+          render();
+        };
+        el.append(h,button);
       }
       el.append(doc.createElement('span'));
       // Some themes target the native number with :last-child.
       parent.insertBefore(el,header ? null : parent.children[1] || null);cells.add(el);
     }
     used.add(el);
+    if (header) {
+      parent.toggleAttribute('data-overexile-current-heading',!collapsed);
+      const button=el.querySelector('button'), expanded=String(!collapsed);
+      const label=t(collapsed?'Expand Current column':'Collapse Current column');
+      if (button.getAttribute('aria-expanded')!==expanded) button.setAttribute('aria-expanded',expanded);
+      if (button.title!==label) {button.title=label;button.setAttribute('aria-label',label);}
+    }
     const sign=value ? (value.includes('+')?'positive':'negative') : '';
     if (el.dataset.sign!==sign) el.dataset.sign=sign;
     setText(el.lastElementChild,value);
@@ -240,7 +259,8 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
         loadingPresentation=api.presentation(win).then(value=>{presentation=value;render();}).catch(()=>{});
       }
       const confirmed=!model.pending && !model.error && model.rev===model.replyRev;
-      const selection=api.selection(model);getMetrics(selection);
+      const selection=api.selection(model);
+      if (!collapsed) getMetrics(selection);
       const rows=model.stats?.poe2_display_stats;
       if (rows!==lastRows) {
         rowsById=new Map();rowsByStat=new Map();lastRows=rows;
@@ -254,7 +274,8 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
         const anchor=hero?.closest('[data-testid="sidebar-hero-card"],[data-testid="sidebar-hero-row"]') ||
           hero?.parentElement || side.querySelector('[data-testid="pob-main-skill"]');
         if (!anchor) continue;
-        cell(anchor,true,confirmed && hero?heroDifference(hero):'',used);
+        cell(anchor,true,!collapsed && confirmed && hero?heroDifference(hero):'',used);
+        if (collapsed) continue;
         for (const row of side.querySelectorAll('[data-sidebar-stat-row][data-breakdown-shown][data-breakdown-keys]')) {
           const keys=row.dataset.breakdownKeys, shown=Number(row.dataset.breakdownShown);
           const named=rowsByStat?.get(row.dataset.testid?.replace(/^sidebar-poe2-/,''));
