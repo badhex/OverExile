@@ -9,6 +9,240 @@ const bridgePath = path.join(__dirname, '../assets/bridge.js');
 const load = () => require(bridgePath);
 const KEY = 'solved_exile_poe2_';
 
+const characters = require('../assets/character-profile.js');
+const {createCharacterComparison} = require('../assets/character-comparison.js');
+
+test('Current contains only signed differences in the units and precision shown by the planner', () => {
+  const {currentStat} = require('../assets/character-comparison.js');
+  const statDifference=(...args)=>currentStat(...args)?.difference || '';
+  const delta = (a,b,fmt,flags={}) => statDifference(a,b,{fmt,...flags},'en');
+  assert.equal(delta(8650.2498,1469.1103,'.0f'),'+7,181');
+  assert.equal(delta(2.88,2.35,'.0f%%',{pc:true}),'+53');
+  assert.equal(delta(1.28,1.261,'+.1f%%',{mod:true}),'+1.9');
+  assert.equal(delta(2.8,3,'.1fm'),'-0.2');
+  assert.equal(delta(3.1009,3.099,'.1fm'),'');
+  assert.equal(delta(0,0,'d%%'),'');
+  assert.equal(delta(undefined,11,'d'),'');
+  assert.equal(delta(11,null,'d'),'');
+  assert.equal(delta(150,100,'unknown'),'');
+  assert.equal(statDifference(3.1,2.8,{fmt:'.1fm'},'de'),'+0,3');
+});
+
+test('Current uses the planner formatter for both operands and respects the separate DPS precision', async () => {
+  const {rowStat,headlineStat} = require('../assets/character-comparison.js');
+  const seen=[];
+  const definitions=[{stat:'AverageHit',fmt:'.1f'}];
+  const modules={
+    440301:{S:definitions,B:[]},764763:{T:()=>{}},789259:{X:()=>{}},993889:{R:()=>{}},
+    280270:{w(value,digits) {
+      seen.push([value,digits]);
+      // The planner rounds exact halfway values to the nearest even digit.
+      return value===1.25?'1.2':value.toFixed(digits);
+    }}
+  };
+  const win={setTimeout,clearTimeout,TURBOPACK:{push(chunk){
+    if (chunk.length===3) chunk[2]({i:id=>modules[id]});
+  }}};
+  const display=await characters.presentation(win);
+  const row={actor:'player',key:'AverageHit',value:1.25};
+  const stat=value=>rowStat(row,display.player[0],{player:{AverageHit:value}},'en',display.fixed);
+  assert.equal(stat(1.2).difference,'');
+  assert.deepEqual(seen,[[1.2,1],[1.25,1]]);
+  assert.equal(stat(1.25).display,'1.2');
+  assert.equal(stat(1.35).difference,'+0.2');
+  assert.equal(headlineStat(0.015,0.02,'en').difference,'');
+  assert.equal(headlineStat(0.345,0.005,'de').difference,'+0,34');
+  assert.equal(headlineStat(10401.9018,32663.3956,'en').difference,'-22,261');
+});
+
+test('Current reports resistance over the cap separately from the effective difference', () => {
+  const {rowStat} = require('../assets/character-comparison.js');
+  const def={stat:'LightningResist',fmt:'d%%',overCapStat:'LightningResistOverCap'};
+  const compare=(value,extra)=>rowStat({actor:'player',key:def.stat,value},def,
+    {player:{LightningResist:75,LightningResistOverCap:extra}},'en');
+  assert.deepEqual(compare(28,14),{value:75,display:'75% (+14%)',difference:'+47'});
+  assert.equal(compare(75,14).difference,'');
+  assert.equal(compare(75,0).display,'75%');
+  assert.equal(compare(75,undefined).display,'75%');
+});
+
+test('Current reads the displayed stat and actor instead of the first breakdown alias', () => {
+  const {rowStat} = require('../assets/character-comparison.js');
+  const rowDifference=(...args)=>rowStat(...args)?.difference || '';
+  const outputs={player:{AreaOfEffectRadius:28,AreaOfEffectRadiusMetres:2.8,MHAccuracy:17},minion:{MHAccuracy:20}};
+  const row={actor:'player',key:'AreaOfEffectRadiusMetres',keys:['AreaOfEffectRadius'],value:3};
+  assert.equal(rowDifference(row,{stat:row.key,fmt:'.1fm'},outputs,'en'),'-0.2');
+  assert.equal(rowDifference(row,{stat:'AreaOfEffectRadius',fmt:'d'},outputs,'en'),'');
+  assert.equal(rowDifference({actor:'minion',key:'MainHand',value:17},{stat:'MainHand',childStat:'Accuracy',fmt:'d'},outputs,'en'),'+3');
+});
+
+test('character comparisons select and verify the guide weapon set in their private calculator', async () => {
+  const model={mainSocketGroup:1,secondWeaponSet:true,skillGroups:[{main_active_skill:1,active_skills:[{skill_id:'vines',gem_index:0}]}]};
+  const sel=characters.selection(model);
+  assert.deepEqual(sel,{skill:'vines',part:1,weapon:2});
+  const effect={skill:'vines',index:1,gem:1,group:1,part:1};
+  const profile={effects:[{...effect,weapons:[1]},{...effect,group:2,weapons:[2]}],base:{skill:'vines',part:1,weapon:1},
+    code:require('node:zlib').deflateSync('<PathOfBuilding2/>').toString('base64url')};
+  const calls=[];
+  const calc={run:async (signal,fn)=>fn(async (op,args)=>{
+    if (op==='loadXml') return {view:{weapon_set:1}};
+    calls.push(...args.edits);
+    return {outputs:{CombinedDPS:350},view:{weapon_set:2,active_effects:[{group:2,index:1,granted_effect:'vines'}]},
+      main_skill:{group:2,active_index:1,stat_set:1}};
+  })};
+  const output=await characters.compareSkill(globalThis,calc,profile,sel,new AbortController().signal);
+  assert.equal(output?.player.CombinedDPS,350);
+  assert.ok(calls.some(e=>e.op==='active_weapon_set' && e.value===2));
+  assert.ok(calls.some(e=>e.op==='main_group' && e.group===2));
+  assert.equal(await characters.compareSkill(globalThis,calc,{...profile,effects:[effect,{...effect,group:3}]},sel,new AbortController().signal),null);
+});
+
+test('Current tooltips keep the character total when the displayed difference is zero', () => {
+  const {currentStat} = require('../assets/character-comparison.js');
+  const result=currentStat(2.88,2.879,{fmt:'.0f%%',pc:true},'en');
+  assert.deepEqual(result,{value:2.88,display:'288%',difference:''});
+  assert.deepEqual(currentStat(1.28,1.1,{fmt:'+.1f%%',mod:true},'de'),
+    {value:1.28,display:'+28,0%',difference:'+18'});
+  assert.equal(currentStat(2.8,3,{fmt:'.1fm'},'en').display,'2.8m');
+  assert.equal(currentStat(0,12,{fmt:'d'},'en').display,'0');
+  assert.equal(currentStat(null,12,{fmt:'d'},'en'),null);
+});
+
+test('character breakdowns use the snapshot group, active effect, part and weapon for the private Calcs read', async () => {
+  const code=require('node:zlib').deflateSync('<PathOfBuilding2/>').toString('base64url');
+  const stats={skill:'Vines',group:2,part:2,weapon:2,player:{CombinedDPS:87}};
+  const effect={group:2,gem:1,index:3,skill:'Vines',part:1,weapons:[2]};
+  const profile={code,effects:[effect],base:{skill:'Spark',group:1,part:1,weapon:1}};
+  const calls=[], calc={run:async (_,task)=>task(async(op,data)=>{
+    calls.push([op,data]);
+    if (op==='loadXml') return {view:{weapon_set:1}};
+    if (op==='apply') return {main_skill:{group:2,active_index:3,stat_set:2},
+      view:{weapon_set:2,active_effects:[{group:2,index:3,granted_effect:'Vines'}]}};
+    return {ok:true,group:2,skill:{effect:'Vines',stat_set:2},outputs:{CombinedDPS:87}};
+  })};
+  const sheet={queries:[{names:['Damage']}],decode:async raw=>raw.outputs};
+  assert.deepEqual(await characters.breakdowns(globalThis,calc,profile,stats,new AbortController().signal,sheet),{CombinedDPS:87});
+  assert.deepEqual(calls.map(c=>c[0]),['loadXml','apply','calcs']);
+  assert.deepEqual(calls[2][1].req,{mode:'EFFECTIVE',group:2,active:3,stat_set:2,queries:sheet.queries});
+  assert.ok(calls[1][1].edits.some(e=>e.op==='active_weapon_set'&&e.value===2));
+  assert.equal(await characters.breakdowns(globalThis,calc,profile,{...stats,skill:'Other'},new AbortController().signal,sheet),null);
+});
+
+test('the official account selection is independent of planner and roster order', async () => {
+  let reply;
+  const seen=[];
+  const win={fetch:async (path,opts)=>{seen.push(path);assert.equal(opts.credentials,'same-origin');return reply;}};
+  const signal=new AbortController().signal;
+  const send=(data,status=200,headers={})=>{reply=new Response(JSON.stringify(data),{status,headers});};
+  const who={account:'Account#1234',name:'Playing',id:'b'};
+  send({accountName:who.account,characters:[{name:'Guide name'},{name:'Old',current:true,deleted:true},
+    {name:who.name,id:'b',realm:'poe2',current:true}]});
+  assert.deepEqual(await characters.roster(win,signal,true),who);
+  assert.equal(seen[0],'/api/poe/me/characters?realm=poe2&refresh=1');
+  send({accountName:who.account,characters:[{name:'No current flag'}]});
+  await assert.rejects(characters.roster(win,signal,false),{code:'noCharacter'});
+  send({accountName:who.account,characters:[{name:'A',current:true},{name:'B',current:true}]});
+  await assert.rejects(characters.roster(win,signal,false),{code:'noCharacter'});
+  send({},401);await assert.rejects(characters.roster(win,signal,false),{code:'link'});
+  send({retryAfter:5},429,{'Retry-After':'120'});await assert.rejects(characters.roster(win,signal,true),{code:'limit',wait:120000});
+  send({character:{id:'c',name:who.name,level:15,passives:{}}});
+  await assert.rejects(characters.character(win,who,signal),{code:'noCharacter'});
+  send({character:{id:'b',name:who.name,level:15,passives:{hashes:[123]},skills:[{typeLine:'Spark',socketedItems:[{typeLine:'Support'}]}]}});
+  const result=await characters.character(win,who,signal);
+  assert.deepEqual(result.passives.hashes,[123]);assert.deepEqual(result.jewels,[]);
+  assert.equal(result.skills[0].socketedItems[0].ilvl,0);
+});
+
+test('a signed-in Solved Exile account can read both character endpoints after claiming its PoE link', async () => {
+  const signal = new AbortController().signal, reads = [], factories = new Map();
+  const current = {id:'p', name:'Playing', realm:'poe2', current:true, level:74, passives:{}};
+  const json = (value, status=200) => new Response(JSON.stringify(value),{status});
+  const reader = async (path, options) => {
+    assert.equal(options.signal,signal);
+    assert.equal(options.mode,'same-origin');
+    assert.equal(options.redirect,'error');
+    assert.equal(options.headers,undefined);
+    reads.push(path);
+    return json(path.includes('/characters?') ? {accountName:'Linked',characters:[current]} : {character:current});
+  };
+  let registrations=0, bare=0;
+  const win={setTimeout,clearTimeout,fetch:async()=>{bare++;return json({},401);}, TURBOPACK:{push(chunk) {
+    if (chunk.length===3) {factories.set(chunk[1],chunk[2]);registrations++;return;}
+    for (const entry of chunk[1].runtimeModuleIds) factories.get(entry)({i:()=>({z:reader,_:()=>{}})});
+  }}};
+  const who=await characters.roster(win,signal,true);
+  assert.equal((await characters.character(win,who,signal)).name,current.name);
+  assert.deepEqual(reads,['/api/poe/me/characters?realm=poe2&refresh=1','/api/poe/me/character?realm=poe2&name=Playing']);
+  assert.equal(registrations,1);
+  assert.equal(bare,0);
+});
+
+test('character refresh preserves unrelated, edited, renamed, and open device builds', () => {
+  let id=0;
+  const profile={identity:'account/character',name:'Same name',code:'first snapshot',fetched:1000};
+  const user={id:'user',name:profile.name,code:'my own guide',savedAt:1};
+  const merge=(rows,code,active=[],binding=null)=>characters.merge(rows,{...profile,code},binding,
+    new Set(active),r=>r.code,()=>String(++id),s=>s);
+  const first=merge([user],profile.code), unchanged=merge(first.rows,profile.code);
+  assert.deepEqual(first.rows[1],user);assert.equal(unchanged.changed,false);
+  const next=merge(first.rows,'new snapshot');
+  assert.equal(next.id,first.id);assert.equal(next.rows.length,2);assert.equal(next.rows[1],user);
+  for (const edit of [{code:'user changes'}, {name:'My edited character'}]) {
+    const keep={...next.row,...edit}, updated=merge([keep,user],'newer snapshot');
+    assert.notEqual(updated.id,keep.id);assert.equal(updated.rows[1],keep);assert.equal(updated.rows[2],user);
+  }
+  const held=merge(next.rows,'newer snapshot',[next.id]);
+  assert.notEqual(held.id,next.id);assert.equal(held.rows[1],next.row);
+  const {overexileCharacter,...siteCopy}=next.row;
+  const rebound=merge([siteCopy,user],'newer snapshot',[],{id:next.id,name:next.row.name,mark:next.mark});
+  assert.equal(rebound.id,next.id);assert.equal(rebound.rows.length,2);
+});
+
+test('changing guides does not fetch a new character, and the timer, switch and manual refresh share one request', async () => {
+  class Element {
+    constructor(tag) {this.tag=tag;this.children=[];this.attrs={};this.dataset={};this.textContent='';}
+    append(...children) {this.children.push(...children);}
+    setAttribute(k,v) {this.attrs[k]=v;}
+    getAttribute(k) {return this.attrs[k];}
+  }
+  let now=1000,seq=0,accountCalls=0,characterCalls=0,name='PlayerA',pause;
+  const tasks=new Map(),data=new Map(),saved=[],events=new Map();
+  const win={Date:{now:()=>now},AbortController,location:{pathname:'/poe2'},localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)},
+    document:{createElement:t=>new Element(t),querySelectorAll:()=>[]},addEventListener:(key,fn)=>events.set(key,fn),
+    setTimeout(fn,ms){const id=++seq;tasks.set(id,{fn,at:now+ms});return id;},clearTimeout:id=>tasks.delete(id),
+    __seModel:{loaded:true,docEpoch:1}};
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  async function advance(ms) {
+    now+=ms;
+    for (const [id,job] of [...tasks]) if (job.at<=now) {tasks.delete(id);job.fn();await flush();}
+  }
+  const ui=createCharacterComparison(win,()=>'poe2',{t:s=>s,bind:(e,k,s)=>e[k]=s,node:s=>s,locale:'en'},()=>new Element('span'),s=>s,{},{
+    engine:()=>({}),roster:async()=>{accountCalls++;if(pause) await pause;return {account:'A',name,id:name};},
+    character:async()=>{characterCalls++;return {id:name};},snapshot:async()=>({name,whoKey:name,code:name,base:{},effects:[],fetched:now}),
+    save:async(w,p,s)=>{s.throwIfAborted();saved.push(p.name);}});
+  ui.mount();await advance(0);assert.equal(accountCalls,0);
+  ui.setPresence(true);await advance(0);assert.deepEqual(saved,['PlayerA']);
+  win.__seModel.docEpoch++;ui.mount();await advance(14*60000);assert.equal(accountCalls,1);
+  name='PlayerB';await advance(60000);assert.deepEqual(saved,['PlayerA','PlayerB']);
+  const settings=ui.settings(), refresh=settings.children.find(e=>e.dataset?.overexileCharacterRefresh!==undefined);
+  const toggle=settings.children.find(e=>e.dataset?.overexileCharacterEnabled!==undefined);
+  const input=settings.children.find(e=>e.tag==='label').children.find(e=>e.tag==='input');
+  input.valueAsNumber=2;input.onchange();await advance(119999);assert.equal(accountCalls,2);
+  await advance(1);assert.equal(accountCalls,3);
+  let release;pause=new Promise(r=>{release=r;});
+  refresh.onclick();refresh.onclick();assert.equal(accountCalls,4);
+  toggle.onclick();release();await flush();await advance(900000);
+  assert.equal(characterCalls,3);assert.deepEqual(saved,['PlayerA','PlayerB','PlayerB']);
+  assert.equal(JSON.parse(data.get('overexile:poe2:current:enabled')),false);
+  events.get('se:poe-link-claimed')?.();await advance(0);
+  assert.equal(accountCalls,4);
+  pause=null;toggle.onclick();await advance(0);
+  const afterEnable=accountCalls;
+  name='NewlyLinked';events.get('se:poe-link-claimed')?.();await advance(0);
+  assert.equal(accountCalls,afterEnable+1);
+  assert.equal(saved.at(-1),'NewlyLinked');
+});
+
 test('bug reports distinguish the loaded planner build from the published version', async () => {
   const {bugReportVersions}=load();
   const flight='self.__next_f.push('+JSON.stringify([1,'0:'+JSON.stringify({b:'loaded_Web-123',q:'private-build'})+'\n'])+')';

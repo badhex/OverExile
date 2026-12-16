@@ -35,14 +35,14 @@ Implicits: 0</Item>
   <Skills activeSkillSet="2">
     <SkillSet id="1" title="Early Gear">
       <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true" label="Lightning Arrow">
-        <Gem nameSpec="Lightning Arrow" enabled="true" level="2" />
-        <Gem nameSpec="Scattershot" enabled="true" level="1" />
+        <Gem quality="0" nameSpec="Lightning Arrow" enabled="true" level="2" />
+        <Gem quality="0" nameSpec="Scattershot" enabled="true" level="1" />
       </Skill>
     </SkillSet>
     <SkillSet id="2" title="Late Gear">
       <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true" label="Spark">
-        <Gem nameSpec="Spark" enabled="true" level="2" />
-        <Gem nameSpec="Scattershot" enabled="true" level="1" />
+        <Gem quality="0" nameSpec="Spark" enabled="true" level="2" />
+        <Gem quality="0" nameSpec="Scattershot" enabled="true" level="1" />
       </Skill>
     </SkillSet>
   </Skills>

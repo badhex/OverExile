@@ -100,6 +100,19 @@ impl Variant {
         url: &str,
     ) -> Result<(String, String)> {
         let (mut document, revision) = self.author_content(game, guide_title)?;
+        // Solved Exile rejects PoE2 gems with no level or quality. Supply
+        // missing values after hashing to avoid spurious guide updates.
+        if game == Game::Poe2 {
+            if let Some(skills) = document.get_mut_child("Skills") {
+                for_each_gem(skills, |gem| {
+                    for (key, value) in [("level", "1"), ("quality", "0")] {
+                        gem.attributes
+                            .entry(key.into())
+                            .or_insert_with(|| value.into());
+                    }
+                });
+            }
+        }
         tracking_notes::prepend(game, &mut document, url)?;
         let code = mobalytics::author::write_code(&document)?;
         Ok((revision, code))
@@ -110,7 +123,7 @@ impl Variant {
         tracking_notes::remove(game, &mut document);
         if game == Game::Poe2 {
             if let Some(skills) = document.get_mut_child("Skills") {
-                supports::identify(skills);
+                for_each_gem(skills, supports::identify_gem);
             }
         }
         let mut hash = Sha256::new();
@@ -125,6 +138,20 @@ impl Variant {
                 .cdata_to_characters(true),
         )?;
         Ok((document, format!("{:x}", hash.finalize())))
+    }
+}
+
+fn for_each_gem(skills: &mut xmltree::Element, visit: fn(&mut xmltree::Element)) {
+    for node in skills
+        .children
+        .iter_mut()
+        .filter_map(xmltree::XMLNode::as_mut_element)
+    {
+        match node.name.as_str() {
+            "SkillSet" | "Skill" => for_each_gem(node, visit),
+            "Gem" => visit(node),
+            _ => {}
+        }
     }
 }
 
@@ -258,6 +285,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guide_exports_supply_poe2_gem_defaults_without_changing_authored_values() {
+        for (game, root) in [
+            (Game::Poe2, "PathOfBuilding2"),
+            (Game::Poe1, "PathOfBuilding"),
+        ] {
+            let xml = format!(
+                r#"<{root}><Build level="39"/><Skills>
+                <Skill><Gem nameSpec="Spark" level="8"/></Skill>
+                <SkillSet id="1"><Skill><Gem nameSpec="Lightning Arrow" quality="14"/></Skill></SkillSet>
+                <SkillSet id="2"><Skill><Gem nameSpec="Scattershot"/></Skill></SkillSet>
+            </Skills></{root}>"#
+            );
+            let doc = xmltree::Element::parse(xml.as_bytes()).unwrap();
+            let variant = Variant {
+                id: None,
+                name: "Campaign".into(),
+                code: mobalytics::author::write_code(&doc).unwrap(),
+            };
+            let (revision, code) = variant
+                .export_with_source(game, "Guide", "https://pobb.in/campaign")
+                .unwrap();
+            assert_eq!(revision, variant.revision(game, "Guide").unwrap());
+            let out = mobalytics::author::document_for(game, &code).unwrap();
+            let gems: Vec<_> = out
+                .get_child("Skills")
+                .unwrap()
+                .children
+                .iter()
+                .filter_map(xmltree::XMLNode::as_element)
+                .map(|set| {
+                    let skill = set.get_child("Skill").unwrap_or(set);
+                    assert!(!skill.attributes.contains_key("source"));
+                    let gem = &skill.get_child("Gem").unwrap().attributes;
+                    (
+                        gem.get("level").map(String::as_str),
+                        gem.get("quality").map(String::as_str),
+                    )
+                })
+                .collect();
+            let level = (game == Game::Poe2).then_some("1");
+            let quality = (game == Game::Poe2).then_some("0");
+            assert_eq!(
+                gems,
+                [(Some("8"), quality), (level, Some("14")), (level, quality)]
+            );
+        }
+    }
+
+    #[test]
     fn guide_exports_identify_renamed_poe2_supports_in_each_skill_set() {
         let mut skills = xmltree::Element::parse(br#"<Skills>
           <SkillSet id="1"><Skill><Gem nameSpec="accelerated  growth 2 Support" enabled="false"/></Skill></SkillSet>
@@ -269,7 +345,7 @@ mod tests {
           <Skill><Gem gemId="Metadata/Items/Gems/SkillGemMultipleProjectilesSupport"/></Skill>
           <Skill><Gem nameSpec="Brutality IV"/></Skill>
         </Skills>"#.as_slice()).unwrap();
-        supports::identify(&mut skills);
+        for_each_gem(&mut skills, supports::identify_gem);
         let attrs: Vec<_> = skills
             .children
             .iter()

@@ -27,7 +27,7 @@ For build instructions and development tools, see the [development guide](develo
 
 ### Planner and game languages
 
-In Solved Exile, open **Settings → Language** and choose the interface language. OverExile follows that choice for its own toolbar, Config controls, item and skill guide buttons, import forms, and tray menu. You can change it while the planner is open. The supported interface languages are English, German, French, Spanish, Brazilian Portuguese, Russian, Japanese, Korean, Thai, Turkish, Simplified Chinese and Traditional Chinese.
+In Solved Exile, open **Settings → Language** and choose the interface language. OverExile follows that choice for its own toolbar, settings, item and skill guide buttons, import forms, and tray menu. You can change it while the planner is open. The supported interface languages are English, German, French, Spanish, Brazilian Portuguese, Russian, Japanese, Korean, Thai, Turkish, Simplified Chinese and Traditional Chinese.
 
 The separate **Game data language** setting controls names and descriptions supplied by Solved Exile. OverExile leaves build names, author notes, and guide URLs as written. For example, you can use French controls with English game data and a German PoE client.
 
@@ -108,13 +108,15 @@ The Items guide starts with **Stash** collapsed. Select **Stash** to see spare g
 
 Open **Passives** to use **Game tree** in Classic, Workstation, or Nostalgia. In Workstation, the game shows through the active **Tree** tile. You can resize it and use the other docked panels alongside it. If you’ve closed that tile, choose **Add panel → Tree**. In Nostalgia, the switch is in the left sidebar and the tree controls are along the bottom. **Atlas** opens in the full planner.
 
-Change the look, palette, or light and dark mode under **Settings → Appearance**. The Items and Skills guide buttons and their translucent frames follow the site colors automatically. **Config → OverExile** still controls panel opacity and your chosen passive highlight colors.
+Change the look, palette, or light and dark mode under **Settings → Appearance**. The Items and Skills guide buttons and their translucent frames follow the site colors automatically. Use **Settings → OverExile** to adjust panel opacity and passive highlight colors.
 
 In PoE2, open **Passive Skills** and use the **Build Planner** button at the upper left. If **Active Build** shows a different guide or **None**, choose **OverExile**. PoE2 highlights the passives to take. Switching builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game guide description shows the current build name. PoE2 watches this folder for changes. [GGG’s Build Planner guide](https://www.pathofexile.com/developer/docs/game#buildplanner)
 
 PoE2 saves each character’s guide choice on exit. Leave OverExile running in the tray, or start it before the game. Once its guide exists, OverExile sets **Active Build** for the next launch if exactly one character has a saved guide entry. For a new character or a profile with several entries, launch OverExile with `--guide-character "CharacterName"`. This targets that character and preserves the others. The in-game picker applies a choice immediately during a session.
 
-To show the remaining branches, enable **Config → OverExile → Hide allocated passives in the PoE2 in-game guide**. This is off by default. OverExile checks the tree visible in the game, including when a saved build uses an older layout. For points spent on Weapon Set I or II, OverExile checks the node artwork and its connections on both Passive Skills and Refund Passives. Planned nodes can also have a colored outline. Each remaining branch keeps its first connection to the allocated tree. Between unfinished branches in the same weapon set, PoE2 draws the already-lit connections between spent nodes. The guide keeps the endpoints of any span whose connection OverExile has yet to confirm is lit. When you restart OverExile or reopen the tree, it keeps the matching filtered game guide until a registered view can update it. Changing builds or disabling the filter updates the guide immediately. It keeps previously confirmed spent nodes when the new view matches, and checks unfinished branches again. For an older build, a confirmed game layout supplies the connections and available passives. Solved Exile keeps the full tree.
+To show the remaining branches, enable **Settings → OverExile → Hide allocated passives in the PoE2 in-game guide**. This is off by default. OverExile checks the tree visible in the game, including when a saved build uses an older layout. For points spent on Weapon Set I or II, OverExile checks the node artwork and its connections on both Passive Skills and Refund Passives. Planned nodes can also have a colored outline. Each remaining branch keeps its first connection to the allocated tree. Between unfinished branches in the same weapon set, PoE2 draws the already-lit connections between spent nodes. The guide keeps the endpoints of any span whose connection OverExile has yet to confirm is lit. While the tree is open, OverExile checks a change to a previously seen allocation or connection on a second input before updating the guide. This keeps a momentary highlight from making the in-game planner flicker.
+
+When you restart OverExile or reopen the tree, it keeps the matching filtered game guide until a registered view can update it. Changing builds or disabling the filter updates the guide immediately. It keeps previously confirmed spent nodes when the new view matches, and checks unfinished branches again. For an older build, a confirmed game layout supplies the connections and available passives. Solved Exile keeps the full tree.
 
 | Default highlight | Meaning |
 | --- | --- |
@@ -127,13 +129,13 @@ To show the remaining branches, enable **Config → OverExile → Hide allocated
 
 Hover a passive to see Solved Exile’s tooltip. By default it appears on allocated passives and on unallocated passives in your build. The game handles clicks as usual. If the game tooltip hides the allocation, OverExile can still show the Solved Exile card when your settings allow both allocation states for that passive. If OverExile cannot identify the passive or retrieve its card, you see the game tooltip.
 
-Select the **OverExile** version button in the upper-right bar to open its section below **Notes** in **Config**. Use **Show allocated** to show or hide matching nodes and paths.
+Open **Settings → OverExile** or select the **OverExile** version button in the upper-right bar. Closing Settings returns you to the same planner tab or game tree. Use **Show allocated** to show or hide matching nodes and paths.
 
 Choose which passives show Solved Exile tooltips using **Allocated in build**, **Unallocated outside build**, **Unallocated in build**, and **Allocated outside build**. Switch a category off to use the game tooltip for those nodes. OverExile saves these four settings separately for PoE1 and PoE2.
 
-Enable **Config → OverExile → Highlight planned passives in PoE2** to draw the remaining nodes and their connections alongside the in-game Build Planner. The switch defaults to off. The **Needs allocation** color applies to OverExile’s planned path in both games.
+Enable **Settings → OverExile → Highlight planned passives in PoE2** to draw the remaining nodes and their connections alongside the in-game Build Planner. The switch defaults to off. The **Needs allocation** color applies to OverExile’s planned path in both games.
 
-Expand your character’s ascendancy wheel to compare **In-game ascendancy** with **Guide ascendancy**. The first map uses the **Allocated** color for spent nodes and lit connections visible in the game. A faint dashed node means the capture could not establish its state. The second map uses **Needs allocation** for your guide’s selected route. The diagrams let clicks reach the game.
+With **Show ascendancy card** enabled, expand your character’s ascendancy wheel to compare **In-game ascendancy** with **Guide ascendancy**. The first map uses the **Allocated** color for spent nodes and lit connections visible in the game. A faint dashed node means the capture could not establish its state. The second map uses **Needs allocation** for your guide’s selected route. The diagrams let clicks reach the game.
 
 When both ascendancies use the same skills, the usual highlight settings also apply directly to the expanded wheel. Different branches or tree revisions appear side by side. For a shared layout such as Lich and Abyssal Lich, choose your character’s ascendancy on the card to compare its variant-specific passives. The choice lasts for this opening of the tree. Panning or closing the wheel clears its overlay.
 
@@ -149,7 +151,7 @@ Select **Tree** from another planner section to return to the game tree in Actua
 
 - **Ctrl+K:** open Solved Exile's search palette. The shortcut is active only when the expanded overlay is ready and the game or overlay has focus. It does not reach the game. OverExile leaves shortcuts already owned by another application unchanged.
 - **Panel opacity** includes a **Global opacity** slider and individual sliders for the side panels, toolbars, planner sections, guides, menus, tooltips, notifications, and footer. Each global step shifts every individual slider by one percentage point, within 0–100%. Lowering global opacity by 10 moves panels at 55% and 74% to 45% and 64%. At 0% the game shows through completely. Your profile saves each value. The **Game tree highlights and Node Power** slider dims OverExile’s drawings. PoE2 controls its native Build Planner path. Choose **Reset overlay opacity** in the system tray to restore all areas to 100%.
-- **Planned ascendancy** shows the selected guide’s ascendancy and its planned passives. The live comparison appears when you expand your character’s ascendancy wheel in **Game tree**.
+- **Show ascendancy card** is on by default. Turn it off under **Settings → OverExile** to hide the comparison card while keeping highlights on the game tree. OverExile remembers the choice for both games.
 - **Report bug** opens the same form as the bug icon beside **Reload** in the top bar. You choose which details to include before submitting. [GitHub issue template](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
 
 On KDE Wayland, the overlay follows the active game window. Other windows, desktop panels, and the system tray can appear in front of it.
@@ -157,6 +159,20 @@ On KDE Wayland, the overlay follows the active game window. Other windows, deskt
 ## Saved builds and sign-in
 
 Open **Builds → My builds** to switch between saved builds. When you open a Live build from the PTR, choose **Switch to 0.5 Live** to open the original or **Open copy in 1.0 PTR** to work in the test realm. For a slow account build, **Close My builds** returns to the planner. If a build fails to open, the message beside its name stays visible. Choose **Retry** to open it again, **Versions** to check its history, or **Import** if you have the original code or file.
+
+### Compare your PoE2 character with a guide
+
+In the overlay, open **Builds → Import** and connect the Path of Exile account you play on. After authorization, OverExile reads the active character and saves a separate build under that character’s name in **Builds → My builds → This device**, in the overlay’s browser profile. You can switch guides and loadouts while comparing the same character. If you edit a saved character snapshot, OverExile preserves your copy.
+
+In the left **Skill DPS** panel, the shaded **Current** column shows your character’s displayed value minus the guide’s displayed value. It follows the sidebar’s theme and opacity. A green plus means the character’s number is higher and a red minus means it is lower. Equal values and rows without a matching stat stay blank. Percentages show the difference in percentage points.
+
+Use the split-panel icon at the top right of **Skill DPS** to collapse or expand **Current**. The matching icon in Solved Exile’s toolbar hides the entire left panel. When you reopen it, OverExile remembers your column preference.
+
+Hover or keyboard-focus a **Current** cell to see your character’s actual value and the calculation steps and sources available in Solved Exile. Equal values have a blank cell you can still inspect. Click the cell or press **Enter** to keep its tooltip open. **Escape** dismisses it.
+
+Solved Exile calculates both DPS values for the selected skill, damage mode and weapon set. Each build supplies its own gem levels, supports, gear and configuration. Choosing another skill set in the guide can change the comparison. The in-game tooltip can also differ from Solved Exile’s estimate.
+
+**Settings → OverExile → Current character** contains the tracking switch, the refresh interval and **Refresh now**. Tracking starts enabled and checks every 15 minutes while PoE2 is open. The refresh control reports account connection and rate-limit messages.
 
 ### Import builds
 
@@ -189,7 +205,7 @@ OverExile merges builds by ID and saved timestamp. It keeps more recent saved co
 
 OverExile reads the first line of the build’s **Notes**. A supported guide URL alone on that line turns on tracking. Importing a guide puts its URL there automatically. Save the build in Solved Exile to keep the link with its device copy, cloud save, or exported build. Full-guide imports follow all loadouts. Single-variant imports follow the selected variant in the profile that imported it.
 
-To link an existing build, select **Track guide** beside **+ New** on the planner bar. In **Config → OverExile → Build guide updates**, enter a supported guide URL and select **Track guide**. The link is saved above your existing Notes. Select **Apply guide** to load the source into that build for the first time. These settings also let you replace the link, stop tracking, or check immediately. You can also paste the URL on the first line of Notes and save. When a profile sees a link for the first time this way, it checks the current source and watches for changes from that version, using the full guide when available.
+To link an existing build, select **Track guide** beside **+ New** on the planner bar. This opens **Settings → OverExile → Build guide updates**. Enter a supported guide URL and select **Track guide**. The link is saved above your existing Notes. Select **Apply guide** to load the source into that build for the first time. These settings also let you replace the link, stop tracking, or check immediately. You can also paste the URL on the first line of Notes and save. When a profile sees a link for the first time this way, it checks the current source and watches for changes from that version, using the full guide when available.
 
 While OverExile is running, it checks linked guides every **15 minutes** by default. Change **Check every (minutes)** in the same settings. When the importable build data or notes change at the tracked URL, **Update guide** appears beside **+ New** for that build. The settings show when OverExile found the change and when it last checked. If the author publishes a new URL, use **Replace guide**.
 

@@ -10,7 +10,7 @@ import threading
 import time
 import tomllib
 
-from PIL import Image, ImageChops, ImageColor, ImageGrab
+from PIL import Image, ImageChops, ImageGrab
 
 root = Path(os.environ['OE_TMP'])
 package_version = tomllib.loads(Path('Cargo.toml').read_text())['package']['version']
@@ -367,7 +367,7 @@ def mobalytics_import():
     click('[data-overexile-guide] summary')
     url = '#overexile-guide-url'
     load = '[data-overexile-guide-load]'
-    status = '[data-overexile-guide] [role=status]'
+    status = '#overexile-guide-status'
     click(load)
     wait_until(lambda: 'guide URL' in evaluate('document.querySelector(' + json.dumps(status) + ').textContent'),
                'A missing guide URL did not show an inline validation message')
@@ -709,8 +709,6 @@ def planner_windows():
                   Math.round(thumb.getBoundingClientRect().left-track.getBoundingClientRect().left)];
         })()""".replace('SELECTOR',json.dumps(selector)))
     tree_switch='[data-overexile-mode-switch]'
-    # Compare against the site's shared switch without rendering thousands of
-    # unrelated Config preview rows in the software-rendered test compositor.
     site_switch='[data-testid="config-changed-toggle"]'
     game_switch=wait_until(lambda:switch_appearance(tree_switch),'Missing Game tree switch glyph')
     assert evaluate("""(() => {
@@ -740,97 +738,51 @@ def planner_windows():
             (COMPACT?b.right<=r.x+1:banner.contains(button));
         })()""".replace('LABEL',json.dumps('OverExile v'+package_version)).replace('COMPACT',json.dumps(compact)))
     wait_until(version_in_strip, 'Running package version missing from the upper-right controls')
-    click(version)
-    full('Version shortcut opened Config',tree=False)
-    wait_until(lambda:evaluate('document.activeElement?.id')=='overexile-options','Version shortcut did not open the Config section')
+    settings_tab = '[data-overexile-settings-tab]'
+    card_switch = '[data-overexile-show-ascendancy]'
+
+    def selected_settings():
+        return evaluate("""(() => {
+          const sheet=document.querySelector('[data-testid=settings-sheet]');
+          const current=sheet?.querySelectorAll('nav [aria-current=page]');
+          return current?.length===1 && current[0].matches('[data-overexile-settings-tab]') &&
+            !!sheet.querySelector('[data-overexile-control]:not([hidden])') &&
+            !sheet.querySelector('[data-testid^=settings-section-]')?.getClientRects().length;
+        })()""")
+
+    def open_settings():
+        click(version)
+        full('OverExile Settings', tree=True)
+        wait_until(selected_settings, 'Version shortcut did not select the OverExile page')
+        assert rect('[data-overexile-control] [data-overexile-show-allocated]')
+
+    open_settings()
     assert evaluate("""(() => {
       const card=document.getElementById('overexile-options');
-      return !card.querySelector('[data-overexile-legend]') &&
+      return !card.querySelector('[data-overexile-legend],[data-overexile-ascendancy-guide]') &&
         [...card.querySelectorAll('[data-overexile-color-row] > label')].map(e=>e.textContent).join('|')===
-        'Needs allocation|Incorrect allocation|Allocated|Search matches';
-    })()"""), 'Config should show the four labeled highlight colors once'
-    assert evaluate("""(() => {
-      const card=document.querySelector('[data-overexile-control]'), link=document.querySelector('[data-overexile-config-link]');
-      const notes=card.previousElementSibling;
-      return notes?.dataset.browseAnchor==='notes' && card.nextElementSibling?.dataset.browseAnchor==='party' &&
-        link.previousElementSibling?.dataset.testid==='config-index-notes' && link.nextElementSibling?.dataset.testid==='config-index-party' &&
-        card.getBoundingClientRect().top>=notes.getBoundingClientRect().bottom &&
-        Array.from(card.querySelectorAll('[data-overexile-actions] button'),b=>b.textContent).join('|')==='Show allocated|Reset colors|Report bug';
-    })()"""), 'OverExile settings or their index entry were misplaced, or the action list was incorrect'
-    wait_until(lambda:switch_appearance(tree_switch)==switch_appearance(site_switch),
-               'Planner switch does not match the SolvedExile switch in its off state')
-    click(site_switch)
-    wait_until(lambda:switch_appearance(site_switch)==game_switch,
-               'Game tree switch does not match the SolvedExile switch in its on state')
-    click(site_switch)
-    def selected_config(section):
-        return evaluate("""(() => {
-          const nav=document.querySelector('[data-testid=config-section-index]');
-          const chapter=document.querySelector('[data-testid=config-chapter]');
-          const rows=nav.querySelectorAll('[aria-current=true]'),cards=chapter.querySelectorAll(':scope > [data-section-active=true]');
-          const own=SECTION==='overexile';
-          const link=nav.querySelector(own?'[data-overexile-config-link]':'[data-testid=config-index-'+SECTION+']');
-          const card=chapter.querySelector(own?'[data-overexile-control]':'[data-browse-anchor='+SECTION+']');
-          const panel=own?card:card?.querySelector('[data-config-section]');
-          if(rows.length!==1 || cards.length!==1 || rows[0]!==link || cards[0]!==card || !panel) return null;
-          const s=getComputedStyle(link), p=getComputedStyle(panel);
-          const heading=getComputedStyle(panel.querySelector(own?'h3':'[data-testid=config-toggle-'+SECTION+']'));
-          return {row:[s.backgroundColor,s.color,s.fontWeight],card:[p.borderTopColor,heading.backgroundColor,heading.boxShadow],
-            glow:panel.hasAttribute('data-se-arrival') && p.animationName==='se-arrival'};
-        })()""".replace('SECTION',json.dumps(section)))
-
-    click('[data-testid=config-index-notes]')
-    native_selection=wait_until(lambda:(s:=selected_config('notes')) and s['glow'] and s,
-                                'Notes did not receive its usual section and index highlights')
-    click('[data-overexile-config-link]')
-    wait_until(lambda:selected_config('overexile')==native_selection,'OverExile did not receive the same card and sidebar highlights as Notes')
-    wait_until(lambda:evaluate('document.activeElement?.id')=='overexile-options','OverExile index shortcut did not focus its card')
-    selected_fill=ImageColor.getrgb(native_selection['row'][0])
-    def painted_highlight():
-        row=rect('[data-overexile-config-link]')
-        card=rect('[data-overexile-control]')
-        if not row or not card: return None
-        x,y,w,h=row
-        frame=private_screenshot()
-        if frame.getpixel((round(x+w-12),round(y+h/2)))!=selected_fill: return None
-        x,y,w,h=card
-        edge=frame.getpixel((round(x+w+1),round(y+h/2)))
-        backdrop=frame.getpixel((round(x+w+32),round(y+h/2)))
-        if max(abs(a-b) for a,b in zip(edge,backdrop))>40: return frame
-    wait_until(painted_highlight,'The compositor did not paint the selected sidebar row and card glow together').save(root/'qa-config-highlight.png')
-    wait_until(lambda:(s:=selected_config('overexile')) and not s['glow'],'OverExile arrival glow did not finish with the row still selected')
-    evaluate("document.querySelector('[data-overexile-config-link]').focus()")
+        'Needs allocation|Incorrect allocation|Allocated|Search matches' &&
+        Array.from(card.querySelectorAll('[data-overexile-actions] button'),b=>b.textContent).join('|')===
+        'Show allocated|Reset colors|Report bug';
+    })()"""), 'The settings actions or highlight colors are incomplete'
+    private_screenshot().save(root/'qa-settings.png')
+    assert rect(card_switch+'[aria-checked=true]')
+    click(card_switch)
+    wait_until(lambda:rect(card_switch+'[aria-checked=false]'), 'The ascendancy card switch did not turn off')
+    control('settings-nav-appearance')
+    wait_until(lambda:rect(testid('settings-look-classic')) and not rect(card_switch),
+               'The original Settings page did not return')
+    evaluate("document.querySelector('[data-overexile-settings-tab]').focus()")
     keys('Return')
-    wait_until(lambda:selected_config('overexile')==native_selection,'Reactivating OverExile with Enter did not replay its highlight')
-    click('[data-testid=config-index-notes]')
-    wait_until(lambda:selected_config('notes')==native_selection,'Selecting Notes again did not restore its section and sidebar highlights')
-    click('#overexile-config-title')
-    wait_until(lambda:selected_config('overexile')==native_selection,'Clicking the OverExile heading did not select its sidebar entry')
-    assert evaluate("""(() => {
-      for (let e=document.querySelector('[data-overexile-control]').parentElement;e;e=e.parentElement) {
-        if (!['auto','scroll'].includes(getComputedStyle(e).overflowY) || e.scrollHeight<=e.clientHeight+2) continue;
-        const old=e.scrollTop;e.scrollTo({top:old>2?0:e.scrollHeight,behavior:'instant'});
-        return Math.abs(e.scrollTop-old)>2;
-      }
-      return false;
-    })()"""), 'The test Config chapter did not scroll'
-    wait_until(lambda:evaluate("""(() => {
-      const current=document.querySelectorAll('[data-testid=config-section-index] [aria-current=true]');
-      return current.length===1 && !current[0].hasAttribute('data-overexile-config-link') &&
-        !document.querySelector('[data-overexile-control]:is([data-section-active],[data-se-arrival])');
-    })()"""),'Scrolling away did not return the current section to SolvedExile')
-    click(version)
-    wait_until(lambda:selected_config('overexile')==native_selection,'The version shortcut did not highlight the card and sidebar')
-    print('WINDOWS exclusive Config highlights, native card and row styles, keyboard replay, scroll and navigation handoff passed',flush=True)
-    print('WINDOWS settings and index directly below Notes, remaining actions, both square switch states match SolvedExile',flush=True)
-    click('[data-overexile-mode-switch][aria-checked=false]')
+    wait_until(selected_settings, 'Keyboard activation did not select OverExile')
+    control('settings-sheet-close')
     actual('Version shortcut')
     if rect(testid('ptr-banner-toggle')):
         control('ptr-banner-toggle')
         wait_until(lambda:version_in_strip(True), 'Collapsed revision banner covered the version shortcut')
         control('ptr-promo-banner')
         wait_until(version_in_strip, 'Expanding the revision strip lost or duplicated the version button')
-    print(f'WINDOWS OverExile v{package_version} version shortcut opened Config',flush=True)
+    print(f'WINDOWS OverExile v{package_version} version shortcut and Settings navigation passed',flush=True)
     # Discover the site's real enabled navigation tabs, including Allies
     # if the current fixture supports it. Every return to Tree must clear
     # the old planner texture, not just change its DOM visibility.
@@ -845,9 +797,14 @@ def planner_windows():
                    f'{view}: the real tab did not activate')
         full(view, tree=False)
         if view == 'config':
-            click('[data-overexile-config-link]')
-            wait_until(lambda: evaluate('document.activeElement?.id') == 'overexile-options',
-                       'The native Config tab did not expose the OverExile section')
+            assert not evaluate("""!!document.querySelector(
+                '#tabpanel-config [data-overexile-control],#tabpanel-config [data-overexile-config-link]')""")
+            wait_until(lambda:switch_appearance(tree_switch)==switch_appearance(site_switch),
+                       'Planner switch does not match the Solved Exile switch in its off state')
+            click(site_switch)
+            wait_until(lambda:switch_appearance(site_switch)==game_switch,
+                       'Game tree switch does not match the Solved Exile switch in its on state')
+            click(site_switch)
         click('header:is([data-testid=desk-toolbar],.desk-toolbar) [data-desk-view="tree"]')
         actual(view)
         print(f'WINDOWS {view} tab and clean return to Tree passed', flush=True)
@@ -904,6 +861,9 @@ def planner_windows():
                                     ')?.getAttribute("aria-current")') == 'page', 'Settings did not select ' + section)
         full(section)
     print('WINDOWS settings sections:', ', '.join(sections), flush=True)
+    click(settings_tab)
+    wait_until(selected_settings, 'The Settings button did not expose the OverExile page')
+    control('settings-nav-appearance')
     # The alternate looks use their own toolbar or docked Tree tile.
     control('settings-look-mode-light')
     control('settings-look-mode-dark')
@@ -1023,13 +983,6 @@ def planner_windows():
     control('desk-toggle-side')
     actual('Sidebar collapse and restore')
 
-    def open_config():
-        click('[data-overexile-version]')
-        full('OverExile Config', tree=False)
-        wait_until(lambda: evaluate('document.activeElement?.id') == 'overexile-options',
-                   'OverExile did not jump to its section in Config')
-        assert rect('[data-overexile-control] [data-overexile-show-allocated]')
-
     def enter_color(key, value):
         selector = '[data-overexile-color=' + json.dumps(key) + ']'
         click(selector)
@@ -1044,7 +997,7 @@ def planner_windows():
 
     defaults = {'missing':'#00e5ff','incorrect':'#ff3545','completed':'#68b8c4','search':'#ff6767'}
     palette = defaults.copy()
-    open_config()
+    open_settings()
     click('[data-overexile-show-allocated]')
     wait_until(lambda: latest and latest.get('show_allocated'), 'Show allocated did not enable')
     click('[data-overexile-show-allocated]')
@@ -1064,7 +1017,7 @@ def planner_windows():
     wait_palette(palette)
     click('[data-overexile-swatch=incorrect]')
     wait_until(lambda: not rect(slider), 'RGB editor did not close before using another setting')
-    click('[data-overexile-report-bug]')
+    click('[data-overexile-control] [data-overexile-report-bug]')
     wait_until(lambda: any(a['type']=='report-bug' for a in host_actions), 'Report bug did not reach the host')
     def painted_settings():
         bounds = rect('[data-overexile-swatch=missing] span')
@@ -1073,15 +1026,15 @@ def planner_windows():
             frame = private_screenshot()
             if frame.getpixel((round(x+w/2),round(y+h/2))) == (0x12,0x34,0x56):
                 return frame
-    wait_until(painted_settings, 'Custom Config swatch did not paint').save(root / 'qa-overexile-config.png')
+    wait_until(painted_settings, 'Custom settings swatch did not paint').save(root / 'qa-overexile-settings.png')
+    control('settings-sheet-close')
+    actual('Game tree from Settings')
     # Test the capability request at the host boundary; this host has no updater.
     assert evaluate('window.__overexile.setUpdateReady("9.9.9","c".repeat(64))')
     click('[data-overexile-reload][data-overexile-update-ready]')
     wait_until(lambda: any(a['type']=='install-update' and a.get('token')=='c'*64 for a in host_actions),
                'Ready update button did not send the matching request')
     assert evaluate('window.__overexile.setUpdateReady(null,null)')
-    click('[data-overexile-mode-switch][aria-checked=false]')
-    actual('Game tree from Config')
     click('[data-overexile-mode-switch][aria-checked=true]')
     full('Planner toggle', tree=True)
     click('header:is([data-testid=desk-toolbar],.desk-toolbar) [data-desk-view="items"]')
@@ -1107,13 +1060,15 @@ def planner_windows():
     wait_until(lambda: evaluate('document.readyState==="complete" && !!document.querySelector("[data-overexile-version]")'),
                'Reloaded planner did not hydrate', 20)
     send('ready',ready=True)
-    open_config()
+    open_settings()
     wait_palette(palette)
     click('[data-overexile-reset-colors]')
     wait_palette(defaults)
-    click('[data-overexile-mode-switch][aria-checked=false]')
+    assert rect(card_switch+'[aria-checked=false]'), 'The card switch did not survive a reload'
+    click(card_switch)
+    control('settings-sheet-close')
     actual('Restore default colors and return')
-    print('WINDOWS toolbar tree switch, Config, four colors, RGB sliders, persistence, defaults, Report bug, update request and collapse/restore passed',flush=True)
+    print('WINDOWS toolbar tree switch, Settings, four colors, RGB sliders, persistence, defaults, Report bug, update request and collapse/restore passed',flush=True)
     # Cancel the real new-build dialog; this never saves over a library row.
     control('desk-new-build-button')
     full('New build')
@@ -1143,7 +1098,10 @@ try:
     else:
         copy_from_external_source(tokens[0])
     script += 'window.__overexileVersion=' + json.dumps(package_version) + ';\n'
-    script += '(() => {\nconst guideSources=' + Path('assets/guide-sources.json').read_text() + ';\n' + Path('assets/guide-tracking.js').read_text() + '\n' + Path('assets/mobalytics.js').read_text() + '\n' + Path('assets/bridge.js').read_text() + '\n})();'
+    script += '(() => {\nconst guideSources=' + Path('assets/guide-sources.json').read_text() + ';\n'
+    script += Path('browser-import/device-library.js').read_text() + '\n'
+    script += '\n'.join((Path('assets') / name).read_text() for name in
+                        ('guide-tracking.js', 'character-tooltip.js', 'character-profile.js', 'character-comparison.js', 'mobalytics.js', 'bridge.js')) + '\n})();'
     script += '\nwindow.__privatePastes=[];document.addEventListener("paste",e=>{' \
               'if(e.target.matches(' + json.dumps(field) + '))window.__privatePastes.push({' \
               'trusted:e.isTrusted,fixture:' + json.dumps(tokens) + '.includes(e.clipboardData?.getData("text/plain"))});},true);'

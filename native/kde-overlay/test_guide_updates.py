@@ -37,8 +37,10 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, n
           const pre = 'solved_exile_poe2_';
           const read = key => JSON.parse(sessionStorage.getItem(pre + key));
           const m = read('model_v1'), a = read('active_build');
-          const children = m?.meta?.meta?._poe2?.notes?.children || [];
-          const notes = children.filter(row => row.kind === 'Text').at(-1)?.value || '';
+          const meta = m?.meta?.meta;
+          const children = meta?._poe2?.notes?.children || [];
+          const notes = meta?.display?.notes_markdown ?? meta?.display?.notes ??
+            children.filter(row => row.kind === 'Text').at(-1)?.value ?? '';
           const sel = q => document.querySelector(q);
           const records = Object.keys(localStorage).filter(k => k.startsWith('overexile:tracked-guide:v1:'));
           const r = a && JSON.parse(localStorage.getItem('overexile:tracked-guide:v1:'+pre+':'+a.scope+':'+a.id));
@@ -92,7 +94,7 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, n
         except AssertionError as error:
             screenshot().save(root / 'qa-guide-update-failure.png')
             visible = evaluate("[...document.querySelectorAll('[role=dialog],[role=tab][aria-selected=true],"
-                               "[data-overexile-config-link],[data-overexile-guide-tracking-status]')]"
+                               "[data-overexile-settings-tab],[data-overexile-guide-tracking-status]')]"
                                ".filter(e=>e.getClientRects().length).map(e=>e.textContent.slice(0,180))")
             raise AssertionError(f'{error}. Visible panels {visible}. Planner state {state()}') from error
         evaluate(expression + '.scrollIntoView({block:"center"})')
@@ -143,6 +145,7 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, n
     expect('The toolbar did not offer the new revision',
            lambda s: s['tracked']['latest'] == updated and s['button'] == 'Update guide')
 
+    click('[data-testid="settings-sheet-close"]')
     click(picker)
     click('[data-testid="build-loadout-option-exact:Early Gear"]')
     expect('The open build was not dirty before testing cancellation',
@@ -243,6 +246,11 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, n
     detached = expect('Stopping tracking did not remove only the source URL from the saved build',
                       lambda s: s['records'] == 0 and s['id'] == build_id and s['notes'] == updated_notes)
 
+    def returned_to_guide_settings():
+        return rect(track_url) and evaluate('document.activeElement === document.querySelector('
+                                            + json.dumps(track_url) + ')')
+    wait_until(returned_to_guide_settings, 'Unlink did not return to OverExile guide settings')
+
     new_url = 'https://pobb.in/PrivateCampaignFixture'
     reveal(track_url)
     type_value(track_url, new_url)
@@ -254,6 +262,8 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, n
                     and s['notes'] == new_url + '\n\n' + updated_notes and (s.get('tracked') or {}).get('url') == new_url
                     and s['button'] == 'Apply guide')
     assert linked['tracked']['applied'] is None and linked['tracked']['id'] != first['tracked']['id']
+    wait_until(returned_to_guide_settings, 'Link did not return to OverExile guide settings')
+    click('[data-testid="settings-sheet-close"]')
     apply_manual = request(lambda: click(track_button), {'target': target, 'includeCode': True}, new_url)
     reply(apply_manual, dict(manual, code=code(xml, new_url)))
     expect('Applying the manually linked guide did not update the same saved build',

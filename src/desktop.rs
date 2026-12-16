@@ -66,6 +66,14 @@ const PLANNER_BRIDGE: &str = concat!(
     ";\n",
     include_str!("../assets/guide-tracking.js"),
     "\n",
+    include_str!("../browser-import/device-library.js"),
+    "\n",
+    include_str!("../assets/character-tooltip.js"),
+    "\n",
+    include_str!("../assets/character-profile.js"),
+    "\n",
+    include_str!("../assets/character-comparison.js"),
+    "\n",
     include_str!("../assets/mobalytics.js"),
     "\n",
     include_str!("../assets/bridge.js"),
@@ -426,7 +434,8 @@ fn start_target_monitor(
     });
     monitor
 }
-// Configure the hidden browser at the game's real size before the first capture.
+// Game window metadata is available for planner preload and character tracking
+// before the first input-triggered capture.
 fn preload_target(monitor: &TargetMonitor, game: Game) -> Option<GameTarget> {
     let state = monitor.lock().ok()?;
     if state.locked || state.observed_at.elapsed() >= Duration::from_millis(550) {
@@ -1209,6 +1218,15 @@ fn start_capture(
     });
 }
 
+// Only disagreements with the last accepted game state need confirmation.
+// A cached capture can be replayed on a planner heartbeat or reprojection.
+#[derive(Default)]
+struct PendingGuideChanges {
+    captured_at: Option<Instant>,
+    allocations: BTreeMap<u32, Allocation>,
+    links: BTreeMap<(u32, u32), vision::LinkEvidence>,
+}
+
 /// Reconcile only the app-owned guide. Desired state is not treated as
 /// persisted state until the validated atomic write succeeds.
 struct GuideSync {
@@ -1216,6 +1234,7 @@ struct GuideSync {
     startup_plan: Option<build::NativeGuide>,
     allocations: BTreeMap<u32, Allocation>,
     lit_guide_links: BTreeSet<(u32, u32)>,
+    pending: PendingGuideChanges,
     allocation_window: Option<(u64, u32)>,
     observed_revision: Option<u32>,
     game_layout: Option<Arc<TreeGraph>>,
@@ -1234,6 +1253,7 @@ impl GuideSync {
             startup_plan: None,
             allocations: BTreeMap::new(),
             lit_guide_links: BTreeSet::new(),
+            pending: PendingGuideChanges::default(),
             allocation_window: None,
             observed_revision: None,
             game_layout: None,
@@ -1267,6 +1287,13 @@ impl GuideSync {
         snapshot: Option<&Snapshot>,
         planner_changed: bool,
     ) {
+        // During navigation the bridge can report no build for several
+        // heartbeats. Start the stale-guide timer only on a usable page.
+        if selection.is_none() && snapshot.is_none_or(|s| !s.tree && !s.interactive) {
+            self.current = false;
+            self.invalid_since = None;
+            return;
+        }
         let enabled = path.is_some() && snapshot.is_some_and(|s| s.omit_allocated_passives);
         let changed = match frame {
             Some(frame) => self.observe_allocations(enabled, frame, graph),
@@ -1287,6 +1314,7 @@ impl GuideSync {
         let changed = !self.allocations.is_empty() || self.game_layout.is_some();
         self.allocations.clear();
         self.lit_guide_links.clear();
+        self.pending = PendingGuideChanges::default();
         self.allocation_window = window;
         self.tree_opening = None;
         self.observed_revision = None;
@@ -1300,6 +1328,10 @@ impl GuideSync {
         frame: &FrameUpdate,
         graph: Option<&TreeGraph>,
     ) -> bool {
+        // A missed capture must not replace the filtered guide with the full route.
+        if enabled && (frame.locked || frame.target.is_none()) {
+            return false;
+        }
         let window = frame
             .target
             .as_ref()
@@ -1315,7 +1347,6 @@ impl GuideSync {
         }
         if opening.is_none()
             || frame.registration.is_none()
-            || frame.locked
             || frame
                 .guide_evidence
                 .as_ref()
@@ -1342,6 +1373,7 @@ impl GuideSync {
             {
                 self.allocations.clear();
                 self.lit_guide_links.clear();
+                self.pending = PendingGuideChanges::default();
                 changed = true;
             }
             if self.observed_revision != Some(revision) {
@@ -1361,6 +1393,7 @@ impl GuideSync {
                     .map(|n| (n.id, n.allocation)),
             );
         if opening != self.tree_opening {
+            self.pending = PendingGuideChanges::default();
             // Avoid writing the whole route between the opening and its first
             // registered image. Carry spent points over only when the new
             // view corroborates the previous tree, including a named passive.
@@ -1392,10 +1425,25 @@ impl GuideSync {
             }
             self.tree_opening = opening;
         }
+        if self.pending.captured_at == Some(frame.captured_at) {
+            return changed;
+        }
+        // Guide highlights and hover effects can briefly change the sampled
+        // icon or link. Keep first sightings immediate, but require a second
+        // independent reading before reversing an established state.
+        let previous = std::mem::take(&mut self.pending);
+        self.pending.captured_at = Some(frame.captured_at);
         for (id, allocation) in observations {
-            if allocation != Allocation::Unknown {
-                changed |= self.allocations.insert(id, allocation) != Some(allocation);
+            let known = self.allocations.get(&id);
+            if allocation == Allocation::Unknown || known == Some(&allocation) {
+                continue;
             }
+            if known.is_some() && previous.allocations.get(&id) != Some(&allocation) {
+                self.pending.allocations.insert(id, allocation);
+                continue;
+            }
+            self.allocations.insert(id, allocation);
+            changed = true;
         }
         let observed_links = evidence
             .into_iter()
@@ -1409,11 +1457,24 @@ impl GuideSync {
             );
         let allocated = |id: u32| self.allocations.get(&id) == Some(&Allocation::Allocated);
         for (edge, state) in observed_links {
-            if state == vision::LinkEvidence::Bright && allocated(edge.0) && allocated(edge.1) {
-                changed |= self.lit_guide_links.insert(edge);
-            } else if state == vision::LinkEvidence::Dim {
-                changed |= self.lit_guide_links.remove(&edge);
+            let bright = state == vision::LinkEvidence::Bright;
+            if state == vision::LinkEvidence::Unknown
+                || self.lit_guide_links.contains(&edge) == bright
+                || !allocated(edge.0)
+                || !allocated(edge.1)
+            {
+                continue;
             }
+            if previous.captured_at.is_some() && previous.links.get(&edge) != Some(&state) {
+                self.pending.links.insert(edge, state);
+                continue;
+            }
+            if bright {
+                self.lit_guide_links.insert(edge);
+            } else {
+                self.lit_guide_links.remove(&edge);
+            }
+            changed = true;
         }
         self.lit_guide_links
             .retain(|&(a, b)| allocated(a) && allocated(b));
@@ -1481,13 +1542,13 @@ impl GuideSync {
             return;
         }
         let result = if let Some(guide) = &wanted {
-            guide.write_to(path).map(|_| ())
+            guide.write_if_changed(path)
         } else {
-            build::clear_native_passives(path)
+            build::clear_native_passives(path).map(|()| false)
         };
         match result {
-            Ok(()) => {
-                if wanted.is_some() {
+            Ok(wrote_guide) => {
+                if wrote_guide {
                     eprintln!(
                         "Updated native guide ({} planned graph nodes).",
                         selection.unwrap().nodes.len()
@@ -1921,6 +1982,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     let mut tray: Option<Tray> = None;
     let mut last_tray_refresh = Instant::now() - Duration::from_secs(1);
     let mut last_update_offer: Option<Option<UpdateOffer>> = None;
+    let mut character_game_present = None;
     eprintln!("OverExile running. Open Passives, Inventory or Skills to show the overlay.");
     // Return once on shutdown so the browser/profile/native menu objects
     // are destroyed before the update worker acquires the install lock.
@@ -2010,6 +2072,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 guide_presentation = GuidePresentation::default();
                 updates.rotate_toolbar_offer();
                 last_update_offer = None;
+                character_game_present = None;
                 site_layout.reset();
                 invalidate_planning(&view,&mut planning,snapshot.as_ref());
                 snapshot = None;
@@ -2441,6 +2504,10 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                     }
                 }
                 if snapshot.is_some() && (options.planner_only || page_ready) {
+                    let present = game == Game::Poe2 && warm_target.is_some();
+                    if character_game_present != Some(present) && view.evaluate_script(&format!("window.__overexile?.setCharacterGamePresent({present})")).is_ok() {
+                        character_game_present = Some(present);
+                    }
                     let offer = updates.toolbar_offer(activity);
                     if last_update_offer.as_ref() != Some(&offer) {
                         if view.evaluate_script(&update_button_script(offer.as_ref())).is_ok() {
@@ -2778,6 +2845,109 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(500));
     }
     #[test]
+    fn native_guide_ignores_transient_readings_and_cached_replays_until_a_change_is_confirmed() {
+        use Allocation::{Allocated, Unallocated, Unknown};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("OverExile.build");
+        let graph = TreeGraph::from_json(
+            r#"{"tree":"Default","nodes":{
+            "1":{"id":"lightning19","name":"Lightning","x":0,"y":0},
+            "2":{"id":"dexterity2","name":"Dexterity","x":8,"y":7}}}"#,
+        )
+        .unwrap();
+        let mut plan: BuildSelection = serde_json::from_str(
+            r#"{"id":"plan","name":"Current",
+            "tree_version":5,"nodes":[1,2],"weapon_sets":[{"id":1,"set":2}]}"#,
+        )
+        .unwrap();
+        let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "mode":"game", "tree":true, "omit_allocated_passives":true
+        }))
+        .unwrap();
+        let mut sync = GuideSync::new();
+        let mut frame = FrameUpdate::absent(false);
+        frame.target = Some(window_for_game(40, Game::Poe2));
+        frame.tree = true;
+        frame.tree_opening = Some(1);
+        frame.registration = Some(Registration {
+            scale: 1.,
+            tx: 0.,
+            ty: 0.,
+            confidence: 1.,
+        });
+        let start = Instant::now();
+        let mut sample = |tick, state, plan: &BuildSelection, planner_changed| {
+            frame.captured_at = start + Duration::from_millis(tick);
+            frame.guide_evidence = Some(Arc::new(GuideEvidence {
+                revision: Some(graph.tree_version),
+                alternate_layout: None,
+                states: vec![(1, state), (2, Unallocated)],
+                links: vec![],
+            }));
+            sync.reconcile(
+                Some(directory.path()),
+                Some(plan),
+                Some(&graph),
+                Some(&frame),
+                Some(&snapshot),
+                planner_changed,
+            );
+        };
+        let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+        let modified = || fs::metadata(&path).unwrap().modified().unwrap();
+        // Mark the file far in the past so even a same-content replacement is detectable.
+        let mark = || {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+                .unwrap();
+            modified()
+        };
+        sample(0, Allocated, &plan, true);
+        let before = read();
+        assert_eq!(before["passives"].as_array().unwrap().len(), 1);
+        let original_time = mark();
+        for (tick, state) in [
+            (1, Allocated),
+            (2, Unallocated),
+            (3, Allocated),
+            (4, Unallocated),
+            (5, Unknown),
+            (6, Allocated),
+        ] {
+            sample(tick, state, &plan, false);
+            assert_eq!(
+                modified(),
+                original_time,
+                "unexpected write at sample {tick}"
+            );
+        }
+        sample(7, Unallocated, &plan, false);
+        sample(7, Unallocated, &plan, true); // same capture reused by a planner heartbeat
+        assert_eq!(modified(), original_time);
+        sample(8, Unallocated, &plan, false);
+        assert_eq!(
+            read()["passives"][0],
+            serde_json::json!({"id":"lightning19","weapon_set":2})
+        );
+        let refunded_time = mark();
+        sample(9, Unallocated, &plan, false);
+        sample(10, Allocated, &plan, false);
+        assert_eq!(modified(), refunded_time);
+        sample(11, Allocated, &plan, false);
+        assert_eq!(read(), before);
+        // A real planner edit is independent of the next capture.
+        plan.name = "Next stage".into();
+        sample(11, Allocated, &plan, true);
+        assert!(read()["description"]
+            .as_str()
+            .unwrap()
+            .ends_with("Next stage"));
+    }
+
+    #[test]
     fn guide_keeps_unfinished_branches_connected_across_dim_and_lit_allocated_paths() {
         let graph = TreeGraph::from_json(
             &serde_json::json!({
@@ -2809,7 +2979,7 @@ mod tests {
         });
         let mut export = |states: &[(u32, Allocation)],
                           links: &[((u32, u32), vision::LinkEvidence)]| {
-            frame.captured_at = Instant::now();
+            frame.captured_at += Duration::from_millis(1);
             frame.nodes = states
                 .iter()
                 .map(|&(id, allocation)| VisibleNode {
@@ -2871,13 +3041,21 @@ mod tests {
         use vision::LinkEvidence::{Bright, Dim, Unknown as Unclear};
         // Between two seen branches, the game already draws the lit spans.
         let lit = [((2, 3), Bright), ((3, 4), Bright), ((4, 5), Bright)];
+        assert_eq!(export(&[], &lit), [1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(export(&[], &lit), [1, 2, 5, 6, 7]);
         assert_eq!(export(&[], &[((3, 4), Unclear)]), [1, 2, 5, 6, 7]);
-        // Restore both endpoints of a dim span. A refund restores its branch.
-        assert_eq!(export(&[], &[((3, 4), Dim)]), [1, 2, 3, 4, 5, 6, 7]);
+        // One dim reading must not put a spent segment back in the file.
+        assert_eq!(export(&[], &[((3, 4), Dim)]), [1, 2, 5, 6, 7]);
         assert_eq!(export(&[], &[((3, 4), Bright)]), [1, 2, 5, 6, 7]);
+        // Confirmed changes restore both endpoints of a dim span or a refunded branch.
+        assert_eq!(export(&[], &[((3, 4), Dim)]), [1, 2, 5, 6, 7]);
+        assert_eq!(export(&[], &[((3, 4), Dim)]), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(export(&[], &[((3, 4), Bright)]), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(export(&[], &[((3, 4), Bright)]), [1, 2, 5, 6, 7]);
+        assert_eq!(export(&[(6, Allocated)], &[]), [1, 2, 5, 6, 7]);
         assert_eq!(export(&[(6, Allocated)], &[]), [1, 2, 6, 7]);
         assert_eq!(export(&[(7, Allocated)], &[]), [1, 2]);
+        assert_eq!(export(&[(4, Unallocated)], &[]), [1, 2]);
         assert_eq!(export(&[(4, Unallocated)], &[]), [1, 2, 3, 4, 5]);
     }
 
@@ -2936,11 +3114,19 @@ mod tests {
         let remaining = serde_json::json!([{"id":"dexterity2","weapon_set":2}]);
         assert_eq!(export(false, &frame), full["passives"]);
         assert_eq!(export(true, &frame), remaining);
+        // Missing or locked captures are not evidence that the player refunded everything.
+        assert_eq!(export(true, &FrameUpdate::absent(false)), remaining);
+        assert_eq!(export(true, &FrameUpdate::absent(true)), remaining);
         frame.nodes = vec![node(1, Allocation::Unknown)];
+        frame.captured_at += Duration::from_millis(1);
         assert_eq!(export(true, &frame), remaining);
         frame.nodes = vec![node(2, Allocation::Allocated)];
+        frame.captured_at += Duration::from_millis(1);
         assert_eq!(export(true, &frame), serde_json::json!([]));
         frame.nodes = vec![node(2, Allocation::Unallocated)];
+        frame.captured_at += Duration::from_millis(1);
+        assert_eq!(export(true, &frame), serde_json::json!([]));
+        frame.captured_at += Duration::from_millis(1);
         assert_eq!(export(true, &frame), remaining);
         frame.tree = false;
         frame.tree_opening = None;
@@ -2988,6 +3174,31 @@ mod tests {
         let read = || std::fs::read(&path).unwrap();
         let before = read();
         let mut sync = GuideSync::new();
+        // A slow site load can span several heartbeats before the planner
+        // renders, then briefly show the tree before its build is available.
+        let mut snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "mode":"planner", "tree":false, "omit_allocated_passives":true
+        }))
+        .unwrap();
+        let heartbeat = |sync: &mut GuideSync, snapshot: &Snapshot| {
+            sync.reconcile(
+                Some(dir.path()),
+                None,
+                Some(&graph),
+                None,
+                Some(snapshot),
+                true,
+            );
+        };
+        heartbeat(&mut sync, &snapshot);
+        sync.invalid_since = sync.invalid_since.map(|t| t - Duration::from_secs(3));
+        heartbeat(&mut sync, &snapshot);
+        assert_eq!(read(), before, "loading cleared the saved guide");
+        assert!(sync.invalid_since.is_none());
+        snapshot.tree = true;
+        heartbeat(&mut sync, &snapshot);
+        assert!(sync.invalid_since.is_some());
+        assert_eq!(read(), before);
         for _ in 0..3 {
             sync.update(Some(dir.path()), Some(&plan), Some(&graph), true);
             assert!(sync.current);

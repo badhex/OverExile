@@ -1,7 +1,7 @@
 //! Resolve historical PoE2 support names for every guide publisher and loadout.
 use serde::Deserialize;
 use std::{collections::HashMap, sync::OnceLock};
-use xmltree::{Element, XMLNode};
+use xmltree::Element;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,7 +69,7 @@ pub(super) fn name_for_id(id: &str) -> Option<&'static str> {
     Some(data.supports[*data.by_id.get(id)?].name)
 }
 
-fn identify_gem(node: &mut Element) {
+pub(super) fn identify_gem(node: &mut Element) {
     let data = catalogue();
     let attrs = &mut node.attributes;
     let gem_id = attrs
@@ -105,20 +105,6 @@ fn identify_gem(node: &mut Element) {
     attrs.insert("nameSpec".into(), gem.name.into());
     attrs.insert("gemId".into(), gem.gem_id.into());
     attrs.insert("skillId".into(), gem.skill_id.into());
-}
-
-pub(super) fn identify(skills: &mut Element) {
-    for node in skills
-        .children
-        .iter_mut()
-        .filter_map(XMLNode::as_mut_element)
-    {
-        match node.name.as_str() {
-            "SkillSet" | "Skill" => identify(node),
-            "Gem" => identify_gem(node),
-            _ => {}
-        }
-    }
 }
 
 #[cfg(test)]

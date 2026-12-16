@@ -224,7 +224,7 @@ function createGuideChecks(win, post, notify) {
 if (typeof module === 'object' && module.exports)
   module.exports = {createGuideChecks, guideKey, guideNoteUrl, readGuideNotes, writeGuideNotes, matchesGuideBuild, guideSaveConfirmed};
 
-function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, codeSource, savedBaselineSource, i18n) {
+function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash, codeSource, savedBaselineSource, i18n) {
   const doc = win.document;
   const {t}=i18n;
   const test = (id, root = doc) => root.querySelector('[data-testid="' + id + '"]');
@@ -554,8 +554,19 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
     operation = job;
     feedback = null;
     render();
+    let returnToSettings = false;
     try {
       const result = unlink ? null : await checks.fetchGuide(ctx.game, url, {kind:'preferred'});
+      guard();
+      // Solved Exile blocks the Notes and Save controls behind Settings.
+      // Close only our own page and return to the same field after the save.
+      const sheet = settings.section.closest('[data-testid="settings-sheet"]');
+      const close = sheet && shown(settings.section) && test('settings-sheet-close',sheet);
+      if (close) {
+        close.click();
+        await waitFor(guard, () => !shown(sheet), 'Solved Exile’s Notes editor is unavailable.');
+        returnToSettings = true;
+      }
       await editSourceLine(ctx,url,guard);
       await saveCurrent(ctx,guard,url);
       guard();
@@ -568,7 +579,12 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
         info(ctx.key,'Guide linked in Notes. Select Apply guide next to New to load this version.');
       }
     } catch (error) { if (operation === job) info(ctx.key,i18n.diagnostic('Guide update failed',error.message),true); }
-    finally { if (operation === job) operation = null; render(); }
+    finally {
+      const restore = returnToSettings && operation === job && context().key === ctx.key;
+      if (operation === job) operation = null;
+      render();
+      if (restore) openSettings(settings.url);
+    }
   }
 
   function render(ctx = context()) {
@@ -636,7 +652,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openConfig, hash, 
         button = action('Track guide',null,() => {
           const current = context(), record = checks.read(current.key);
           if (record?.latest && record.latest !== record.applied) applyGuide(current,record);
-          else { openConfig(); win.setTimeout(() => settings?.url.focus({preventScroll:true}),100); }
+          else openSettings(settings?.url);
         });
         button.dataset.overexileTrackGuide = '';
       }
