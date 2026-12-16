@@ -3873,14 +3873,15 @@ try {
 def current_toggle_works(state):
     assert state["actionResult"] is True, state["actionResult"]
 
-checks.insert(2,("the Current toggle keeps the planner, focus and saved column preference", """
+checks.insert(2,("the native-style Skill DPS button toggles only Current and preserves focus and preference", """
 window.actionResult='waiting';
 (async()=>{
  const data=new Map(),host=document.createElement('div');
- host.innerHTML='<div data-testid="stats-sidebar"><div data-testid="sidebar-hero-card"><span data-testid="desk-hero-dps" data-dps-value="100">100</span></div><div data-sidebar-stat-row data-breakdown-keys="Str" data-breakdown-shown="5"><span>Str</span><b>5</b></div></div>';
+ host.innerHTML='<button data-testid="desk-toggle-side" class="site-panel-icon" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button><div data-testid="stats-sidebar"><div data-testid="sidebar-hero-card"><div class="desk-hd-top" style="display:flex"><span>Skill DPS</span></div><span data-testid="desk-hero-dps" data-dps-value="100">100</span></div><div data-sidebar-stat-row data-breakdown-keys="Str" data-breakdown-shown="5"><span>Str</span><b>5</b></div></div>';
  document.body.append(host);
+ const spinner=document.createElement('style');spinner.textContent='.desk-hd-top:has(> [data-overexile-current-toggle])::after{content:"";width:12px;height:12px;order:1}';host.append(spinner);
  const localStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)}, profile={code:'x',base:{weapon:1,player:{Str:8}},effects:[],name:'Example',fetched:Date.now()};
- const w={document:{createElement:t=>document.createElement(t),querySelectorAll:s=>host.querySelectorAll(s)},localStorage,
+ const w={document:{createElement:t=>document.createElement(t),querySelector:s=>host.querySelector(s),querySelectorAll:s=>host.querySelectorAll(s)},localStorage,
    Date,AbortController,addEventListener(){},setTimeout:setTimeout.bind(window),clearTimeout:clearTimeout.bind(window),__seModel:{loaded:true,rev:2,replyRev:2}};
  const api={engine:()=>({}),selection:()=>null,roster:async()=>({account:'A',name:'Example'}),character:async()=>({}),snapshot:async()=>({...profile,whoKey:'example'}),save:async()=>{}};
  const create=()=>window.fixtureCharacterComparison(w,()=>'poe2',{t:k=>k,bind:(e,k,s)=>e[k]=s,locale:'en'},()=>{},x=>x,{},api);
@@ -3889,8 +3890,15 @@ window.actionResult='waiting';
  try {
    ui.setPresence(true);await new Promise(r=>setTimeout(r,20));
    if (delta()?.textContent!=='+3' || button()?.getAttribute('aria-expanded')!=='true') throw Error('Missing open toggle');
-   const b=button();b.focus();b.click();
+   const b=button(),native=host.querySelector('[data-testid="desk-toggle-side"]'),heading=host.querySelector('.desk-hd-top');
+   if (b.parentElement!==heading || !b.querySelector('svg')?.isEqualNode(native.firstElementChild) ||
+       !b.classList.contains('site-panel-icon') || Math.abs(b.getBoundingClientRect().right-heading.getBoundingClientRect().right)>1)
+     throw Error('The panel icon must match Solved Exile and sit at the right edge of Skill DPS');
+   b.focus();b.click();
    if (delta() || button()!==b || document.activeElement!==b || host.querySelector('b').textContent!=='5') throw Error('Collapse disturbed planner or focus');
+   if (native.getAttribute('aria-pressed')!=='true' || b.getAttribute('aria-expanded')!=='false') throw Error('Toggled the original sidebar');
+   const replacement=heading.cloneNode(false);replacement.textContent='Skill DPS';heading.replaceWith(replacement);ui.mount();
+   if (button()?.parentElement!==replacement || host.querySelectorAll('[data-overexile-current-toggle]').length!==1) throw Error('Lost or duplicated button on header replacement');
    ui.setPresence(false);ui=create();ui.setPresence(true);await new Promise(r=>setTimeout(r,20));
    if (button()?.getAttribute('aria-expanded')!=='false' || delta()) throw Error('Lost preference on remount');
    button().click();

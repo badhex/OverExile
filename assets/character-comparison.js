@@ -40,7 +40,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   let fetchJob = null, compareJob = null, requestedSkill = '', profile = null, metrics = null;
   let linkChanged = false;
   let section, toggle, interval, refreshButton, link, status, message = '';
-  const cells = new Set(), comparisonCache = new Map();
+  const elements = new Set(), comparisonCache = new Map(), toggleIcons = new WeakMap();
   let calculator, presentation, loadingPresentation, lastRows, rowsById, rowsByStat;
   const headlines=new WeakMap();
   const getEngine = () => calculator ||= api.engine(win);
@@ -56,8 +56,8 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   function dropComparison() {
     compareJob?.abort(); compareJob=null; requestedSkill=''; metrics=null;
     comparisonCache.clear();
-    for (const cell of cells) removeCell(cell);
-    cells.clear();
+    for (const el of elements) removeElement(el);
+    elements.clear();
   }
   function useProfile(value) {
     if (profile?.identity === value?.identity && profile?.code === value?.code && profile?.base?.weapon===value?.base?.weapon) {profile=value;return;}
@@ -189,13 +189,45 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   // These defenses and attributes are meaningful even if the chosen guide
   // skill is absent. Offensive rows must belong to the same skill and part.
   const independent=/^(?:Str|Dex|Int|Life|Mana|Spirit|EnergyShield|Armour|Evasion|FireResist|ColdResist|LightningResist|ChaosResist|TotalEHP|EffectiveHitPool|MovementSpeedMod|PhysicalDamageReduction|BlockChance|SpellBlockChance)(?:$|Unreserved$|Reserved$|Regen(?:Rate)?$|Max$)/;
-  function removeCell(el) {
+  function removeElement(el) {
     if (el.dataset.overexileCurrentCell==='headline') {
       el.parentElement?.removeAttribute('data-overexile-current-heading');
       el.parentElement?.removeAttribute('data-overexile-current-anchor');
     }
     el.remove();
   }
+
+  function columnButton(anchor, used) {
+    const heading=anchor.querySelector('.desk-hd-top') ||
+      (anchor.matches('[data-testid="pob-main-skill"]') && anchor.querySelector('p')?.parentElement) || anchor;
+    let button=heading.querySelector(':scope > [data-overexile-current-toggle]');
+    if (!button) {
+      button=doc.createElement('button');button.type='button';button.dataset.overexileCurrentToggle='';
+      button.onclick=event=>{
+        event.stopPropagation();
+        collapsed=!collapsed;
+        try {write('collapsed',collapsed);} catch {}
+        render();
+      };
+      heading.append(button);elements.add(button);
+    }
+    used.add(button);
+    const native=doc.querySelector('button[data-testid="desk-toggle-side"]'), icon=native?.querySelector('svg');
+    const classes=native?.className || '';
+    if (button.className!==classes) button.className=classes;
+    if (!button.firstElementChild || toggleIcons.get(button)!==icon) {
+      if (icon) button.replaceChildren(icon.cloneNode(true));
+      // The PoB and drawer layouts can render without the desktop toolbar.
+      else button.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>';
+      toggleIcons.set(button,icon);
+    }
+    const expanded=String(!collapsed), label=t(collapsed?'Expand Current column':'Collapse Current column');
+    if (button.getAttribute('aria-expanded')!==expanded) {
+      button.setAttribute('aria-expanded',expanded);button.setAttribute('aria-pressed',expanded);
+    }
+    if (button.title!==label) {button.title=label;button.setAttribute('aria-label',label);}
+  }
+
   function cell(parent,header,value,used) {
     let el=Array.from(parent.children).find(child=>child.hasAttribute('data-overexile-current-cell'));
     if (!el) {
@@ -203,26 +235,16 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
       if (header) {
         parent.setAttribute('data-overexile-current-anchor','');
         const h=doc.createElement('small');bind(h,'textContent','Current');
-        const button=doc.createElement('button');button.type='button';button.dataset.overexileCurrentToggle='';
-        button.onclick=event=>{
-          event.stopPropagation();
-          collapsed=!collapsed;
-          try {write('collapsed',collapsed);} catch {}
-          render();
-        };
-        el.append(h,button);
+        el.append(h);
       }
       el.append(doc.createElement('span'));
       // Some themes target the native number with :last-child.
-      parent.insertBefore(el,header ? null : parent.children[1] || null);cells.add(el);
+      parent.insertBefore(el,header ? null : parent.children[1] || null);elements.add(el);
     }
     used.add(el);
     if (header) {
       parent.toggleAttribute('data-overexile-current-heading',!collapsed);
-      const button=el.querySelector('button'), expanded=String(!collapsed);
-      const label=t(collapsed?'Expand Current column':'Collapse Current column');
-      if (button.getAttribute('aria-expanded')!==expanded) button.setAttribute('aria-expanded',expanded);
-      if (button.title!==label) {button.title=label;button.setAttribute('aria-label',label);}
+      columnButton(parent,used);
     }
     const sign=value ? (value.includes('+')?'positive':'negative') : '';
     if (el.dataset.sign!==sign) el.dataset.sign=sign;
@@ -293,7 +315,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
         }
       }
     }
-    for (const el of cells) if (!used.has(el)) {removeCell(el);cells.delete(el);}
+    for (const el of elements) if (!used.has(el)) {removeElement(el);elements.delete(el);}
   }
   function mount() {
     route=game()==='poe2';
