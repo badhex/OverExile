@@ -331,6 +331,7 @@ capture = """(() => {
    messageCount:window.messages.length,
    markerAlpha:p,
    markerPixel:at(550,300),
+   powerLabelPixel:at(550,280),
    movedPixel:at(630,300),
    pathPixel:at(600,300),
    outsidePixel:at(590,400),
@@ -1045,6 +1046,21 @@ def power_off(state):
     assert state["s"]["node_power"] is False and state["s"]["node_power_loading"] is False, state
     assert state["s"]["node_power_key"] == "", state
 
+def stale_power(state):
+    power_off(state)
+    assert state["powerCapture"] and not state["powerCapture"].get("png")
+
+def split_tree(state):
+    power_captured(state)
+    assert state["layoutTest"]["targets"] == [[77, 550, 300]]
+    assert state["markerPixel"] == [238,54,30,255], state
+    assert state["powerLabelPixel"] == [48,240,112,255], state
+    assert state["pathPixel"][3] == 0, "The colored tree background leaked into Node Power"
+    assert state["layoutTest"]["stale"] is False, "A moved WebGL base must invalidate the old camera"
+    assert state["layoutTest"]["misaligned"] is None
+    assert state["layoutTest"]["missing"] is None
+    assert state["layoutTest"]["cleared"] is None and state["layoutTest"]["redraws"] == 1
+
 def attribute_open(state):
     planner(state)
     assert state["attrVisible"] and state["attrCloseHit"], state
@@ -1136,10 +1152,49 @@ checks.extend([
      """window.layoutTest.beforeRevision=window.__overexile.captureTree(640).revision;
      const b=document.createElement('button');b.dataset.testid='tree-alloc-mode-set-2';b.setAttribute('aria-pressed','true');document.querySelector('[data-tree-hud-band]').append(b)""",
      lambda s: changed_power_view(s, True, 2)),
+    ("out-of-date Node Power scores stay hidden until the site recalculates", """
+     const stale=document.createElement('span');stale.dataset.testid='node-power-stale';
+     stale.textContent='Out of date';document.querySelector('.desk-insp').append(stale);
+     window.powerCapture=window.__overexile.captureTree(640,null,true);
+     """, stale_power),
+    ("a new weapon-set calculation restores Node Power", """
+     document.querySelector('[data-testid=node-power-stale]').remove();
+     window.powerCapture=window.__overexile.captureTree(640,null,true);
+     """, power_captured),
     ("disabling Node power clears renderer state", """
      document.querySelector('[data-testid=node-power-toggle]').setAttribute('aria-pressed','false');
      document.querySelector('[data-testid=tree-alloc-mode-set-2]').remove();
      localStorage.removeItem('se:tree:powerHighContrast');window.dispatchEvent(new CustomEvent('se:powerhighcontrastchange',{detail:false}))""", power_off),
+    ("WebGL passive tree keeps scored dots and labels separate from the colored base", """
+     const api=window.__overexile,t=window.layoutTest={redraws:0};
+     const labels=document.querySelector('canvas[data-tree-stage=passive]');
+     const base=labels.cloneNode();delete base.dataset.treeStage;base.dataset.treeGl='passive';
+     labels.before(base);labels.dataset.treeGlOverlay='1';
+     const bg=base.getContext('2d'),fg=labels.getContext('2d');
+     bg.fillStyle='#364366';bg.fillRect(0,0,1100,740);
+     bg.fillStyle='#ee361e';bg.fillRect(545,295,11,11);
+     fg.clearRect(0,0,1100,740);fg.fillStyle='#30f070';fg.fillRect(548,278,6,5);
+     window.__seTreeDebug={getHoverTargets:()=>[{id:'77',type:'small',x:550,y:300,size:54,scale:.2}],
+       getNodePower:()=>({active:true,mode:'both',nodes:{77:{intensity:.8}},labels:['77']}),
+       repaintWithoutCaches:()=>{t.redraws++}};
+     document.querySelector('[data-testid=node-power-toggle]').setAttribute('aria-pressed','true');
+     const f=window.powerCapture=api.captureTree(1100,null,true);
+     t.targets=f?.planner_targets;
+     if(f) {
+       api.setProjection({matrix:[1,0,0,1,0,0],frame_id:f.frame_id,source_rect:f.rect,
+         power_layer:true,power_clip:[{x:530,y:265,width:135,height:60}],nodes:[],paths:[]},f.revision,800);
+       bg.fillStyle='#dd9900';bg.fillRect(270,180,400,320);
+       t.stale=api.zoomTree(-120,f.revision,f.frame_id);
+     }
+     base.style.left='5px';t.misaligned=api.captureTree(640)?.frame_id??null;base.style.left='';
+     bg.clearRect(0,0,1100,740);t.cleared=api.captureTree(640)?.frame_id??null;
+     base.remove();t.missing=api.captureTree(640)?.frame_id??null;
+     """, split_tree),
+    ("return to a single passive canvas", """
+     const c=document.querySelector('canvas[data-tree-stage=passive]');delete c.dataset.treeGlOverlay;
+     delete window.__seTreeDebug;
+     c.getContext('2d').fillStyle='#444444';c.getContext('2d').fillRect(300,150,500,500);
+     document.querySelector('[data-testid=node-power-toggle]').setAttribute('aria-pressed','false')""",power_off),
     ("initial transparent tree with real panels", "", game),
     ("popover becomes interactive without blocking the center",
      "document.querySelector('#popover').hidden=false", popup),
@@ -3666,9 +3721,16 @@ trade_checks = [
      card.innerHTML='<div data-rarity="rare"><p class="tt-title">Chiming Staff</p><div class="tt-body"><div data-testid="tt-explicit-lines">'+
        mods.map(([,,text])=>'<p class="tt-line text-rarity-magic"><span class="se-mod-inspectable-text">'+text+
        '</span><button data-testid="mod-line-hotspot">Δ</button></p>').join('')+
-       '</div></div></div><div><button data-testid="inspector-item-copy">Copy</button></div>';
+       '</div></div></div><div><button data-testid="inspector-item-trade" aria-label="Find upgrades"></button>'+
+       '<button data-testid="inspector-item-copy" aria-label="Copy item"></button></div>';
      card.id='trade-test-inspector';document.body.append(card);""", lambda s: None),
-    ("focus the item's Trade button", "document.querySelector('#trade-test-inspector [data-overexile-item-trade]').focus()", lambda s: None),
+    ("Trade sits beside Copy and preserves the site's Find upgrades action", """
+     const card=document.getElementById('trade-test-inspector');
+     const trade=card.querySelector('[data-testid="inspector-item-copy"] + [data-overexile-item-trade]');
+     if (trade?.textContent!=='Trade' || card.querySelectorAll('[data-overexile-item-trade]').length!==1 ||
+         !card.querySelector('[data-testid="inspector-item-trade"][aria-label="Find upgrades"]'))
+       throw Error('Expected one OverExile Trade button beside Copy and a separate Find upgrades button');
+     trade.focus();""", lambda s: None),
     ("Trade sends all four Chiming Staff modifiers and rolls", "@button-enter", staff_trade),
     ("switch the inspector to a unique item with advanced details visible", """
      const request=window.messages.filter(m=>m.type==='item-trade').at(-1).request;
@@ -3710,6 +3772,16 @@ trade_checks = [
      row.dataset.testid='items-text-stash-slot-2';row.dataset.sameItem='true';
      document.querySelector('#trade-test-inspector [data-overexile-item-trade]').focus();""", lambda s: None),
     ("Trade recovers the exact item from its linked stash row", "@button-enter", recipe_trade),
+    ("a direct search link becomes available in the action bar", """
+     window.__overexile.tradeFinished(window.messages.filter(m=>m.type==='item-trade').at(-1).request,null);
+     const link=document.createElement('a');
+     link.href='https://www.pathofexile.com/trade2/search/poe2/Standard/example';
+     document.querySelector('#trade-test-inspector [data-testid="inspector-item-copy"]').after(link);""", lambda s: None),
+    ("a direct trade search link suppresses the duplicate action", """
+     const card=document.getElementById('trade-test-inspector');
+     if (card.querySelector('[data-overexile-item-trade],[data-overexile-trade-error]'))
+       throw Error('Duplicate Trade action');
+     card.remove();""", lambda s: None),
 ]
 
 if "--current-toolbar-only" in sys.argv:

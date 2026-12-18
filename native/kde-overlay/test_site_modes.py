@@ -387,6 +387,18 @@ try:
         print("SITE diagnostic root compositing layer:", central_alpha(probe), flush=True)
         evaluate("""(()=>{document.documentElement.style.removeProperty('transform');return true})()""")
     require_center("actual-allocation", game, opaque=False)
+    # A transparent center alone can hide a broken capture. In WebGL mode the
+    # upper canvas may be empty after returning from the visible planner.
+    deadline = time.monotonic() + 8
+    while not evaluate("""(() => {
+      const frame=window.__overexile.captureTree(960);
+      return !!frame?.data_url && (!document.querySelector('#tabpanel-tree canvas[data-tree-gl-overlay="1"]') ||
+        frame.planner_targets?.length >= 12);
+    })()"""):
+        if time.monotonic() >= deadline:
+            raise AssertionError("The hidden passive tree did not provide a usable frame")
+        time.sleep(.25)
+    print("SITE captured the hidden tree after returning from Planner", flush=True)
     check_panel_opacity()
 
     evaluate("window.__overexile.setMode('collapsed')")

@@ -1191,6 +1191,73 @@ fn register_dense_canvas(
     Some(features.to_image_registration(best.registration))
 }
 
+/// The WebGL planner exposes the screen positions of its hover targets.
+/// Verify a single camera against the selected public graph and the actual
+/// icon pixels. Scored nodes alone can be too sparse at close zoom.
+pub fn register_planner_targets(
+    image: &RgbImage,
+    nodes: &[WorldNode],
+    targets: &[(u32, f64, f64)],
+) -> Option<Registration> {
+    const MIN: usize = 12;
+    if !(MIN..=64).contains(&targets.len()) {
+        return None;
+    }
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    let mut seen = std::collections::HashSet::new();
+    let mut matches = Vec::new();
+    let mut fit = Fit::default();
+    for &(id, x, y) in targets {
+        if !seen.insert(id) || !(0.0..w).contains(&x) || !(0.0..h).contains(&y) {
+            return None;
+        }
+        // Some site targets (e.g. class starts) have no playable slot.
+        if let Some(node) = nodes.iter().find(|n| n.id == id) {
+            let pixel = Point { x, y };
+            fit.add(
+                Point {
+                    x: node.x,
+                    y: node.y,
+                },
+                pixel,
+            );
+            matches.push((node, pixel));
+        }
+    }
+    if matches.len() < MIN {
+        return None;
+    }
+    let mut camera = fit.solve()?;
+    // The live 1.0 renderer rounds some orbit positions differently from
+    // the export (up to seven world units). Also allow pixel rounding when
+    // the browser scales the capture, with a hard cap at close zoom.
+    let tolerance = (0.75 + 8.0 * camera.scale).min(4.0);
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0_f64, 0_f64);
+    let mut visible = 0;
+    for &(node, pixel) in &matches {
+        let (x, y) = camera.position(node.x, node.y);
+        if (x - pixel.x).hypot(y - pixel.y) > tolerance {
+            return None;
+        }
+        if tree_image_node_visible(image, &camera, node) {
+            visible += 1;
+            left = left.min(x);
+            right = right.max(x);
+            top = top.min(y);
+            bottom = bottom.max(y);
+        }
+    }
+    if visible < MIN
+        || visible * 3 < matches.len() * 2
+        || right - left < w * 0.15
+        || bottom - top < h * 0.15
+    {
+        return None;
+    }
+    camera.confidence = visible as f64 / matches.len() as f64;
+    Some(camera)
+}
+
 /// Register the actual bare planner canvas. It has no game title or fixed
 /// HUD; callers must supply only the authenticated site's rendered canvas.
 /// This does not affect the stricter passive-screen gate used by register().
@@ -1371,12 +1438,9 @@ fn register_geometry(
     match match_features(&features, &world, previous, game_ui, on_lost) {
         FeatureMatch::Found(r) => Some(r),
         FeatureMatch::Insufficient
-            if game_ui
-                && surface.game() == Game::Poe1
-                && features.width >= 640
-                && features.height >= 440 =>
+            if game_ui && features.width >= 640 && features.height >= 440 =>
         {
-            // At close PoE1 zoom each ornate node and its background can
+            // At close zoom each ornate node and its background can
             // produce several radial peaks. At half scale they resolve into
             // one center. Run the same global graph and ambiguity checks, then
             // independently confirm the projected rings on the original image.
@@ -1504,7 +1568,9 @@ pub fn tree_image_node_visible(image: &RgbImage, reg: &Registration, node: &Worl
     // class portrait or cluster is not evidence for an absent node center.
     let max_radius = (reg.scale * 145.0).ceil().clamp(3.0, 55.0) as i32;
     let min_radius = (reg.scale * 18.0).floor().clamp(2.0, max_radius as f64) as i32;
-    for rad in (min_radius..=max_radius).step_by(if max_radius > 24 { 2 } else { 1 }) {
+    // Downscaling a 1440p Node Power canvas can leave a one-pixel ring.
+    // Sampling only alternate radii skips some icons entirely.
+    for rad in min_radius..=max_radius {
         let radius = f64::from(rad);
         let outer_radius = radius + (radius * 0.30).max(1.5);
         if !registration_area(x, y, w, h, outer_radius + 2.0, false) {
@@ -2989,6 +3055,7 @@ fn bright_link_between_allocated_frames(
     scale: f64,
     unit: f64,
     surface: TreeSurface,
+    green_metal: bool,
 ) -> bool {
     let length = path.length();
     let (a, b) = radii;
@@ -3027,6 +3094,9 @@ fn bright_link_between_allocated_frames(
         .any(|(p, _)| !surface.contains(p.x, p.y, w, h, reach))
     {
         return false;
+    }
+    if !short && green_metal && poe2_weapon_sets::green_stroke(image, &samples, unit) {
+        return true;
     }
     // Search a single narrow, consistent offset along the exact public
     // line/arc. Choosing a different bright crossing at every station
@@ -3646,6 +3716,7 @@ fn scan_allocations(
         let Some(path) = LinkPath::new(p, q, geometry.get(key).copied().flatten()) else {
             continue;
         };
+        let green_metal = !classic_surface && weapon_sets.has_green_metal(*key);
         let lit = |radii| {
             bright_link_between_allocated_frames(
                 image,
@@ -3654,6 +3725,7 @@ fn scan_allocations(
                 registration.scale,
                 unit,
                 surface,
+                green_metal,
             )
         };
         if lit((a, b))
@@ -5301,6 +5373,28 @@ mod tests {
     }
 
     #[test]
+    fn poe2_close_zoom_recovers_the_camera_among_extra_icon_details() {
+        let nodes = graph();
+        let mut image = scene(820, 550);
+        // Small bright details compete with ring centers at capture resolution.
+        for i in 0..500 {
+            let x = 30. + f64::from(i * 157 % 750);
+            let y = 60. + f64::from(i * 97 % 440);
+            paint_circle(&mut image, x, y, 2.3, [84, 72, 60]);
+        }
+        for node in &nodes {
+            let x = node.x * 0.19 + 65.;
+            let y = node.y * 0.19 + 76.;
+            paint_circle(&mut image, x, y, 8., [130, 110, 93]);
+        }
+        let reg = register(&image, &nodes, None).expect("verified PoE2 camera");
+        for node in &nodes {
+            let (x, y) = reg.position(node.x, node.y);
+            assert!((x - node.x * 0.19 - 65.).hypot(y - node.y * 0.19 - 76.) < 1.);
+        }
+    }
+
+    #[test]
     fn registers_pan_zoom_and_missing_and_extraneous_features() {
         let nodes = graph();
         let first = render(&nodes, 0.19, 65.0, 76.0, true);
@@ -5745,6 +5839,27 @@ mod tests {
     }
 
     #[test]
+    fn planner_detects_thin_rings_after_downscaling_a_power_frame() {
+        let bg = [8, 9, 17];
+        let mut image = RgbImage::from_pixel(120, 120, Rgb(bg));
+        let reg = Registration {
+            scale: 0.225,
+            tx: 60.,
+            ty: 60.,
+            confidence: 1.,
+        };
+        let node = WorldNode {
+            id: 1,
+            x: 0.,
+            y: 0.,
+            neighbors: vec![],
+        };
+        paint_circle(&mut image, 60., 60., 9.3, [34, 31, 27]);
+        paint_circle(&mut image, 60., 60., 8.4, bg);
+        assert!(tree_image_node_visible(&image, &reg, &node));
+    }
+
+    #[test]
     fn planner_feature_resolution_keeps_1920_canvas_pixels() {
         let image = RgbImage::from_pixel(1920, 1080, Rgb([8, 9, 17]));
         let site = FeatureImage::new_in(&image, false);
@@ -5795,6 +5910,29 @@ mod tests {
                 && (r.ty - 289.0).abs() < 1.5,
             "{r:?}"
         );
+    }
+
+    #[test]
+    fn planner_targets_require_distinct_graph_matches_and_visible_icons() {
+        let nodes = graph();
+        let image = render(&nodes, 0.19, 65.0, 76.0, false);
+        let targets: Vec<_> = nodes
+            .iter()
+            .take(48)
+            .map(|n| (n.id, 0.19 * n.x + 65., 0.19 * n.y + 76.))
+            .collect();
+        let r = register_planner_targets(&image, &nodes, &targets).unwrap();
+        assert!((r.scale - 0.19).abs() < 1e-6);
+        assert!((r.tx - 65.).abs() < 1e-6 && (r.ty - 76.).abs() < 1e-6);
+        assert!(register_planner_targets(&image, &nodes, &[targets[1]; 48]).is_none());
+        assert!(register_planner_targets(&image, &nodes, &targets[..8]).is_none());
+        let blank = RgbImage::new(820, 550);
+        assert!(register_planner_targets(&blank, &nodes, &targets).is_none());
+        let mut stale = targets;
+        stale[7].1 += 1.4;
+        assert!(register_planner_targets(&image, &nodes, &stale).is_some());
+        stale[7].1 += 32.;
+        assert!(register_planner_targets(&image, &nodes, &stale).is_none());
     }
 
     #[test]
@@ -6550,6 +6688,81 @@ mod tests {
                 );
             }
             assert_ne!(scan.links.get(&(0, 1)), Some(&LinkEvidence::Bright));
+        }
+    }
+
+    #[test]
+    fn poe2_spent_weapon_path_starts_at_a_shared_attribute_under_the_guide() {
+        let camera = Registration {
+            scale: 0.135,
+            tx: 350.,
+            ty: 300.,
+            confidence: 1.,
+        };
+        let nodes: Vec<_> = (0..4)
+            .map(|id: u32| WorldNode {
+                id,
+                x: f64::from(id) * 400.,
+                y: 0.,
+                neighbors: (0..4).filter(|n| id.abs_diff(*n) == 1).collect(),
+            })
+            .collect();
+        let mut image = scene(900, 720);
+        // A cyan guide enters the green branch. Its far end has a green
+        // guide outline around a genuinely unspent connection.
+        for y in [297., 303.] {
+            paint_link(&mut image, (350., y), (404., y), [17, 91, 108]);
+            paint_link(&mut image, (458., y), (512., y), [62, 113, 34]);
+        }
+        paint_link(&mut image, (404., 300.), (458., 300.), [90, 106, 65]);
+        paint_link(&mut image, (458., 300.), (512., 300.), [47, 40, 27]);
+        paint_link(&mut image, (350., 300.), (404., 300.), [19, 54, 33]);
+        for (x, rim, glyph) in [
+            (350., [135, 108, 60], [112, 138, 216]),
+            (404., [62, 68, 31], [48, 44, 63]),
+            (458., [62, 68, 31], [104, 144, 230]),
+            (512., [62, 113, 34], [48, 44, 63]),
+        ] {
+            paint_passive_frame(&mut image, (x, 300.), 5.8, rim, glyph);
+        }
+        // The same narrow lightning glyph covers less than 30% of each
+        // core. Only the first has native green metal inside its outline.
+        for x in [404., 512.] {
+            for y in 298..=302 {
+                let y = f64::from(y);
+                paint_link(&mut image, (x - 1., y), (x + 2., y), [104, 144, 230]);
+            }
+        }
+        for gap in [0., 3., 21.] {
+            if gap > 0. {
+                paint_link(
+                    &mut image,
+                    (377. - gap, 300.),
+                    (377. + gap, 300.),
+                    [47, 40, 27],
+                );
+            }
+            let scan =
+                scan_tree_allocations(&image, &nodes, &[], &camera, TreeSurface::default(), None);
+            let state = |id| {
+                scan.observations
+                    .iter()
+                    .find(|o| o.node.id == id)
+                    .unwrap()
+                    .node
+                    .allocation
+            };
+            for id in 0..3 {
+                assert_eq!(state(id), Allocation::Allocated, "node {id}");
+            }
+            assert_ne!(state(3), Allocation::Allocated);
+            let lit = |edge| scan.links.get(&edge) == Some(&LinkEvidence::Bright);
+            assert!(!lit((2, 3)), "the remaining branch needs its anchor");
+            assert_eq!(lit((0, 1)), gap == 0., "shared entry, gap {gap}");
+            assert!(
+                lit((1, 2)),
+                "the spent branch remains lit without its guide"
+            );
         }
     }
 
@@ -7333,6 +7546,7 @@ mod tests {
                 0.072,
                 1.,
                 TreeSurface::default(),
+                false,
             )
         };
         assert!(!check(&image), "inactive corridor remains inactive");
