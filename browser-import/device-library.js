@@ -34,6 +34,6 @@ function deviceBuildCode(bytes, limit) {
 
 function validDeviceCode(value,limit) {
   return typeof value==='string' && value.length<=limit &&
-    (/^SEB1:[\x21-\x7e]+$/.test(value) ||
+    (/^SE[BJ]1:[\x21-\x7e]+$/.test(value) ||
      (value.length>=16 && /^e[AFJN][A-Za-z0-9+/_-]+={0,2}$/.test(value)));
 }

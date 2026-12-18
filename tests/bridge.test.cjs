@@ -731,6 +731,21 @@ test('linked dirty build keeps its identity when the live title changes', () => 
   assert.equal(readSelection(f.storage, f.ui), null);
 });
 
+test('a guide saved in the SEJ1 format stays active only while its library identity matches', () => {
+  const {readSelection} = load();
+  const f = fixture();
+  const code = 'SEJ1:H4sIAAAAAAAAA81VUW_b';
+  f.values.active_build.libraryCode = code;
+  f.values.builds_v1[0].code = code;
+  assert.equal(readSelection(f.storage, f.ui)?.id, 'b_test');
+  f.values.builds_v1[0].code = 'SEJ1:other';
+  assert.equal(readSelection(f.storage, f.ui), null);
+  f.values.builds_v1 = undefined; // The saved row lives in IndexedDB.
+  assert.equal(readSelection(f.storage, f.ui)?.id, 'b_test');
+  f.values.active_build.libraryCode = 'SEJ1:';
+  assert.equal(readSelection(f.storage, f.ui), null);
+});
+
 test('the currently linked guide survives sign-in removing its local library row', () => {
   const {readSelection} = load();
   for (const library of [[], undefined, [{id:'another_build',code:'SEB1:other'}]]) {
@@ -1590,6 +1605,8 @@ test('Notes recovery matches the planner’s cloud bundle or saved local identit
   const model={game:'poe1',savedSource:'code:abc'};
   const matches=(active,state)=>matchesGuideBuild(active,state,codeSource,baseline);
   assert.equal(matches(ctx,model),true);
+  assert.equal(matches({...ctx,sourceValue:'SEJ1:abc'},model),true);
+  assert.equal(matches({...ctx,sourceValue:'SEJ1:other'},model),false);
   assert.equal(matches({...ctx,sourceValue:'SEB1:other'},model),false);
   assert.equal(matches({...ctx,scope:'local'},model),false);
   assert.equal(matches({...ctx,scope:'local',libraryCode:'SEB1:abc'},model),true);

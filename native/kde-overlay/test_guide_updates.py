@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 import zlib
 
 
-def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, navigation_state, screenshot, root):
+def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, requests, send, navigation_state, screenshot, root):
     url = 'https://mobalytics.gg/poe-2/profile/p4wnyhof/builds/plant-druid-perfected'
     personal_name = 'Private named campaign'
     title = 'Private campaign guide'
@@ -51,6 +51,7 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, n
             button:sel('[data-overexile-track-guide]')?.textContent,
             status:sel('[data-overexile-guide-tracking-status]')?.textContent,
             notice:sel('[data-overexile-guide-notice]')?.textContent,
+            sheet:!!sel('[data-testid=observatory]')?.getClientRects().length,
             gate:!!sel('[data-testid=unsaved-gate-cancel]')?.getClientRects().length};
         })()""")
 
@@ -151,20 +152,39 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, n
     expect('The open build was not dirty before testing cancellation',
            lambda s: s['loadout'] == 'Early Gear' and s['tone'] == 'live')
 
-    def start_update():
+    def start_update(data, source):
         fetch = request(lambda: click(track_button), {'target': target, 'includeCode': True})
-        reply(fetch, dict(metadata, code=code(changed_xml)))
+        # Watch rendered frames, including the time before the unsaved-edits prompt.
+        evaluate("""(() => {
+          window.__testGuideChoices = false;
+          function frame() {
+            const choices = document.querySelector('[data-testid=import-destination]');
+            if (choices?.getClientRects().length && getComputedStyle(choices).visibility === 'visible')
+              window.__testGuideChoices = true;
+            if (document.querySelector('[data-overexile-track-guide]')?.disabled)
+              requestAnimationFrame(frame);
+          }
+          frame();
+        })()""")
+        reply(fetch, dict(data, code=code(source)))
+
+    def update_dirty_build():
+        start_update(metadata, changed_xml)
         expect('Replacing the edited build did not open the planner’s unsaved-changes dialog',
                lambda s: s['gate'], 15)
+        assert not evaluate('window.__testGuideChoices'), 'Update guide exposed the manual destination picker'
 
-    start_update()
+    update_dirty_build()
     click('[data-testid="unsaved-gate-cancel"]')
     expect('Cancel changed the open build or consumed its update', lambda s: s['id'] == build_id
            and s['loadout'] == 'Early Gear' and s['notes'] == first['notes'] and s['button'] == 'Update guide'
-           and s['tracked']['applied'] == original)
-    if rect('[data-testid="observatory-close"]'):
-        click('[data-testid="observatory-close"]')
-    start_update()
+           and s['tracked']['applied'] == original and not s['sheet'])
+    update_dirty_build()
+    keys('Escape')
+    expect('Escape left the automated importer blocking the edited guide',
+           lambda s: not s['gate'] and not s['sheet'] and s['button'] == 'Update guide'
+           and s['id'] == build_id and s['loadout'] == 'Early Gear' and s['tracked']['applied'] == original, 5)
+    update_dirty_build()
     click('[data-testid="unsaved-gate-discard"]')
 
     def saved_update(s):
@@ -177,6 +197,8 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, n
                     lambda s: saved_update(s) and (s.get('tracked') or {}).get('applied') == updated, 45)
     assert result['records'] == 1 and result['tracked']['latest'] == updated
     assert result['tracked']['id'] == first['tracked']['id']
+    wait_until(lambda: ((snapshot() or {}).get('build') or {}).get('id') == build_id,
+               'The overlay lost the updated guide after saving it')
     screenshot().save(root / 'qa-guide-update.png')
 
     previous_navigation, _ = navigation_state()
@@ -237,6 +259,16 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, n
            lambda s: s['button'] == 'Update guide' and s['tracked']['applied'] == updated
            and s['tracked']['latest'] == later)
 
+    click('[data-testid="settings-sheet-close"]')
+    final_notes = updated_notes.replace('Updated Gear', 'Final Gear')
+    start_update(dict(metadata, revision=later), changed_xml.replace('Updated Gear', 'Final Gear'))
+    expect('One click did not replace and save the clean guide in place',
+           lambda s: s.get('id') == build_id and s.get('name') == personal_name and s.get('loadout') == 'Final Gear'
+           and s['saved'] and s['tone'] == 'quiet' and s['button'] == 'Guide' and s['tracked']['applied'] == later
+           and s['notes'] == url + '\n\n' + final_notes and not s['gate'] and not s['sheet'], 35)
+    assert not evaluate('window.__testGuideChoices'), 'A clean update showed the manual destination picker'
+    screenshot().save(root / 'qa-guide-one-click.png')
+    click(track_button)
     controls = '[data-overexile-guide-settings] > div > button'
     reveal(controls)
     stop_index = evaluate('[...document.querySelectorAll(' + json.dumps(controls)
@@ -244,7 +276,7 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, n
     assert stop_index >= 0
     click(f'{controls}:nth-of-type({stop_index+1})')
     detached = expect('Stopping tracking did not remove only the source URL from the saved build',
-                      lambda s: s['records'] == 0 and s['id'] == build_id and s['notes'] == updated_notes)
+                      lambda s: s['records'] == 0 and s['id'] == build_id and s['notes'] == final_notes)
 
     def returned_to_guide_settings():
         return rect(track_url) and evaluate('document.activeElement === document.querySelector('
@@ -259,7 +291,7 @@ def exercise(*, evaluate, wait_until, click, rect, keys, copy, requests, send, n
     reply(lookup, manual)
     linked = expect('Manual linking changed the character or failed to offer Apply guide',
                     lambda s: s['id'] == build_id and s['loadout'] == detached['loadout']
-                    and s['notes'] == new_url + '\n\n' + updated_notes and (s.get('tracked') or {}).get('url') == new_url
+                    and s['notes'] == new_url + '\n\n' + final_notes and (s.get('tracked') or {}).get('url') == new_url
                     and s['button'] == 'Apply guide')
     assert linked['tracked']['applied'] is None and linked['tracked']['id'] != first['tracked']['id']
     wait_until(returned_to_guide_settings, 'Link did not return to OverExile guide settings')

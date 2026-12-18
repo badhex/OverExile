@@ -95,7 +95,7 @@ fn code_text(value: &str, prefix: &str) -> bool {
 /// SolvedExile stores both its versioned share strings and URL-safe or
 /// standard base64 zlib PoB codes. Treat them as opaque build data here.
 pub(super) fn saved_code(value: &str) -> bool {
-    if code_text(value, "SEB1:") {
+    if code_text(value, "SEB1:") || code_text(value, "SEJ1:") {
         return true;
     }
     if !(16..=MAX_LIBRARY).contains(&value.len()) {
@@ -234,6 +234,19 @@ mod tests {
             serde_json::from_str::<Value>(&map["solved_exile_poe2_active_build"]).unwrap(),
             source["active"]
         );
+    }
+
+    #[test]
+    fn updated_guide_keeps_its_sej1_library_code_and_selection() {
+        let mut source = fixture();
+        let code = "SEJ1:H4sIAAAAAAAAA81VUW_b";
+        source["builds"][0]["code"] = json!(code);
+        source["active"]["libraryCode"] = json!(code);
+        let map = load(&source).unwrap();
+        let active: Value = serde_json::from_str(&map["solved_exile_poe2_active_build"]).unwrap();
+        assert_eq!(active["libraryCode"], code);
+        source["builds"][0]["code"] = json!("SEJ1:");
+        assert!(load(&source).is_err());
     }
 
     #[test]

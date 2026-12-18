@@ -209,7 +209,9 @@ To link an existing build, select **Track guide** beside **+ New** on the planne
 
 While OverExile is running, it checks linked guides every **15 minutes** by default. Change **Check every (minutes)** in the same settings. When the importable build data or notes change at the tracked URL, **Update guide** appears beside **+ New** for that build. The settings show when OverExile found the change and when it last checked. If the author publishes a new URL, use **Replace guide**.
 
-Select **Update guide** to replace the contents of the open build and save it under its existing library entry. The updated guide supplies the new Notes, and OverExile restores the guide URL on the first line so checks continue. Solved Exile handles any unsaved-changes prompt. If a check fails or the selected variant disappears, the settings show the reason.
+Select **Update guide** once. OverExile replaces the open guide and saves it under the same library name and ID. It imports the publisher’s latest Notes and restores the guide URL on the first line so checks continue. If a check fails or the selected variant disappears, the settings show the reason.
+
+If you have unsaved edits, Solved Exile pauses the update. Choose **Cancel** to keep editing or **Discard** to replace those edits with the new guide. **Save, then load** saves your edits before the update replaces the same entry. To keep both versions, cancel and save a separate copy first.
 
 ### Paste a build or sign in
 
