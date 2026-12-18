@@ -391,7 +391,7 @@
     // Saved device rows can contain either Solved Exile's bundle or a
     // legacy compressed PoB export. The site owns decoding these codes.
     return typeof code==='string' && code.length<=MAX_STORAGE &&
-      ((code.startsWith('SEB1:') && code.length>5) ||
+      ((/^SE[BJ]1:/.test(code) && code.length>5) ||
        (code.length>=16 && /^e[AFJN][A-Za-z0-9+/_-]+={0,2}$/.test(code)));
   }
 
@@ -1216,6 +1216,12 @@ aside.sidebar-chrome:not([inert]) > [data-testid="stats-sidebar-content"]:has([d
 body > [data-overexile-guide-notice] {
   position: fixed; z-index: 325; inset-block-start: var(--oe-notice-top,12px); inset-inline-end: 12px; margin: 0;
   max-width: min(28rem, calc(100vw - 24px)); box-sizing: border-box;
+}
+/* Guide updates drive the import controls while the status is visible.
+   Keep their layout measurable and leave the unsaved-changes dialog usable. */
+body:has(> [data-overexile-guide-progress]) [data-testid="observatory"],
+body:has(> [data-overexile-guide-progress]) [data-testid="observatory"] * {
+  visibility: hidden !important; pointer-events: none !important;
 }
 /* My builds uses layer 210. Solved Exile gives focus and input to the
    highest modal, so its nested Live/PTR choice must sit one layer higher. */

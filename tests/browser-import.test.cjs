@@ -98,9 +98,11 @@ test('invalid, oversized, empty or duplicate libraries fail before reading activ
 });
 
 test('a valid library without optional metadata still preserves the complete saved code',async()=>{
-  const row={id:'b_simple',name:'Simple',code:'SEB1:complete-code'};
-  const {result}=await run({[LIB]:JSON.stringify([row])});
-  assert.deepEqual(result.bundle.builds,[row]);
+  for (const code of ['SEB1:complete-code','SEJ1:H4sIAAAAAAAAA81VUW_b']) {
+    const row={id:'b_simple',name:'Simple',code};
+    const {result}=await run({[LIB]:JSON.stringify([row])});
+    assert.deepEqual(result.bundle?.builds,[row]);
+  }
 });
 
 test('popup requires a trusted click, checks the active route, and prepares a real download',async()=>{

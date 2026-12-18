@@ -1168,7 +1168,7 @@ try:
         raise SystemExit(0)
     if os.getenv('OE_TEST_GUIDE_UPDATES'):
         from test_guide_updates import exercise
-        exercise(evaluate=evaluate, wait_until=wait_until, click=click, rect=rect, keys=keys,
+        exercise(evaluate=evaluate, snapshot=lambda: latest, wait_until=wait_until, click=click, rect=rect, keys=keys,
                  copy=copy_from_external_source, requests=host_actions,
                  send=send, navigation_state=lambda: (navigation_count, bool(loaded and latest)),
                  screenshot=private_screenshot, root=root)
