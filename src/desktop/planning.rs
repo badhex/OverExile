@@ -119,6 +119,8 @@ struct CanvasCapture {
     data_url: String,
     #[serde(default)]
     power_data_url: Option<String>,
+    #[serde(default)]
+    planner_targets: Vec<(u32, f64, f64)>,
 }
 #[derive(Clone)]
 struct SiteMap {
@@ -884,6 +886,7 @@ impl PlanningState {
                             || p.len() + capture.data_url.len() > 7 * 1024 * 1024
                     })
                     || capture.blocked_rects.len() > 96
+                    || capture.planner_targets.len() > 64
                 {
                     if std::env::var_os("OVEREXILE_DEBUG_SURFACE").is_some() {
                         eprintln!("Planner capture rejected: revision or dimensions");
@@ -992,11 +995,18 @@ impl PlanningState {
                                 ])
                             });
                         let image = Arc::new(rgb);
-                        let registration = if power {
-                            vision::register_power_image(&image, &world, prior.as_ref())?
-                        } else {
-                            vision::register_tree_image(&image, &world, prior.as_ref())?
-                        };
+                        let registration = vision::register_planner_targets(
+                            &image,
+                            &world,
+                            &capture.planner_targets,
+                        )
+                        .or_else(|| {
+                            if power {
+                                vision::register_power_image(&image, &world, prior.as_ref())
+                            } else {
+                                vision::register_tree_image(&image, &world, prior.as_ref())
+                            }
+                        })?;
                         Some(SiteMap {
                             revision: capture.revision,
                             frame_id: capture.frame_id,
@@ -2129,17 +2139,15 @@ fn attach_power_layer(
     let sx = dims.0 / f64::from(frame.size.0);
     let sy = dims.1 / f64::from(frame.size.1);
     let panels = snapshot.panel_regions(dims.0, dims.1);
-    // The site effect is an alpha-only renderer capture. Labels have a
-    // fixed footprint in source pixels, so allow their full footprint above
-    // each verified in-game icon after applying the registered camera.
-    let pixel_x = reg.scale * sx / site.registration.scale;
-    let pixel_y = reg.scale * sy / site.registration.scale;
+    // Labels have a fixed CSS text size, but sit above the scaled icon.
+    // Use the source rectangle even when the registration PNG was reduced.
+    let [pixel_x, _, _, pixel_y, _, _] = site_matrix(site, reg, sx, sy);
     if !pixel_x.is_finite() || !pixel_y.is_finite() || pixel_x <= 0. || pixel_y <= 0. {
         return;
     }
     let half_width = (36. * pixel_x).clamp(12., 180.);
-    let above = (28. * pixel_y).clamp(10., 120.);
-    let below = (12. * pixel_y).clamp(6., 60.);
+    let above = (32. * pixel_y + 100. * reg.scale * sy).clamp(10., 160.);
+    let below = (12. * pixel_y).max(50. * reg.scale * sy).clamp(6., 60.);
     let tooltip = frame.surface.tooltip_bounds(dims.0, dims.1);
     let clips: Vec<_> = frame
         .nodes

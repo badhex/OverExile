@@ -1453,7 +1453,14 @@ ${DESK_HEADER}[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
 [data-overexile-actions] { display: flex; gap: 6px; flex-wrap: wrap; }
 [data-overexile-node-tooltips] { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(190px,100%),1fr)); gap: 6px 12px; }
 [data-overexile-control] button[role="switch"]:not([hidden]) { display: flex; align-items: center; gap: 8px; text-align: start; white-space: normal !important; }
-button[data-overexile-item-trade] { width: auto !important; min-width: 3em; padding-inline: 6px !important; }
+/* Keep Copy and Trade together. PoE1 also fits Price check in this row. */
+[data-testid="inspector-item"] :has(> [data-overexile-item-trade]) > button {
+  padding-inline: 3px; gap: 2px;
+}
+[data-testid="inspector-item"] :has(> [data-overexile-item-trade]):has(> [data-testid="inspector-item-price"]) {
+  column-gap: 2px;
+}
+button[data-overexile-item-trade] { width: auto !important; min-width: 3em; padding-inline: 4px !important; }
 [data-overexile-trade-error]:not([hidden]) { flex-basis: 100%; color: var(--se-ink-2,currentColor); }
 [data-overexile-control] details:has(> [data-overexile-opacity]) > summary { cursor: pointer; font-weight: 600; }
 [data-overexile-opacity] { margin-block: 8px; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(240px,100%),1fr)); gap: 8px 20px; }
@@ -2072,15 +2079,23 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     };
   }
 
+  function powerMode() {
+    return ['dps','defence','both'].find(m=>
+      doc.querySelector('[data-testid="node-power-mode-'+m+'"]')?.getAttribute('aria-pressed')==='true')||'';
+  }
+
   function readNodePower(viewport) {
     const test=id=>doc.querySelector('[data-testid="'+id+'"]');
-    const enabled=liveRoute()&&test('node-power-toggle')?.getAttribute('aria-pressed')==='true';
+    // A weapon or build change can leave the last score visible until
+    // the player runs it again. Never project those old scores.
+    const enabled=liveRoute()&&test('node-power-toggle')?.getAttribute('aria-pressed')==='true'&&
+      !visible(test('node-power-door-stale'),viewport)&&!visible(test('node-power-stale'),viewport);
     if (!enabled) return {node_power:false,node_power_loading:false,node_power_key:''};
     const loading=visible(test('node-power-door-computing'),viewport)||
       visible(test('node-power-running'),viewport)||
       (test('tree-node-power-sweeping')?.getAttribute('aria-busy')==='true'&&
         visible(test('tree-node-power-sweeping'),viewport));
-    const mode=['dps','defence','both'].find(m=>test('node-power-mode-'+m)?.getAttribute('aria-pressed')==='true')||'';
+    const mode=powerMode();
     const value=id=>{
       const button=test(id);
       const label=boundedText(button?.getAttribute('data-value'),80)||boundedText(button?.textContent,80);
@@ -3591,8 +3606,14 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const stageRect = box(stage, viewport);
     if (!rect || !stageRect || !canvas.width || !canvas.height ||
         canvas.width * canvas.height > MAX_CAPTURE_PIXELS) return null;
+    // The WebGL renderer keeps the tree in a sibling of the transparent
+    // text canvas. During a resize the two buffers can be a frame apart.
+    const split = canvas.dataset.treeGlOverlay === '1';
+    const base = split ? stage.querySelector(':scope > canvas[data-tree-gl="passive"]') : canvas;
+    if (split && (!base || base.width !== canvas.width || base.height !== canvas.height ||
+        !sameRect(rawRect(base),rect))) return null;
     return {
-      canvas, stage, viewport,
+      canvas, base, stage, viewport,
       rect: {x:rect.x,y:rect.y,width:rect.width,height:rect.height},
       stage_rect: stageRect
     };
@@ -3627,17 +3648,71 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     } catch (_) { return null; }
   }
 
+  function plannerTargets(tree) {
+    try {
+      const targets=win.__seTreeDebug?.getHoverTargets?.();
+      if (!Array.isArray(targets) || targets.length>20000) return [];
+      const r=tree.rect;
+      return targets.filter(t=>t && !t.ascendancyName && validNode(Number(t.id)) &&
+        Number.isFinite(t.x) && Number.isFinite(t.y) && containsPoint(r,t.x,t.y));
+    } catch (_) { return []; }
+  }
+
+  // WebGL keeps full-color art underneath the score dots, even in high
+  // contrast mode. Copy only the renderer's scored centers and the labels
+  // it actually drew on the transparent overlay. Never infer scores by hue.
+  function splitPowerLayer(tree,targets) {
+    const power=win.__seTreeDebug?.getNodePower?.();
+    if (!power?.active || power.mode!==powerMode() || !power.nodes || !Array.isArray(power.labels)) return null;
+    const labels=new Set(power.labels.map(String));
+    const layer=doc.createElement('canvas');
+    layer.width=tree.base.width;layer.height=tree.base.height;
+    const ctx=layer.getContext('2d'),r=tree.rect;
+    ctx.scale(layer.width/r.width,layer.height/r.height);
+    ctx.translate(-r.x,-r.y);
+    const captions=[];
+    ctx.save();
+    ctx.beginPath();
+    let count=0;
+    for (const {id,x,y,size,scale} of targets) {
+      const radius=size*scale/2, intensity=power.nodes[id]?.intensity;
+      if (!Number.isFinite(intensity) || intensity<=0 || !(radius>0 && radius<=64)) continue;
+      ctx.moveTo(x+radius,y);
+      ctx.arc(x,y,radius,0,2*Math.PI);
+      if (labels.has(String(id))) captions.push([x,y,radius]);
+      count++;
+    }
+    if (!count) return null;
+    ctx.clip();
+    ctx.drawImage(tree.base,r.x,r.y,r.width,r.height);
+    ctx.restore();
+    if (captions.length) {
+      ctx.beginPath();
+      for (const [x,y,radius] of captions) ctx.rect(x-36,y-2*radius-32,72,radius+32);
+      ctx.clip();
+      ctx.drawImage(tree.canvas,r.x,r.y,r.width,r.height);
+    }
+    return layer;
+  }
+
   function captureTree(maxSide = 1600, knownFrame = null, power = false) {
     update();
     if (!markerBuildKey || !liveRoute()) return null;
     const tree = siteTreeContext();
     if (!tree) return null;
     try {
+      const split=tree.base!==tree.canvas;
+      const fingerprint = frameFingerprint(tree.base);
+      if (!fingerprint) {
+        // Chromium can discard a presented GL buffer when the planner is
+        // hidden again. Request a fresh draw and let the host retry.
+        if (split) win.__seTreeDebug?.repaintWithoutCaches?.();
+        return null;
+      }
       const source = doc.createElement('canvas');
       source.width = tree.canvas.width; source.height = tree.canvas.height;
+      if (split) source.getContext('2d').drawImage(tree.base, 0, 0);
       source.getContext('2d').drawImage(tree.canvas, 0, 0);
-      const fingerprint = frameFingerprint(tree.canvas);
-      if (!fingerprint) return null;
       const side = Math.max(480,Math.min(1920,Number.isFinite(maxSide)?Math.round(maxSide):1600));
       const scale = Math.min(1,side / Math.max(source.width,source.height));
       const image = doc.createElement('canvas');
@@ -3663,8 +3738,18 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         source.width=1;source.height=1;
         return {...metadata,frame_id:previous.frame_id,unchanged:true};
       }
+      const targets=split?plannerTargets(tree):[];
+      if (targets.length) {
+        // Bound the sample sent to the host. Its registration checks the
+        // positions against both the pinned graph and this frame's pixels.
+        const stride=Math.ceil(targets.length/64),r=tree.rect;
+        metadata.planner_targets=targets.filter((_,i)=>i%stride===0).map(({id,x,y})=>
+          [Number(id),(x-r.x)*image.width/r.width,(y-r.y)*image.height/r.height]);
+      }
       let powerSource=null,power_data_url=null;
-      if(powerRequested) {
+      if (powerRequested && split) {
+        powerSource=splitPowerLayer(tree,targets);
+      } else if (powerRequested) {
         // The private source bitmap is exact renderer evidence. Extract a
         // transparent effect copy, not a second calculation of node power.
         const pixels=source.getContext('2d').getImageData(0,0,source.width,source.height);
@@ -3675,22 +3760,24 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
           powerSource.width=source.width;powerSource.height=source.height;
           const pc=powerSource.getContext('2d');
           pc.putImageData(new win.ImageData(effect,source.width,source.height),0,0);
-          // Geometry can register a 1920px image, but the sparse effect
-          // contains small text and antialiased rings. Preserve its native
-          // renderer pixels instead of downsampling those labels twice.
-          let effectExport=powerSource;
-          const effectScale=Math.min(1,4096/Math.max(source.width,source.height));
-          if(effectScale<1) {
-            effectExport=doc.createElement('canvas');
-            effectExport.width=Math.max(1,Math.round(source.width*effectScale));
-            effectExport.height=Math.max(1,Math.round(source.height*effectScale));
-            effectExport.getContext('2d').drawImage(powerSource,0,0,effectExport.width,effectExport.height);
-          }
-          const encoded=effectExport.toDataURL('image/png');
-          if(encoded.startsWith('data:image/png;base64,')&&encoded.length<=2*1024*1024)
-            power_data_url=encoded;
-          else {powerSource.width=1;powerSource.height=1;powerSource=null;}
         }
+      }
+      if (powerSource) {
+        // Geometry can register a 1920px image, but the sparse effect
+        // contains small text and antialiased rings. Preserve its native
+        // renderer pixels instead of downsampling those labels twice.
+        let effectExport=powerSource;
+        const effectScale=Math.min(1,4096/Math.max(source.width,source.height));
+        if(effectScale<1) {
+          effectExport=doc.createElement('canvas');
+          effectExport.width=Math.max(1,Math.round(source.width*effectScale));
+          effectExport.height=Math.max(1,Math.round(source.height*effectScale));
+          effectExport.getContext('2d').drawImage(powerSource,0,0,effectExport.width,effectExport.height);
+        }
+        const encoded=effectExport.toDataURL('image/png');
+        if(encoded.startsWith('data:image/png;base64,')&&encoded.length<=2*1024*1024)
+          power_data_url=encoded;
+        else {powerSource.width=1;powerSource.height=1;powerSource=null;}
       }
       const frame_id = ++siteFrameCounter;
       // This private bitmap and the exported downsample are from the same
@@ -3721,7 +3808,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (!last || last.frame_id !== frame_id || last.revision !== revision || last.consumed ||
         Date.now()-last.at > CAPTURE_ACTION_TTL || !tree ||
         !sameRect(last.rect,tree.rect) || !sameRect(last.stage_rect,tree.stage_rect) ||
-        frameFingerprint(tree.canvas) !== last.fingerprint) return null;
+        frameFingerprint(tree.base) !== last.fingerprint) return null;
     return {tree,last};
   }
 
@@ -4687,9 +4774,11 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   function mountItemTrade() {
     for (const copy of doc.querySelectorAll('[data-testid="inspector-item"] button[data-testid="inspector-item-copy"]')) {
       const actions=copy.parentElement;
-      const native=actions.querySelector('[data-testid="inspector-item-trade"],a[href*="pathofexile.com/trade/search/"],a[href*="pathofexile.com/trade2/search/"]');
+      // Solved Exile's inspector-item-trade opens Find upgrades. Only a
+      // direct official search link replaces our search for this exact item.
+      const directSearch=actions.querySelector('a[href*="pathofexile.com/trade/search/"],a[href*="pathofexile.com/trade2/search/"]');
       const existing=actions.querySelector('[data-overexile-item-trade]');
-      if (native) {
+      if (directSearch) {
         existing?.remove();actions.querySelector('[data-overexile-trade-error]')?.remove();
         continue;
       }
