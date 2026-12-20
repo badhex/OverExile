@@ -38,7 +38,7 @@ Connect your Path of Exile account under **Builds → Import**. Open the PoE2 pa
 
 In this example, the guide deals **32,663 DPS**. The red **−22,261** means the character deals **10,402 DPS**. Hover over a cell to see the character’s total and available calculation steps. Click to keep the details open.
 
-OverExile saves the character separately in **My builds → This device**. To refresh it or adjust tracking, open **Settings → OverExile → Current character**. [How the comparison works](docs/user-guide.md#compare-your-poe2-character-with-a-guide)
+OverExile saves the character separately in **My builds → This device**. After switching characters, open **Settings → OverExile → Current character** and select **Refresh now**. If the account still reports your previous character, choose the new one from the list. [How the comparison works](docs/user-guide.md#compare-your-poe2-character-with-a-guide)
 
 ### Passive tree
 
@@ -58,13 +58,13 @@ To hide completed branches, enable **Settings → OverExile → Hide allocated p
 
 OverExile samples the game window on a key release, mouse-button release, or vertical wheel turn. This is the default for Passives, Items, and Skills. Solved Exile preloads at the game’s window size. Open the passive tree with its shortcut (default **P**) or the mouse. The planner appears when the header reads **Passive Skills** or **Refund Passives** in PoE2, or **Skills** in PoE1. **Esc** hides it immediately. Colored node highlights appear once the captured tree is aligned. Dragging the open tree hides its colored marks until mouse-up. Moving the pointer to any edge of the game window also hides the path and Node Power. After moving back inside, release a key or mouse button, or turn the wheel to redraw them. Quick wheel turns share a single redraw at the final zoom level. Solved Exile can refresh Node Power from that same game snapshot after a passive edit or a return from Planner.
 
-In **Settings → OverExile → Panel opacity**, use **Global opacity** to move every slider by the same number of percentage points, from 0% to 100%. You can also adjust individual panels, planner sections, toolbars, guides, menus, tooltips, notifications, and the footer. The system tray’s **Reset overlay opacity** restores full visibility.
+In **Settings → OverExile → Panel opacity**, use **Global opacity** to move every slider by the same number of percentage points, from 0% to 100%. You can also adjust individual panels, planner sections, toolbars, guides, menus, tooltips, notifications, and the footer. The passive tree in **Planner** stays fully opaque so the in-game tree never shows through it. The system tray’s **Reset overlay opacity** restores full visibility.
 
 In an item inspector, **Trade** beside **Copy** opens the official trade search for both in-person and instant-buyout listings. It uses your Solved Exile trade league or the current softcore challenge league.
 
 ### Build importer
 
-Open **Builds → Import → Import a guide**. Paste a public guide URL and select **Load guide**. [Supported sites and link types](https://github.com/badhex/OverExile/wiki/Builds-and-imports#guide-import-support-by-site)
+Open **Builds → Import** and expand **Import a guide** below the source tabs. Paste a public guide URL and select **Load guide**. [Supported sites and link types](https://github.com/badhex/OverExile/wiki/Builds-and-imports#guide-import-support-by-site)
 
 Choose **Import full guide as one build** to keep the stages together. Use the build’s loadout selector to switch stages. For one stage, choose a **Build variant** and select **Import selected variant**. Select **Save** to keep the new build.
 

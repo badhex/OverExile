@@ -1,5 +1,5 @@
 use super::{escape, label, list, notes, Catalogue, Planner, Stage, MAX_STAGES};
-use crate::build::mobalytics::class_attributes;
+use crate::build::mobalytics::{append_attribute_overrides, class_attributes};
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -264,27 +264,16 @@ fn stage(
         }
     }
     if let Some(attrs) = tree["attributes"].as_object() {
-        let mut attrs_by_stat = [BTreeSet::new(), BTreeSet::new(), BTreeSet::new()];
+        let mut attrs_by_stat = BTreeMap::<&str, BTreeSet<u32>>::new();
         for (node, attr) in attrs {
             if let (Ok(node), Some(stat)) = (node.parse::<u32>(), number(attr)) {
                 if nodes.contains_key(&node) && stat <= 2 {
-                    attrs_by_stat[stat as usize].insert(node);
+                    let label = ["str", "dex", "int"][stat as usize];
+                    attrs_by_stat.entry(label).or_default().insert(node);
                 }
             }
         }
-        if attrs_by_stat.iter().any(|s| !s.is_empty()) {
-            spec.push_str("<Overrides><AttributeOverride");
-            for (k, label) in ["str", "dex", "int"].iter().enumerate() {
-                if !attrs_by_stat[k].is_empty() {
-                    write!(
-                        spec,
-                        " {label}Nodes=\"{}\"",
-                        ids(attrs_by_stat[k].iter().copied())
-                    )?;
-                }
-            }
-            spec.push_str("/></Overrides>");
-        }
+        append_attribute_overrides(&mut spec, &attrs_by_stat)?;
     }
     spec.push_str("</Spec>");
     let mut equipment = Vec::new();

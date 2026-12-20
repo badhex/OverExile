@@ -311,7 +311,7 @@ fn current_league(game: Game) -> Result<String> {
     let result = get_text_limit(&url, &["poe.ninja"], 512*1024)
         .and_then(|raw| Ok(serde_json::from_str::<Value>(&raw)?))
         .ok().and_then(|index| seasonal_league(&index).map(str::to_owned))
-        .context("Could not find the current league. Choose a league in Trade → Search options and retry.")?;
+        .context("Could not find the current league. In Trade, select an item slot, choose a league under Market and try again.")?;
     cache
         .lock()
         .unwrap()

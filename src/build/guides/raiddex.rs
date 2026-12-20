@@ -1,5 +1,5 @@
 //! Read RaidDex's published setups and the matching, fully resolved character sheet.
-use super::super::mobalytics::{class_attributes, escape};
+use super::super::mobalytics::{append_attribute_overrides, class_attributes, escape};
 use super::{from_stages, get_text, Guide, Stage};
 use anyhow::{ensure, Context, Result};
 use scraper::{ElementRef, Html, Selector};
@@ -351,13 +351,7 @@ fn stage(setup: &Value, sheet: &Value, id: String, name: String, names: &Names) 
                 sets.entry(stat).or_default().insert(n);
             }
         }
-        if !sets.is_empty() {
-            spec.push_str("<Overrides><AttributeOverride");
-            for (stat, list) in sets {
-                write!(spec, " {stat}Nodes=\"{}\"", ids(&list))?;
-            }
-            spec.push_str("/></Overrides>");
-        }
+        append_attribute_overrides(&mut spec, &sets)?;
     }
     spec.push_str("</Spec>");
     let mut out = Stage {
@@ -712,6 +706,8 @@ mod tests {
             "20% increased Spell Damage",
             "nodeId=\"18\"",
             "intNodes=\"17\"",
+            "strNodes=\"\"",
+            "dexNodes=\"\"",
             "name=\"Flask 2\"",
             "name=\"Charm 1\"",
         ] {

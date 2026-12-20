@@ -12,9 +12,11 @@ function deliverGuideFile(win, input, code, title) {
   if (!input || input.disabled) throw new Error('The planner’s file importer is unavailable.');
   const files = new win.DataTransfer();
   const name = title.replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 150);
-  files.items.add(new win.File([code], (name || 'Build guide') + '.txt', {type:'text/plain'}));
+  const file = new win.File([code], (name || 'Build guide') + '.txt', {type:'text/plain'});
+  files.items.add(file);
   input.files = files.files;
   input.dispatchEvent(new win.Event('change', {bubbles:true}));
+  return file.name;
 }
 
 function guidePlannerErrors(doc, sheet) {
@@ -34,7 +36,7 @@ function guidePlannerErrors(doc, sheet) {
 function createMobalyticsImport(win, post, getGame, tracking, i18n) {
   const doc = win.document;
   const sources = typeof guideSources === 'undefined' ? [] : guideSources;
-  const pasteSection = '[data-testid="import-paste-section"]';
+  const sourceTabs = '[data-testid="import-source-tabs"]';
   let current = null;
   let pending = null;
   let notice = null;
@@ -202,33 +204,57 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
       build.name === state.title ? state.title : state.title + ' - ' + build.name;
     const attempt = startNotice(state, title);
     attempt.receipt = tracking?.importReceipt(state.url.value.trim(), build, full, state.title);
-    const toggle = state.anchor.querySelector('button[data-testid="import-paste-toggle"]');
-    const fileSelector = 'input[type=file][data-testid="build-import-file-input"]';
-    if (toggle?.getAttribute('aria-expanded') === 'false' || !state.sheet.querySelector(fileSelector)) toggle?.click();
-    const newBuild = state.sheet.querySelector('[data-testid="import-dest-new"]');
+    const find = id => state.sheet.querySelector('[data-testid="' + id + '"]');
+    const staged = state.anchor.matches(sourceTabs);
+    const file = () => state.sheet.querySelector('input[type=file][data-testid="build-import-file-input"]');
+    const newBuild = find('import-dest-new');
     if (newBuild && newBuild.getAttribute('aria-checked') !== 'true') newBuild.click();
+    if (staged) {
+      const tab = find('import-source-file');
+      if (tab?.getAttribute('aria-selected') !== 'true') tab?.click();
+    } else {
+      const toggle = find('import-paste-toggle');
+      if (toggle?.getAttribute('aria-expanded') === 'false' || !file()) toggle?.click();
+    }
     const request = state.request;
-    const deadline = Date.now() + 1500;
+    const deadline = Date.now() + (staged ? 5000 : 1500);
+    let filename;
+    function unavailable() {
+      finishNotice('The planner could not open its build importer. Reopen Import and try again.', true);
+    }
+    function wait() {
+      if (Date.now() < deadline) win.setTimeout(deliver, 30);
+      else unavailable();
+    }
     function deliver() {
       if (pending !== attempt) return;
       if (!connected(state) || request !== state.request) {
         finishNotice({key:'Import closed or changed before the planner received “{title}”. Open Import to try again.',values:{title}}, true);
         return;
       }
-      const input = state.sheet.querySelector(fileSelector);
-      const destination = state.sheet.querySelector('[data-testid="import-destination"]');
-      const wrongDestination = destination && destination.dataset.value !== 'new';
-      if ((!input || wrongDestination) && Date.now() < deadline) {
-        win.setTimeout(deliver, 30);
+      const destination = find('import-destination');
+      const ready = staged ? destination?.dataset.value === 'new' &&
+        find('import-dest-new')?.getAttribute('aria-checked') === 'true' &&
+        find('import-source-file')?.getAttribute('aria-selected') === 'true' :
+        !destination || destination.dataset.value === 'new';
+      if (!ready) return filename ? unavailable() : wait();
+      // The old disclosure imports on change. The tabbed flow clears the
+      // input and stages a named file for a separate submit.
+      const selected = find('import-file-selected');
+      if (!filename) {
+        const input = file();
+        if (!input) return wait();
+        if (staged && selected) return unavailable();
+        attempt.seen = guidePlannerErrors(doc, state.sheet);
+        try { filename = deliverGuideFile(win, input, build.code, title); }
+        catch (_) { return unavailable(); }
+        if (staged) wait();
         return;
       }
-      try {
-        if (wrongDestination) throw new Error();
-        attempt.seen = guidePlannerErrors(doc, state.sheet);
-        deliverGuideFile(win, input, build.code, title);
-      } catch (_) {
-        finishNotice('The planner could not open its build importer. Reopen Import and try again.', true);
-      }
+      if (selected && !selected.textContent.includes(filename)) return unavailable();
+      const submit = find('build-import-analyze');
+      if (!selected || !submit || submit.disabled || submit.getAttribute('aria-disabled') === 'true') return wait();
+      submit.click();
     }
     deliver();
   }
@@ -236,7 +262,9 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
   function mount(enabled) {
     updateNotice();
     const game = enabled && getGame();
-    const anchor = game && sources.length && doc.querySelector('[data-testid="observatory"] ' + pasteSection);
+    // Only the selected source panel stays mounted in the new Import sheet.
+    const anchor = game && sources.length && (doc.querySelector('[data-testid="observatory"] ' + sourceTabs) ||
+      doc.querySelector('[data-testid="observatory"] [data-testid="import-paste-section"]'));
     if (anchor && current?.anchor === anchor && current.game === game &&
         current.path === win.location.pathname && current.root.isConnected) return;
     if (current) {

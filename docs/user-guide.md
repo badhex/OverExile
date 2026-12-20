@@ -98,7 +98,7 @@ Click the other guide button to switch guides, or the active button to close the
 
 Select an item and use **Trade** beside **Copy** to search in-person and instant-buyout listings on the official website. The search uses the selected item's base, rarity, and enabled modifiers. A unique item also includes its name. A single positive roll becomes the minimum. Reduced flask charges per use sets a maximum on the trade site's signed value. Damage ranges and unrolled jewel recipe affixes are searched by presence. In PoE2, the search also includes anoints, equipped augment effects, granted skills, and individual Mage’s Legacies. Gear with no declared affixes or augments searches by base and rarity, plus its name if unique.
 
-**Trade → Search options → League** controls the destination for each game. With no league selected, OverExile looks up the current softcore trade league on poe.ninja.
+In **Trade**, select an item slot and open **Market → League** to choose the league for that game. OverExile uses the current selection or your saved league if the picker is closed. If neither is available, it looks up the current softcore trade league on poe.ninja.
 
 The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.
 
@@ -150,7 +150,7 @@ Select **Tree** from another planner section to return to the game tree in Actua
 ### Other controls
 
 - **Ctrl+K:** open Solved Exile's search palette. The shortcut is active only when the expanded overlay is ready and the game or overlay has focus. It does not reach the game. OverExile leaves shortcuts already owned by another application unchanged.
-- **Panel opacity** includes a **Global opacity** slider and individual sliders for the side panels, toolbars, planner sections, guides, menus, tooltips, notifications, and footer. Each global step shifts every individual slider by one percentage point, within 0–100%. Lowering global opacity by 10 moves panels at 55% and 74% to 45% and 64%. At 0% the game shows through completely. Your profile saves each value. The **Game tree highlights and Node Power** slider dims OverExile’s drawings. PoE2 controls its native Build Planner path. Choose **Reset overlay opacity** in the system tray to restore all areas to 100%.
+- **Panel opacity** includes a **Global opacity** slider and individual sliders for the side panels, toolbars, planner sections, guides, menus, tooltips, notifications, and footer. Each global step shifts every individual slider by one percentage point, within 0–100%. Lowering global opacity by 10 moves panels at 55% and 74% to 45% and 64%. At 0% the game shows through that panel. The passive tree in **Planner** always stays at 100% so it covers the in-game tree. Your profile saves each slider value. The **Game tree highlights and Node Power** slider dims OverExile’s drawings. PoE2 controls its native Build Planner path. Choose **Reset overlay opacity** in the system tray to restore all areas to 100%.
 - **Show ascendancy card** is on by default. Turn it off under **Settings → OverExile** to hide the comparison card while keeping highlights on the game tree. OverExile remembers the choice for both games.
 - **Report bug** opens the same form as the bug icon beside **Reload** in the top bar. You choose which details to include before submitting. [GitHub issue template](https://github.com/badhex/OverExile/issues/new?template=bug_report.md)
 
@@ -174,13 +174,17 @@ Solved Exile calculates both DPS values for the selected skill, damage mode and 
 
 **Settings → OverExile → Current character** contains the tracking switch, the refresh interval and **Refresh now**. Tracking starts enabled and checks every 15 minutes while PoE2 is open. The refresh control reports account connection and rate-limit messages.
 
+After switching characters in PoE2, select **Refresh now**. If the account still shows the previous character, choose the new one from the list under **Track active PoE2 character**. This immediately refreshes the comparison and leaves the open build alone. OverExile returns to **Automatic (last played)** when the account reports a switch or the session ends. You can also select **Automatic (last played)** yourself.
+
 ### Import builds
 
 The first launch can import builds saved in Firefox’s older local storage. Use the browser export companion below for device builds stored in IndexedDB. Each game has its own library. OverExile also remembers the last selected PoE2 realm.
 
 To open a planner build file, select **File** in the planner's import panel. Choose the file to import it, or cancel to return to the same panel.
 
-To import a public guide for the active game, open **Builds → Import → Import a guide**. The **?** lists supported sites and link types. Paste the URL and select **Load guide**. Select **Import full guide as one build** to keep all published stages together, or choose a **Build variant** and select **Import selected variant**. Use Solved Exile’s **Save** to keep the new build. Switch stages with the build’s loadout selector. The build’s **Notes** include guide-wide advice and notes labeled by stage.
+To import a public guide, open **Builds → Import** and expand **Import a guide** below the source tabs. It’s available even when **Your characters** is selected. With no build open, look below **Paste a build**. The **?** lists supported sites and link types. Mobalytics profile links can end in a guide name or a document ID.
+
+Paste the URL and select **Load guide**. Select **Import full guide as one build** to keep all published stages together, or choose a **Build variant** and select **Import selected variant**. Both actions open a new build. Use Solved Exile’s **Save** to keep it. Switch stages with the build’s loadout selector. The build’s **Notes** include guide-wide advice and notes labeled by stage.
 
 For a single PoB share or exported build file you can use Solved Exile’s own **Paste a build** or **File** action. Use **Import a guide** to combine stages or track future guide updates.
 
@@ -209,9 +213,17 @@ To link an existing build, select **Track guide** beside **+ New** on the planne
 
 While OverExile is running, it checks linked guides every **15 minutes** by default. Change **Check every (minutes)** in the same settings. When the importable build data or notes change at the tracked URL, **Update guide** appears beside **+ New** for that build. The settings show when OverExile found the change and when it last checked. If the author publishes a new URL, use **Replace guide**.
 
-Select **Update guide** once. OverExile replaces the open guide and saves it under the same library name and ID. It imports the publisher’s latest Notes and restores the guide URL on the first line so checks continue. If a check fails or the selected variant disappears, the settings show the reason.
+To check an update first, open **Settings → OverExile → Build guide updates** and select **View changes**. This leaves the open build alone. OverExile compares the publisher's versions for the full guide or the variant you follow. The summary lists changed stages, passive counts, skill links, equipment slots and Notes. An older subscription may lack a detailed comparison until OverExile sees the same publisher version again or you apply an update.
+
+Select **Update guide** once to update immediately. OverExile saves a recovery copy, then replaces the open guide under the same library name and ID. It imports the publisher’s latest Notes and restores the guide URL on the first line so checks continue. **Last update** in settings describes the version you actually received, even if the publisher changed it after your preview.
+
+For cloud builds, OverExile uses your signed-in Solved Exile session to check the saved version before **Apply guide**, **Update guide** or **Undo last update**. If the saved copy is unavailable or has changed, OverExile stops before saving over it. Check your connection, keep a separate copy of any unsaved edits, then reopen the latest build from **My builds** and try again.
 
 If you have unsaved edits, Solved Exile pauses the update. Choose **Cancel** to keep editing or **Discard** to replace those edits with the new guide. **Save, then load** saves your edits before the update replaces the same entry. To keep both versions, cancel and save a separate copy first.
+
+Select **Undo last update** in the success notice or in **Build guide updates** to restore the last saved build, including your own Notes and loadouts. **Discard** leaves discarded edits out of the backup. **Save, then load** includes the edits. The publisher's update remains available after Undo. You can also undo the first **Apply guide** on a manually linked build.
+
+Each tracked build keeps one restore point in this OverExile profile, including across restarts. The next successful update replaces it. Undo refuses to overwrite later edits. Stopping tracking, changing the link or clearing the profile removes access to this history.
 
 ### Paste a build or sign in
 

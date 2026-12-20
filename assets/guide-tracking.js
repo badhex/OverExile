@@ -53,6 +53,15 @@ function matchesGuideBuild(ctx, model, codeSource, savedBaselineSource) {
   return (ctx.libraryCode === source || cloudBundle) && codeSource(source) === model.savedSource;
 }
 
+// Solved Exile can advance docEpoch a frame before persisting the imported
+// calculation. Do not mistake that normal write for a later player edit.
+function guideModelReady(live, stored, notes) {
+  if (!live || !stored || live.pending || live.error || live.replyRev !== live.rev) return false;
+  const current = live.notesMarkdown ?? live.notes;
+  return (typeof live.token !== 'string' || live.token === stored.token) &&
+    (typeof current !== 'string' || current === notes);
+}
+
 function guideSaveConfirmed(model) {
   if (model?.saved === true) return true;
   // PoE1 can keep a full clean save snapshot after an identical-content import.
@@ -64,7 +73,7 @@ function guideSaveConfirmed(model) {
     JSON.stringify(saved[key]) === JSON.stringify(model[key]));
 }
 
-function createGuideChecks(win, post, notify) {
+function createGuideChecks(win, post, notify, remember = () => {}) {
   const requests = new Map();
   let timer, started = false, polling = false, serial = Promise.resolve();
 
@@ -94,8 +103,10 @@ function createGuideChecks(win, post, notify) {
 
   function track(key, game, url, result, imported) {
     const now = win.Date.now();
-    write(key, {id:win.crypto.randomUUID(), game, url, target:result.target, title:result.title,
-      applied:imported ? result.revision : null, latest:result.revision, checkedAt:now, foundAt:now});
+    const record = {id:win.crypto.randomUUID(), game, url, target:result.target, title:result.title,
+      applied:imported ? result.revision : null, latest:result.revision, checkedAt:now, foundAt:now};
+    write(key, record);
+    remember(key,record,imported ? result.summary : null);
   }
 
   // A build can arrive from a cloud save or PoB file on a new profile. The URL
@@ -114,8 +125,27 @@ function createGuideChecks(win, post, notify) {
     return true;
   }
 
+  function rollback(key, id, revision, previous) {
+    const record = read(key);
+    if (!record || record.id !== id || record.applied !== revision) return false;
+    write(key,{...record, applied:previous.applied, target:previous.target});
+    return true;
+  }
+
+  function withdrawn(key, original, result) {
+    if (result.revision !== original.applied) return false;
+    // A stale update badge is not permission to reimport the current
+    // revision over personal edits. Keep any more recent check from another tab.
+    const record = read(key);
+    if (record?.id === original.id && record.latest === original.latest &&
+        record.applied === original.applied && record.checkedAt === original.checkedAt)
+      applied(key,original.id,result);
+    return true;
+  }
+
   function remove(key) {
     win.localStorage.removeItem(key);
+    remember(key,null);
     notify();
     schedule();
   }
@@ -165,6 +195,9 @@ function createGuideChecks(win, post, notify) {
       Object.assign(record, {latest:result.revision, target:result.target, title:result.title});
     }
     write(key, {...record, checkedAt:now, error});
+    if (result && record.applied === result.revision && result.summary)
+      remember(key,record,result.summary);
+    return result;
   }
 
   function schedule() {
@@ -218,7 +251,7 @@ function createGuideChecks(win, post, notify) {
     });
     schedule();
   }
-  return {start, minutes, setMinutes, track, restore, check, read, remove, fetchGuide, receive, applied};
+  return {start, minutes, setMinutes, track, restore, check, read, remove, fetchGuide, receive, applied, rollback, withdrawn};
 }
 
 if (typeof module === 'object' && module.exports)
@@ -231,11 +264,17 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
   const shown = element => !!element?.getClientRects().length;
   const visible = (selector, root = doc) => [...root.querySelectorAll(selector)].find(shown);
   const now = () => win.Date.now();
-  const checks = createGuideChecks(win, post, render);
+  const history = createGuideHistory(win);
+  const checks = createGuideChecks(win, post, render, remember);
   const documentId = win.crypto.randomUUID();
   let settings, button, fieldKey, fieldUrl, contextKey, generation = 0, operation, feedback, notice;
   let lastActive, activeRecord, draft, draftRealm, lastDraftRead = 0;
   let observed, lastNotesRead = 0;
+  let view, preview;
+  const changedBuild = 'The active build or tracked guide changed.';
+  const cannotUndo = 'This build has changed since the update. Undo is unavailable.';
+  const noBackup = 'Could not verify the saved build. Save or reopen it and try again.';
+  const interrupted = 'The last guide update was interrupted. Check your saved build before trying again.';
   const info = (key, text, error = false) => { feedback = {key, text, error, at:now()}; render(); };
 
   function context() {
@@ -252,10 +291,10 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
         activeRecord = null;
         if (raw) activeRecord = JSON.parse(raw);
       }
-      const {scope, id, name, sourceValue, libraryCode} = activeRecord || {};
+      const {scope, id, name, sourceValue, libraryCode, cloudUpdatedAt} = activeRecord || {};
       const key = ['local','cloud'].includes(scope) && typeof id === 'string' &&
         /^[a-zA-Z0-9_-]{1,120}$/.test(id) ? guideKey(realm, scope, id) : null;
-      return {game, realm, store, key, name, scope, sourceValue, libraryCode};
+      return {game, realm, store, key, id, name, scope, sourceValue, libraryCode, cloudUpdatedAt, codeSource, savedBaselineSource};
     } catch (_) { return {game, realm}; }
   }
 
@@ -277,6 +316,126 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
     const baseline = typeof value.saved?.token === 'string' ? hash(value.saved.token) : null;
     return {token, baseline, notes:storedNotes(value),
       stamp:hash(JSON.stringify([value.token, value.item_view, value.inactive, value.meta]))};
+  }
+
+  function emptyHistory(record) {
+    return {id:record.id,game:record.game,url:record.url,target:guideTargetKey(record.target)};
+  }
+
+  function remember(key,record,summary) {
+    // Both a new link and unlink invalidate the restore point. A slow check
+    // from another tab cannot replace the baseline for a newer applied revision.
+    history.change(key,state=>{
+      const current = checks.read(key);
+      if (!record) return current ? state : null;
+      if (current?.id !== record.id || current.applied !== record.applied) return state;
+      const next = sameGuideHistory(state,record) ? state : emptyHistory(record);
+      if (next.pending || !summary || next.revision === record.applied && next.baseline) return next;
+      return {...next,revision:record.applied,baseline:summary};
+    }).then(()=>{ if (contextKey === key) {view=null; render();} })
+      .catch(()=>{}); // Updates independently require a successful durable write.
+  }
+
+  function lockHistory(key, run) {
+    if (!win.navigator?.locks) return run();
+    return win.navigator.locks.request(key,{ifAvailable:true},lock=>{
+      if (!lock) throw new Error('A guide request is already queued. Try again.');
+      return run();
+    });
+  }
+
+  function changePending(key,record,token,change) {
+    return history.change(key,state=>{
+      if (!sameGuideHistory(state,record) || state.pending?.token !== token ||
+          checks.read(key)?.id !== record.id) throw new Error(changedBuild);
+      return change(state);
+    });
+  }
+
+  async function commitHistory(key,record,pending,source) {
+    // Keep a durable receipt across the boundary between the planner's save,
+    // the small tracking record in localStorage, and the IndexedDB transaction.
+    const state = await changePending(key,record,pending.token,s=>({...s,pending:{...s.pending,after:source}}));
+    const current = checks.read(key);
+    if (current?.id !== record.id) throw new Error(changedBuild);
+    const applied = pending.undo ? state.confirmed.previous.applied : pending.result.revision;
+    if (current.applied !== applied) {
+      if (current.applied !== pending.previous.applied) throw new Error(changedBuild);
+      const ok = pending.undo ? checks.rollback(key,record.id,current.applied,state.confirmed.previous) :
+        checks.applied(key,record.id,pending.result);
+      if (!ok) throw new Error(changedBuild);
+    }
+    await changePending(key,record,pending.token,s=>finishGuideHistory(s,source));
+  }
+
+  function cleanBuild(ctx) {
+    const live = liveModel(ctx.game), stored = storedModel(ctx);
+    return guideModelReady(live,stored,storedNotes(stored)) && !live.dirty && guideSaveConfirmed(stored);
+  }
+
+  async function reconcile(ctx,record,state,request) {
+    const pending = state.pending;
+    if (context().key !== ctx.key || request !== view) return;
+    // A profile can become readable before its planner has hydrated. Retry
+    // on a settled document instead of leaving an abandoned transaction.
+    if (!cleanBuild(ctx)) { request.waiting=true; return; }
+    const code = await guideSavedCode(win,ctx,storedModel(ctx));
+    if (context().key !== ctx.key || request !== view) return;
+    if (!sameGuideSave(context(),ctx) || !cleanBuild(ctx) || operation) {
+      request.waiting=true;
+      return;
+    }
+    const source = code && codeSource(code);
+    const action = guideRecovery(pending,source,model(ctx)?.stamp);
+    if (action === 'commit') {
+      await commitHistory(ctx.key,record,pending,source);
+    } else if (action === 'cancel') {
+      await changePending(ctx.key,record,pending.token,({pending,...rest})=>rest);
+    } else if (action === 'wait') throw new Error(noBackup);
+    else throw new Error(interrupted);
+    view=null;
+    render();
+  }
+
+  function loadHistory(ctx,record) {
+    if (operation || !ctx.key || !record) return;
+    if (view?.key === ctx.key && view.id === record.id && view.applied === record.applied) {
+      if (!view.waiting || now() < view.retryAt) return;
+      view.retryAt=now()+1000;
+      if (!cleanBuild(ctx)) return;
+    }
+    const request = view = {key:ctx.key,id:record.id,applied:record.applied};
+    history.read(ctx.key).then(state=>{
+      if (view !== request || !sameGuideHistory(state,record)) return;
+      if (state.pending) {
+        request.retryAt=now()+1000;
+        return lockHistory(ctx.key,()=>reconcile(ctx,record,state,request));
+      }
+      if (state.revision === record.applied) request.state=state;
+      render();
+    }).catch(error=>{
+      if (view !== request) return;
+      if ([interrupted,noBackup].includes(error.message)) info(ctx.key,error.message,true);
+      else if (request.retryAt) request.waiting=true;
+    });
+  }
+
+  async function viewChanges() {
+    const ctx = context(), record = checks.read(ctx.key);
+    if (operation || !record) return;
+    const job = {key:ctx.key, kind:'preview'};
+    operation=job; feedback=null; preview=null; render();
+    try {
+      const result = await checks.check(ctx.key);
+      const state = await history.read(ctx.key);
+      const current = checks.read(ctx.key);
+      if (operation !== job || !result || current?.id !== record.id || current.latest !== result.revision ||
+          current.applied !== record.applied || context().key !== ctx.key) return;
+      const baseline = sameGuideHistory(state,current) && state.revision === record.applied ? state.baseline : null;
+      preview = {id:record.id,applied:record.applied,revision:result.revision,changes:guideChanges(baseline,result.summary)};
+    } catch (error) {
+      if (operation === job) info(ctx.key,i18n.diagnostic('Guide update failed',error.message),true);
+    } finally { if (operation === job) operation=null; render(); }
   }
 
   const acceptsUrl = game => value => guideNoteUrl(win, guideSources, game, value);
@@ -326,7 +485,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
     const ctx = context();
     if (!ctx.game || !isGuideRevision(build.revision)) return null;
     return {game:ctx.game, realm:ctx.realm, beforeKey:ctx.key, beforeStamp:model(ctx)?.stamp, beforeEpoch:liveModel(ctx.game)?.docEpoch,
-      url, result:{revision:build.revision, title, target:full ? {kind:'full'} :
+      url, result:{revision:build.revision, summary:build.summary, title, target:full ? {kind:'full'} :
         {kind:'variant', name:build.name, id:build.id || null}}};
   }
   function followDraft(ctx) {
@@ -419,6 +578,10 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
       finally { if (operation === job) operation = null; render(); }
     });
     const unlink = action('Stop tracking',actions,() => linkGuide(true));
+    const peek = action('View changes',actions,viewChanges);
+    peek.dataset.overexileGuidePreview = '';
+    const undo = action('Undo last update',actions,()=>undoGuide(view?.state?.confirmed?.after));
+    undo.dataset.overexileGuideUndo = '';
     const status = create('p','',section);
     status.dataset.overexileGuideTrackingStatus = '';
     status.setAttribute('role','status');
@@ -431,8 +594,39 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
     url.addEventListener('keydown',e => {
       if (e.isTrusted && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); linkGuide(); }
     });
-    settings = {section, interval, url, link, check, unlink, status};
+    const changes = create('section','',section);
+    changes.dataset.overexileGuideChanges = '';
+    changes.setAttribute('aria-live','polite');
+    settings = {section, interval, url, link, check, unlink, status, peek, undo, changes};
     return section;
+  }
+
+  function renderChanges(record,changed,busy) {
+    const {peek,undo,changes} = settings;
+    const last = record && view?.id === record.id && view.applied === record.applied && view.state?.confirmed;
+    const pending = changed && preview?.id === record.id && preview.applied === record.applied &&
+      preview.revision === record.latest && preview;
+    peek.hidden = !changed || !record?.applied;
+    undo.hidden = !last;
+    peek.disabled = undo.disabled = !!busy;
+    if (settings.pending === pending && settings.last === last) return;
+    settings.pending=pending; settings.last=last;
+    changes.replaceChildren();
+    changes.hidden = !last && !pending;
+    for (const [title,data] of [['Available update',pending],['Last update',last]]) {
+      if (!data) continue;
+      create('strong',title,changes);
+      if (!data.changes) {
+        create('p','No earlier guide details are available for comparison.',changes);
+        continue;
+      }
+      const list = create('ul','',changes);
+      for (const line of data.changes) {
+        const item = create('li','',list);
+        if (line.stage) item.append(line.stage+' · ');
+        item.append(i18n.node(line));
+      }
+    }
   }
 
   async function waitFor(guard, probe, message, timeout = 6500) {
@@ -591,7 +785,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
     const record = checks.read(ctx.key);
     const busy = operation && operation.key === ctx.key ? operation.kind : null;
     const changed = record?.latest && record.latest !== record.applied;
-    const label = busy === 'apply' ? 'Updating guide…' : changed ?
+    const label = busy === 'undo' ? 'Restoring build…' : busy === 'apply' ? 'Updating guide…' : changed ?
       (record.applied ? 'Update guide' : 'Apply guide') : record?.error ? 'Guide check failed' : record ? 'Guide' : 'Track guide';
     if (button) {
       setText(button,label);
@@ -601,6 +795,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
       button.toggleAttribute('data-guide-update',!!changed);
     }
     if (!settings) return;
+    renderChanges(record,changed,busy);
     const {url, interval, link, unlink, check, status} = settings;
     const trackedUrl = record?.url || '';
     if (fieldKey !== ctx.key || (fieldUrl !== trackedUrl && url.value === fieldUrl)) {
@@ -630,7 +825,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
     const currentFeedback = feedback && feedback.key === ctx.key &&
       (!record || feedback.at >= record.checkedAt) ? feedback : null;
     if (currentFeedback) text = currentFeedback.text;
-    if (busy) text = busy === 'apply' ? 'Updating the open build…' :
+    if (busy) text = busy === 'undo' ? 'Restoring build…' : busy === 'apply' ? 'Updating the open build…' :
       busy === 'unlink' ? 'Removing the guide URL from Notes…' : 'Checking the source guide…';
     setText(status,text);
     const role = !busy && (currentFeedback ? currentFeedback.error : record?.error) ? 'alert' : 'status';
@@ -643,9 +838,10 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
       contextKey = ctx.key;
       generation++;
       operation = null; feedback = null;
+      view = null; preview = null;
       notice?.remove(); notice = null;
     }
-    if (ctx.game) { checks.start(); followDraft(ctx); recoverFromNotes(ctx); }
+    if (ctx.game) { checks.start(); followDraft(ctx); recoverFromNotes(ctx); loadHistory(ctx,checks.read(ctx.key)); }
     const anchor = ctx.game && visible('button[data-testid="desk-new-build-button"],button[data-testid="ptr-new-build-button"],button[data-testid="pob-back"]');
     if (anchor) {
       if (!button) {
@@ -662,6 +858,30 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
   }
 
   // Dropping a source onto the next build would be worse than asking to link it manually.
+  // Save, then load writes the player's edits *before* the importer returns.
+  // Recheck the row at the user's click, after any time spent in the prompt.
+  win.addEventListener('click',async event=>{
+    const job=operation, save=event.target.closest?.('[data-testid="unsaved-gate-save"]');
+    if (!save || !job?.verifySave || job.approvedSave === save) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.isTrusted || job.checkingSave) return;
+    job.checkingSave=true;
+    try {
+      await job.verifySave();
+      if (operation !== job || job.canceled || !shown(save)) return;
+      job.approvedSave=save;
+      save.click();
+    } catch (error) {
+      if (operation !== job || job.canceled) return;
+      job.saveError=error;
+      if (shown(save)) test('unsaved-gate-cancel')?.click();
+    } finally {
+      job.approvedSave=null;
+      job.checkingSave=false;
+    }
+  },true);
+
   doc.addEventListener('click', event => {
     const target = event.target.closest?.('button,[data-testid="builds-row"]')?.dataset.testid;
     if (['desk-new-build-button','ptr-new-build-button','builds-load','builds-row-open','builds-detail-open','builds-open-copy'].includes(target)) {
@@ -671,7 +891,10 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
     }
     if (operation?.kind === 'apply') {
       if (target === 'unsaved-gate-cancel') operation.canceled = true;
-      if (target === 'unsaved-gate-discard' || target === 'unsaved-gate-save') operation.continued = true;
+      if (target === 'unsaved-gate-discard' || target === 'unsaved-gate-save') {
+        operation.continued = true;
+        operation.saveEdits = target === 'unsaved-gate-save';
+      }
     }
   },true);
 
@@ -681,14 +904,20 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
       operation.waitingForChoice = true;
   },true);
 
-  function showOutcome(key, text, error) {
+  function showOutcome(key, text, error, after) {
     info(key,text,error);
     notice?.remove();
     notice = create('div','',doc.body);
     notice.dataset.overexileGuideNotice = '';
     notice.dataset.overexileTrackingNotice = '';
     create('p',text,notice).setAttribute('role',error ? 'alert' : 'status');
+    if (after) action('Undo last update',notice,()=>undoGuide(after)).dataset.overexileGuideUndo = '';
     action('Dismiss',notice,() => { notice?.remove(); notice = null; });
+  }
+
+  function undoGuide(after) {
+    const ctx=context(), record=checks.read(ctx.key);
+    if (record && after && !operation) applyGuide(ctx,record,after);
   }
 
   // The tabbed importer stages a file until the user submits it. The older
@@ -741,29 +970,80 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
     return {staged, file, verify};
   }
 
-  async function applyGuide(ctx, record) {
+  async function applyGuide(ctx, record, undoSource = null) {
     if (operation || !ctx.key) return;
-    const job = {key:ctx.key, kind:'apply', generation};
-    operation = job; feedback = null; render();
+    const job = {key:ctx.key, kind:undoSource ? 'undo' : 'apply', generation, token:win.crypto.randomUUID()};
+    operation = job; feedback = null; preview=null; render();
+    try {
+      await lockHistory(ctx.key,()=>replaceGuide(ctx,record,job,undoSource));
+    } catch (error) {
+      if (operation === job) showOutcome(ctx.key,i18n.diagnostic('Guide update failed',error.message),!job.canceled);
+    } finally {
+      if (operation === job) {operation = null; view=null;}
+      render();
+    }
+  }
+
+  async function replaceGuide(ctx,record,job,undoSource) {
+    const undo = !!undoSource;
     const guard = () => {
+      if (job.saveError) throw job.saveError;
       if (job.canceled) throw new Error('Guide update canceled.');
-      if (operation !== job || generation !== job.generation || context().key !== ctx.key ||
-          checks.read(ctx.key)?.id !== record.id) throw new Error('The active build or tracked guide changed.');
+      const current = context(), linked = checks.read(ctx.key);
+      if (operation !== job || generation !== job.generation || current.key !== ctx.key || current.name !== ctx.name ||
+          linked?.id !== record.id || linked.url !== record.url || linked.applied !== record.applied ||
+          guideTargetKey(linked.target) !== guideTargetKey(record.target)) throw new Error(changedBuild);
     };
     const wait = (probe, message, timeout) => waitFor(guard,probe,message,timeout);
-    let openedSheet, progress;
+    let openedSheet, progress, pending, saving = false;
     try {
-      const originalEpoch = liveModel(ctx.game)?.docEpoch;
-      const result = await checks.fetchGuide(ctx.game, record.url, record.target, true);
       guard();
-      if (originalEpoch != null && liveModel(ctx.game)?.docEpoch !== originalEpoch)
+      const originalEpoch = liveModel(ctx.game)?.docEpoch;
+      const state = await history.read(ctx.key);
+      const previous = sameGuideHistory(state,record) && state.revision === record.applied && state.confirmed;
+      if (sameGuideHistory(state,record) && state.pending) throw new Error(interrupted);
+      if (undo && (!previous || previous.after !== undoSource || !cleanBuild(ctx) ||
+          !validDeviceCode(previous.code,GUIDE_CODE_LIMIT))) throw new Error(cannotUndo);
+      const result = undo ? {code:previous.code,title:ctx.name} :
+        await checks.fetchGuide(ctx.game,record.url,record.target,true);
+      guard();
+      if (!sameGuideSave(context(),ctx) || originalEpoch == null || liveModel(ctx.game)?.docEpoch !== originalEpoch)
         throw new Error('The open build changed while the source was loading.');
+      if (!undo && guideTargetKey(result.target) !== guideTargetKey(record.target)) throw new Error(changedBuild);
+      if (!undo && checks.withdrawn(ctx.key,record,result)) {
+        if (checks.read(ctx.key)?.latest === record.applied) showOutcome(ctx.key,'Up to date.',false);
+        return;
+      }
+      const original = await guideSavedCode(win,ctx,storedModel(ctx));
+      guard();
+      if (!sameGuideSave(context(),ctx)) throw new Error(changedBuild);
+      if (!original) throw new Error(noBackup);
+      if (undo && codeSource(original) !== undoSource) throw new Error(cannotUndo);
+      const oldSource = codeSource(original);
+      const staged = {token:job.token,undo,start:oldSource,previous:{applied:record.applied,target:record.target}};
+      if (!undo) {
+        staged.code = original;
+        staged.result = {revision:result.revision,title:result.title,target:result.target,summary:result.summary};
+      }
+      await history.change(ctx.key,saved=>{
+        guard();
+        const current = sameGuideHistory(saved,record) ? saved : emptyHistory(record);
+        if (current.pending || (undo && current.confirmed?.after !== undoSource)) throw new Error(changedBuild);
+        return {...current,pending:staged};
+      });
+      pending = staged;
+      guard();
+      const panel = settings?.section?.closest('[data-testid="settings-sheet"]');
+      if (undo && shown(panel)) {
+        test('settings-sheet-close',panel)?.click();
+        await wait(()=>!shown(panel),'The planner’s Builds button is unavailable.');
+      }
       let sheet = visible('[data-testid="observatory"]');
       if (!sheet) {
         const open = visible('[data-testid="desk-builds-button"],[data-testid="header-import-button"],[data-testid="header-import-cta"],[data-testid="pob-mode-import"]');
         if (!open || open.disabled) throw new Error('The planner’s Builds button is unavailable.');
         notice?.remove();
-        progress = create('div','Updating the open build…',doc.body);
+        progress = create('div',undo ? 'Restoring build…' : 'Updating the open build…',doc.body);
         progress.dataset.overexileGuideNotice = '';
         progress.dataset.overexileGuideProgress = '';
         progress.setAttribute('role','status');
@@ -777,7 +1057,16 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
       const seen = guidePlannerErrors(doc,sheet);
       const beforeEpoch = liveModel(ctx.game)?.docEpoch;
       guard();
-      if (originalEpoch != null && beforeEpoch !== originalEpoch) throw new Error('The open build changed.');
+      if (beforeEpoch !== originalEpoch || !sameGuideSave(context(),ctx)) throw new Error('The open build changed.');
+      if (undo && !cleanBuild(ctx)) throw new Error(cannotUndo);
+      if (!undo) job.verifySave = async ()=>{
+        guard();
+        const active = context();
+        const code = await guideSavedCode(win,active,storedModel(active));
+        guard();
+        if (code !== original || !sameGuideSave(context(),ctx) ||
+            liveModel(ctx.game)?.docEpoch !== beforeEpoch) throw new Error(changedBuild);
+      };
       importer.verify();
       if (importer.staged && test('import-file-selected',sheet))
         throw new Error('The planner’s file importer is unavailable.');
@@ -791,6 +1080,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
         guard();
         if (beforeEpoch != null && liveModel(ctx.game)?.docEpoch !== beforeEpoch)
           throw new Error('The open build changed.');
+        if (undo && !cleanBuild(ctx)) throw new Error(cannotUndo);
         importer.verify();
         submit.click();
       }
@@ -802,6 +1092,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
           if (text && seen.get(node) !== text) throw new Error(text);
         }
         if (shown(test('unsaved-changes-gate'))) {
+          if (undo) throw new Error(cannotUndo);
           job.waitingForChoice = true;
           deadline = now() + 30000;
           continue;
@@ -823,19 +1114,62 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
         if (now() >= deadline) throw new Error('Solved Exile did not confirm the replacement. The guide update is still available.');
       }
       guard();
+      job.verifySave=null;
       progress?.remove();
-      await editSourceLine(ctx,record.url,guard);
-      await saveCurrent(ctx,guard,record.url);
-      if (checks.applied(ctx.key,record.id,result)) showOutcome(ctx.key,{key:'Updated this build from {title}.',values:{title:result.title}},false);
+      const importedEpoch = liveModel(ctx.game)?.docEpoch;
+      const sameImport = ()=>{
+        guard();
+        if (liveModel(ctx.game)?.docEpoch !== importedEpoch) throw new Error(changedBuild);
+      };
+      if (!undo) await editSourceLine(ctx,record.url,sameImport);
+      const revision = liveModel(ctx.game)?.rev;
+      await waitFor(sameImport,()=>{
+        const live=liveModel(ctx.game), stored=storedModel(ctx);
+        if (live?.rev !== revision) throw new Error(changedBuild);
+        return guideModelReady(live,stored,storedNotes(stored));
+      },'The open build has not finished loading.');
+      const current = context(), loaded = model(ctx);
+      if (!loaded || typeof loaded.notes !== 'string' ||
+          readGuideNotes(loaded.notes,acceptsUrl(ctx.game)).url !== record.url) throw new Error(changedBuild);
+      // Save, then load updates the original library entry while the newly
+      // imported guide is still a draft. Keep that save, including local edits.
+      let latest = original;
+      if (job.saveEdits) {
+        latest = await guideSavedCode(win,current,storedModel(current));
+        if (!latest) throw new Error(noBackup);
+      } else if (!sameGuideSave(current,ctx)) throw new Error(changedBuild);
+      if (current.scope === 'local' && await guideDeviceRow(win,current) !== latest) throw new Error(changedBuild);
+      if (current.scope === 'cloud' && !job.saveEdits && await guideCloudRow(win,current) !== latest)
+        throw new Error(changedBuild);
+      sameImport();
+      pending = {...pending,start:codeSource(latest),stamp:loaded.stamp};
+      if (!undo) pending.code=latest;
+      await changePending(ctx.key,record,job.token,s=>({...s,pending}));
+      sameImport();
+      if (!sameGuideSave(context(),current) || model(ctx)?.stamp !== loaded.stamp ||
+          liveModel(ctx.game)?.rev !== revision)
+        throw new Error(changedBuild);
+      saving = true;
+      await saveCurrent(ctx,sameImport,record.url);
+      sameImport();
+      const saved = context();
+      const code = await guideSavedCode(win,saved,storedModel(saved));
+      sameImport();
+      if (!code || !sameGuideSave(saved,context()) || !cleanBuild(saved)) throw new Error(interrupted);
+      const after = codeSource(code);
+      await commitHistory(ctx.key,record,pending,after);
+      if (operation === job && context().key === ctx.key)
+        showOutcome(ctx.key,undo ? 'Restored the previous build.' :
+          {key:'Updated this build from {title}.',values:{title:result.title}},false,undo ? null : after);
     } catch (error) {
+      if (pending && !saving)
+        await changePending(ctx.key,record,job.token,({pending,...rest})=>rest).catch(()=>{});
       if (operation === job) {
         if (shown(openedSheet)) test('observatory-close',openedSheet)?.click();
-        showOutcome(ctx.key,i18n.diagnostic('Guide update failed',error.message),!job.canceled);
       }
+      throw error;
     } finally {
       progress?.remove();
-      if (operation === job) operation = null;
-      render();
     }
   }
   return {settings:buildSettings, mount, receive:checks.receive, importReceipt, imported};

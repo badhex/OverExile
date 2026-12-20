@@ -265,8 +265,15 @@ def check_panel_opacity():
         }})()""")
         alpha=ImageStat.Stat(image.crop(tuple(area)).getchannel("A")).median[0]
         assert abs(alpha-round(255*percent/100))<=2,(selector,percent,alpha)
-    assert evaluate("window.__overexile.resetOpacity();true")
     select('[role="tab"][aria-controls="tabpanel-tree"]', "game")
+    click("Planning")
+    wait_snapshot("planner", tree=True, timeout=8, matches=lambda s:
+                  {45,64}.issubset(p['percent'] for p in s.get('panel_opacities',[])))
+    require_center("planner-global-90", screenshot("planner-global-90"), opaque=True)
+    click("Actual allocation")
+    wait_snapshot("game", tree=True, timeout=8)
+    assert evaluate("window.__overexile.resetOpacity();true")
+    wait_snapshot("game", tree=True, timeout=8, matches=lambda s: not s.get("panel_opacities"))
 
 
 def require_compact_sponsorship(snapshot, image):

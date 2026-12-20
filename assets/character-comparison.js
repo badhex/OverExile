@@ -54,7 +54,8 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   let present = false, route = false, timer, started = false, nextAt = 0, blockedUntil = Number(read('blocked',0)) || 0;
   let fetchJob = null, compareJob = null, requestedSkill = '', profile = null, metrics = null;
   let linkChanged = false;
-  let section, toggle, interval, refreshButton, link, status, message = '';
+  let roster = null, choice = null;
+  let section, toggle, picker, interval, refreshButton, link, status, message = '';
   const elements = new Set(), comparisonCache = new Map(), toggleIcons = new WeakMap();
   let calculator, presentation, loadingPresentation, lastRows, rowsById, rowsByStat;
   const headlines=new WeakMap();
@@ -96,15 +97,37 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     if (profile?.identity === value?.identity && profile?.code === value?.code && profile?.base?.weapon===value?.base?.weapon) {profile=value;return;}
     dropComparison(); profile=value;
   }
+  const sameCharacter = (a,b) => a?.account===b?.account && a?.name===b?.name && a?.id===b?.id;
+  function showRoster() {
+    if (!picker) return;
+    const automatic=doc.createElement('option');
+    automatic.value='';bind(automatic,'textContent','Automatic (last played)');
+    picker.replaceChildren(automatic);
+    for (const who of roster?.characters || []) {
+      const option=doc.createElement('option');
+      option.value=option.textContent=who.name;picker.append(option);
+    }
+    picker.value=choice?.character.name || '';
+    picker.hidden=!roster?.characters.length || (roster.characters.length===1 && !!roster.active);
+  }
+  function setRoster(next) {
+    // A manual choice bridges a delayed last-played flag. Resume following the
+    // account on its next switch, and never carry a choice into another account.
+    if (choice && (!next?.characters.some(c=>sameCharacter(c,choice.character)) ||
+        (next.active && !sameCharacter(next.active,choice.lastPlayed)))) choice=null;
+    roster=next;
+    showRoster();
+  }
   function schedule() {
     win.clearTimeout(timer);
     if (!active() || fetchJob) return;
     const remaining = Math.max(0, Math.max(nextAt,blockedUntil) - win.Date.now());
     // Browser timers take a signed 32-bit delay. Wake long intervals in parts.
-    timer = remaining > 2147483647 ? win.setTimeout(schedule,2147483647) : win.setTimeout(() => void refresh(false),remaining);
+    timer = remaining > 2147483647 ? win.setTimeout(schedule,2147483647) : win.setTimeout(() => void refresh('timer'),remaining);
   }
   function cancel() {
     win.clearTimeout(timer); fetchJob?.abort(); fetchJob=null;
+    setRoster(null);
     dropComparison(); profile=null; started=false; message='';linkChanged=false;
   }
   function reconcile() {
@@ -118,24 +141,30 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     setFlag(interval,'disabled',!enabled);
     if (doc.activeElement !== interval && interval.value!==String(minutes)) interval.value=String(minutes);
     setFlag(refreshButton,'disabled',!enabled || !present || !!fetchJob || win.Date.now()<blockedUntil);
+    setFlag(picker,'disabled',refreshButton.disabled);
     setFlag(link,'hidden',message !== 'link' || !enabled);
     const label=!enabled ? '' : !present ? t('Waiting for PoE2.') : fetchJob ? t('Refreshing character…') :
       messages[message] ? t(messages[message],{time:time(blockedUntil)}) :
       profile ? t('{name} · refreshed at {time}',{name:profile.name,time:time(profile.fetched)}) : '';
     setText(status,label);
   }
-  async function refresh(manual) {
+  async function refresh(reason) {
     if (!active() || fetchJob || win.Date.now()<blockedUntil) return;
     const controller=new win.AbortController(), signal=controller.signal;
-    const relinked = linkChanged;
+    const manual = reason !== 'timer' || linkChanged;
     linkChanged = false;
     fetchJob=controller; win.clearTimeout(timer); message='';syncSettings();
     const deadline=win.setTimeout(() => controller.abort(),105000);
     try {
       const last = profile || read('last',null);
       const due = !last || win.Date.now() >= last.fetched + minutes * 60000;
-      const who = await api.roster(win,signal,manual || due || relinked);
-      signal.throwIfAborted();
+      if (reason !== 'choice') {
+        const nextRoster=await api.roster(win,signal,manual || due);
+        signal.throwIfAborted();
+        setRoster(nextRoster);
+      }
+      const who = choice?.character || roster?.active;
+      if (!who) throw api.failure('noCharacter');
       // Use the roster identity only. Neither the loaded guide nor its class or
       // selected build name participates in reference selection.
       const accountKey=JSON.stringify([who.account,who.name]);
@@ -147,7 +176,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
           nextAt=cached.fetched+minutes*60000;return;
         }
       } else useProfile(null);
-      const c=await api.character(win,who,signal);
+      const c=await api.character(win,who,signal,!!choice);
       const next=await api.snapshot(win,getEngine(),who,c,signal);
       signal.throwIfAborted();
       next.identity=fingerprint(next.whoKey); delete next.whoKey;
@@ -161,6 +190,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
       if (fetchJob !== controller) return;
       message=Object.hasOwn(messages,error?.code) ? error.code : error?.name==='QuotaExceededError' ? 'storage' : 'fetch';
       if (message==='link' || message==='noCharacter') useProfile(null);
+      if (message==='link') setRoster(null);
       if (message==='limit') {
         blockedUntil=win.Date.now()+Math.max(60000,error.wait || 60000);
         try {write('blocked',blockedUntil);} catch {}
@@ -170,7 +200,6 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
       win.clearTimeout(deadline);
       if (fetchJob===controller) {
         fetchJob=null;
-        if (linkChanged) nextAt=0;
         syncSettings();render();schedule();
       }
     }
@@ -187,6 +216,15 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
       enabled=!enabled;write('enabled',enabled);
       reconcile();syncSettings();render();
     };
+    picker=doc.createElement('select');picker.dataset.overexileCharacterChoice='';
+    bind(picker,'aria-label','Current character');
+    picker.onchange=()=>{
+      if (!active() || picker.disabled || !roster) return;
+      const character=roster.characters.find(c=>c.name===picker.value);
+      choice=character ? {character,lastPlayed:roster.active} : null;
+      void refresh('choice');
+    };
+    showRoster();
     const label=doc.createElement('label');label.append(i18n.node('Check every (minutes)'));
     interval=doc.createElement('input');interval.type='number';interval.min='1';interval.step='1';label.append(interval);
     interval.onchange=() => {
@@ -196,11 +234,11 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
       nextAt=(profile?.fetched || win.Date.now())+minutes*60000;schedule();
     };
     refreshButton=doc.createElement('button');refreshButton.type='button';refreshButton.dataset.overexileCharacterRefresh='';
-    bind(refreshButton,'textContent','Refresh now');refreshButton.onclick=() => void refresh(true);
+    bind(refreshButton,'textContent','Refresh now');refreshButton.onclick=() => void refresh('button');
     link=doc.createElement('a');link.setAttribute('href','/api/auth/poe/start?returnTo='+encodeURIComponent(win.location.pathname));
     bind(link,'textContent','Connect Path of Exile');
     status=doc.createElement('p');status.setAttribute('role','status');
-    section.append(heading,toggle,label,refreshButton,status,link);syncSettings();return section;
+    section.append(heading,toggle,picker,label,refreshButton,status,link);syncSettings();return section;
   }
 
   function getMetrics(sel) {
@@ -362,7 +400,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   }
   win.addEventListener('se:poe-link-claimed',() => {
     if (!active()) return;
-    linkChanged=true; nextAt=0; schedule();
+    cancel();linkChanged=true;reconcile();syncSettings();
   });
   win.addEventListener('pagehide',()=>{cancel();calculator?.close();calculator=null;});
   return {settings,mount,setPresence(value){present=value===true;mount();}};

@@ -54,9 +54,11 @@ Run the core, desktop, and browser-companion tests:
 source scripts/env.sh # Linux local dev dependencies, if used
 cargo test
 cargo test --no-default-features --lib
-node --test tests/bridge.test.cjs tests/browser-import.test.cjs
+node --test tests/bridge.test.cjs tests/browser-import.test.cjs tests/guide-history.test.cjs
 python3 scripts/test-release.py
 ```
+
+The guide history tests cover publisher summaries, saved build identity and recovery after an interrupted write. The native `--guide-updates` test also uses a disposable Solved Exile profile to exercise preview, update, Undo, reload and relinking. The publisher replies are fixtures. No signed-in account is required.
 
 For the Linux native helper:
 
@@ -93,7 +95,7 @@ native/kde-overlay/test_clipboard_focus.sh --authentication-return
 
 The virtual-compositor tests require KWin, Spectacle, Xvfb, and the Qt runtime. They use disposable profiles, not the user's live build. The real-site test requires network access. Pixel-quality tests accept scale factors `1`, `1.25`, and `2`.
 
-To test panel opacity in WebKit, run `GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py --panel-opacity-only`. It samples both side panels over a colored background. The KDE `--real-site` test reopens **Settings → OverExile** to change opacity and measures the left panel at 0%, 50%, and 100% in both Config and Game tree.
+To test panel opacity in WebKit, run `GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py --panel-opacity-only`. It samples both side panels over a colored background and checks that the passive tree stays opaque after switching to Planner at 80% global opacity. The KDE `--real-site` test measures the left panel at 0%, 50%, and 100% in Config and Game tree, then checks the Planner tree at 90% global opacity.
 
 The fullscreen focus tests start a separate KWin/XWayland session with synthetic game and desktop panel windows. The clipboard focus test requires `wl-copy` and `wl-paste` from `wl-clipboard`. It uses private Xvfb and KWin with disposable text fixtures.
 

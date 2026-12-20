@@ -73,18 +73,22 @@ const characterProfiles = (() => {
 
   async function roster(win, signal, fresh) {
     const reply = await request(win, '/api/poe/me/characters?realm=poe2' + (fresh ? '&refresh=1' : ''), signal);
-    const marked = Array.isArray(reply.characters) ? reply.characters.filter(c => c && !c.deleted && !c.expired &&
-      (!c.realm || c.realm === 'poe2') && (c.current === true || c.lastActive === true)) : [];
-    if (!text(reply.accountName) || marked.length !== 1 || !text(marked[0].name)) throw failure('noCharacter');
-    return {account:reply.accountName, name:marked[0].name, id:marked[0].id || null};
+    if (!text(reply.accountName) || !Array.isArray(reply.characters)) throw failure('noCharacter');
+    const rows = reply.characters.filter(c => c && text(c.name) && !c.deleted && !c.expired &&
+      (!c.realm || c.realm === 'poe2'));
+    const current = rows.filter(c => c.current === true);
+    const marked = current.length ? current : rows.filter(c => c.current !== false && c.lastActive === true);
+    const identity = c => ({account:reply.accountName, name:c.name, id:c.id || null});
+    return {active:marked.length === 1 ? identity(marked[0]) : null, characters:rows.map(identity)};
   }
 
-  async function character(win, who, signal) {
+  async function character(win, who, signal, selected = false) {
     const reply = await request(win, '/api/poe/me/character?realm=poe2&name=' + encodeURIComponent(who.name), signal);
     const c = reply.character;
     if (!c || c.name !== who.name || (who.id && c.id && c.id !== who.id) ||
         (reply.accountName && reply.accountName !== who.account) || (c.realm && c.realm !== 'poe2') ||
-        c.deleted || c.expired || c.current === false || !Number.isInteger(c.level) || !c.passives) throw failure('noCharacter');
+        c.deleted || c.expired || (!selected && c.current === false) ||
+        !Number.isInteger(c.level) || !c.passives) throw failure('noCharacter');
     // GGG omits empty collections. The planner importer expects arrays and
     // dictionaries even for a new character with no jewels, gear or passives.
     const normalizedItem = item => {

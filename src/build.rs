@@ -1681,13 +1681,15 @@ fn planned_passives<'a>(
             node.ascendancy.is_none() || set == 0,
             "Ascendancy passive cannot belong to a weapon set"
         );
-        // Preserve explicitly selected variant identities. When the site
-        // instead reports a base slot, authoritative planned context
-        // identifies its effective replacement, not the game's unknown one.
+        // On the 1.0 main tree, the in-game planner follows the placed
+        // node (e.g. attack_speed25). A class skill such as monk_class_start19
+        // changes its stats but has no position of its own. Alternate
+        // ascendancies and legacy guides still use their specific skill IDs.
         let passive_id = graph
             .overrides
             .get(id)
             .or_else(|| replacements.get(&node.id).map(|(_, r)| *r))
+            .filter(|r| graph.tree_version != POE2_1_0_TREE_VERSION || r.ascendancy.is_some())
             .map(|r| r.passive_id.as_str())
             .unwrap_or_else(|| node.passive_id.as_ref().unwrap());
         entries.push((node.id, passive_id, set));
@@ -3111,6 +3113,30 @@ mod tests {
     }
 
     #[test]
+    fn native_guide_uses_1_0_tree_positions_for_class_starts_only() {
+        let graph =
+            TreeGraph::from_poe2_json(&override_graph_json(), POE2_1_0_TREE_VERSION).unwrap();
+        let mut plan = selection();
+        plan.tree_version = POE2_1_0_TREE_VERSION;
+        plan.ascendancy = Some("Alternate Titan".into());
+        // The planner may supply the ordinary node or its class skill.
+        for id in [10, 110] {
+            plan.nodes[1] = id;
+            plan.weapon_sets[0].id = id;
+            let guide = native_guide(&plan, &graph).unwrap();
+            assert_eq!(guide["ascendancy"], "Warrior1b");
+            assert_eq!(
+                guide["passives"],
+                json!([
+                    {"id":"strength89","weapon_set":1},
+                    {"id":"alternate_titan130","weapon_set":0},
+                    {"id":"melee17","weapon_set":2}
+                ])
+            );
+        }
+    }
+
+    #[test]
     fn guide_preserves_class_replacement_ids_and_does_not_duplicate_spatial_slots() {
         let graph = TreeGraph::from_json(&override_graph_json()).unwrap();
         let mut plan = selection();
@@ -3302,6 +3328,30 @@ mod tests {
             native_guide(&plan, &graph).is_ok(),
             "a shared anchor may include the replacement's class"
         );
+    }
+
+    #[test]
+    #[ignore = "requires OVEREXILE_POE2_100_GRAPH pointing at the official 1.0 export"]
+    fn acolyte_native_guide_keeps_the_path_from_monk_to_the_first_attribute() {
+        let data = fs::read_to_string(std::env::var("OVEREXILE_POE2_100_GRAPH").unwrap()).unwrap();
+        let graph = TreeGraph::from_pinned_json(&data).unwrap();
+        let plan: BuildSelection = serde_json::from_value(json!({
+            "id":"acolyte","name":"1-14","tree_version":100,"ascendancy":"Acolyte of Chayula",
+            "nodes":[74,44683,10364,42857,7576,33866,49220,14725,34233,32545,61196]
+        }))
+        .unwrap();
+        let guide = native_guide(&plan, &graph).unwrap();
+        assert_eq!(guide["ascendancy"], "Monk3");
+        let path = &plan.nodes[1..];
+        let passives = guide["passives"].as_array().unwrap();
+        assert_eq!(passives.len(), path.len() - 1);
+        for (step, passive) in path.windows(2).zip(passives) {
+            assert!(graph.nodes[&step[0]].neighbors.contains(&step[1]));
+            assert_eq!(
+                passive["id"],
+                graph.nodes[&step[1]].passive_id.as_deref().unwrap()
+            );
+        }
     }
 
     #[test]
