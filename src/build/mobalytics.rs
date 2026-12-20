@@ -5,6 +5,7 @@ pub(crate) use catalogue::unique_base;
 mod items;
 mod notes;
 pub(crate) mod sets;
+mod tree_ids;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{
     engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
@@ -61,7 +62,8 @@ fragment Guide on Poe2UserGeneratedDocument {
     data {name pobCode lootFilter buildVariants {values {
         id passiveTree {
             mainTree {selectedSlugs priorityList {slug name description}} ascendancyTree {selectedSlugs priorityList {slug name description}}
-            set1Tree {selectedSlugs} set2Tree {selectedSlugs} attributeNodes {attribute nodeSlug}
+            set1Tree {selectedSlugs} set2Tree {selectedSlugs} set3Tree {selectedSlugs}
+            attributeNodes {attribute nodeSlug}
             jewels {jewelSlug nodeSlug prefixSlugs suffixSlugs}
         }
         atlasTree {mainTree {selectedSlugs} breachTree {selectedSlugs} expeditionTree {selectedSlugs}
@@ -69,8 +71,16 @@ fragment Guide on Poe2UserGeneratedDocument {
         skillGems {gems {activeSkill {name gemSlug level} weaponSet grantedByWeaponSet subSkills {gemSlug gemType parentActiveSkillGemSlug}}
             priorityGems {gemSlug name description parentActiveSkillGemSlug}}
         equipment {
-            mainHand {set1 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}} set2 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}}}
-            offHand {set1 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}} set2 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}}}
+            mainHand {
+                set1 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}}
+                set2 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}}
+                set3 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}}
+            }
+            offHand {
+                set1 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}}
+                set2 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}}
+                set3 {commonItem {...Item} runes {slug} providedSkill {name gemSlug}}
+            }
             helmet {commonItem {...Item} runes {slug}} body {commonItem {...Item} runes {slug}} gloves {commonItem {...Item} runes {slug}}
             boots {commonItem {...Item} runes {slug}} amulet {commonItem {...Item} anointment {slug}} belt {commonItem {...Item}}
             leftRing {commonItem {...Item}} rightRing {commonItem {...Item}} extraRing {commonItem {...Item}}
@@ -745,28 +755,64 @@ pub(crate) fn read_stage(
                 b.split('.').next()?.parse::<u16>().ok()?,
             ))
         });
-    let (build_attributes, spec_class) =
-        class_attributes(class_tag, tag(doc, "ascendancy"), version)?;
     let tree = &row["passiveTree"];
     let shared = tree_nodes(tree, "mainTree")?;
     let ascendancy = tree_nodes(tree, "ascendancyTree")?;
-    let set1 = tree_nodes(tree, "set1Tree")?;
-    let set2 = tree_nodes(tree, "set2Tree")?;
-    let all: BTreeSet<u32> = [&shared, &ascendancy, &set1, &set2]
-        .into_iter()
+    let sets = [
+        tree_nodes(tree, "set1Tree")?,
+        tree_nodes(tree, "set2Tree")?,
+        tree_nodes(tree, "set3Tree")?,
+    ];
+    let all: BTreeSet<u32> = sets
+        .iter()
+        .chain([&shared, &ascendancy])
         .flatten()
         .copied()
         .collect();
+    // The patch tag covers the entire article, including archived loadouts.
+    // Use the legacy layout only with positive evidence and no 1.0-only nodes.
+    // The PoB class index also depends on the layout.
+    let version = if version == Some((1, 0))
+        && (all
+            .iter()
+            .any(|n| tree_ids::ONLY_0_5.binary_search(n).is_ok())
+            || text(&doc["data"]["name"]).is_some_and(|s| s.starts_with("[0.5.5]")))
+        && !all
+            .iter()
+            .any(|n| tree_ids::ONLY_1_0.binary_search(n).is_ok())
+    {
+        Some((0, 5))
+    } else {
+        version
+    };
+    let (build_attributes, spec_class) =
+        class_attributes(class_tag, tag(doc, "ascendancy"), version)?;
     let mut xml = format!(" {spec_class} nodes=\"{}\"", ids(&all));
     if let Some((major, minor)) = version {
         write!(xml, " treeVersion=\"{major}_{minor}\"")?;
     }
+    // Mobalytics publishes the Lessons in War branches without the
+    // corresponding choice. The 1.0 tree's unlockConstraint identifies
+    // the style unambiguously when only one branch has been selected.
+    if version == Some((1, 0)) && ascendancy.contains(&635) {
+        let mut styles = [
+            (19007, [52449, 15479, 29066, 15234]),
+            (19993, [40578, 26959, 54987, 38214]),
+            (20051, [2349, 5252, 9029, 62321]),
+        ]
+        .into_iter()
+        .filter(|(_, nodes)| nodes.iter().any(|n| ascendancy.contains(n)));
+        if let (Some((effect, _)), None) = (styles.next(), styles.next()) {
+            write!(xml, " masteryEffects=\"{{635,{effect}}}\"")?;
+        }
+    }
     xml.push('>');
-    for (index, (this, other)) in [(&set1, &set2), (&set2, &set1)].into_iter().enumerate() {
+    for (index, this) in sets.iter().enumerate() {
         // Shared allocation is represented by membership in Spec.nodes alone.
         let only: BTreeSet<_> = this
-            .difference(other)
+            .iter()
             .filter(|node| !shared.contains(node) && !ascendancy.contains(node))
+            .filter(|node| sets.iter().filter(|set| set.contains(node)).count() == 1)
             .copied()
             .collect();
         if !only.is_empty() {
@@ -854,8 +900,9 @@ fn append_skills(xml: &mut String, skills: &Value, notes: &mut String) -> Result
         let set = text(&group["weaponSet"])
             .or_else(|| text(&group["grantedByWeaponSet"]))
             .unwrap_or_default();
-        write!(xml, "<Skill enabled=\"true\" mainActiveSkill=\"1\" set1=\"{}\" set2=\"{}\" label=\"{}\"><Gem enabled=\"true\" nameSpec=\"{}\"",
-            !matches!(set, "set2" | "2"), !matches!(set, "set1" | "1"), escape(&name), escape(&name))?;
+        let set = set.strip_prefix("set").unwrap_or(set).parse().unwrap_or(0);
+        write!(xml, "<Skill enabled=\"true\" mainActiveSkill=\"1\" {} label=\"{}\"><Gem enabled=\"true\" nameSpec=\"{}\"",
+            sets::skill_weapon_set(set), escape(&name), escape(&name))?;
         if let Some(level) = active["level"].as_u64().filter(|n| (1..=100).contains(n)) {
             write!(xml, " level=\"{level}\"")?;
         }
@@ -919,6 +966,8 @@ const SLOTS: &[(&str, &str)] = &[
     ("/offHand/set1", "Weapon 2"),
     ("/mainHand/set2", "Weapon 1 Swap"),
     ("/offHand/set2", "Weapon 2 Swap"),
+    ("/mainHand/set3", "Weapon 1 Set 3"),
+    ("/offHand/set3", "Weapon 2 Set 3"),
     ("/helmet", "Helmet"),
     ("/body", "Body Armour"),
     ("/gloves", "Gloves"),
@@ -1113,6 +1162,119 @@ mod tests {
         assert_eq!(build.matches("<Item id=").count(), 3);
         assert!(valid_pob(&guide.variants[1].code).is_some());
         assert!(!xml(&guide.variants[0].code).contains("Attuned Wand"));
+    }
+
+    #[test]
+    fn third_weapon_tree_includes_exclusive_nodes_and_keeps_shared_nodes_shared() {
+        let mut response = published();
+        let doc = document(&mut response);
+        doc["tags"]["data"] = json!([{"groupSlug":"class","name":"Duelist"},
+            {"groupSlug":"ascendancy","name":"Master at Arms"},{"groupSlug":"patch","name":"1.0 CoW"}]);
+        let variant = &mut doc["data"]["buildVariants"]["values"][0];
+        variant["equipment"]["offHand"]["set3"] = json!({"commonItem":{"name":"Sickle Sword"}});
+        variant["skillGems"]["gems"][0]["weaponSet"] = json!("set3");
+        variant["passiveTree"] = json!({
+            "mainTree":{"selectedSlugs":["node-1"]},
+            "set1Tree":{"selectedSlugs":["node-2","node-3"]},
+            "set2Tree":{"selectedSlugs":["node-4"]},
+            "set3Tree":{"selectedSlugs":["node-1","node-3","node-5"]}
+        });
+        let link = Link::parse(GUIDE).unwrap();
+        let guide = convert(&link, &response, None).unwrap();
+        let body = xml(&guide.variants[1].code);
+        assert!(body.contains(r#"nodes="1,2,3,4,5""#));
+        assert!(body.contains(r#"<WeaponSet1 nodes="2"/>"#));
+        assert!(body.contains(r#"<WeaponSet2 nodes="4"/>"#));
+        assert!(body.contains(r#"<WeaponSet3 nodes="5"/>"#));
+        assert!(body.contains(r#"set1="false" set2="false" set3="true""#));
+        assert!(body.contains(r#"name="Weapon 2 Set 3""#));
+        assert!(link.request()["query"]
+            .as_str()
+            .unwrap()
+            .contains("set3Tree"));
+    }
+
+    #[test]
+    #[ignore = "requires both pinned PoE2 exports"]
+    fn tree_ids_match_pinned_exports() {
+        let ids = |key| {
+            let data = std::fs::read_to_string(std::env::var(key).unwrap()).unwrap();
+            crate::build::TreeGraph::from_pinned_json(&data).unwrap();
+            let tree: Value = serde_json::from_str(&data).unwrap();
+            ["nodes", "skillOverrides"]
+                .into_iter()
+                .flat_map(|field| tree[field].as_object().unwrap().keys())
+                .filter_map(|id| id.parse::<u32>().ok())
+                .collect::<BTreeSet<_>>()
+        };
+        let old = ids("OVEREXILE_VISION_GRAPH");
+        let live = ids("OVEREXILE_POE2_100_GRAPH");
+        assert_eq!(
+            old.difference(&live).copied().collect::<Vec<_>>(),
+            tree_ids::ONLY_0_5
+        );
+        assert_eq!(
+            live.difference(&old).copied().collect::<Vec<_>>(),
+            tree_ids::ONLY_1_0
+        );
+    }
+
+    #[test]
+    fn uses_confirmed_helmet_renames_and_the_planners_life_then_mana_flask_slots() {
+        for (name, slug, expected) in [
+            ("Coral Circlet", "vermeil-circlet", "Vermeil Circlet"),
+            ("Gladiatoral Helm", "cassis-helm", "Cassis Helm"),
+            ("Coral Circlet", "other", "Coral Circlet"),
+        ] {
+            let equipment = json!({
+                "helmet":{"commonItem":{"name":name,"slug":slug}},
+                "flask1":{"commonItem":{"name":"Colossal Mana Flask","itemClassSlug":"manaflask"}},
+                "flask2":{"commonItem":{"name":"Transcendent Life Flask","itemClassSlug":"lifeflask"}}
+            });
+            let items = items::read(&equipment, &mut String::new(), None).unwrap();
+            let item = |slot| &items.iter().find(|(s, _)| *s == slot).unwrap().1;
+            assert!(item("Helmet").contains(expected));
+            assert!(item("Flask 1").contains("Life Flask"));
+            assert!(item("Flask 2").contains("Mana Flask"));
+        }
+    }
+
+    #[test]
+    fn a_current_guide_can_keep_legacy_loadouts_without_downgrading_mixed_trees() {
+        let mut response = published();
+        let doc = document(&mut response);
+        doc["tags"]["data"][2]["name"] = json!("1.0 CoW");
+        let spec = |doc: &Value, nodes: &[u32]| {
+            let row = json!({"passiveTree":{"mainTree":{"selectedSlugs":
+                nodes.iter().map(|n| format!("node-{n}")).collect::<Vec<_>>()}}});
+            read_stage(doc, &row, "stage", "Stage".into(), String::new(), None)
+                .unwrap()
+                .spec
+        };
+        let legacy = spec(doc, &[43155]);
+        assert!(legacy.contains(r#"treeVersion="0_5""#));
+        assert!(legacy.contains(r#"classId="5""#));
+        assert!(spec(doc, &[43155, 20952]).contains(r#"treeVersion="1_0""#));
+        assert!(spec(doc, &[5571]).contains(r#"treeVersion="1_0""#));
+        doc["data"]["name"] = json!("[0.5.5] Plants Oracle");
+        assert!(spec(doc, &[5571]).contains(r#"treeVersion="0_5""#));
+        assert!(spec(doc, &[20952]).contains(r#"treeVersion="1_0""#));
+    }
+
+    #[test]
+    fn lessons_in_war_keeps_the_style_required_by_its_branch() {
+        let mut response = published();
+        let doc = document(&mut response);
+        doc["tags"]["data"] = json!([{"groupSlug":"class","name":"Duelist"},
+            {"groupSlug":"ascendancy","name":"Master at Arms"},{"groupSlug":"patch","name":"1.0 CoW"}]);
+        for (node, effect) in [(52449, 19007), (40578, 19993), (5252, 20051)] {
+            let row = json!({"passiveTree":{"ascendancyTree":{
+                "selectedSlugs":["node-635", format!("node-{node}")]}}});
+            let stage = read_stage(doc, &row, "act", "Act".into(), String::new(), None).unwrap();
+            assert!(stage
+                .spec
+                .contains(&format!(r#"masteryEffects="{{635,{effect}}}""#)));
+        }
     }
 
     #[test]

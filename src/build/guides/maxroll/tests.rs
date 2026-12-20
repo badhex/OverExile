@@ -115,6 +115,31 @@ fn visible_profiles_follow_the_author_selection_and_preserve_the_unequipped_stas
 }
 
 #[test]
+fn master_at_arms_keeps_the_third_weapon_tree() {
+    let game = Catalogue::new(&json!({
+        "characters":{"Duelist":{"name":"Duelist","ascendancies":{"Duelist1":{"name":"Master at Arms"}}}},
+        "items":{"bow":{"name":"Bow"},"gem":{"name":"Parry"}},
+        "translations":[{"name":"global","data":[{"ids":["life"],"English":[]}]}]
+    }).to_string()).unwrap();
+    let planner = Planner {
+        name: "Eviscerate".into(),
+        data: json!({"items":{"1":{"base":"bow","rarity":"normal"}},
+            "profiles":[{"name":"Sand","class":"Duelist","ascendancy":"Duelist1","version":405,
+            "equipment":{"variants":[{"items":{"Weapon3":1}}]},
+            "skills":{"steps":[{"skills":[{"weaponSet":3,"gems":[{"id":"gem"}]}]}]},
+            "passives":{"variants":[{"history":[50042,{"id":49122,"set":3},{"id":17999,"set":3}]}]}}]}).to_string(),
+    };
+    let result = profile::stages(&planner, &game, None, None).unwrap();
+    assert!(result.stages[0]
+        .spec
+        .contains(r#"<WeaponSet3 nodes="17999,49122"/>"#));
+    assert!(result.stages[0]
+        .skill_groups
+        .contains(r#"set1="false" set2="false" set3="true""#));
+    assert_eq!(result.stages[0].items[0].0, "Weapon 1 Set 3");
+}
+
+#[test]
 fn later_tree_history_edits_reassign_and_remove_nodes_in_published_order() {
     let nodes =
         profile::allocation(&json!([8,{"id":8,"set":2},{"add":[{"id":4,"set":1},9],"remove":[4]}]));

@@ -2,6 +2,15 @@
 //! Solved Exile matches their titles and restores the four active set selectors together.
 use super::*;
 
+pub(crate) fn skill_weapon_set(set: u32) -> &'static str {
+    match set {
+        1 => r#"set1="true" set2="false""#,
+        2 => r#"set1="false" set2="true""#,
+        3 => r#"set1="false" set2="false" set3="true""#,
+        _ => r#"set1="true" set2="true""#,
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Stage {
     pub id: String,

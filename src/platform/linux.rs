@@ -118,17 +118,17 @@ impl Capture {
         })
     }
 
-    fn property_words(&self, window: XWindow, property: Atom, kind: impl Into<Atom>) -> Vec<u32> {
-        let Ok(cookie) = self
+    fn property_words(
+        &self,
+        window: XWindow,
+        property: Atom,
+        kind: impl Into<Atom>,
+    ) -> Result<Vec<u32>> {
+        let reply = self
             .connection
-            .get_property(false, window, property, kind, 0, 8192)
-        else {
-            return Vec::new();
-        };
-        let Ok(reply) = cookie.reply() else {
-            return Vec::new();
-        };
-        reply.value32().map(|v| v.collect()).unwrap_or_default()
+            .get_property(false, window, property, kind, 0, 8192)?
+            .reply()?;
+        Ok(reply.value32().map(|v| v.collect()).unwrap_or_default())
     }
 
     fn window_title(&self, window: XWindow) -> String {
@@ -153,8 +153,10 @@ impl Capture {
     }
 
     pub fn target(&self) -> Result<Option<GameTarget>> {
+        // A missing root property is normal. Propagate failed reads so the
+        // target monitor replaces a dead connection after XWayland restarts.
         let focused = self
-            .property_words(self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW)
+            .property_words(self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW)?
             .first()
             .copied()
             .unwrap_or_default();
@@ -162,17 +164,17 @@ impl Capture {
             self.root,
             self.atoms._NET_CLIENT_LIST_STACKING,
             AtomEnum::WINDOW,
-        );
+        )?;
         if candidates.is_empty() {
             candidates =
-                self.property_words(self.root, self.atoms._NET_CLIENT_LIST, AtomEnum::WINDOW);
+                self.property_words(self.root, self.atoms._NET_CLIENT_LIST, AtomEnum::WINDOW)?;
         }
         let desktop = self
             .property_words(
                 self.root,
                 self.atoms._NET_CURRENT_DESKTOP,
                 AtomEnum::CARDINAL,
-            )
+            )?
             .first()
             .copied();
         self.tracker.select(
@@ -192,9 +194,11 @@ impl Capture {
         let Some(game) = Game::from_window_title(&self.window_title(xid)) else {
             return Ok(None);
         };
+        // Individual windows can disappear between enumeration and lookup.
         if let (Some(current), Some(window_desktop)) = (
             desktop,
             self.property_words(xid, self.atoms._NET_WM_DESKTOP, AtomEnum::CARDINAL)
+                .unwrap_or_default()
                 .first()
                 .copied(),
         ) {
@@ -208,6 +212,7 @@ impl Capture {
         if attr.map_state != MapState::VIEWABLE
             || self
                 .property_words(xid, self.atoms._NET_WM_STATE, AtomEnum::ATOM)
+                .unwrap_or_default()
                 .contains(&self.atoms._NET_WM_STATE_HIDDEN)
         {
             return Ok(None);
@@ -951,6 +956,17 @@ mod tests {
             Some((Game::Poe2, two.into(), true, 1920, 1080))
         );
         assert_eq!(resumed.target()?.unwrap().id, u64::from(two));
+        // Simulate XWayland going away on the monitor's connection only.
+        // The controller retries on an error, but keeps an idle connection.
+        use std::os::{fd::AsFd, unix::net::UnixStream};
+        let socket = resumed.connection.stream().as_fd().try_clone_to_owned()?;
+        UnixStream::from(socket).shutdown(std::net::Shutdown::Both)?;
+        assert!(
+            resumed.target().is_err(),
+            "disconnected monitor looked idle"
+        );
+        let reconnected = Capture::following(Some(previous))?;
+        assert_eq!(reconnected.target()?.unwrap().id, u64::from(two));
         assert_eq!(
             observe(browser)?,
             Some((Game::Poe2, two.into(), false, 1920, 1080))

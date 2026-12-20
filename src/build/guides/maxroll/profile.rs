@@ -1,5 +1,7 @@
 use super::{escape, label, list, notes, Catalogue, Planner, Stage, MAX_STAGES};
-use crate::build::mobalytics::{append_attribute_overrides, class_attributes};
+use crate::build::mobalytics::{
+    append_attribute_overrides, class_attributes, sets::skill_weapon_set,
+};
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,7 +192,7 @@ pub(super) fn allocation(history: &Value) -> BTreeMap<u32, u8> {
             return;
         }
         if let Some(id) = number(v).or_else(|| number(&v["id"])) {
-            let set = number(&v["set"]).filter(|&n| n == 1 || n == 2).unwrap_or(0) as u8;
+            let set = number(&v["set"]).filter(|&n| n <= 3).unwrap_or(0) as u8;
             nodes.insert(id, set);
         } else {
             if let Some(added) = v.get("add") {
@@ -255,7 +257,7 @@ fn stage(
         write!(spec, " treeVersion=\"{major}_{minor}\"")?;
     }
     spec.push('>');
-    for set in [1, 2] {
+    for set in [1, 2, 3] {
         let nodes = ids(nodes
             .iter()
             .filter_map(|(&id, v)| (*v == set).then_some(id)));
@@ -324,9 +326,11 @@ fn stage(
             gems.push_str("/>");
         }
         if let Some(name) = group_name {
+            let set = number(&group["weaponSet"]).unwrap_or(0);
             write!(
                 skill_groups,
-                "<Skill enabled=\"true\" mainActiveSkill=\"1\" label=\"{}\">{gems}</Skill>",
+                "<Skill enabled=\"true\" mainActiveSkill=\"1\" {} label=\"{}\">{gems}</Skill>",
+                skill_weapon_set(set),
                 escape(name)
             )?;
         }
@@ -354,6 +358,8 @@ const SLOTS: &[(&str, &str)] = &[
     ("Offhand", "Weapon 2"),
     ("Weapon2", "Weapon 1 Swap"),
     ("Offhand2", "Weapon 2 Swap"),
+    ("Weapon3", "Weapon 1 Set 3"),
+    ("Offhand3", "Weapon 2 Set 3"),
     ("Helm", "Helmet"),
     ("BodyArmour", "Body Armour"),
     ("Gloves", "Gloves"),

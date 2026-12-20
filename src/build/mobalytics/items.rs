@@ -102,13 +102,28 @@ pub(super) fn read(
     bases: Option<&UniqueBases>,
 ) -> Result<Vec<(&'static str, String)>> {
     let mut items = Vec::new();
+    // A publisher can order the flask widgets either way. PoB has fixed
+    // slots for life (1) and mana (2), so a reversed pair loses both.
+    let reversed_flasks = equipment["flask1"]["commonItem"]["itemClassSlug"] == "manaflask"
+        && equipment["flask2"]["commonItem"]["itemClassSlug"] == "lifeflask";
     for &(path, slot_name) in SLOTS {
+        let path = match (reversed_flasks, path) {
+            (true, "/flask1") => "/flask2",
+            (true, "/flask2") => "/flask1",
+            _ => path,
+        };
         let Some(slot) = equipment.pointer(path) else {
             continue;
         };
         let item = &slot["commonItem"];
         let Some(name) = title(&item["name"]) else {
             continue;
+        };
+        // Older guides can keep the previous base name alongside its current slug.
+        let name = match (name, text(&item["slug"])) {
+            ("Coral Circlet", Some("vermeil-circlet")) => "Vermeil Circlet",
+            ("Gladiatoral Helm", Some("cassis-helm")) => "Cassis Helm",
+            _ => name,
         };
         let descriptions = |field: &str| {
             list(&item[field])

@@ -17,7 +17,9 @@ use std::sync::OnceLock;
 use url::Url;
 
 const HOSTS: &[&str] = &["maxroll.gg", "www.maxroll.gg"];
-const CATALOGUE: &str = "https://assets-ng.maxroll.gg/poe2planner/game/data.min.json";
+// Maxroll's bare URL still serves the 404 (0.5) catalogue on some CDN
+// edges. Use a revisioned cache key for the 405 (1.0) items and gems.
+const CATALOGUE: &str = "https://assets-ng.maxroll.gg/poe2planner/game/data.min.json?v=405";
 const MAX_STAGES: usize = 64;
 
 fn selector(css: &str) -> Selector {

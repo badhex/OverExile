@@ -727,10 +727,9 @@
 
     const planned = new Set(nodes);
     const weapons = new Map();
-    // Observed live v5 view rows are [node, weapon-set, attribute-choice].
-    // A value of 0 means shared allocation; current views also use 3
-    // for the combined weapon-set mode. Keep it in the consistency check
-    // but not as an exclusive assignment in the native 1/2 guide format.
+    // Rows are [node, weapon-set, attribute-choice]. Mode 3 is combined
+    // on older trees, but exclusive on a three-set Master at Arms build.
+    const thirdSet=view.tree_version===100 && view.weapon_set_count===3;
     for (const mode of nodeModes) {
       if (!Array.isArray(mode) || mode.length < 2 || !validNode(mode[0]) ||
           ![0, 1, 2, 3].includes(mode[1])) return null;
@@ -743,7 +742,7 @@
       game, id: sourceLinked?active.id:'overexile-current-draft',
       name: name || 'Saved build',
       tree_version: view.tree_version, nodes,
-      weapon_sets: [...weapons].filter(([,set])=>set!==3)
+      weapon_sets: [...weapons].filter(([,set])=>set!==3 || thirdSet)
         .sort(([a], [b]) => a - b).map(([id, set]) => ({id, set})),
       // Keep the legacy linked-build fields and their original bound;
       // the snapshot also carries the independently bounded live search.
