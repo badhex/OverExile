@@ -2152,6 +2152,21 @@ def panel_pixels(left, right):
 def require_marker_opacity(state, percent):
     assert abs(float(state["markerOpacity"])*100-percent)<.01 and state["s"]["projection_opacity"]==percent
 
+def opaque_planner_tree(state):
+    assert state["mode"]=="planner" and state["canvasVisibility"]=="visible"
+    w,h=state["s"]["viewport"]
+    pixel=Gdk.pixbuf_get_from_window(view.get_window(),w//2,h//2,1,1).get_pixels()[:3]
+    assert tuple(pixel)==(202,43,146), ("Planner tree blended with game",tuple(pixel))
+
+def native_planner_opacity(state):
+    assert state["mode"]=="planner" and state["s"]["tree"]
+    fades=state["s"].get("panel_opacities",[])
+    w,h=state["s"]["viewport"]
+    assert not covers(fades,w//2,h//2), fades
+    x,y,width,height=state["leftHudRect"]
+    assert not covers(fades,x+width/2,y+height/2), "Tree controls punched a hole in Planner"
+    assert covers([r for r in fades if r["percent"]==30],30,h//2), fades
+
 panel_opacity_checks = [
     ("open the overlay settings from Config", "document.querySelector('#tab-config').click();"+OPEN_SETTINGS,
      lambda s: assert_tab(s,"config")),
@@ -2172,6 +2187,25 @@ panel_opacity_checks = [
      """ + CLOSE_SETTINGS, panel_pixels((15,111,145),(6,138,182))),
     ("the global opacity reaches the projected tree marks without moving the camera", "",
      lambda state: require_marker_opacity(state,90)),
+    ("reopen the opacity controls before switching to Planner", OPEN_SETTINGS, settings_section),
+    ("set global opacity to 80% before switching to Planner", """
+     if (document.querySelector('#overexile-opacity-passives')) throw new Error('Planner opacity slider still available');
+     const slider=document.querySelector('#overexile-opacity-global');
+     slider.value=80;slider.dispatchEvent(new Event('input',{bubbles:true}));
+     """+CLOSE_SETTINGS, lambda state: require_marker_opacity(state,80)),
+    ("Planner shows its own tree pixels at 100% over the game", """
+     const tree=document.querySelector('#tabpanel-tree canvas[data-tree-stage=passive]');
+     const ctx=tree.getContext('2d');
+     ctx.fillStyle='#ca2b92';ctx.fillRect(tree.width/2-10,tree.height/2-10,20,20);
+     """+TREE_TOGGLE, opaque_planner_tree),
+    ("native rendering ignores a saved 0% Planner tree while retaining the side panel blend", """
+     window.__overexileNativePanelOpacity=true;
+     const key='overexile:panel-opacity';
+     localStorage.setItem(key,JSON.stringify({...JSON.parse(localStorage.getItem(key)),passives:0}));
+     window.dispatchEvent(new StorageEvent('storage',{key}));""",native_planner_opacity),
+    ("switching back to Game tree preserves the chosen opacity", """
+     delete window.__overexileNativePanelOpacity;
+     """+TREE_TOGGLE, lambda state: require_marker_opacity(state,80)),
     ("clearing the preferences restores fully opaque panels", """
      localStorage.removeItem('overexile:panel-opacity');
      window.dispatchEvent(new StorageEvent('storage',{key:'overexile:panel-opacity'}));
@@ -3248,7 +3282,7 @@ window.inspectMobalytics=()=>{
    notice:document.querySelector('[data-overexile-guide-notice] p')?.innerText,
    noticeRole:document.querySelector('[data-overexile-guide-notice] p')?.getAttribute('role'),
    noticeVisible:!!document.querySelector('[data-overexile-guide-notice]')?.getClientRects().length,
-   files:window.guideFiles};
+   files:window.guideFiles,submits:window.guideSubmits,anchor:root?.previousElementSibling?.dataset.testid};
 };
 """
 
@@ -3361,6 +3395,56 @@ mobalytics_checks.extend([
      "document.querySelector('[data-testid=unsaved-gate-cancel]').click()",
      moba_expect(noticeRole="status",notice="Canceled the import of “Campaign guide”.")),
     ("the cancellation can be dismissed","document.querySelector('[data-overexile-guide-notice] button').click()",
+     moba_expect(noticeVisible=False)),
+    ("the tabbed importer exposes guides beside Your characters before Paste is mounted", """
+     const sheet=document.querySelector('[data-testid=observatory]');
+     sheet.innerHTML='<div data-testid="import-destination" data-value="current"><button data-testid="import-dest-new" aria-checked="false">New</button></div>'+
+       '<div data-testid="import-source-tabs" role="tablist"><button aria-selected="true">Your characters</button>'+
+       '<button data-testid="import-source-file" aria-selected="false">File</button></div>'+
+       '<div id="source-panel"></div><button data-testid="build-import-analyze" disabled>Import</button>';
+     window.guideFiles=[];window.guideSubmits=[];
+     const dest=sheet.querySelector('[data-testid=import-destination]'),tab=sheet.querySelector('[data-testid=import-source-file]');
+     const panel=sheet.querySelector('#source-panel'),submit=sheet.querySelector('[data-testid=build-import-analyze]');
+     dest.firstChild.onclick=()=>{dest.dataset.value='new';dest.firstChild.setAttribute('aria-checked','true')};
+     submit.onclick=()=>window.guideSubmits.push(dest.dataset.value);
+     tab.onclick=()=>setTimeout(()=>{
+       tab.setAttribute('aria-selected','true');
+       panel.innerHTML='<input type="file" data-testid="build-import-file-input">';
+       panel.firstChild.onchange=async e=>{
+         const file=e.target.files[0];e.target.value='';
+         window.guideFiles.push([file.name,await file.text()]);
+         if(window.changeTarget) {dest.dataset.value='current';dest.firstChild.setAttribute('aria-checked','false')}
+         setTimeout(()=>{
+           const label=document.createElement('span');label.dataset.testid='import-file-selected';
+           label.textContent=file.name;panel.append(label);submit.disabled=false;
+         },70);
+       };
+     },50);
+     """,moba_expect(mounted=True,anchor="import-source-tabs",files=[])),
+    ("open the persistent guide field", "document.querySelector('[data-overexile-guide]').open=true",moba_expect(mounted=True)),
+    ("load a guide from the account tab","@guide-url:https://mobalytics.gg/poe-2/builds/fixture",
+     moba_expect(status="Loading guide…")),
+    ("mounting the Paste panel preserves the pending request and its reply", """
+     document.getElementById('source-panel').innerHTML='<div data-testid="import-paste-section">Paste</div>';
+     window.mobaReply({fullGuide:{name:'Campaign guide',code:'FULL'}});
+     window.changeTarget=true;
+     """,moba_expect(anchor="import-source-tabs",full=True)),
+    ("changing destination while a file is staged never updates the current build",
+     "@moba-single",moba_expect(submits=[],files=[["Campaign guide - Endgame.txt","LATE"]],noticeRole="alert"),650),
+    ("a retry with a different file still staged cannot submit that file",
+     "@moba-full",moba_expect(submits=[],files=[["Campaign guide - Endgame.txt","LATE"]],noticeRole="alert")),
+    ("clear the staged file for a new guide import","""
+     window.changeTarget=false;window.guideFiles=[];
+     document.querySelector('[data-testid=import-file-selected]').remove();
+     document.querySelector('[data-testid=build-import-analyze]').disabled=true;
+     """,moba_expect(full=True)),
+    ("the tabbed importer submits the selected file as a new build exactly once",
+     "@moba-full",moba_expect(submits=["new"],files=[["Campaign guide.txt","FULL"]],noticeRole="status"),650),
+    ("the new build confirms the guide import", """
+     document.querySelector('[data-testid=observatory]').remove();
+     window.dispatchEvent(new CustomEvent('se-active-build-changed'));
+     """,moba_expect(notice="Opened “Imported Druid” from “Campaign guide”. Save it to keep this build.")),
+    ("dismiss the new build notice","document.querySelector('[data-overexile-guide-notice] button').click()",
      moba_expect(noticeVisible=False)),
 ])
 
@@ -3678,6 +3762,7 @@ def current_tree(state):
 def staff_trade(state):
     item = state["tradeItem"]
     assert item["base"] == "Chiming Staff", item
+    assert item["league"] == "Hardcore", item
     assert item["unmatched"] == [], item
     assert [(s["id"], s["value"]["min"]) for s in item["stats"]] == [
         ("explicit.stat_2231156303", 149), ("explicit.stat_3278136794", 28),
@@ -3688,6 +3773,7 @@ def staff_trade(state):
 def unique_trade(state):
     item = state["tradeItem"]
     assert (item["name"], item["base"], item["rarity"]) == ("Wanderlust", "Wrapped Sandals", "unique"), item
+    assert item["league"] == "Standard", item
     assert [(s["id"], s["value"]["min"]) for s in item["stats"]] == [
         ("implicit.stat_3299347043", 8), ("explicit.stat_2250533757", 20),
     ], item
@@ -3703,6 +3789,13 @@ def recipe_trade(state):
 trade_checks = [
     ("mount the current Solved Exile Chiming Staff inspector", """
      history.replaceState(null,'','/poe2');window.__overexile.setGame('poe2');window.__overexile.setMode('planner');
+     localStorage.removeItem('se:lab:trade');
+     const trade=document.createElement('div');trade.id='tabpanel-trade';
+     trade.innerHTML='<section data-testid="trade-listing-filters">'+
+       '<div><select aria-label="Ligue"><option value="Standard">Standard</option>'+
+       '<option value="Hardcore" selected>Hardcore</option></select></div>'+
+       '<div><select aria-label="Listings"><option value="securable">Instant buyout</option></select></div></section>';
+     document.body.append(trade);
      const card=document.createElement('div');card.dataset.testid='inspector-item';
      const mods=[
        ['explicit.stat_2231156303','#% increased Lightning Damage','149% increased Lightning Damage'],
@@ -3731,10 +3824,12 @@ trade_checks = [
          !card.querySelector('[data-testid="inspector-item-trade"][aria-label="Find upgrades"]'))
        throw Error('Expected one OverExile Trade button beside Copy and a separate Find upgrades button');
      trade.focus();""", lambda s: None),
-    ("Trade sends all four Chiming Staff modifiers and rolls", "@button-enter", staff_trade),
+    ("Trade sends the live Market league and all four Chiming Staff modifiers without saved preferences", "@button-enter", staff_trade),
     ("switch the inspector to a unique item with advanced details visible", """
      const request=window.messages.filter(m=>m.type==='item-trade').at(-1).request;
      window.__overexile.tradeFinished(request,null);
+     document.querySelector('#tabpanel-trade select').remove();
+     localStorage.setItem('se:lab:trade',JSON.stringify({leagues:{poe2:'Standard',poe1:'Hardcore'}}));
      const card=document.getElementById('trade-test-inspector'),frame=card.querySelector('[data-rarity]');
      frame.dataset.rarity='unique';
      frame.innerHTML='<p class="tt-title">Wanderlust</p><p class="tt-subtitle">Wrapped Sandals</p><div class="tt-body">'+
@@ -3742,7 +3837,7 @@ trade_checks = [
        '<div data-testid="tt-unique-group"><p class="tt-line"><span class="se-mod-inspectable-text">20<span class="tt-mod-range">(15–25)</span>% increased <span data-testid="mod-keyword">Movement Speed</span></span><button>Δ</button></p>'+
        '<p class="tt-line"><button data-testid="mod-line-toggle" aria-checked="false">91% increased chance to Shock</button></p></div></div>';
      card.querySelector('[data-overexile-item-trade]').focus();""", lambda s: None),
-    ("Trade uses the new item, includes implicit and unique rolls, and skips disabled modifiers", "@button-enter", unique_trade),
+    ("Trade falls back to the saved league and sends only enabled implicit and unique rolls", "@button-enter", unique_trade),
     ("inspect the second of two same-name Sapphire recipes", r"""
      const request=window.messages.filter(m=>m.type==='item-trade').at(-1).request;
      window.__overexile.tradeFinished(request,null);
@@ -4003,7 +4098,8 @@ window.actionResult='waiting';
    player:{Str:8,LightningResist:75,LightningResistOverCap:14}},effects:[],name:'Example',fetched:Date.now()};
  const w={document:{createElement:t=>document.createElement(t),querySelector:s=>host.querySelector(s),querySelectorAll:s=>host.querySelectorAll(s)},localStorage,
    Date,AbortController,addEventListener(){},setTimeout:setTimeout.bind(window),clearTimeout:clearTimeout.bind(window),__seModel:{loaded:true,rev:2,replyRev:2}};
- const api={engine:()=>({}),selection:()=>null,roster:async()=>({account:'A',name:'Example'}),character:async()=>({}),snapshot:async()=>({...profile,whoKey:'example'}),save:async()=>{}};
+ const who={account:'A',name:'Example'};
+ const api={engine:()=>({}),selection:()=>null,roster:async()=>({active:who,characters:[who]}),character:async()=>({}),snapshot:async()=>({...profile,whoKey:'example'}),save:async()=>{}};
  w.__seModel.stats={poe2_display_stats:[{id:'player:0',key:'LightningResist',actor:'player',value:28}]};
  api.presentation=async()=>({player:[{stat:'LightningResist',fmt:'d%%',overCapStat:'LightningResistOverCap'}]});
  const create=()=>window.fixtureCharacterComparison(w,()=>'poe2',{t:k=>k,bind:(e,k,s)=>e[k]=s,locale:'en'},()=>{},x=>x,{},api);
@@ -4101,7 +4197,7 @@ manager.add_script(WebKit2.UserScript.new(
 manager.add_script(WebKit2.UserScript.new(
     "(()=>{const overlayLocales="+json.dumps(OVERLAY_LOCALES)+";\nconst guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+
     (companion/"device-library.js").read_text()+"\n"+
-    "\n".join(BRIDGE.with_name(name).read_text() for name in ("guide-tracking.js","character-tooltip.js","character-profile.js","character-comparison.js","mobalytics.js"))+"\n"+
+    "\n".join(BRIDGE.with_name(name).read_text() for name in ("guide-history.js","guide-tracking.js","character-tooltip.js","character-profile.js","character-comparison.js","mobalytics.js"))+"\n"+
     "window.fixtureCharacterComparison=createCharacterComparison;window.fixtureCharacterTooltip=characterTooltip.controller;\n"+BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))

@@ -64,6 +64,8 @@ const PLANNER_BRIDGE: &str = concat!(
     ";\nconst overlayLocales = ",
     include_str!("../assets/overlay-locales.json"),
     ";\n",
+    include_str!("../assets/guide-history.js"),
+    "\n",
     include_str!("../assets/guide-tracking.js"),
     "\n",
     include_str!("../browser-import/device-library.js"),

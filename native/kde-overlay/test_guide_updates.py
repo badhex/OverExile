@@ -50,6 +50,7 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
             tone:sel('[data-testid=desk-save]')?.dataset.tone, records:records.length, tracked:r,
             button:sel('[data-overexile-track-guide]')?.textContent,
             status:sel('[data-overexile-guide-tracking-status]')?.textContent,
+            changes:sel('[data-overexile-guide-changes]')?.innerText,
             notice:sel('[data-overexile-guide-notice]')?.textContent,
             sheet:!!sel('[data-testid=observatory]')?.getClientRects().length,
             gate:!!sel('[data-testid=unsaved-gate-cancel]')?.getClientRects().length};
@@ -109,7 +110,8 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
     click('[data-overexile-guide] summary')
     type_value('#overexile-guide-url', url)
     initial = request(lambda: click('[data-overexile-guide-load]'), None)
-    guide = {'name': title, 'revision': original, 'code': code(xml)}
+    summary = {'version': 1, 'title': title, 'notes': ['original', None], 'stages': []}
+    guide = {'name': title, 'revision': original, 'code': code(xml), 'summary': summary}
     reply(initial, {'title': title, 'selected': 0, 'variants': [guide], 'fullGuide': guide}, initial=True)
     click('[data-overexile-guide-full]')
     expect('The full guide did not open as a fresh draft',
@@ -136,7 +138,8 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
     type_value(interval, '1')
     keys('Tab')
     assert evaluate("localStorage.getItem('overexile:guide-check-minutes')") == '1'
-    metadata = {'title': title, 'target': target, 'revision': updated}
+    metadata = {'title': title, 'target': target, 'revision': updated,
+                'summary': dict(summary, notes=['edited', None])}
     previous_count = len(requests)
     wait_until(lambda: len(requests) > previous_count, 'The one-minute automatic guide check did not run', 75)
     poll = requests[previous_count]
@@ -145,6 +148,14 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
     reply(poll, metadata)
     expect('The toolbar did not offer the new revision',
            lambda s: s['tracked']['latest'] == updated and s['button'] == 'Update guide')
+
+    preview = '[data-overexile-guide-preview]'
+    reveal(preview)
+    peek = request(lambda: click(preview), {'target': target, 'includeCode': False})
+    reply(peek, metadata)
+    expect('Viewing publisher notes changed the current build',
+           lambda s: 'Guide notes changed' in (s.get('changes') or '') and s['tracked']['applied'] == original
+           and s['id'] == build_id and s['notes'] == first['notes'])
 
     click('[data-testid="settings-sheet-close"]')
     click(picker)
@@ -184,6 +195,44 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
     expect('Escape left the automated importer blocking the edited guide',
            lambda s: not s['gate'] and not s['sheet'] and s['button'] == 'Update guide'
            and s['id'] == build_id and s['loadout'] == 'Early Gear' and s['tracked']['applied'] == original, 5)
+
+    # An independent writer can save the same row while the prompt is open.
+    # Use a second database connection so the original tab keeps its old pointer.
+    def concurrent_save(replacement):
+        evaluate("""(() => {
+          window.__writerDone = false;
+          const req = indexedDB.open('solved_exile_local_builds_v1');
+          req.onsuccess = () => {
+            const db = req.result, tx = db.transaction('libraries','readwrite');
+            const store = tx.objectStore('libraries'), key = 'solved_exile_poe2_builds_v1';
+            const get = store.get(key);
+            get.onsuccess = () => {
+              const row = get.result.rows.find(r => r.id === %s);
+              const code = %s;
+              if (code) {
+                window.__originalBytes = row.codeBytes;
+                window.__writerBytes = new Uint8Array([1,...new TextEncoder().encode(code)]);
+                row.codeBytes = window.__writerBytes;
+              } else {
+                window.__writerPreserved = row.codeBytes.length === window.__writerBytes.length &&
+                  row.codeBytes.every((byte,i)=>byte===window.__writerBytes[i]);
+                row.codeBytes = window.__originalBytes;
+              }
+              store.put(get.result,key);
+            };
+            tx.oncomplete = () => { db.close(); window.__writerDone = true; };
+          };
+        })()""" % (json.dumps(build_id), json.dumps(replacement)))
+        wait_until(lambda: evaluate('window.__writerDone'), 'Fixture library write did not finish')
+
+    update_dirty_build()
+    concurrent_save(code(xml.replace('Full guide memo', 'Other tab save')))
+    click('[data-testid="unsaved-gate-save"]')
+    expect('A stale Save then load did not stop before writing to the library',
+           lambda s: not s['gate'] and not s['sheet'] and s['button'] == 'Update guide'
+           and s['loadout'] == 'Early Gear' and s['tracked']['applied'] == original)
+    concurrent_save(None)
+    assert evaluate('window.__writerPreserved'), 'Save then load overwrote the other tab’s save'
     update_dirty_build()
     click('[data-testid="unsaved-gate-discard"]')
 
@@ -200,6 +249,43 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
     wait_until(lambda: ((snapshot() or {}).get('build') or {}).get('id') == build_id,
                'The overlay lost the updated guide after saving it')
     screenshot().save(root / 'qa-guide-update.png')
+
+    def undo_update(loadout, settings=False):
+        previous_requests = len(requests)
+        undo = ('[data-overexile-guide-settings]' if settings else '[data-overexile-guide-notice]') + ' [data-overexile-guide-undo]'
+        reveal(undo)
+        click(undo)
+        expect('Undo did not recover the saved guide under the original name and ID',
+               lambda s: s['id'] == build_id and s['name'] == personal_name and s['loadout'] == loadout
+               and s['notes'] == first['notes'] and s['tone'] == 'quiet' and s['button'] == 'Update guide'
+               and s['tracked']['applied'] == original and s['tracked']['latest'] == updated, 35)
+        assert len(requests) == previous_requests, 'Undo contacted the publisher'
+        assert not evaluate('window.__testGuideChoices'), 'Undo exposed the manual destination picker'
+
+    # Discard keeps the original save. Save then load must keep the personal stage edit.
+    undo_update('Late Gear')
+    click(picker)
+    click('[data-testid="build-loadout-option-exact:Early Gear"]')
+    update_dirty_build()
+    click('[data-testid="unsaved-gate-save"]')
+    expect('Save then load did not save the updated guide', lambda s: saved_update(s) and s['button'] == 'Guide', 35)
+    navigation_before, _ = navigation_state()
+    send('script', script="location.reload()")
+    wait_until(lambda: navigation_state()[0] > navigation_before and navigation_state()[1],
+               'Reload before Undo did not finish', 35)
+    send('ready', ready=True)
+    expect('The saved update did not survive a reload', lambda s: saved_update(s) and s['button'] == 'Guide', 35)
+    click(track_button)
+    undo_update('Early Gear', settings=True)
+    fresh = hashlib.sha256(b'Changed after the preview').hexdigest()
+    latest = dict(metadata, revision=fresh, summary=dict(summary, title='New guide title'))
+    start_update(latest, changed_xml)
+    expect('Applying a newer revision did not save its own summary',
+           lambda s: saved_update(s) and s['button'] == 'Guide' and s['tracked']['applied'] == fresh, 35)
+    click(track_button)
+    expect('A stale preview replaced the latest summary',
+           lambda s: 'Guide title changed' in (s.get('changes') or '') and 'Guide notes changed' not in s['changes'])
+    click('[data-testid="settings-sheet-close"]')
 
     previous_navigation, _ = navigation_state()
     before_reload = len(requests)
@@ -302,5 +388,5 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
            lambda s: s['id'] == build_id and s['name'] == personal_name and s['tone'] == 'quiet'
            and s['loadout'] == 'Late Gear' and s['notes'] == new_url + '\n\n' + original_notes
            and s['tracked']['applied'] == original, 40)
-    print('GUIDE UPDATES verified automatic first-save linking, scheduled checks, cancellation, '
-          'in-place replacement, one saved row, recovery from Notes, unlinking and manual relinking', flush=True)
+    print('GUIDE UPDATES verified first-save linking, preview, scheduled checks, cancellation, concurrent saves, '
+          'in-place update, undo after discard and save, restart, recovery from Notes and relinking', flush=True)

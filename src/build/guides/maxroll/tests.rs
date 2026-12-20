@@ -28,7 +28,7 @@ fn matching_author_steps_preserve_swaps_links_removals_and_notes() {
         "profiles":[{"id":"A","name":"Campaign","class":"IntFour","ascendancy":"Witch2","level":16,
             "equipment":{"active":0,"variants":[{"name":"Start","items":{}},{"name":"Act 2","items":{"Weapon2":0}}]},
             "skills":{"step":0,"steps":[{"name":"Start","skills":[]},{"name":"Act 2","skills":[{"gems":[{"id":"gem","level":4},{"id":"support","quality":5},{"id":"Metadata/Items/Gems/SupportGemBlindTwo"}]}]}]},
-            "passives":{"active":0,"variants":[{"name":"Start","history":[2]},{"name":"Act 2","history":[2,3,{"remove":[3]},{"add":[{"id":5,"set":2},7]}]}]},
+            "passives":{"active":0,"variants":[{"name":"Start","history":[2]},{"name":"Act 2","history":[2,3,{"remove":[3]},{"add":[{"id":5,"set":2},7]}],"attributes":{"2":1,"3":0}}]},
             "widgetNotes":{"skills":{"root":{"children":[{"type":"paragraph","children":[{"type":"text","text":"Aim at the ground."}]}]}}}}]});
     let p = Planner {
         name: "Bow stages".into(),
@@ -40,6 +40,9 @@ fn matching_author_steps_preserve_swaps_links_removals_and_notes() {
     assert!(second.name.contains("Act 2"));
     assert!(second.spec.contains("nodes=\"2,5,7\""));
     assert!(second.spec.contains("<WeaponSet2 nodes=\"5\""));
+    assert!(second
+        .spec
+        .contains(r#"<AttributeOverride strNodes="" dexNodes="2" intNodes=""/>"#));
     assert_eq!(second.items[0].0, "Weapon 1 Swap");
     assert!(second.items[0].1.contains("+9 to maximum Life"));
     assert!(second.skill_groups.contains("Rapid Attacks I"));

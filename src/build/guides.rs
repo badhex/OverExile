@@ -15,6 +15,7 @@ mod linked;
 mod maxroll;
 mod pob;
 mod raiddex;
+mod summary;
 mod supports;
 mod tracking_notes;
 mod vault;
@@ -93,13 +94,29 @@ impl Variant {
         Ok(self.author_content(game, guide_title)?.1)
     }
 
+    pub fn revision_summary(&self, game: Game, title: &str) -> Result<(String, Value)> {
+        let (document, revision) = self.author_content(game, title)?;
+        Ok((revision, summary::describe(&document, title, &self.name)))
+    }
+
     pub fn export_with_source(
         &self,
         game: Game,
         guide_title: &str,
         url: &str,
     ) -> Result<(String, String)> {
-        let (mut document, revision) = self.author_content(game, guide_title)?;
+        let (revision, code, _) = self.export_with_summary(game, guide_title, url)?;
+        Ok((revision, code))
+    }
+
+    pub fn export_with_summary(
+        &self,
+        game: Game,
+        title: &str,
+        url: &str,
+    ) -> Result<(String, String, Value)> {
+        let (mut document, revision) = self.author_content(game, title)?;
+        let summary = summary::describe(&document, title, &self.name);
         // Solved Exile rejects PoE2 gems with no level or quality. Supply
         // missing values after hashing to avoid spurious guide updates.
         if game == Game::Poe2 {
@@ -115,7 +132,7 @@ impl Variant {
         }
         tracking_notes::prepend(game, &mut document, url)?;
         let code = mobalytics::author::write_code(&document)?;
-        Ok((revision, code))
+        Ok((revision, code, summary))
     }
 
     fn author_content(&self, game: Game, guide_title: &str) -> Result<(xmltree::Element, String)> {
@@ -285,6 +302,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn summary_follows_author_content() {
+        let xml = include_str!("../../tests/fixtures/full-guide.xml");
+        let summary = |xml: &str| {
+            let document = xmltree::Element::parse(xml.as_bytes()).unwrap();
+            let variant = Variant {
+                id: None,
+                name: "Acts".into(),
+                code: mobalytics::author::write_code(&document).unwrap(),
+            };
+            let (revision, summary) = variant.revision_summary(Game::Poe2, "Campaign").unwrap();
+            assert_eq!(revision, variant.revision(Game::Poe2, "Campaign").unwrap());
+            summary
+        };
+        let a = summary(xml);
+        assert_eq!(a["version"], 1);
+        assert_eq!(a["stages"][0]["name"], "Early Gear");
+        assert_eq!(a["stages"][0]["nodes"], serde_json::json!([50459, 56651]));
+        assert_eq!(a["stages"][1]["groups"][0][0], "Spark (2)");
+        assert!(a["stages"][1]["slots"]["Boots"].is_string());
+        assert!(!a.to_string().contains("Bright Stride"));
+        let renumbered = summary(
+            &xml.replace("id=\"4\"", "id=\"9\"")
+                .replace("itemId=\"4\"", "itemId=\"9\""),
+        );
+        assert_eq!(a["stages"], renumbered["stages"]);
+        let renamed = summary(&xml.replace(
+            r#"<ItemSet id="2" title="Late Gear""#,
+            r#"<ItemSet id="2" title="Final""#,
+        ));
+        assert_eq!(
+            renamed["stages"][1]["sections"],
+            serde_json::json!(["Spec", "SkillSet"])
+        );
+        assert_eq!(
+            renamed["stages"][2]["sections"],
+            serde_json::json!(["ItemSet"])
+        );
+        assert_eq!(renamed["stages"][2]["slots"], a["stages"][1]["slots"]);
+        let edited = summary(
+            &xml.replace("Bright Stride", "New boots")
+                .replace("Full guide memo", "Edited notes")
+                .replace("level=\"2\"", "level=\"3\""),
+        );
+        assert_ne!(a["notes"], edited["notes"]);
+        assert_ne!(a["stages"][1]["slots"], edited["stages"][1]["slots"]);
+        assert_ne!(a["stages"][1]["groups"], edited["stages"][1]["groups"]);
+        assert_eq!(
+            summary(&xml.replace(
+                "Full guide memo",
+                "https://pobb.in/example\n\nFull guide memo"
+            )),
+            a
+        );
+    }
+
+    #[test]
     fn guide_exports_supply_poe2_gem_defaults_without_changing_authored_values() {
         for (game, root) in [
             (Game::Poe2, "PathOfBuilding2"),
@@ -421,6 +494,12 @@ mod tests {
                 Compression::fast(),
             );
             let hash = first.revision(game, "Guide").unwrap();
+            let (_, first_summary) = first.revision_summary(game, "Guide").unwrap();
+            assert_eq!(
+                first_summary,
+                same.revision_summary(game, "Guide").unwrap().1
+            );
+            assert!(first_summary["stages"][0]["groups"][0][0].is_string());
             let (doc, _) = first.author_content(game, "Guide").unwrap();
             let socket = doc
                 .get_child("Skills")

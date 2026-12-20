@@ -121,7 +121,7 @@
   const HIGHLIGHT_PREF = 'overexile:highlight-colors';
   const OPACITY_PREF = 'overexile:panel-opacity';
   const PANEL_LABELS = {left:'Left panel',right:'Right panel',version:'Version bar',
-    build:'Build toolbar',tabs:'Section tabs',tree:'Tree controls',home:'Home',passives:'Planner tree',
+    build:'Build toolbar',tabs:'Section tabs',tree:'Tree controls',home:'Home',
     atlas:'Atlas tree',items:'Items',skills:'Skills',config:'Config',calcs:'Calcs',trade:'Trade',
     compare:'Compare',gear:'Workstation gear',stash:'Workstation stash',lab:'Lab',credits:'Credits',
     party:'Party',import:'Import',history:'History panel',notes:'Notes panel',workspace:'Other workspace areas',footer:'Footer and community cards',
@@ -1085,6 +1085,7 @@
 [data-overexile-character-settings] { display:grid; gap:6px; margin-block:10px; }
 [data-overexile-character-settings] label { display:flex; align-items:center; gap:8px; }
 [data-overexile-character-settings] input { width:5em; background:var(--se-surface-solid,#202630); color:inherit; border:1px solid var(--border-card,#595662); padding:2px 4px; }
+[data-overexile-character-choice] { width:100%; min-width:0; padding:5px 8px; background:var(--se-surface-solid,#202630); color:inherit; border:1px solid var(--border-card,#595662); border-radius:4px; font:inherit; }
 [data-overexile-character-settings] a { text-decoration:underline; cursor:pointer; }
 [data-overexile-character-settings][hidden], [data-overexile-character-settings] [hidden] { display:none !important; }
 /* Grow the open pane by one column. Native stat rows retain their original
@@ -1167,6 +1168,13 @@ aside.sidebar-chrome:not([inert]) > [data-testid="stats-sidebar-content"]:has([d
 [data-overexile-guide-settings] div { display: flex; gap: 6px; flex-wrap: wrap; }
 [data-overexile-guide-settings] [hidden] { display: none !important; }
 [data-overexile-guide-settings] [role=alert] { color: var(--color-danger,#e58c83); }
+[data-overexile-guide-changes] {
+  max-height: 16em; overflow: auto; padding: 8px 10px; overflow-wrap: anywhere;
+  border-inline-start: 2px solid var(--wb-accent,#ba965c); background: var(--se-surface-solid,#24252a);
+}
+[data-overexile-guide-changes] :is(ul,p) { margin: 4px 0 8px; }
+[data-overexile-guide-changes] ul { padding-inline-start: 1.2em; }
+[data-overexile-guide-changes] li + li { margin-top: 3px; }
 [data-overexile-guide] {
   margin: 6px 0; padding: 10px 14px; border: 1px solid var(--border-card,#494653);
   border-radius: 6px; color: var(--se-ink-2,inherit); font: inherit;
@@ -4753,7 +4761,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const rarity=frame.dataset.rarity==='relic'?'uniquefoil':frame.dataset.rarity;
     const unique=rarity==='unique'||rarity==='uniquefoil';
     let base=boundedText(frame.querySelector('.tt-subtitle')?.textContent,160);
-    const select=doc.querySelector('#tabpanel-trade [data-testid="trade-settings"] label:first-child select');
+    // Market's labels are translated. The Standard option identifies the
+    // league picker in both games, even beside the listing and currency filters.
+    const select=doc.querySelector('#tabpanel-trade [data-testid="trade-listing-filters"] select:has(option[value="Standard"])') ||
+      doc.querySelector('#tabpanel-trade [data-testid="trade-settings"] label:first-child select');
     const league=tradeLeague(storage(),game,select?.value);
     try {
       if (!['normal','magic','rare','unique','uniquefoil'].includes(rarity)) throw Error('Trade does not support this item rarity.');
@@ -4822,11 +4833,15 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   function panelFades(mode,layout,viewport,hud,nodeCard,guide) {
     if (!Object.keys(PANEL_LABELS).some(key=>opacity[key]<100)) return [];
     const covered=[], fades=[];
+    // A fade affects everything in its rectangle, including the canvas behind
+    // a menu or tree control. Keep the two passive trees from showing together.
+    if (mode==='planner' && layout.tab==='tree' && !layout.atlasSelected)
+      addBounds(covered,box(layout.dock?layout.pane:layout.main,viewport));
     // Work from front to back. A menu over a 50% panel gets its own opacity
     // once, including the page backing in those pixels.
     const add=(key,rect)=>{
       if (!rect) return;
-      if (opacity[key]<100)
+      if (key && opacity[key]<100)
         for (const piece of subtractRects(rect,covered,Infinity)) fades.push({...piece,percent:opacity[key]});
       addBounds(covered,rect);
     };
@@ -4855,7 +4870,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       } else measure(key,selector,true);
     }
     for (const rect of hud) add('tree',rect);
-    const tabKey=name=>name==='tree'?(layout.atlasSelected?'atlas':'passives'):
+    const tabKey=name=>name==='tree'?(layout.atlasSelected?'atlas':null):
       name==='stats'?'left':name==='inspector'?'right':
       Object.hasOwn(PANEL_LABELS,name)?name:'workspace';
     if (layout.dock) {
@@ -5122,7 +5137,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       const opacitySection=doc.createElement('details'),opacityTitle=doc.createElement('summary');
       bind(opacityTitle,'textContent','Panel opacity');
       const opacityHelp=doc.createElement('p');
-      bind(opacityHelp,'textContent','Each global step moves every area by one percentage point. At 0% the game shows through completely.');
+      bind(opacityHelp,'textContent','Each global step moves every slider by one percentage point. At 0% the game shows through. The Planner tree stays at 100%.');
       opacitySection.append(opacityTitle,opacityHelp,buildPanelOpacity());
       const colorsTitle=doc.createElement('h4');bind(colorsTitle,'textContent','Highlight colors');
       const colors=buildColorEditors();

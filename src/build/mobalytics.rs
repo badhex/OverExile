@@ -27,8 +27,10 @@ const MAX_XML: usize = 1024 * 1024;
 const MAX_CODES: usize = 2 * 1024 * 1024;
 const MAX_VARIANTS: usize = 64;
 
-// Both operations resolve public, human-readable share slugs through the same first-party
-// endpoint. All user input goes in GraphQL variables; the network destination is fixed.
+// Profile links may use the document ID when the publisher hasn't assigned a slug.
+// All user input goes in GraphQL variables and the network destination is fixed.
+const DOCUMENT_QUERY: &str = "query PublicPoe2Guide($input: Poe2UserGeneratedDocumentInputById!) {
+    poe2 { documents { guide: userGeneratedDocumentById(input: $input) { error data { ...Guide } } } } }";
 const PROFILE_QUERY: &str = "query PublicPoe2Guide($input: NgfUserGeneratedDocumentInputBySlugifiedName!) {
     poe2 { documents { guide: userGeneratedDocumentBySlugifiedName(input: $input) { error data { ...Guide } } } } }";
 const FEATURED_QUERY: &str = "query PublicPoe2Guide($input: Poe2UserGeneratedDocumentInputBySlug!) {
@@ -203,7 +205,13 @@ impl Link {
     }
 
     fn request(&self) -> Value {
+        let is_document_id = self.slug.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+            && self
+                .slug
+                .bytes()
+                .all(|c| c == b'-' || c.is_ascii_hexdigit());
         let (operation, variables) = match &self.profile {
+            Some(_) if is_document_id => (DOCUMENT_QUERY, json!({"id": self.slug})),
             Some(user) => (
                 PROFILE_QUERY,
                 json!({"slugifiedName": self.slug, "authorProfileName": user}),
@@ -667,6 +675,23 @@ fn ids(values: &BTreeSet<u32>) -> String {
         .join(",")
 }
 
+// Solved Exile iterates all three lists whenever AttributeOverride is present.
+// Omitting a list crashes the planner when it opens that particular loadout.
+pub(crate) fn append_attribute_overrides(
+    spec: &mut String,
+    attributes: &BTreeMap<&str, BTreeSet<u32>>,
+) -> Result<()> {
+    if !attributes.is_empty() {
+        spec.push_str("<Overrides><AttributeOverride");
+        for stat in ["str", "dex", "int"] {
+            let nodes = attributes.get(stat).map(ids).unwrap_or_default();
+            write!(spec, " {stat}Nodes=\"{nodes}\"")?;
+        }
+        spec.push_str("/></Overrides>");
+    }
+    Ok(())
+}
+
 pub(crate) fn class_attributes(
     class_tag: &str,
     ascendancy: Option<&str>,
@@ -757,13 +782,7 @@ pub(crate) fn read_stage(
             }
         }
     }
-    if !overrides.is_empty() {
-        xml.push_str("<Overrides><AttributeOverride");
-        for (stat, nodes) in overrides {
-            write!(xml, " {stat}Nodes=\"{}\"", ids(&nodes))?;
-        }
-        xml.push_str("/></Overrides>");
-    }
+    append_attribute_overrides(&mut xml, &overrides)?;
     xml.push_str("</Spec>");
     let mut skill_groups = String::new();
     let skills = append_skills(&mut skill_groups, &row["skillGems"], &mut notes)?;
@@ -997,6 +1016,31 @@ mod tests {
     }
 
     #[test]
+    fn profile_guides_without_a_slug_resolve_by_document_id() {
+        let id = "12345678-abcd-4abc-8def-123456789abc";
+        let url = format!("https://mobalytics.gg/poe-2/profile/guide-author/builds/{id}");
+        let link = Link::parse(&format!("{url}?ws-tree=activeVariantId%2Cearly")).unwrap();
+        assert_eq!(link.canonical, url);
+        assert_eq!(link.variant.as_deref(), Some("early"));
+        let request = link.request();
+        assert_eq!(request["variables"]["input"], json!({"id":id}));
+        assert!(request["query"]
+            .as_str()
+            .unwrap()
+            .contains("userGeneratedDocumentById("));
+        let named = Link::parse(&url.replace("12345678-", "leveling-"))
+            .unwrap()
+            .request();
+        assert_eq!(
+            named["variables"]["input"]["authorProfileName"],
+            "guide-author"
+        );
+        let mut response = published();
+        document(&mut response)["status"] = json!("DRAFT");
+        assert!(convert(&link, &response, None).is_err());
+    }
+
+    #[test]
     fn validates_guide_origin_and_public_path() {
         let alias = Link::parse(
             "https://www.mobalytics.gg:443/poe-2/builds/fubgun-deadeye-leveling/?weaponSet=set1",
@@ -1059,7 +1103,7 @@ mod tests {
             r#"classId="5" classInternalId="11" ascendClassId="1" ascendancyInternalId="Druid1""#,
             r#"buildName="Plant &amp; Flame — Act 1""#, r#"treeVersion="0_4""#,
             r#"nodes="19,23,50,32194,46577,50084""#, r#"<WeaponSet1 nodes="19"/>"#, r#"<WeaponSet2 nodes="23"/>"#,
-            r#"<AttributeOverride strNodes="32194"/>"#, r#"set1="false" set2="true""#,
+            r#"<AttributeOverride strNodes="32194" dexNodes="" intNodes=""/>"#, r#"set1="false" set2="true""#,
             r#"nameSpec="Entangle" level="4""#, r#"nameSpec="Upheaval I""#, r#"name="Weapon 1 Swap""#,
             "Rarity: RARE\nAttuned Wand\nAttuned Wand\nImplicits: 1\n+10 Mana\n53% increased Spell Damage",
             "Rarity: UNIQUE\nStone of Lazhwar\nLapis Amulet", "Boots — Birth of Fury (unique)\n+4 to Strength",
@@ -1281,6 +1325,23 @@ mod tests {
         assert_eq!(out.matches("<Socket nodeId=").count(), 1);
         assert_eq!(out.matches("Slot advice for Act 1.").count(), 1);
         assert!(!xml(&g.variants[0].code).contains("Slot advice for Act 1."));
+    }
+
+    #[test]
+    fn an_indented_empty_author_note_does_not_duplicate_the_source_link() {
+        let mut response = published();
+        let main = "<PathOfBuilding2><Build/><Tree><Spec nodes=\"17\"/></Tree><Notes>\n\t\t\n\t</Notes></PathOfBuilding2>";
+        document(&mut response)["data"]["pobCode"] = json!(compress(main).unwrap());
+        let guide = convert(&Link::parse(GUIDE).unwrap(), &response, None).unwrap();
+        let full = guide.full_guide.unwrap();
+        let (_, code) = full
+            .export_with_source(crate::game::Game::Poe2, &guide.title, GUIDE)
+            .unwrap();
+        let doc = author::document(&code).unwrap();
+        let notes = doc.get_child("Notes").unwrap().get_text().unwrap();
+        assert!(notes.starts_with(GUIDE));
+        assert_eq!(notes.matches(GUIDE).count(), 1);
+        assert!(notes.contains("Use the wand."));
     }
 
     #[test]

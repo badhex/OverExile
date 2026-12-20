@@ -99,6 +99,12 @@ pub(crate) fn add_notes(root: &mut Element, text: &str) {
     let notes = child(root, "Notes");
     if notes.get_text().is_some_and(|s| !s.trim().is_empty()) {
         notes.children.push(XMLNode::Text("\n\n".into()));
+    } else {
+        // Empty PoB exports can contain indentation. Keep the guide URL on
+        // the first line so source tracking recognizes it on the next save.
+        notes
+            .children
+            .retain(|node| !matches!(node, XMLNode::Text(_) | XMLNode::CData(_)));
     }
     notes.children.push(XMLNode::Text(text.trim().to_owned()));
 }

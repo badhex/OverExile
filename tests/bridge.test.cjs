@@ -131,22 +131,33 @@ test('character breakdowns use the snapshot group, active effect, part and weapo
 test('the official account selection is independent of planner and roster order', async () => {
   let reply;
   const seen=[];
-  const win={fetch:async (path,opts)=>{seen.push(path);assert.equal(opts.credentials,'same-origin');return reply;}};
+  const win={fetch:async (path,opts)=>{seen.push(path);assert.equal(opts.credentials,'same-origin');return reply.clone();}};
   const signal=new AbortController().signal;
   const send=(data,status=200,headers={})=>{reply=new Response(JSON.stringify(data),{status,headers});};
   const who={account:'Account#1234',name:'Playing',id:'b'};
   send({accountName:who.account,characters:[{name:'Guide name'},{name:'Old',current:true,deleted:true},
     {name:who.name,id:'b',realm:'poe2',current:true}]});
-  assert.deepEqual(await characters.roster(win,signal,true),who);
+  const roster=await characters.roster(win,signal,true);
+  assert.deepEqual(roster.active,who);
+  assert.deepEqual(roster.characters.map(c=>c.name),['Guide name','Playing']);
   assert.equal(seen[0],'/api/poe/me/characters?realm=poe2&refresh=1');
+  send({accountName:who.account,characters:[{name:'Old',lastActive:true},{name:who.name,id:'b',current:true},
+    {name:'Expired',expired:true},{name:'Classic',realm:'pc',current:true}]});
+  assert.deepEqual((await characters.roster(win,signal,true)).active,who);
+  send({accountName:who.account,characters:[{name:who.name,id:'b',lastActive:true}]});
+  assert.deepEqual((await characters.roster(win,signal,true)).active,who);
   send({accountName:who.account,characters:[{name:'No current flag'}]});
-  await assert.rejects(characters.roster(win,signal,false),{code:'noCharacter'});
+  assert.equal((await characters.roster(win,signal,false)).active,null);
   send({accountName:who.account,characters:[{name:'A',current:true},{name:'B',current:true}]});
-  await assert.rejects(characters.roster(win,signal,false),{code:'noCharacter'});
+  assert.equal((await characters.roster(win,signal,false)).active,null);
   send({},401);await assert.rejects(characters.roster(win,signal,false),{code:'link'});
   send({retryAfter:5},429,{'Retry-After':'120'});await assert.rejects(characters.roster(win,signal,true),{code:'limit',wait:120000});
   send({character:{id:'c',name:who.name,level:15,passives:{}}});
   await assert.rejects(characters.character(win,who,signal),{code:'noCharacter'});
+  await assert.rejects(characters.character(win,who,signal,true),{code:'noCharacter'});
+  send({character:{id:'b',name:who.name,current:false,level:15,passives:{}}});
+  await assert.rejects(characters.character(win,who,signal),{code:'noCharacter'});
+  assert.equal((await characters.character(win,who,signal,true)).name,who.name);
   send({character:{id:'b',name:who.name,level:15,passives:{hashes:[123]},skills:[{typeLine:'Spark',socketedItems:[{typeLine:'Support'}]}]}});
   const result=await characters.character(win,who,signal);
   assert.deepEqual(result.passives.hashes,[123]);assert.deepEqual(result.jewels,[]);
@@ -170,7 +181,7 @@ test('a signed-in Solved Exile account can read both character endpoints after c
     if (chunk.length===3) {factories.set(chunk[1],chunk[2]);registrations++;return;}
     for (const entry of chunk[1].runtimeModuleIds) factories.get(entry)({i:()=>({z:reader,_:()=>{}})});
   }}};
-  const who=await characters.roster(win,signal,true);
+  const {active:who}=await characters.roster(win,signal,true);
   assert.equal((await characters.character(win,who,signal)).name,current.name);
   assert.deepEqual(reads,['/api/poe/me/characters?realm=poe2&refresh=1','/api/poe/me/character?realm=poe2&name=Playing']);
   assert.equal(registrations,1);
@@ -202,10 +213,11 @@ test('changing guides does not fetch a new character, and the timer, switch and 
   class Element {
     constructor(tag) {this.tag=tag;this.children=[];this.attrs={};this.dataset={};this.textContent='';}
     append(...children) {this.children.push(...children);}
+    replaceChildren(...children) {this.children=children;}
     setAttribute(k,v) {this.attrs[k]=v;}
     getAttribute(k) {return this.attrs[k];}
   }
-  let now=1000,seq=0,accountCalls=0,characterCalls=0,name='PlayerA',pause;
+  let now=1000,seq=0,accountCalls=0,characterCalls=0,name='PlayerA',pause,account='A';
   const tasks=new Map(),data=new Map(),saved=[],events=new Map();
   const win={Date:{now:()=>now},AbortController,location:{pathname:'/poe2'},localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)},
     document:{createElement:t=>new Element(t),querySelectorAll:()=>[]},addEventListener:(key,fn)=>events.set(key,fn),
@@ -217,8 +229,11 @@ test('changing guides does not fetch a new character, and the timer, switch and 
     for (const [id,job] of [...tasks]) if (job.at<=now) {tasks.delete(id);job.fn();await flush();}
   }
   const ui=createCharacterComparison(win,()=>'poe2',{t:s=>s,bind:(e,k,s)=>e[k]=s,node:s=>s,locale:'en'},()=>new Element('span'),s=>s,{},{
-    engine:()=>({}),roster:async()=>{accountCalls++;if(pause) await pause;return {account:'A',name,id:name};},
-    character:async()=>{characterCalls++;return {id:name};},snapshot:async()=>({name,whoKey:name,code:name,base:{},effects:[],fetched:now}),
+    engine:()=>({}),failure:characters.failure,roster:async()=>{accountCalls++;if(pause) await pause;
+      const characters=[...new Set([name,'PlayerA','PlayerB'])].filter(Boolean).map(name=>({account,name,id:name}));
+      return {active:characters.find(c=>c.name===name) || null,characters};},
+    character:async(w,who)=>{characterCalls++;return {id:who.id};},
+    snapshot:async(w,engine,who)=>({name:who.name,whoKey:who.name,code:who.name,base:{},effects:[],fetched:now}),
     save:async(w,p,s)=>{s.throwIfAborted();saved.push(p.name);}});
   ui.mount();await advance(0);assert.equal(accountCalls,0);
   ui.setPresence(true);await advance(0);assert.deepEqual(saved,['PlayerA']);
@@ -241,6 +256,24 @@ test('changing guides does not fetch a new character, and the timer, switch and 
   name='NewlyLinked';events.get('se:poe-link-claimed')?.();await advance(0);
   assert.equal(accountCalls,afterEnable+1);
   assert.equal(saved.at(-1),'NewlyLinked');
+  const picker=settings.children.find(e=>e.tag==='select');
+  assert.deepEqual(picker.children.map(e=>e.value),['','NewlyLinked','PlayerA','PlayerB']);
+  picker.value='PlayerA';picker.onchange();await flush();
+  assert.equal(accountCalls,afterEnable+1);
+  assert.equal(saved.at(-1),'PlayerA');
+  name=null;refresh.onclick();await flush();assert.equal(picker.value,'PlayerA');
+  name='NewlyLinked';
+  refresh.onclick();await flush();assert.equal(saved.at(-1),'PlayerA');
+  await advance(120000);assert.equal(saved.at(-1),'PlayerA');
+  name='PlayerB';await advance(120000);
+  assert.equal(saved.at(-1),'PlayerB');assert.equal(picker.value,'');
+  picker.value='PlayerA';picker.onchange();await flush();
+  account='B';events.get('se:poe-link-claimed')();await advance(0);
+  assert.equal(saved.at(-1),'PlayerB');assert.equal(picker.value,'');
+  name=null;const beforeAmbiguous=characterCalls;
+  refresh.onclick();await flush();assert.equal(characterCalls,beforeAmbiguous);
+  picker.value='PlayerA';picker.onchange();await flush();assert.equal(saved.at(-1),'PlayerA');
+  picker.value='';picker.onchange();await flush();assert.equal(characterCalls,beforeAmbiguous+1);
 });
 
 test('bug reports distinguish the loaded planner build from the published version', async () => {
@@ -320,6 +353,15 @@ test('panel opacity is independent, bounded and defaults to full opacity for old
   const up=adjustPanelOpacity(adjustPanelOpacity(down,'left',99),'global',92);
   assert.deepEqual([up.left,up.right,up.config,up.global],[100,2,80,92]);
   assert.deepEqual(panelOpacity(JSON.stringify(up)),up);
+});
+
+test('retired Planner tree opacity cannot be restored by a saved profile or a global adjustment', () => {
+  const {panelOpacity,adjustPanelOpacity}=load();
+  const saved=panelOpacity('{"global":80,"passives":0,"atlas":70,"projection":65}');
+  assert.equal(Object.hasOwn(saved,'passives'),false);
+  const next=adjustPanelOpacity(saved,'global',60);
+  assert.equal(Object.hasOwn(next,'passives'),false);
+  assert.deepEqual([next.atlas,next.projection],[50,45]);
 });
 
 test('item trade uses the selected game league and only unambiguous catalogue affixes', () => {

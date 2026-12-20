@@ -15,17 +15,21 @@ fn guide_result(
         let (target, export) = tracking.target.resolve(&guide)?;
         let mut response = json!({"title": guide.title, "target": target});
         if tracking.include_code {
-            let (revision, code) = export.export_with_source(game, &guide.title, url)?;
+            let (revision, code, summary) = export.export_with_summary(game, &guide.title, url)?;
             response["revision"] = revision.into();
             response["code"] = code.into();
+            response["summary"] = summary;
         } else {
-            response["revision"] = export.revision(game, &guide.title)?.into();
+            let (revision, summary) = export.revision_summary(game, &guide.title)?;
+            response["revision"] = revision.into();
+            response["summary"] = summary;
         }
         return Ok(response);
     }
     let annotate = |variant: &Variant| -> anyhow::Result<Value> {
-        let (revision, code) = variant.export_with_source(game, &guide.title, url)?;
-        let mut value = json!({"name":variant.name, "revision":revision, "code":code});
+        let (revision, code, summary) = variant.export_with_summary(game, &guide.title, url)?;
+        let mut value =
+            json!({"name":variant.name, "revision":revision, "code":code, "summary":summary});
         if let Some(id) = &variant.id {
             value["id"] = json!(id);
         }
@@ -210,6 +214,21 @@ fn response_payload(mut result: Value) -> String {
             <= 8 * 1024 * 1024 - 256
     };
     let mut payload = result.to_string();
+    // Optional history must never crowd out a valid full or single-stage export.
+    if !fits(&payload) {
+        if let Some(object) = result.as_object_mut() {
+            object.remove("summary");
+            if let Some(full) = object.get_mut("fullGuide").and_then(Value::as_object_mut) {
+                full.remove("summary");
+            }
+            if let Some(variants) = object.get_mut("variants").and_then(Value::as_array_mut) {
+                for variant in variants.iter_mut().filter_map(Value::as_object_mut) {
+                    variant.remove("summary");
+                }
+            }
+            payload = result.to_string();
+        }
+    }
     if !fits(&payload) {
         if let Some(object) = result.as_object_mut() {
             if object.remove("fullGuide").is_some() {
@@ -303,7 +322,9 @@ mod tests {
         let full = guide_result(Game::Poe2, url, guide(), Some(&tracking(false))).unwrap();
         assert_eq!(full["target"]["kind"], "full");
         assert_eq!(full["revision"], imported["fullGuide"]["revision"]);
-        assert_eq!(full.as_object().unwrap().len(), 3);
+        assert_eq!(full["summary"]["version"], 1);
+        assert_eq!(full["summary"], imported["fullGuide"]["summary"]);
+        assert!(full.get("code").is_none());
         let mut request = TrackingRequest {
             target: GuideTarget::Variant {
                 id: Some("early".into()),
@@ -322,6 +343,8 @@ mod tests {
         let apply = guide_result(Game::Poe2, url, guide(), Some(&request)).unwrap();
         assert_eq!(apply["code"], imported["variants"][0]["code"]);
         assert_eq!(apply["revision"], checked["revision"]);
+        assert_eq!(apply["summary"], checked["summary"]);
+        assert_eq!(apply["summary"], imported["variants"][0]["summary"]);
         let applied_full = guide_result(Game::Poe2, url, guide(), Some(&tracking(true))).unwrap();
         assert_eq!(applied_full["code"], imported["fullGuide"]["code"]);
         for entry in [
@@ -486,6 +509,14 @@ mod tests {
         assert!(payload.contains("fullGuide") && payload.contains("variants"));
         assert!(json!({"cmd":"script","script":format!("if(location.origin==='https://app.solvedexile.com')window.__overexile?.receiveMobalytics({payload})")})
             .to_string().len() < 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn summaries_never_displace_a_valid_export() {
+        let result = json!({"fullGuide":{"code":"ok","summary":{"title":"A".repeat(8*1024*1024)}}});
+        let payload: Value = serde_json::from_str(&response_payload(result)).unwrap();
+        assert_eq!(payload["fullGuide"]["code"], "ok");
+        assert!(payload["fullGuide"].get("summary").is_none());
     }
 
     #[test]
