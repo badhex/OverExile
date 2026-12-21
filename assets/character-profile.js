@@ -28,6 +28,9 @@ const characterProfiles = (() => {
       } catch { finish(null); }
     });
     plannerModules.set(win,ready);
+    ready.then(load=>{
+      if (!load && plannerModules.get(win)===ready) plannerModules.delete(win);
+    });
     return ready;
   }
 

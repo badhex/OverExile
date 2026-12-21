@@ -35,54 +35,53 @@ fn read_tree(path: &Path, game: Game) -> Result<TreeGraph> {
     TreeGraph::from_pinned_json_for(game, &fs::read_to_string(path)?)
 }
 
+fn read_export(path: &Path, export: &TreeExport) -> Result<TreeGraph> {
+    let graph = read_tree(path, export.game)?;
+    anyhow::ensure!(
+        graph.tree_version == export.revision,
+        "Tree revision mismatch"
+    );
+    Ok(graph)
+}
+
 fn cached_tree(cache: &Path, export: &TreeExport) -> Result<TreeGraph> {
     fs::create_dir_all(cache)?;
     let filename = export.filename;
     let path = cache.join(filename);
-    if !path.is_file() {
-        let temp = tempfile::NamedTempFile::new_in(cache)?;
-        eprintln!("Downloading public {filename} tree metadata …");
-        let mut curl = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-            curl.creation_flags(CREATE_NO_WINDOW);
-        }
-        let status = curl
-            .args([
-                "--fail",
-                "--silent",
-                "--show-error",
-                "--location",
-                "--max-time",
-                "40",
-                "--max-filesize",
-                "12000000",
-                "--output",
-            ])
-            .arg(temp.path())
-            .arg(export.url)
-            .status()
-            .context("curl is required for first-run public tree download")?;
-        if !status.success() {
-            bail!("failed to download official tree metadata");
-        }
-        // Validate before promoting the cache.
-        let graph = read_tree(temp.path(), export.game)?;
-        anyhow::ensure!(
-            graph.tree_version == export.revision,
-            "Downloaded tree revision mismatch"
-        );
-        temp.persist(&path)?;
+    if let Ok(graph) = read_export(&path, export) {
         return Ok(graph);
     }
-
-    let graph = read_tree(&path, export.game)?;
-    anyhow::ensure!(
-        graph.tree_version == export.revision,
-        "Cached tree revision mismatch"
-    );
+    // A failed download must leave the previous entry untouched.
+    let temp = tempfile::NamedTempFile::new_in(cache)?;
+    eprintln!("Downloading public {filename} tree metadata …");
+    let mut curl = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        curl.creation_flags(CREATE_NO_WINDOW);
+    }
+    let status = curl
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-time",
+            "40",
+            "--max-filesize",
+            "12000000",
+            "--output",
+        ])
+        .arg(temp.path())
+        .arg(export.url)
+        .status()
+        .context("curl is required for first-run public tree download")?;
+    if !status.success() {
+        bail!("failed to download official tree metadata");
+    }
+    let graph = read_export(temp.path(), export)?;
+    temp.persist(&path)?;
     Ok(graph)
 }
 
@@ -112,10 +111,11 @@ impl PlannerTrees {
         // A first-run metadata download must not hold up the browser.
         let initial = match path {
             Some(path) => Some(read_tree(path, game)),
-            None if options.inspect || cache.join(export.filename).is_file() => {
-                Some(cached_tree(&cache, export))
-            }
-            None => None,
+            None if options.inspect => Some(cached_tree(&cache, export)),
+            // Both missing and invalid managed entries recover on the worker.
+            None => read_export(&cache.join(export.filename), export)
+                .ok()
+                .map(Ok),
         };
         // An invalid explicit override should continue to disable native highlighting.
         let fetch = path.is_none() || initial.as_ref().is_some_and(Result::is_ok);
@@ -261,6 +261,24 @@ mod tests {
         let mut graph = TreeGraph::from_json(&data.to_string()).unwrap();
         graph.tree_version = version;
         graph
+    }
+
+    #[test]
+    #[ignore = "downloads a pinned official PoE2 export with curl"]
+    fn corrupt_managed_tree_is_replaced_with_a_verified_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let export = TREE_EXPORTS
+            .iter()
+            .find(|e| e.game == Game::Poe2 && e.revision == 5)
+            .unwrap();
+        let path = dir.path().join(export.filename);
+        let first = cached_tree(dir.path(), export).unwrap();
+        let expected = fs::read(&path).unwrap();
+        fs::write(&path, "{}").unwrap();
+        let restored = cached_tree(dir.path(), export).unwrap();
+        assert_eq!(restored.tree_version, first.tree_version);
+        assert!(fs::read(&path).unwrap() == expected);
+        assert!(cached_tree(dir.path(), export).is_ok());
     }
 
     #[test]

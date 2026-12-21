@@ -10,10 +10,11 @@ const fixture=JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/browser-b
 const LIB='solved_exile_poe2_builds_v1', ACTIVE='solved_exile_poe2_active_build';
 
 const ONE_LIB='solved_exile_builds_v1', ONE_ACTIVE='solved_exile_active_build';
-async function run(values={}, {origin=fixture.origin,pathname='/poe2',framed=false,toolbarGame}={}){
+async function run(values={}, {origin=fixture.origin,pathname='/poe2',framed=false,toolbarGame,tab}={}){
   const reads=[];
   const window={location:{origin,pathname}};
   window.top=framed?{}:window;
+  if(tab)window.sessionStorage={getItem:key=>tab[key]??null};
   window.document={querySelector(){return toolbarGame?{dataset:{testid:'header-game-'+toolbarGame}}:null;}};
   window.localStorage={
     getItem(key){reads.push(key);assert.ok([LIB,ACTIVE,ONE_LIB,ONE_ACTIVE].includes(key),'Unexpected storage read');return values[key]??null;},
@@ -72,6 +73,22 @@ test('the PoE1 planner exports only its own library and same-game active build',
     assert.deepEqual(reads,[ONE_LIB,ONE_ACTIVE]);
     assert.deepEqual(result.bundle,{...fixture,game:'poe1',builds:[one],active});
   }
+});
+
+test('the current tab selects its own saved build and never falls back to another tab during a transition',async()=>{
+  const prefix='solved_exile_poe2_';
+  const second=fixture.builds[1];
+  const active={scope:'local',id:second.id,name:second.name,libraryCode:second.code,sourceValue:'code:second'};
+  const tab={[prefix+'tab_build_v1']:'1',[prefix+'model_v1']:'{}',[prefix+'display_v1']:'{}',[ACTIVE]:JSON.stringify(active)};
+  const bundle=async session=>(await run(values(),{tab:session})).result.bundle;
+  const current=await bundle(tab);
+  assert.deepEqual(current.builds,fixture.builds);
+  assert.deepEqual(current.active,active);
+  for(const raw of [undefined,'null','{',JSON.stringify({...active,libraryCode:'SEB1:stale'}),JSON.stringify({...active,scope:'cloud'})]){
+    assert.equal((await bundle({...tab,[ACTIVE]:raw})).active,null);
+  }
+  assert.equal((await bundle({[prefix+'model_v1']:'{}'})).active,null);
+  assert.deepEqual((await bundle({[ACTIVE]:tab[ACTIVE]})).active,fixture.active);
 });
 
 test('missing or stale local selection never becomes an exported active record',async()=>{

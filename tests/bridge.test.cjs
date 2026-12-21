@@ -28,6 +28,55 @@ test('Current contains only signed differences in the units and precision shown 
   assert.equal(statDifference(3.1,2.8,{fmt:'.1fm'},'de'),'+0,3');
 });
 
+test('character module registration retries failures and timeouts and shares successful loads',async()=>{
+  for(const failure of ['throw','timeout','reject']){
+    let attempt=0,timer;
+    const win={setTimeout:fn=>{timer=fn;},clearTimeout(){},TURBOPACK:{push(chunk){
+      if(chunk.length===3){
+        attempt++;
+        if(attempt===1){
+          if(failure==='throw')throw Error('runtime is loading');
+          return;
+        }
+        chunk[2]({i:id=>'module '+id});
+      } else if(attempt===1 && failure==='reject') return Promise.reject(Error('registration failed'));
+    }}};
+    const failed=characters.modules(win);
+    if(failure==='timeout')timer();
+    assert.equal(await failed,null);
+    const loaded=characters.modules(win);
+    assert.equal(loaded,characters.modules(win));
+    assert.equal(typeof await loaded,'function');
+    assert.equal((await characters.modules(win))(7),'module 7');
+    assert.equal(attempt,2);
+  }
+});
+
+test('Current retries missing presentation data without requesting it on every render', async () => {
+  let now=1000, start, attempts=0;
+  const win={Date:{now:()=>now},AbortController,addEventListener(){},clearTimeout(){},
+    setTimeout(fn,delay){if (!delay) start=fn;},localStorage:{getItem:()=>null,setItem(){}},
+    document:{querySelectorAll:()=>[{querySelector:()=>null}]},__seModel:{loaded:true}};
+  const ui=createCharacterComparison(win,()=>'poe2',{},null,s=>s,{},{
+    engine:()=>({}),roster:async()=>({active:{account:'account',name:'name'},characters:[]}),
+    character:async()=>({}),snapshot:async()=>({name:'name',code:'a',base:{},effects:[],fetched:now}),
+    save:async()=>{},selection:()=>null,presentation:async()=>{
+      attempts++;
+      if(attempts===1) return null;
+      if(attempts===2) throw Error('missing module');
+      return {player:[]};
+    }
+  });
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  ui.setPresence(true);start();await flush();
+  for(const count of [1,2,3,3]){
+    for(let i=0;i<10;i++)ui.mount();
+    await flush();
+    assert.equal(attempts,count);
+    now+=10000;
+  }
+});
+
 test('Current uses the planner formatter for both operands and respects the separate DPS precision', async () => {
   const {rowStat,headlineStat} = require('../assets/character-comparison.js');
   const seen=[];
@@ -1153,6 +1202,54 @@ test('a first local save can publish its active source before its library code',
   }
 });
 
+function importOverFixture(f, rows, preserveActive=true) {
+  const data=new Map(Object.entries(f.values).map(([key,value])=>[KEY+key,JSON.stringify(value)]));
+  const localStorage={
+    getItem:key=>data.get(key)??null,
+    setItem:(key,value)=>data.set(key,String(value)),
+    removeItem:key=>data.delete(key)
+  };
+  const location={origin:'https://app.solvedexile.com',pathname:'/poe2'};
+  const window={location,localStorage};
+  window.top=window;
+  const source=['browser-import/device-library.js','assets/import-builds.js']
+    .map(file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8')).join('\n');
+  const importBuilds=vm.runInNewContext(source+'\nimportPlannerBuilds',{window,location,localStorage,TextEncoder});
+  importBuilds({game:'poe2',force:true,preserveActive,run:'first-save'},{
+    [KEY+'builds_v1']:JSON.stringify(rows)
+  });
+  assert.equal(window.__overexileImportError,'');
+  return localStorage;
+}
+
+test('browser import preserves the first local save and its selection before libraryCode arrives', () => {
+  const {readSelection}=load();
+  const f=firstLocalSaveFixture();
+  const [current]=f.values.builds_v1;
+  current.savedAt=1;
+  const before=readSelection(f.storage,f.ui);
+  assert.equal(before?.id,'b_first_save');
+  const added={id:'b_added',name:'Other build',code:'SEB1:added',savedAt:99};
+  const storage=importOverFixture(f,[{...current,code:'SEB1:other',savedAt:99},added]);
+  assert.deepEqual(JSON.parse(storage.getItem(KEY+'builds_v1')),[current,added]);
+  assert.equal(storage.getItem(KEY+'active_build'),f.storage.getItem(KEY+'active_build'));
+  assert.deepEqual(readSelection(storage,f.ui),before);
+});
+
+test('browser import still merges newer rows when the first save is not the retained local build', () => {
+  for (const [change,preserve] of [
+    [{scope:'cloud'},true],
+    [{sourceValue:'code:0000000000000000'},true],
+    [{},false]
+  ]) {
+    const f=firstLocalSaveFixture();
+    Object.assign(f.values.active_build,change);
+    const newer={...f.values.builds_v1[0],code:'SEB1:other',savedAt:99};
+    const storage=importOverFixture(f,[newer],preserve);
+    assert.deepEqual(JSON.parse(storage.getItem(KEY+'builds_v1')),[newer]);
+  }
+});
+
 test('an incomplete local save pointer cannot authorize another calculation or library row', () => {
   const {readSelection}=load();
   for(const corrupt of [
@@ -1215,6 +1312,19 @@ test('a local save racing later edits can precede library-code attachment', () =
   f.values.builds_v1[0].name='Saved during edits';
   f.values.model_v1.saved.token='different-baseline';
   assert.equal(readSelection(f.storage,f.ui),null);
+});
+
+test('browser import preserves the named local baseline while later edits are pending', () => {
+  const {readSelection}=load();
+  const f=savedBaselineFixture('local');
+  const {id,name}=f.values.active_build;
+  const current={id,name,code:'SEB1:new-export',savedAt:1};
+  f.values.builds_v1=[current];
+  const before=readSelection(f.storage,f.ui);
+  assert.equal(before?.id,id);
+  const storage=importOverFixture(f,[{...current,name:'Another build',code:'SEB1:other',savedAt:99}]);
+  assert.deepEqual(JSON.parse(storage.getItem(KEY+'builds_v1')),[current]);
+  assert.deepEqual(readSelection(storage,f.ui),before);
 });
 
 test('a source-less current saved baseline requires its exact identity and all visible counters', () => {

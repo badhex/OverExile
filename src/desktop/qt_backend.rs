@@ -307,7 +307,7 @@ pub(super) fn run(
     let mut last_snapshot = Instant::now();
     let mut status = String::new();
     let mut log = String::new();
-    let mut guide_sync = GuideSync::new();
+    let mut guide_sync = GuideSync::with_data_dir(dir);
     let mut guide_import = GuideImport::default();
     let mut trade = TradeSearch::default();
 

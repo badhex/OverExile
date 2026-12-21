@@ -29,6 +29,26 @@ function importPlannerBuilds({game,force,preserveActive,run}, incoming) {
       try {return JSON.parse(value);} catch (_) {return {};}
     });
   }
+  function conflictsWithActive(active,current,row) {
+    if (active?.scope!=='local' || active.id!==row.id) return false;
+    if (typeof active.libraryCode==='string') return active.libraryCode!==row.code;
+    // First saves can publish the pointer before libraryCode. Match the
+    // existing row as bridge.js does, before considering the import's date.
+    if (active.libraryCode!==undefined || !validDeviceCode(current?.code,limit) ||
+        typeof active.sourceValue!=='string') return false;
+    if (/^build:[a-f0-9]{24}$/.test(active.sourceValue)) {
+      // A saved baseline is linked to its export by name, not by code.
+      return typeof active.name==='string' && !!active.name.trim() && active.name===current.name &&
+        (current.code!==row.code || current.name!==row.name);
+    }
+    if (current.code===row.code || !active.sourceValue.startsWith('code:')) return false;
+    // The import runs before the bridge. Use the planner's two FNV-1a seeds.
+    function hash(seed) {
+      for (let i=0;i<current.code.length;i++) seed=Math.imul(seed^current.code.charCodeAt(i),0x1000193)>>>0;
+      return seed.toString(16).padStart(8,'0');
+    }
+    return active.sourceValue==='code:'+hash(0x811c9dc5)+hash(0x050c5d1f);
+  }
   const stamp=row=>Number.isFinite(Number(row?.savedAt))?Number(row.savedAt):0;
 
   function merge(deviceRecord) {
@@ -48,9 +68,9 @@ function importPlannerBuilds({game,force,preserveActive,run}, incoming) {
     const fresh=checkRows(JSON.parse(incoming[key]));
     const retained=preserveActive?activeRecords():[];
     for (const row of fresh) {
-      if (retained.some(active=>active?.scope==='local' && active.id===row.id &&
-          typeof active.libraryCode==='string' && active.libraryCode!==row.code)) continue;
-      if (!combined.has(row.id) || stamp(row)>stamp(combined.get(row.id))) combined.set(row.id,row);
+      const current=combined.get(row.id);
+      if (retained.some(active=>conflictsWithActive(active,current,row))) continue;
+      if (!current || stamp(row)>stamp(current)) combined.set(row.id,row);
     }
     const rows=[...combined.values()], serialized=JSON.stringify(rows);
     if (rows.length>1024 || new TextEncoder().encode(serialized).length>limit)

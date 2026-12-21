@@ -1234,6 +1234,7 @@ struct PendingGuideChanges {
 struct GuideSync {
     applied: Option<build::NativeGuide>,
     startup_plan: Option<build::NativeGuide>,
+    filter_file: Option<PathBuf>,
     allocations: BTreeMap<u32, Allocation>,
     lit_guide_links: BTreeSet<(u32, u32)>,
     pending: PendingGuideChanges,
@@ -1245,14 +1246,23 @@ struct GuideSync {
     initialized: bool,
     invalid_since: Option<Instant>,
     retry_after: Instant,
+    next_file_check: Instant,
 }
 impl GuideSync {
     const STATUS: &'static str = "PoE2 Build Planner → Active Build → OverExile";
+
+    fn with_data_dir(dir: &Path) -> Self {
+        Self {
+            filter_file: Some(dir.join("native-guide-filter-v1")),
+            ..Self::new()
+        }
+    }
 
     fn new() -> Self {
         Self {
             applied: None,
             startup_plan: None,
+            filter_file: None,
             allocations: BTreeMap::new(),
             lit_guide_links: BTreeSet::new(),
             pending: PendingGuideChanges::default(),
@@ -1264,8 +1274,13 @@ impl GuideSync {
             initialized: false,
             invalid_since: None,
             retry_after: Instant::now(),
+            next_file_check: Instant::now(),
         }
     }
+    fn file_check_due(&self) -> bool {
+        self.current && Instant::now() >= self.next_file_check
+    }
+
     fn needs_snapshot_update(
         &self,
         previous: Option<&Snapshot>,
@@ -1277,6 +1292,7 @@ impl GuideSync {
             || (self.initialized && self.applied.is_none() && self.invalid_since.is_some());
         !settled
             || build_changed
+            || self.file_check_due()
             || previous.is_none_or(|s| s.omit_allocated_passives != next.omit_allocated_passives)
     }
 
@@ -1302,7 +1318,7 @@ impl GuideSync {
             None if !enabled => self.reset_observations(None),
             None => false,
         };
-        if changed || planner_changed {
+        if changed || planner_changed || self.file_check_due() {
             self.update(
                 path,
                 selection,
@@ -1483,6 +1499,26 @@ impl GuideSync {
         changed
     }
 
+    fn remember_filter(&self, guide: Option<&build::NativeGuide>) -> Result<()> {
+        let Some(file) = self.filter_file.as_deref() else {
+            return Ok(());
+        };
+        // Rechecking a restored file before a measured frame must keep its record.
+        if self.startup_plan.is_some() || (self.initialized && self.applied.as_ref() == guide) {
+            return Ok(());
+        }
+        if let Some(filtered) = guide.filter(|_| {
+            self.allocations
+                .values()
+                .any(|state| *state == Allocation::Allocated)
+        }) {
+            filtered.record_filter(file)?;
+        } else if file.is_file() {
+            fs::remove_file(file)?;
+        }
+        Ok(())
+    }
+
     fn update(
         &mut self,
         path: Option<&Path>,
@@ -1495,7 +1531,8 @@ impl GuideSync {
             return;
         };
         let now = Instant::now();
-        let wanted = selection.zip(graph).and_then(|(s, g)| {
+        self.next_file_check = now + Duration::from_secs(3);
+        let mut wanted = selection.zip(graph).and_then(|(s, g)| {
             build::NativeGuide::on_game_layout(
                 s,
                 g,
@@ -1505,14 +1542,14 @@ impl GuideSync {
             )
             .ok()
         });
-        if await_first_tree {
-            if let Some(full) = wanted.as_ref() {
-                if self.startup_plan.as_ref() == Some(full) {
-                    self.current = true;
-                    return;
-                }
-                if self.applied.is_none() {
-                    if let Ok(Some(saved)) = full.filtered_copy_at(path) {
+        if await_first_tree && wanted.is_some() && self.startup_plan == wanted {
+            // Recheck the filtered file too, without restoring spent points.
+            wanted = self.applied.clone();
+        } else {
+            self.startup_plan = None;
+            if await_first_tree && self.applied.is_none() {
+                if let (Some(full), Some(file)) = (wanted.as_ref(), self.filter_file.as_deref()) {
+                    if let Ok(Some(saved)) = full.filtered_copy_at(path, file) {
                         self.startup_plan = wanted;
                         self.applied = Some(saved);
                         self.initialized = true;
@@ -1523,8 +1560,6 @@ impl GuideSync {
                 }
             }
         }
-        self.startup_plan = None;
-        self.current = wanted.is_some() && self.applied == wanted;
         if wanted.is_some() {
             self.invalid_since = None;
         } else {
@@ -1533,7 +1568,9 @@ impl GuideSync {
         if now < self.retry_after {
             return;
         }
-        if self.initialized && self.applied == wanted {
+        // write_if_changed checks ownership and skips identical files. An
+        // in-memory match alone cannot establish that the file still exists.
+        if self.initialized && self.applied.is_none() && wanted.is_none() {
             return;
         }
         if wanted.is_none()
@@ -1555,6 +1592,9 @@ impl GuideSync {
                         "Updated native guide ({} planned graph nodes).",
                         selection.unwrap().nodes.len()
                     );
+                }
+                if let Err(error) = self.remember_filter(wanted.as_ref()) {
+                    eprintln!("Could not update the native guide filter cache: {error:#}");
                 }
                 self.current = wanted.is_some();
                 self.applied = wanted;
@@ -1967,7 +2007,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
     let mut guide_clip = platform::windows_overlay::GuideClip::default();
     let mut accepts_keyboard = options.planner_only;
     let mut search_focus_request = None::<Instant>;
-    let mut guide_sync = GuideSync::new();
+    let mut guide_sync = GuideSync::with_data_dir(&dir);
     let mut guide_needs_sync = false;
     let mut guide_import = GuideImport::default();
     let mut trade = TradeSearch::default();
@@ -3161,8 +3201,91 @@ mod tests {
     }
 
     #[test]
+    fn native_guide_recovers_after_deletion_and_respects_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("OverExile.build");
+        let graph = TreeGraph::from_json(
+            r#"{"tree":"Default","nodes":{"1":{"id":"p1","name":"One","x":5,"y":5}}}"#,
+        )
+        .unwrap();
+        let plan: BuildSelection = serde_json::from_value(serde_json::json!({
+            "id":"plan","name":"Guide","tree_version":5,"nodes":[1]
+        }))
+        .unwrap();
+        let snapshot: Snapshot =
+            serde_json::from_value(serde_json::json!({"mode":"game","tree":true})).unwrap();
+        let mut sync = GuideSync::new();
+        let update =
+            |sync: &mut GuideSync| sync.update(Some(dir.path()), Some(&plan), Some(&graph), false);
+        update(&mut sync);
+        let before = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        update(&mut sync);
+        assert!(sync.current && path.exists());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
+        fs::remove_file(&path).unwrap();
+        sync.next_file_check = Instant::now();
+        assert!(sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
+        sync.reconcile(
+            Some(dir.path()),
+            Some(&plan),
+            Some(&graph),
+            None,
+            Some(&snapshot),
+            false,
+        );
+        assert!(sync.current);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::write(&path, b"someone else's guide").unwrap();
+        update(&mut sync);
+        assert!(!sync.current);
+        assert!(sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
+        assert_eq!(fs::read(&path).unwrap(), b"someone else's guide");
+    }
+
+    #[test]
+    fn a_shorter_stage_is_not_proof_of_allocated_passives_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let graph=TreeGraph::from_json(r#"{"tree":"Default","nodes":{"1":{"id":"p1","name":"One","x":5,"y":5},"2":{"id":"p2","name":"Two","x":10,"y":10}}}"#).unwrap();
+        let mut plan: BuildSelection = serde_json::from_value(serde_json::json!({
+            "id":"plan","name":"Leveling","tree_version":5,"nodes":[1]
+        }))
+        .unwrap();
+        GuideSync::with_data_dir(data.path()).update(
+            Some(dir.path()),
+            Some(&plan),
+            Some(&graph),
+            false,
+        );
+        plan.nodes.push(2);
+        let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "mode":"game","tree":true,"omit_allocated_passives":true
+        }))
+        .unwrap();
+        let mut sync = GuideSync::with_data_dir(data.path());
+        sync.reconcile(
+            Some(dir.path()),
+            Some(&plan),
+            Some(&graph),
+            None,
+            Some(&snapshot),
+            true,
+        );
+        let value: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("OverExile.build")).unwrap()).unwrap();
+        assert_eq!(
+            value["passives"],
+            build::native_guide(&plan, &graph).unwrap()["passives"]
+        );
+        assert!(sync.current);
+    }
+
+    #[test]
     fn restarting_with_a_matching_filtered_build_waits_for_a_registered_tree() {
         let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
         let path = dir.path().join("OverExile.build");
         let graph=TreeGraph::from_json(r#"{"tree":"Default","nodes":{"1":{"id":"p1","name":"One","x":5,"y":5},"2":{"id":"p2","name":"Two","x":10,"y":10}}}"#).unwrap();
         let plan: BuildSelection =
@@ -3170,12 +3293,16 @@ mod tests {
             "tree_version":5,"nodes":[1,2],"weapon_sets":[{"id":2,"set":1}]}))
             .unwrap();
         let full = build::NativeGuide::from_plan(&plan, &graph, &BTreeSet::new()).unwrap();
-        let spent = BTreeSet::from([1u32]);
-        let saved = build::NativeGuide::from_plan(&plan, &graph, &spent).unwrap();
-        saved.write_to(dir.path()).unwrap();
+        let save_filtered = || {
+            let mut previous = GuideSync::with_data_dir(data.path());
+            previous.allocations.insert(1, Allocation::Allocated);
+            previous.update(Some(dir.path()), Some(&plan), Some(&graph), false);
+            assert!(previous.current);
+        };
+        save_filtered();
         let read = || std::fs::read(&path).unwrap();
         let before = read();
-        let mut sync = GuideSync::new();
+        let mut sync = GuideSync::with_data_dir(data.path());
         // A slow site load can span several heartbeats before the planner
         // renders, then briefly show the tree before its build is available.
         let mut snapshot: Snapshot = serde_json::from_value(serde_json::json!({
@@ -3206,14 +3333,37 @@ mod tests {
             assert!(sync.current);
             assert_eq!(read(), before);
         }
+        fs::remove_file(&path).unwrap();
+        sync.update(Some(dir.path()), Some(&plan), Some(&graph), true);
+        assert_eq!(read(), before, "the periodic check restored spent points");
         // Turning the preference off before any capture restores the full route.
         sync.update(Some(dir.path()), Some(&plan), Some(&graph), false);
         assert_ne!(read(), before);
-        assert!(full.filtered_copy_at(dir.path()).unwrap().is_none());
-        saved.write_to(dir.path()).unwrap();
+        assert!(full
+            .filtered_copy_at(dir.path(), sync.filter_file.as_deref().unwrap())
+            .unwrap()
+            .is_none());
+        for change in ["build", "file", "cache"] {
+            save_filtered();
+            let mut selected = plan.clone();
+            let mut restarted = GuideSync::with_data_dir(data.path());
+            match change {
+                "build" => selected.id = "same-name-different-build".into(),
+                "file" => {
+                    let mut document: Value = serde_json::from_slice(&read()).unwrap();
+                    document["passives"] = serde_json::json!([]);
+                    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+                }
+                _ => fs::write(restarted.filter_file.as_ref().unwrap(), "truncated").unwrap(),
+            }
+            restarted.update(Some(dir.path()), Some(&selected), Some(&graph), true);
+            let current: Value = serde_json::from_slice(&read()).unwrap();
+            assert_eq!(current["passives"].as_array().unwrap().len(), 2, "{change}");
+        }
+        save_filtered();
         let mut changed = plan.clone();
         changed.weapon_sets[0].set = 2;
-        sync = GuideSync::new();
+        sync = GuideSync::with_data_dir(data.path());
         sync.update(Some(dir.path()), Some(&changed), Some(&graph), true);
         let current: Value = serde_json::from_slice(&read()).unwrap();
         assert_eq!(current["passives"].as_array().unwrap().len(), 2);
