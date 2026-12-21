@@ -54,9 +54,17 @@ Run the core, desktop, and browser-companion tests:
 source scripts/env.sh # Linux local dev dependencies, if used
 cargo test
 cargo test --no-default-features --lib
-node --test tests/bridge.test.cjs tests/browser-import.test.cjs tests/guide-history.test.cjs
+node --test tests/bridge.test.cjs tests/browser-import.test.cjs tests/guide-history.test.cjs tests/guidance.test.cjs tests/passive-scoring.test.cjs
 python3 scripts/test-release.py
 ```
+
+The offline tests check Solved Exile worker requests, rejected and incomplete results, and the order of independent upgrades. After a Solved Exile update, also run the live compatibility test with Node.js, Playwright and Chromium. It opens a fresh signed-out browser and uses synthetic data. Set `OVEREXILE_CHROMIUM` to use an existing Chromium executable.
+
+```bash
+node --test tests/solved-exile.live.cjs
+```
+
+The live check exercises the current planner exports, PoE2 calculations and PoE1 passive preview. A missing function or an unexpected response fails the check. Signed-in account and cloud readers are checked for availability only. Their data and error handling are covered with fixtures.
 
 The guide history tests cover publisher summaries, saved build identity and recovery after an interrupted write. The native `--guide-updates` test also uses a disposable Solved Exile profile to exercise preview, update, Undo, reload and relinking. The publisher replies are fixtures. No signed-in account is required.
 

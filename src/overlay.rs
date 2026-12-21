@@ -229,6 +229,9 @@ pub struct Snapshot {
     pub show_allocated: bool,
     #[serde(default)]
     pub wheel_choice: Option<WheelChoice>,
+    /// Request the guide's next-point choices for the PoE2 Guidance tab.
+    #[serde(default)]
+    pub guidance_open: bool,
     /// Allow suggestions outside the guide only when explicitly selected.
     #[serde(default)]
     pub passive_off_build: bool,
@@ -1020,6 +1023,7 @@ mod tests {
             show_allocated: false,
             wheel_choice: None,
             next_passive_target: None,
+            guidance_open: false,
             passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,

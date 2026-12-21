@@ -140,11 +140,22 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
       messages[message] ? t(messages[message],{time:time(blockedUntil)}) :
       profile ? t('{name} · refreshed at {time}',{name:profile.name,time:time(profile.fetched)}) : '';
   }
-  function gemState() {
+  function lastPlayedAscendancy() {
+    if (!active() || fetchJob || message || !profile || !roster?.active ||
+        win.Date.now()>=profile.fetched+minutes*60000 ||
+        profile.accountKey!==JSON.stringify([roster.active.account,roster.active.name])) return null;
+    return profile.summary?.ascendancy || null;
+  }
+  function guidanceState() {
     // The roster may have changed even when the previous profile is still
     // cached for the stats sidebar. Never label those gems as current.
     const ready=active() && !fetchJob && !message && win.Date.now()>=blockedUntil;
-    return {enabled,status:characterStatus(),gems:ready ? profile?.gems ?? null : null};
+    return {enabled,status:characterStatus(),profile:ready ? profile : null,
+      canRefresh:active() && !fetchJob && win.Date.now()>=blockedUntil};
+  }
+  function gemState() {
+    const {enabled,status,profile}=guidanceState();
+    return {enabled,status,gems:profile?.gems ?? null};
   }
   function syncSettings() {
     if (!section) return;
@@ -421,6 +432,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     cancel();linkChanged=true;reconcile();syncSettings();
   });
   win.addEventListener('pagehide',()=>{cancel();calculator?.close();calculator=null;});
-  return {settings,mount,gemState,setPresence(value){present=value===true;mount();}};
+  return {settings,mount,gemState,guidanceState,refreshNow:()=>refresh('manual'),lastPlayedAscendancy,
+    setPresence(value){present=value===true;mount();}};
 }
 if (typeof module === 'object' && module.exports) module.exports={createCharacterComparison,currentStat,rowStat,headlineStat};

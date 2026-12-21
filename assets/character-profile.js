@@ -354,6 +354,6 @@ const characterProfiles = (() => {
     return plan.id;
   }
 
-  return {roster,character,engine,snapshot,selection,compareSkill,breakdowns,presentation,modules,merge,save,failure};
+  return {roster,character,engine,snapshot,selection,compareSkill,breakdowns,presentation,modules,merge,save,failure,unpack};
 })();
 if (typeof module === 'object' && module.exports) module.exports = characterProfiles;
