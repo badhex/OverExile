@@ -78,6 +78,14 @@ async function guideDeviceRow(win, ctx) {
   return record ? deviceBuildCode(matches[0].codeBytes,GUIDE_CODE_LIMIT) : matches[0].code;
 }
 
+// Saving a change to Notes can regenerate the cloud title from the current
+// skill and class while the tab keeps its old generated title. Manual names
+// must still agree. The row ID, game, revision and code are checked separately.
+function sameGuideName(ctx, row) {
+  return ctx.name === row.name || (ctx.scope === 'cloud' && ctx.autoNamed === true &&
+    row.autoNamed === true && typeof row.name === 'string' && !!row.name.trim());
+}
+
 // Cloud pointers normally hold just a code fingerprint and the server's
 // revision. Use the same signed-in reader as My builds. The planner owns
 // authentication and the build never crosses the native guide request.
@@ -90,7 +98,7 @@ async function guideCloudRow(win, ctx) {
     const cloud = load?.(756629);
     if (typeof cloud?.Q !== 'function' || typeof cloud.k !== 'function' || typeof cloud.X !== 'function') return null;
     const row = await cloud.Q(id,game,win.AbortSignal.timeout(12000));
-    if (!row || row.id !== id || row.name !== name || row.updatedAt !== cloudUpdatedAt) return null;
+    if (!row || row.id !== id || !sameGuideName(ctx,row) || row.updatedAt !== cloudUpdatedAt) return null;
     // The planner also reads older PoE1 saves under their release IDs.
     if (row.gameId !== game && !(game === 'poe1' && ['poe329x','poe1-330'].includes(row.gameId))) return null;
     return row.code;

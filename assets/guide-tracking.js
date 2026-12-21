@@ -291,10 +291,10 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
         activeRecord = null;
         if (raw) activeRecord = JSON.parse(raw);
       }
-      const {scope, id, name, sourceValue, libraryCode, cloudUpdatedAt} = activeRecord || {};
+      const {scope, id, name, autoNamed, sourceValue, libraryCode, cloudUpdatedAt} = activeRecord || {};
       const key = ['local','cloud'].includes(scope) && typeof id === 'string' &&
         /^[a-zA-Z0-9_-]{1,120}$/.test(id) ? guideKey(realm, scope, id) : null;
-      return {game, realm, store, key, id, name, scope, sourceValue, libraryCode, cloudUpdatedAt, codeSource, savedBaselineSource};
+      return {game, realm, store, key, id, name, autoNamed, scope, sourceValue, libraryCode, cloudUpdatedAt, codeSource, savedBaselineSource};
     } catch (_) { return {game, realm}; }
   }
 
@@ -990,7 +990,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
       if (job.saveError) throw job.saveError;
       if (job.canceled) throw new Error('Guide update canceled.');
       const current = context(), linked = checks.read(ctx.key);
-      if (operation !== job || generation !== job.generation || current.key !== ctx.key || current.name !== ctx.name ||
+      if (operation !== job || generation !== job.generation || current.key !== ctx.key || !sameGuideName(ctx,current) ||
           linked?.id !== record.id || linked.url !== record.url || linked.applied !== record.applied ||
           guideTargetKey(linked.target) !== guideTargetKey(record.target)) throw new Error(changedBuild);
     };

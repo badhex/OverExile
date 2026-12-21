@@ -282,12 +282,16 @@ test('changing guides does not fetch a new character, and the timer, switch and 
       const characters=[...new Set([name,'PlayerA','PlayerB'])].filter(Boolean).map(name=>({account,name,id:name}));
       return {active:characters.find(c=>c.name===name) || null,characters};},
     character:async(w,who)=>{characterCalls++;return {id:who.id};},
-    snapshot:async(w,engine,who)=>({name:who.name,whoKey:who.name,code:who.name,base:{},effects:[],fetched:now}),
+    snapshot:async(w,engine,who)=>({name:who.name,whoKey:who.name,code:who.name,base:{},effects:[],fetched:now,
+      gems:{groups:[{name:who.name+' skill',supports:[]}]}}),
     save:async(w,p,s)=>{s.throwIfAborted();saved.push(p.name);}});
   ui.mount();await advance(0);assert.equal(accountCalls,0);
   ui.setPresence(true);await advance(0);assert.deepEqual(saved,['PlayerA']);
+  assert.equal(ui.gemState().gems.groups[0].name,'PlayerA skill');
+  assert.equal(ui.gemState().code,undefined);
   win.__seModel.docEpoch++;ui.mount();await advance(14*60000);assert.equal(accountCalls,1);
   name='PlayerB';await advance(60000);assert.deepEqual(saved,['PlayerA','PlayerB']);
+  assert.equal(ui.gemState().gems.groups[0].name,'PlayerB skill');
   const settings=ui.settings(), refresh=settings.children.find(e=>e.dataset?.overexileCharacterRefresh!==undefined);
   const toggle=settings.children.find(e=>e.dataset?.overexileCharacterEnabled!==undefined);
   const input=settings.children.find(e=>e.tag==='label').children.find(e=>e.tag==='input');
@@ -295,7 +299,9 @@ test('changing guides does not fetch a new character, and the timer, switch and 
   await advance(1);assert.equal(accountCalls,3);
   let release;pause=new Promise(r=>{release=r;});
   refresh.onclick();refresh.onclick();assert.equal(accountCalls,4);
+  assert.equal(ui.gemState().gems,null);
   toggle.onclick();release();await flush();await advance(900000);
+  assert.equal(ui.gemState().gems,null);
   assert.equal(characterCalls,3);assert.deepEqual(saved,['PlayerA','PlayerB','PlayerB']);
   assert.equal(JSON.parse(data.get('overexile:poe2:current:enabled')),false);
   events.get('se:poe-link-claimed')?.();await advance(0);
@@ -321,6 +327,7 @@ test('changing guides does not fetch a new character, and the timer, switch and 
   assert.equal(saved.at(-1),'PlayerB');assert.equal(picker.value,'');
   name=null;const beforeAmbiguous=characterCalls;
   refresh.onclick();await flush();assert.equal(characterCalls,beforeAmbiguous);
+  assert.equal(ui.gemState().gems,null);
   picker.value='PlayerA';picker.onchange();await flush();assert.equal(saved.at(-1),'PlayerA');
   picker.value='';picker.onchange();await flush();assert.equal(characterCalls,beforeAmbiguous+1);
 });
@@ -344,6 +351,10 @@ test('each Solved Exile UI language supplies the same controls, guide help and n
   const locales = require('../assets/overlay-locales.json');
   const sources = require('../assets/guide-sources.json');
   const keys = Object.keys(locales.fr).sort();
+  const tracker=fs.readFileSync(path.join(__dirname,'../assets/missing-gems.js'),'utf8');
+  for (const [,key] of tracker.matchAll(/\bt\('([^']+)'/g)) assert.ok(keys.includes(key),key);
+  const passiveCard=fs.readFileSync(bridgePath,'utf8').split('function paintPassiveCard()')[1].split('function positionPassiveCard(')[0];
+  for (const [,key] of passiveCard.matchAll(/\bt\('([^']+)'/g)) assert.ok(keys.includes(key),key);
   const parameters = text => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();
   assert.deepEqual(Object.keys(locales).sort(), ['de','es','fr','ja','ko','pt-BR','ru','th','tr','zh-CN','zh-TW']);
   for (const source of sources) {
@@ -620,6 +631,35 @@ function fixture() {
   };
 }
 
+test('older Author loadouts require a unique newer counterpart in the same verified tree', () => {
+  const {readSelection}=load(), f=fixture();
+  const view=f.values.display_v1.shown.view;
+  const specs=[[1,'Author — Early mapping'],[2,'Author — Endgame'],[3,'early mapping'],
+    [4,'Endgame'],[7,'Author — Unique'],[8,'Author — Newer'],[9,'Newer']];
+  f.values.model_v1.meta={meta:{specs}};
+  Object.assign(view,{specs:7,spec_ids:[3,2,1,4,7,8,9],spec_tree_versions:[100,100,5,100,5,100,5]});
+  const hidden=()=>{
+    const guide={};
+    const build=readSelection(f.storage,f.ui,null,'/poe2',null,guide);
+    assert.ok(!JSON.stringify(build).includes('Author'));
+    return [...(guide.olderLoadouts || [])];
+  };
+  assert.deepEqual(hidden(),[['Author — Early mapping','early mapping']]);
+  for(const invalid of [0,undefined,'5',101,100]){
+    view.spec_tree_versions[2]=invalid;
+    assert.deepEqual(hidden(),[]);
+  }
+  view.spec_tree_versions[2]=5;
+  specs[4][1]='Early mapping';
+  assert.deepEqual(hidden(),[]);
+  specs[4][1]='Author — Unique';
+  view.spec_ids.pop();
+  assert.deepEqual(hidden(),[]);
+  view.spec_ids.push(9);
+  f.values.display_v1.token='stale';
+  assert.deepEqual(hidden(),[]);
+});
+
 test('the injected script does not touch the wrong origin or embedded frames', () => {
   // Observe actual script behavior; wrong-origin execution must never even
   // read browser storage or install an IPC/control interface.
@@ -642,6 +682,138 @@ test('the injected script does not touch the wrong origin or embedded frames', (
   }
 });
 
+const socket=(name,level=1,id=name)=>({id,name,level});
+const link=(name,supports=[],level=1)=>({...socket(name,level),supports:supports.map(s=>socket(s))});
+test('missing gems reserves each correct link before moving a spare or proposing a cut',()=>{
+  const {compare}=require('../assets/missing-gems.js');
+  const guide={groups:[link('Spark',['Tempo','Pierce']),link('Arc',['Tempo']),link('Frost Bomb',['Pierce'])]};
+  const owned={groups:[link('Arc',['Tempo']),link('Spark'),link('Nova',['Pierce'])]};
+  const result=compare(guide,owned);
+  assert.equal(result.count,4);
+  assert.deepEqual(result.groups,[
+    {skill:'Spark',changes:[{kind:'support',name:'Tempo'},{kind:'move',name:'Pierce',from:'Nova'}]},
+    {skill:'Frost Bomb',changes:[{kind:'skill',name:'Frost Bomb'},{kind:'support',name:'Pierce'}]},
+  ]);
+  assert.equal(compare(guide,guide).count,0);
+  assert.equal(compare(guide,owned).count,4,'a comparison must not consume the saved sockets');
+});
+
+test('missing gems keeps duplicate skill groups separate and checks only known base levels',()=>{
+  const {compare}=require('../assets/missing-gems.js');
+  const guide={groups:[link('Spark',['Tempo'],9),link('Spark',['Pierce'],5)]};
+  const owned={groups:[link('Spark',['Pierce'],8),link('Spark',['Tempo'],8)]};
+  const result=compare(guide,owned);
+  assert.equal(result.count,1);
+  assert.deepEqual(result.groups,[{skill:'Spark',changes:[{kind:'level',name:'Spark',current:8,target:9}]}]);
+  owned.groups[1].level=null;
+  assert.equal(compare(guide,owned).count,0);
+  assert.equal(compare(guide,owned).partial,true);
+  assert.equal(compare(null,owned),null);
+  assert.equal(compare(guide,null),null);
+  assert.equal(compare(guide,{groups:[]}),null,'an empty cached refresh cannot prove every gem is missing');
+  assert.equal(compare(guide,{groups:[{}]}),null,'ignore malformed cached comparisons');
+});
+
+test('repeated skills keep the maximum number of useful links and sufficient levels',()=>{
+  const {compare}=require('../assets/missing-gems.js');
+  const guide={groups:[link('Spark',['Tempo','Pierce']),link('Spark',['Tempo'])]};
+  const owned={groups:[link('Spark',['Tempo']),link('Spark',['Pierce'])]};
+  assert.deepEqual(compare(guide,owned).groups,[{skill:'Spark',changes:[{kind:'support',name:'Tempo'}]}]);
+  assert.equal(compare({groups:[link('Arc',[],6),link('Arc',[],10)]},
+    {groups:[link('Arc',[],9),link('Arc',[],13)]}).count,0);
+});
+
+test('meta skills retain their socketed spells without changing native Gemcutting',()=>{
+  const {readSelection,nativeGemCatalogue}=load(), {compare}=require('../assets/missing-gems.js');
+  const catalogue=nativeGemCatalogue({game:'poe2',native:{spaces:{'import/selector':['',
+    'Metadata/Items/Gems/SkillGemCastOnCritical','Metadata/Items/Gems/SkillGemSpark']}},
+    gems:[{id:206,gameId:1,skillId:'MetaCastOnCritPlayer',label:'Cast on Critical',support:false,tags:{meta:true}},
+      {id:1011,gameId:2,skillId:'Spark',label:'Spark',support:false}]});
+  const f=fixture(), guide={};
+  Object.assign(f.values.display_v1.shown.view,{groups:[[1,0,2]],gems:[[206,2,0,1],[1011,1,0,1]]});
+  const build=readSelection(f.storage,f.ui,null,'/poe2',catalogue,guide);
+  assert.deepEqual(build.skills,[{id:'Metadata/Items/Gems/SkillGemSpark'}]);
+  const owned={groups:[{...socket('Cast on Critical',2,'MetaCastOnCritPlayer'),supports:[]}]};
+  assert.deepEqual(compare(guide.gems,owned).groups,[{skill:'Cast on Critical',changes:[{kind:'linkedSkill',name:'Spark'}]}]);
+  owned.groups[0].supports.push(socket('Spark'));
+  assert.equal(compare(guide.gems,owned).count,0);
+});
+
+test('character snapshots retain only gem identities, links and confirmed levels',async()=>{
+  const skills=[{typeLine:'Lightning Arrow',ilvl:81,privateField:'secret',
+    properties:[{type:5,name:'Level',values:[['9 (Max)',0]]}],socketedItems:[{typeLine:'Multishot I'}]}];
+  const groups=[{enabled:true,index:1,gems:[
+    {name:'Lightning Arrow',skill_id:'LightningArrowPlayer',level:9,evaluated_level:15},
+    {name:'Multishot I',skill_id:'SupportMultishotPlayer',level:1}]}];
+  const calculator={run:(_signal,task)=>task(async op=>op==='importCharacter'?{view:{groups}}:{xml:'<PathOfBuilding2></PathOfBuilding2>'})};
+  const read=async skills=>(await characters.snapshot(globalThis,calculator,{name:'Fixture',account:'A'},{skills,level:80},new AbortController().signal)).gems;
+  assert.deepEqual((await read(skills)).groups,[{...socket('Lightning Arrow',9,'LightningArrowPlayer'),
+    supports:[socket('Multishot I',null,'SupportMultishotPlayer')]}]);
+  delete skills[0].properties;
+  assert.equal((await read(skills)).groups[0].level,null,'a planner default or item level is not a gem level');
+  assert.equal(await read(undefined),null);
+  assert.equal(await read(Array(257).fill(skills[0])),null);
+});
+
+test('the tracker uses the verified active skill set without changing the native filter',()=>{
+  const {readSelection,nativeGemCatalogue}=load();
+  const names=['Spark','Pierce','Nova'],ids=['SkillGemSpark','SupportGemPierce','SkillGemNova'];
+  const catalogue=nativeGemCatalogue({game:'poe2',native:{spaces:{'import/selector':['',...ids.map(id=>'Metadata/Items/Gems/'+id)]}},
+    gems:names.map((label,i)=>({id:i+1,gameId:i+1,skillId:label,label,support:i===1}))});
+  const f=fixture(), view=f.values.display_v1.shown.view;
+  Object.assign(view,{active_skill_set:1,groups:[[1,0,2],[0,2,1]],gems:[[1,9,0,1],[2,1,0,0],[3,7,0,1]]});
+  const read=()=>{const guide={};const build=readSelection(f.storage,f.ui,null,'/poe2',catalogue,guide);return {build,guide};};
+  assert.deepEqual(read().guide.gems.groups,[link('Spark',[],9)]);
+  assert.equal(read().build.skills.length,2);
+  assert.equal(read().build.gems,undefined);
+  Object.assign(view,{active_skill_set:2,groups:[[1,2,1]]});
+  assert.deepEqual(read().guide.gems.groups,[link('Nova',[],7)]);
+  // A bow's basic attack and Dodge Roll are granted groups. The latter
+  // even shares its numeric index with a support in the gem catalogue.
+  view.groups.push([33,3,1,3400],[33,4,1,0],[2,5,1]);
+  view.gems.push([999,1,0,1],[2,1,0,9],[1,1,0,1]);
+  assert.deepEqual(read().guide.gems,{groups:[link('Nova',[],7)],partial:false});
+  view.groups=[[1,0,2]];view.gems[1]=[9999,1,0,1];
+  assert.equal(read().guide.gems.partial,true);
+  f.values.display_v1.token='pending';
+  assert.equal(read().guide.gems,undefined);
+});
+
+test('character support aliases match even when the worker omits a socket',()=>{
+  const {character,compare}=require('../assets/missing-gems.js');
+  const skills=[{baseType:'Skill Gem',typeLine:'Spark',socketedItems:[{typeLine:'Scattershot'}]}];
+  const owned=character(skills,[{gems:[{skill_id:'SparkPlayer',name:'Spark'}]}]);
+  const plan={groups:[{...socket('Spark',1,'SparkPlayer'),supports:[socket('Multishot I',1,'SupportMultishotPlayer')]}]};
+  assert.equal(compare(plan,owned).count,0);
+});
+
+test('numeric tiers in former character support names resolve like the guide importer',()=>{
+  const {character,compare}=require('../assets/missing-gems.js');
+  const skills=[{typeLine:'Entangle',socketedItems:[{typeLine:'Accelerated  Growth 2 Support'}]}];
+  const owned=character(skills,[{gems:[{skill_id:'Entangle',name:'Entangle'}]}]);
+  const renamed=socket('Malignant Growth',1,'SupportExplosiveGrowthPlayerTwo');
+  assert.equal(compare({groups:[{...link('Entangle'),supports:[renamed]}]},owned).count,0);
+});
+
+test('spells moving into or out of a meta skill are already owned and can only be used once',()=>{
+  const {compare}=require('../assets/missing-gems.js');
+  const cast=link('Cast on Critical'), spark=link('Spark');
+  const linked={...cast,supports:[{...socket('Spark'),linkedSkill:true}]};
+  const separate={groups:[cast,spark]}, together={groups:[linked]};
+  assert.deepEqual(compare(together,separate).groups,[{skill:cast.name,changes:[{name:'Spark',kind:'link'}]}]);
+  assert.deepEqual(compare(separate,together).groups,[{skill:'Spark',changes:[{name:'Spark',kind:'move',from:cast.name}]}]);
+  assert.deepEqual(compare({groups:[linked,spark]},separate).groups,
+    [{skill:cast.name,changes:[{name:'Spark',kind:'linkedSkill'}]}]);
+  assert.equal(compare({groups:[linked,linked]},separate).groups.flatMap(g=>g.changes).filter(c=>c.kind==='link').length,1);
+});
+
+test('linked spell levels break ties between duplicate meta skills and duplicate links',()=>{
+  const {compare}=require('../assets/missing-gems.js');
+  const cast=(...levels)=>({...link('Cast on Critical'),supports:levels.map(n=>({...socket('Spark',n),linkedSkill:true}))});
+  assert.equal(compare({groups:[cast(5),cast(10)]},{groups:[cast(10),cast(5)]}).count,0);
+  assert.equal(compare({groups:[cast(5,10)]},{groups:[cast(10,5)]}).count,0);
+});
+
 test('saved Act 5&6 guide resolves renamed supports after granted groups move', () => {
   const {readSelection,nativeGemCatalogue}=load();
   const aliases=['Malignant Growth','Pure Brutality'].map(name=>
@@ -649,7 +821,7 @@ test('saved Act 5&6 guide resolves renamed supports after granted groups move', 
   const dir='Metadata/Items/Gems/', entangle=dir+'SkillGemEntangle', bone=dir+'SkillGemBoneProjectile';
   const selectors=['',entangle,bone,...aliases.map(a=>a.gemId)];
   const catalogue=nativeGemCatalogue({game:'poe2',native:{spaces:{'import/selector':selectors}},gems:[
-    {id:10,gameId:1,support:false},{id:11,gameId:2,support:false},
+    {id:10,gameId:1,support:false,skillId:'Entangle',label:'Entangle'},{id:11,gameId:2,support:false,skillId:'Bone',label:'Bone'},
     ...aliases.map((a,i)=>({id:i+20,gameId:i+3,skillId:a.skillId,support:true,label:a.name}))]});
   const f=fixture(),view=f.values.display_v1.shown.view, result={};
   f.values.model_v1.meta={meta:{skill_sets:[[1,'Earlier'],[6,'Act 5&6']],_poe2:{skills:[
@@ -661,6 +833,10 @@ test('saved Act 5&6 guide resolves renamed supports after granted groups move', 
   const select=()=>readSelection(f.storage,f.ui,null,'/poe2',catalogue,result);
   assert.deepEqual(select().skills,[{id:entangle,support_skills:[aliases[0].gemId]},{id:bone,support_skills:[aliases[1].gemId]}]);
   assert.deepEqual([...result.renamed.values()].map(g=>[g.group,g.slot,g.label]),[[0,1,'Malignant Growth'],[1,1,'Pure Brutality']]);
+  assert.equal(result.gems.groups[0].supports[0].id,aliases[0].skillId);
+  const {compare}=require('../assets/missing-gems.js');
+  assert.equal(compare(result.gems,{groups:result.gems.groups.map((g,i)=>({...g,
+    supports:[socket(aliases[i].formerNames[0],1,aliases[i].skillId)]}))}).count,0);
   view.gems[1]=[21];
   assert.deepEqual(select().skills[0].support_skills,[aliases[1].gemId],'keep an edited socket');
   view.gems[1]=[0];
@@ -1500,6 +1676,11 @@ test('a PoE1 device save links its compressed active source to the verified mode
   delete one.values.builds_v1;
   const selected=()=>readSelection(multigameStorage([['solved_exile_',one.values]]),one.ui,null,'/poe1');
   assert.deepEqual(selected()?.nodes,[1234]);
+  // A classic XML import can be converted when opening the device row.
+  // The selection still names the exact imported source fingerprint.
+  one.values.active_build.libraryCode='SEB1:classic-row';
+  assert.deepEqual(selected()?.nodes,[1234]);
+  one.values.active_build.libraryCode=code;
   one.values.active_build.sourceValue=code+'x';
   assert.equal(selected(),null);
   one.values.active_build.sourceValue=code;

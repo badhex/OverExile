@@ -3,6 +3,7 @@
 use super::camera::{self, Camera};
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use build::passive_route::{NearbyCandidates, PassivePlan, PassiveRoute};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -363,6 +364,101 @@ struct PlannerBuild {
     graph: Option<usize>,
     selection: Option<BuildSelection>,
     projectable: bool,
+    passives: Option<PassivePlan>,
+    last_route: Option<(u32, Option<PassiveRoute>)>,
+    last_candidates: Option<BTreeSet<u32>>,
+    nearby: Option<NearbyCandidates>,
+    passive_opening: Option<(u64, u64)>,
+    spent: BTreeSet<u32>,
+}
+
+impl PlannerBuild {
+    fn route_steps(
+        &mut self,
+        snapshot: &Snapshot,
+        graph: &TreeGraph,
+        frame: &FrameUpdate,
+        commands: &mut Vec<HostCommand>,
+    ) -> &[u32] {
+        let Some(plan) = &self.passives else {
+            return &[];
+        };
+        // The projection cache expires off-screen coordinates during long
+        // pans. Keep only spent IDs for this opening, never old positions.
+        let opening = frame
+            .tree_opening
+            .map(|id| (frame.target.as_ref().map_or(0, |t| t.id), id));
+        if opening.is_none() || self.passive_opening != opening {
+            self.spent.clear();
+            self.passive_opening = opening;
+        }
+        let observations = frame.known_endpoints.iter().chain(&frame.nodes);
+        for node in observations
+            .clone()
+            .filter(|n| graph.main_tree_slot(n.id) == Some(n.id))
+        {
+            match node.allocation {
+                Allocation::Allocated => {
+                    self.spent.insert(node.id);
+                }
+                Allocation::Unallocated => {
+                    self.spent.remove(&node.id);
+                }
+                Allocation::Unknown => {}
+            }
+        }
+        // Remember all observations across switches, but avoid restarting a
+        // guide-only calculation when an unrelated spent node comes into view.
+        let off_build = snapshot.passive_off_build;
+        let spent: BTreeSet<_> = self
+            .spent
+            .iter()
+            .copied()
+            .filter(|&id| off_build || plan.contains(id))
+            .collect();
+        if self.last_candidates.as_ref() != Some(&spent) || self.nearby.is_some() != off_build {
+            self.nearby = off_build.then(|| plan.nearby(graph, &spent));
+            let choices = match &self.nearby {
+                Some(choices) => json!(choices),
+                None => json!(plan.candidates(&spent)),
+            };
+            commands.push(HostCommand::Script(format!(
+                "window.__overexile?.setPassiveCandidates?.({choices},{},{off_build})",
+                self.revision
+            )));
+            self.last_candidates = Some(spent);
+        }
+        let Some(target) = snapshot.next_passive_target else {
+            self.last_route = None;
+            return &[];
+        };
+        let allocations = self
+            .spent
+            .iter()
+            .map(|&id| (id, Allocation::Allocated))
+            .chain(
+                observations
+                    .filter(|n| n.allocation == Allocation::Unallocated)
+                    .map(|n| (n.id, n.allocation)),
+            );
+        let route = match &self.nearby {
+            Some(choices) => choices.route(target, allocations),
+            None => plan.route(target, allocations),
+        };
+        let result = (target, route);
+        if self.last_route.as_ref() != Some(&result) {
+            commands.push(HostCommand::Script(format!(
+                "window.__overexile?.setPassiveRoute?.({target},{},{})",
+                json!(result.1),
+                self.revision
+            )));
+            self.last_route = Some(result);
+        }
+        self.last_route
+            .as_ref()
+            .and_then(|(_, route)| route.as_ref())
+            .map_or(&[], |route| route.steps.as_slice())
+    }
 }
 struct RegistrationJob {
     receiver: mpsc::Receiver<(u64, u64, Option<SiteMap>)>,
@@ -417,6 +513,7 @@ pub(super) struct PlanningState {
     rendered_colors: overlay::HighlightColors,
     search: SearchMatches,
     planner_build: Option<PlannerBuild>,
+    passive_targets_visible: bool,
     ascendancy_guide_payload: Value,
     observed_wheel: Option<(Instant, u64)>,
     status: Option<(String, Instant)>,
@@ -458,6 +555,7 @@ impl PlanningState {
             rendered_colors: overlay::HighlightColors::default(),
             search: SearchMatches::default(),
             planner_build: None,
+            passive_targets_visible: false,
             ascendancy_guide_payload: Value::Null,
             observed_wheel: None,
             status: None,
@@ -602,6 +700,7 @@ impl PlanningState {
         snapshot: Option<&Snapshot>,
         selection: Option<&BuildSelection>,
         graph: Option<&TreeGraph>,
+        game_revision: Option<u32>,
         ready: bool,
         commands: &mut Vec<HostCommand>,
     ) -> bool {
@@ -613,6 +712,7 @@ impl PlanningState {
         let revision_changed =
             self.planner_build.as_ref().map(|key| key.revision) != Some(revision);
         let mut publish = revision_changed && !self.ascendancy_guide_payload.is_null();
+        let mut publish_targets = revision_changed;
         let state = match &mut self.planner_build {
             Some(state)
                 if state.graph == graph_identity && state.selection.as_ref() == selection =>
@@ -631,15 +731,51 @@ impl PlanningState {
                     .unwrap_or(Value::Null);
                 publish |= self.ascendancy_guide_payload != payload;
                 self.ascendancy_guide_payload = payload;
+                let passives = selection
+                    .zip(graph)
+                    .filter(|_| projectable)
+                    .and_then(|(s, g)| PassivePlan::new(s, g).ok())
+                    .filter(PassivePlan::has_main_tree);
+                publish_targets = true;
                 state.insert(PlannerBuild {
                     revision,
                     graph: graph_identity,
                     selection: selection.cloned(),
                     projectable,
+                    passives,
+                    last_route: None,
+                    last_candidates: None,
+                    nearby: None,
+                    passive_opening: None,
+                    spent: BTreeSet::new(),
                 })
             }
         };
         state.revision = revision;
+        // Numerical IDs can be reused between patches. Never offer a
+        // route on a confirmed different game layout.
+        let targets = state
+            .passives
+            .as_ref()
+            .filter(|_| game_revision.is_none() || game_revision == graph.map(|g| g.tree_version))
+            .map(|plan| &plan.targets);
+        if self.passive_targets_visible != targets.is_some() {
+            self.passive_targets_visible = targets.is_some();
+            state.passive_opening = None;
+            self.rendered_signature = None;
+            self.rendered_release = None;
+            publish_targets = true;
+        } else if targets.is_none() {
+            publish_targets = false;
+        }
+        if publish_targets {
+            state.last_route = None;
+            state.last_candidates = None;
+            commands.push(HostCommand::Script(format!(
+                "window.__overexile?.setPassiveGuide?.({},{revision})",
+                json!(targets)
+            )));
+        }
         if publish {
             let payload = &self.ascendancy_guide_payload;
             commands.push(HostCommand::Script(format!(
@@ -1159,8 +1295,15 @@ impl PlanningState {
         let now = Instant::now();
         // This separate planned-branch reference needs neither a live
         // game camera nor a registered ascendancy wheel.
-        let projectable =
-            self.update_planner_build(snapshot, selection, graph, ready, &mut commands);
+        let game_revision = frame.guide_evidence.as_ref().and_then(|e| e.revision);
+        let projectable = self.update_planner_build(
+            snapshot,
+            selection,
+            graph,
+            game_revision,
+            ready,
+            &mut commands,
+        );
         if self.camera_hidden {
             return commands;
         }
@@ -1583,6 +1726,15 @@ impl PlanningState {
         };
         if publish {
             self.generation = generation;
+            let steps = self
+                .planner_build
+                .as_mut()
+                .filter(|_| {
+                    self.passive_targets_visible && s.mode == Mode::Game && s.camera_sync.is_none()
+                })
+                .map_or(&[][..], |state| {
+                    state.route_steps(s, graph, frame, &mut commands)
+                });
             let projection = make_projection(
                 frame,
                 selection,
@@ -1591,6 +1743,7 @@ impl PlanningState {
                 dims,
                 self.map.as_ref(),
                 &self.search.ids,
+                steps,
                 self.native_path_only,
             );
             self.projection_published = !projection.is_null();
@@ -2024,15 +2177,16 @@ fn make_difference_projection(
         "frame_id":null,"nodes":nodes,"paths":paths})
 }
 
-fn make_search_nodes(
+fn make_ring_nodes(
     frame: &FrameUpdate,
     graph: &TreeGraph,
     snapshot: &Snapshot,
     dims: (f64, f64),
     reg: &Registration,
     matches: &HashSet<u32>,
+    steps: &[u32],
 ) -> Vec<Value> {
-    if matches.is_empty() || frame.size.0 == 0 || frame.size.1 == 0 {
+    if (matches.is_empty() && steps.is_empty()) || frame.size.0 == 0 || frame.size.1 == 0 {
         return Vec::new();
     }
     let (sx, sy) = (
@@ -2066,41 +2220,53 @@ fn make_search_nodes(
             })
             .or_insert(Some(node));
     }
-    unique
+    let mut rings = Vec::new();
+    for n in unique
         .into_values()
         .flatten()
-        .filter(|n| matches.contains(&n.id))
-        .filter_map(|n| {
-            let node = graph.nodes.get(&n.id)?;
-            let r = 1.65
-                * base_radius
-                * if node.is_notable || node.is_keystone {
-                    1.5
-                } else {
-                    1.
-                };
-            let (x, y) = (n.x * sx, n.y * sy);
-            // Leave a complete outer ring clear of native game controls
-            // and site-owned UI. Allocation color stays untouched in the
-            // ring's hollow center, even for an Unknown allocation.
-            if !frame.surface.contains(
+        .filter(|n| matches.contains(&n.id) || steps.contains(&n.id))
+    {
+        let node = &graph.nodes[&n.id];
+        let r = 1.65
+            * base_radius
+            * if node.is_notable || node.is_keystone {
+                1.5
+            } else {
+                1.
+            };
+        let (x, y) = (n.x * sx, n.y * sy);
+        // Leave a complete outer ring clear of native game controls
+        // and site-owned UI. Allocation color stays untouched in the
+        // ring's hollow center, even for an Unknown allocation.
+        let clear = |radius: f64| {
+            frame.surface.contains(
                 n.x,
                 n.y,
                 f64::from(frame.size.0),
                 f64::from(frame.size.1),
-                (r + 1.) / sx.min(sy),
-            ) || panels.iter().any(|panel| {
+                (radius + 1.) / sx.min(sy),
+            ) && !panels.iter().any(|panel| {
                 let px = x.clamp(panel.x, panel.x + panel.width);
                 let py = y.clamp(panel.y, panel.y + panel.height);
-                (x - px).hypot(y - py) <= r + 1.
-            }) {
-                return None;
-            }
-            Some(
+                (x - px).hypot(y - py) <= radius + 1.
+            })
+        };
+        if matches.contains(&n.id) && clear(r) {
+            rings.push(
                 json!({"x":x,"y":y,"r":r,"kind":"search","color":snapshot.highlight_colors.search}),
-            )
-        })
-        .collect()
+            );
+        }
+        if let Some(index) = steps.iter().position(|&id| id == n.id) {
+            // Reserve room for the badge and the independent search stroke.
+            let radius = r + 5.;
+            if n.allocation != Allocation::Allocated && clear(radius + 9.) {
+                rings.push(
+                    json!({"x":x,"y":y,"r":radius,"kind":"next","step":index+1,"color":"#ffd36c"}),
+                );
+            }
+        }
+    }
+    rings
 }
 
 fn site_matrix(map: &SiteMap, game: &Registration, sx: f64, sy: f64) -> [f64; 6] {
@@ -2336,6 +2502,7 @@ fn make_projection(
     dims: (f64, f64),
     site: Option<&SiteMap>,
     search: &HashSet<u32>,
+    steps: &[u32],
     native_path_only: bool,
 ) -> Value {
     if !frame.surface.can_project() {
@@ -2388,7 +2555,7 @@ fn make_projection(
             // exceeding the native or portable renderer's shape budget.
             let remaining = MAX_PROJECTION_SHAPES.saturating_sub(nodes.len());
             nodes.extend(
-                make_search_nodes(frame, graph, snapshot, dims, reg, search)
+                make_ring_nodes(frame, graph, snapshot, dims, reg, search, steps)
                     .into_iter()
                     .take(remaining),
             );
@@ -2536,6 +2703,7 @@ mod tests {
             dims,
             site,
             &search.ids,
+            &[],
             false,
         )
     }
@@ -2610,6 +2778,7 @@ mod tests {
                     (1200., 800.),
                     None,
                     &HashSet::new(),
+                    &[],
                     native_only,
                 )
             };
@@ -3450,6 +3619,7 @@ mod tests {
                 (1200., 800.),
                 None,
                 &state.ids,
+                &[],
                 false,
             ))
         };
@@ -3703,6 +3873,190 @@ mod tests {
             .collect();
         positions.sort_unstable();
         positions
+    }
+
+    #[test]
+    fn off_build_switch_changes_candidates_and_marks_only_the_current_scope() {
+        let (mut graph, mut frame, selection, mut s) = search_fixture();
+        graph.nodes.get_mut(&2).unwrap().neighbors.push(4);
+        graph.nodes.get_mut(&4).unwrap().neighbors.push(2);
+        frame.tree_opening = Some(1);
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let mut render = |s: &Snapshot| {
+            let commands = state.tick(
+                Some(s),
+                Some(&selection),
+                Some(&graph),
+                &frame,
+                (1200., 800.),
+                true,
+                true,
+            );
+            let mut script = String::new();
+            let mut rings = 0;
+            for cmd in commands {
+                match cmd {
+                    HostCommand::Script(js) if js.contains("setPassiveCandidates") => script = js,
+                    HostCommand::Projection { projection, .. } => {
+                        rings = projection["nodes"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|n| n["kind"] == "next")
+                            .count()
+                    }
+                    _ => {}
+                }
+            }
+            (script, rings)
+        };
+        let (on, _) = render(&s);
+        assert!(on.contains(r#""routes":[]"#));
+        s.passive_off_build = true;
+        s.revision = Some(2);
+        let (off, _) = render(&s);
+        assert!(off.contains(r#""path":[2,4]"#), "{off}");
+        s.next_passive_target = Some(4);
+        s.revision = Some(3);
+        assert_eq!(render(&s).1, 2);
+        s.passive_off_build = false;
+        s.revision = Some(4);
+        assert_eq!(render(&s).1, 0);
+    }
+
+    #[test]
+    fn publishes_auto_candidates_before_selection_and_refreshes_only_for_progress_or_revision() {
+        let (mut graph, mut frame, mut selection, mut snapshot) = search_fixture();
+        graph.nodes.get_mut(&4).unwrap().neighbors = vec![2];
+        selection.nodes.push(4);
+        frame.tree_opening = Some(2);
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let mut render = |f: &FrameUpdate, s: &Snapshot| {
+            state
+                .tick(
+                    Some(s),
+                    Some(&selection),
+                    Some(&graph),
+                    f,
+                    (1200., 800.),
+                    true,
+                    true,
+                )
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    HostCommand::Script(script) if script.contains("setPassiveCandidates") => {
+                        Some(script)
+                    }
+                    _ => None,
+                })
+        };
+        assert!(render(&frame, &snapshot)
+            .unwrap()
+            .contains(r#""path":[2,4]"#));
+        frame
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == 3)
+            .unwrap()
+            .allocation = Allocation::Allocated;
+        assert!(render(&frame, &snapshot).is_none());
+        frame
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == 2)
+            .unwrap()
+            .allocation = Allocation::Allocated;
+        assert!(render(&frame, &snapshot).unwrap().contains(r#""path":[4]"#));
+        snapshot.revision = Some(2);
+        assert!(render(&frame, &snapshot).unwrap().contains(r#""path":[4]"#));
+        frame
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == 4)
+            .unwrap()
+            .allocation = Allocation::Allocated;
+        assert!(render(&frame, &snapshot)
+            .unwrap()
+            .contains(r#""routes":[]"#));
+    }
+
+    #[test]
+    fn next_passives_advance_and_stay_independent_of_search_and_the_native_guide() {
+        let (mut graph, mut frame, mut selection, mut snapshot) = search_fixture();
+        graph.nodes.get_mut(&4).unwrap().neighbors = vec![2];
+        frame.tree_opening = Some(1);
+        selection.nodes.push(4);
+        snapshot.next_passive_target = Some(4);
+        snapshot.search_query = Some("Life".into());
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        state.set_native_guide(true, Some(&snapshot));
+        let render = |state: &mut PlanningState, frame: &FrameUpdate, snapshot: &Snapshot| {
+            let commands = state.tick(
+                Some(snapshot),
+                Some(&selection),
+                Some(&graph),
+                frame,
+                (1200., 800.),
+                true,
+                true,
+            );
+            let nodes = commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    HostCommand::Projection { projection, .. } => {
+                        projection["nodes"].as_array().cloned()
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(nodes.iter().any(|n| n["kind"] == "search"));
+            nodes
+                .into_iter()
+                .filter(|n| n["kind"] == "next")
+                .map(|n| (n["x"].as_f64().unwrap() as u32, n["step"].as_u64().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(render(&mut state, &frame, &snapshot), [(400, 1), (700, 2)]);
+        frame
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == 2)
+            .unwrap()
+            .allocation = Allocation::Allocated;
+        assert_eq!(render(&mut state, &frame, &snapshot), [(700, 1)]);
+        // The spent predecessor is now beyond the short-lived geometry cache.
+        let mut panned = frame.clone();
+        panned.nodes.retain(|n| n.id != 2);
+        assert_eq!(render(&mut state, &panned, &snapshot), [(700, 1)]);
+        // A visible refund overrides a remembered point.
+        frame
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == 2)
+            .unwrap()
+            .allocation = Allocation::Unallocated;
+        assert_eq!(render(&mut state, &frame, &snapshot), [(400, 1), (700, 2)]);
+        frame
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == 2)
+            .unwrap()
+            .allocation = Allocation::Allocated;
+        assert_eq!(render(&mut state, &frame, &snapshot), [(700, 1)]);
+        panned.tree_opening = Some(2);
+        assert_eq!(render(&mut state, &panned, &snapshot), [(700, 2)]);
+        // A known layout mismatch must never mark reused IDs on another tree.
+        frame.guide_evidence = Some(Arc::new(GuideEvidence {
+            revision: Some(graph.tree_version + 1),
+            alternate_layout: None,
+            states: Vec::new(),
+            links: Vec::new(),
+        }));
+        assert!(render(&mut state, &frame, &snapshot).is_empty());
+        frame.guide_evidence = None;
+        snapshot.revision = Some(2);
+        snapshot.next_passive_target = None;
+        assert!(render(&mut state, &frame, &snapshot).is_empty());
     }
 
     #[test]
@@ -4608,6 +4962,8 @@ mod tests {
             planner_ptr: None,
             show_allocated: false,
             wheel_choice: None,
+            next_passive_target: None,
+            passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: Default::default(),
@@ -4746,6 +5102,8 @@ mod tests {
             planner_ptr: None,
             show_allocated: false,
             wheel_choice: None,
+            next_passive_target: None,
+            passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: Default::default(),
@@ -4804,6 +5162,7 @@ mod tests {
             (800., 600.),
             None,
             &HashSet::new(),
+            &[],
             true,
         );
         let incorrect_paths: Vec<_> = paths
@@ -5180,6 +5539,8 @@ mod tests {
             planner_ptr: None,
             show_allocated: false,
             wheel_choice: None,
+            next_passive_target: None,
+            passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: Default::default(),

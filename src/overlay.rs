@@ -229,6 +229,12 @@ pub struct Snapshot {
     pub show_allocated: bool,
     #[serde(default)]
     pub wheel_choice: Option<WheelChoice>,
+    /// Allow suggestions outside the guide only when explicitly selected.
+    #[serde(default)]
+    pub passive_off_build: bool,
+    /// A requested notable. Only the current verified plan supplies routes.
+    #[serde(default)]
+    pub next_passive_target: Option<u32>,
     /// Draw OverExile's missing nodes and connections alongside PoE2's native guide.
     #[serde(default)]
     pub highlight_poe2_planned_path: bool,
@@ -1013,6 +1019,8 @@ mod tests {
             planner_ptr: None,
             show_allocated: false,
             wheel_choice: None,
+            next_passive_target: None,
+            passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
             node_tooltips: NodeTooltips::default(),

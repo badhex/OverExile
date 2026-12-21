@@ -92,6 +92,10 @@ OverExile recognizes former PoE2 support gem names across supported guide sites.
 
 In PoE2, open an Uncut Skill Gem and select **OverExile** in **Gemcutting** to see the active Solved Exile skill set. Open an Uncut Support Gem to see its linked supports. Switching skill sets updates the in-game filter. For the full skill list, select **Skills guide** beside the Gemcutting window or in the Skills panel. The guide fits on the side with more room.
 
+Expand **Missing gems** at the top of the PoE2 **Skills guide** to compare the selected skill set with your character’s last refresh. Each skill lists the gems to cut, supports to move from other skills, and confirmed level upgrades. The count is the number of changes. The tracker checks socketed gems only. It cannot see spare gems in your inventory or stash, and the Gemcutting filter still shows the full guide.
+
+Check the character name and refresh time above the list. After changing characters or gems, use **Settings → OverExile → Current character → Refresh now**. Changing the guide’s skill set updates the list immediately. If the guide or character data is incomplete, the tracker flags the gaps it cannot check.
+
 OverExile reads your Inventory and Skills bindings from the active keyboard scheme (PoE2 defaults to **I** and **G**). Pressing a bound key shows or hides its guide button immediately. Opening a panel with the mouse requires its **Inventory**, **Skills**, or **Gemcutting** title to be visible. The Items guide follows the **Inventory** title even when a tooltip covers the inventory grid or equipment. Skills and Gemcutting can also use other landmarks after opening.
 
 Click the other guide button to switch guides, or the active button to close the guide. The guide fits between open side panels. Select guide gear or gems to inspect them. Hover an item or gem in the game to read its in-game tooltip through the guide. Clicks in empty space pass through to the game.
@@ -101,6 +105,25 @@ Select an item and use **Trade** beside **Copy** to search in-person and instant
 In **Trade**, select an item slot and open **Market → League** to choose the league for that game. OverExile uses the current selection or your saved league if the picker is closed. If neither is available, it looks up the current softcore trade league on poe.ninja.
 
 The Items guide starts with **Stash** collapsed. Select **Stash** to see spare gear. Longer lists expand to the available screen height. Use the mouse wheel over an item or drag the scrollbar to reach the remaining rows.
+
+### Follow a route to a notable
+
+Open the passive tree with **P** and switch to **Game tree**. Use the switch on the guidance card near the upper left to choose where OverExile looks for a notable.
+
+- **On build** follows only the paths in your current guide stage. This is the default.
+- **Off build** looks for notables outside that stage within five points of your class start or a shared passive OverExile has seen you spend. If none are that close, it compares the nearest reachable alternatives. Routes can share travel nodes with the guide. They avoid weapon-set branches and unspent keystones.
+
+Choose a priority for either setting.
+
+- **DPS** favors the largest percentage increase in damage per point.
+- **Defenses** favors effective health (EHP) in PoE2 and Life in PoE1.
+- **Best of both** gives equal weight to the percentage changes in damage and defense. A loss in one stat offsets a gain in the other. If only one stat can be measured, OverExile uses that stat.
+
+OverExile ranks the shortest route to each candidate by improvement per remaining point. Shorter routes win ties. The card shows the estimated changes for the **whole route**, the remaining cost and your next passive. Solved Exile uses your guide’s skills, gear and settings with the guide passives OverExile has seen you spend. **Off build** also includes observed shared passives outside the guide. Your character’s actual gain can differ. If there’s no measurable improvement or the calculator is unavailable, **Nearest reachable notable** picks the shortest route.
+
+Gold rings number up to five steps from a spent passive or your class start. Start at **1** and spend points in the game as usual. **Up to** means some allocations are still unknown. Pan across your spent passives to help OverExile update the route. In PoE2, **I** and **II** identify weapon-set targets. Routes exclude ascendancy wheels and PoE1 cluster jewels.
+
+**Best of both** is the default priority. OverExile remembers your priority and the switch position. Select **×** to pause guidance and choose any priority to resume. The switch only changes recommendations. Your saved build, in-game guide and off-build warnings stay the same.
 
 ### Actual allocation and Planning
 
@@ -186,6 +209,8 @@ To import a public guide, open **Builds → Import** and expand **Import a guide
 
 Paste the URL and select **Load guide**. Select **Import full guide as one build** to keep all published stages together, or choose a **Build variant** and select **Import selected variant**. Both actions open a new build. Use Solved Exile’s **Save** to keep it. Switch stages with the build’s loadout selector. The build’s **Notes** include guide-wide advice and notes labeled by stage.
 
+A full PoE2 guide can include both the author’s Path of Building export and the stages published on Mobalytics. When a published stage uses a newer passive tree, OverExile hides its older **Author —** counterpart in the quick menus. Open **Manage loadouts** to see both versions. This also works for previously saved guides and leaves equipment, skills, configuration and Notes intact.
+
 For a single PoB share or exported build file you can use Solved Exile’s own **Paste a build** or **File** action. Use **Import a guide** to combine stages or track future guide updates.
 
 For PoE2, the importer accepts Mobalytics, Maxroll, PoE2 Vault, PoE Vault, PoEBuilds.cc and RaidDex guides, plus pobb.in and poe.ninja build shares. On PoE Vault and PoEBuilds.cc, choose a guide page that links a supported build or planner. For a PoE Vault article with only an embedded planner, open its planner and choose **Export .build**, then select **Paste a build → File → Open guide build** in Solved Exile. PoE2 Vault’s suggested passive names appear in Notes when the author has only published recommendations.
@@ -215,7 +240,7 @@ While OverExile is running, it checks linked guides every **15 minutes** by defa
 
 To check an update first, open **Settings → OverExile → Build guide updates** and select **View changes**. This leaves the open build alone. OverExile compares the publisher's versions for the full guide or the variant you follow. The summary lists changed stages, passive counts, skill links, equipment slots and Notes. An older subscription may lack a detailed comparison until OverExile sees the same publisher version again or you apply an update.
 
-Select **Update guide** once to update immediately. OverExile saves a recovery copy, then replaces the open guide under the same library name and ID. It imports the publisher’s latest Notes and restores the guide URL on the first line so checks continue. **Last update** in settings describes the version you actually received, even if the publisher changed it after your preview.
+Select **Update guide** once to update immediately. OverExile saves a recovery copy, then replaces the guide in the same library entry. Solved Exile can refresh an automatically generated name when the main skill changes. Custom names stay in place. OverExile imports the publisher’s latest Notes and restores the guide URL on the first line so checks continue. **Last update** in settings describes the version you actually received, even if the publisher changed it after your preview.
 
 For cloud builds, OverExile uses your signed-in Solved Exile session to check the saved version before **Apply guide**, **Update guide** or **Undo last update**. If the saved copy is unavailable or has changed, OverExile stops before saving over it. Check your connection, keep a separate copy of any unsaved edits, then reopen the latest build from **My builds** and try again.
 

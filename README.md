@@ -50,6 +50,8 @@ OverExile can select its guide for your next PoE2 launch. It uses the sole chara
 
 Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
 
+In **Game tree**, choose **DPS**, **Defenses** or **Best of both** on the guidance card. Use **On build** to follow your current guide stage or **Off build** to explore nearby notables outside it. OverExile uses Solved Exile’s calculations to rank routes by improvement per passive point. Gold rings number up to five steps toward the suggested notable. [How to follow a route](docs/user-guide.md#follow-a-route-to-a-notable)
+
 Expand your character’s ascendancy wheel in **Game tree** to see the allocations OverExile can identify alongside your guide’s ascendancy. If several ascendancies share the wheel, select your character’s ascendancy on the comparison card. To hide it, turn off **Settings → OverExile → Show ascendancy card**.
 
 Enable **Settings → OverExile → Highlight planned passives in PoE2** to draw OverExile’s colored path alongside the in-game Build Planner. Choose its color under **Needs allocation**. The switch defaults to off.

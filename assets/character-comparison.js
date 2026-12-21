@@ -135,6 +135,17 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     if (!active()) {if (started || fetchJob || profile) cancel();return;}
     if (!started && win.__seModel?.loaded) {started=true;nextAt=0;schedule();}
   }
+  function characterStatus() {
+    return !enabled ? '' : !present ? t('Waiting for PoE2.') : fetchJob ? t('Refreshing character…') :
+      messages[message] ? t(messages[message],{time:time(blockedUntil)}) :
+      profile ? t('{name} · refreshed at {time}',{name:profile.name,time:time(profile.fetched)}) : '';
+  }
+  function gemState() {
+    // The roster may have changed even when the previous profile is still
+    // cached for the stats sidebar. Never label those gems as current.
+    const ready=active() && !fetchJob && !message && win.Date.now()>=blockedUntil;
+    return {enabled,status:characterStatus(),gems:ready ? profile?.gems ?? null : null};
+  }
   function syncSettings() {
     if (!section) return;
     setFlag(section,'hidden',!route);
@@ -144,10 +155,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     setFlag(refreshButton,'disabled',!enabled || !present || !!fetchJob || win.Date.now()<blockedUntil);
     setFlag(picker,'disabled',refreshButton.disabled);
     setFlag(link,'hidden',message !== 'link' || !enabled);
-    const label=!enabled ? '' : !present ? t('Waiting for PoE2.') : fetchJob ? t('Refreshing character…') :
-      messages[message] ? t(messages[message],{time:time(blockedUntil)}) :
-      profile ? t('{name} · refreshed at {time}',{name:profile.name,time:time(profile.fetched)}) : '';
-    setText(status,label);
+    setText(status,characterStatus());
   }
   async function refresh(reason) {
     if (!active() || fetchJob || win.Date.now()<blockedUntil) return;
@@ -413,6 +421,6 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     cancel();linkChanged=true;reconcile();syncSettings();
   });
   win.addEventListener('pagehide',()=>{cancel();calculator?.close();calculator=null;});
-  return {settings,mount,setPresence(value){present=value===true;mount();}};
+  return {settings,mount,gemState,setPresence(value){present=value===true;mount();}};
 }
 if (typeof module === 'object' && module.exports) module.exports={createCharacterComparison,currentStat,rowStat,headlineStat};

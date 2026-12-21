@@ -18,6 +18,8 @@
   const supportAliases = typeof poe2SupportAliases !== 'undefined' ? poe2SupportAliases :
     (typeof module === 'object' && module.exports && typeof require === 'function' ? require('./poe2-support-aliases.json') : []);
   const supportAliasesById = new Map(supportAliases.map(gem => [gem.gemId, gem]));
+  const gemTracker = typeof missingGems !== 'undefined' ? missingGems :
+    (typeof module === 'object' && module.exports && typeof require === 'function' ? require('./missing-gems.js') : null);
   const MAX_MARKERS = 4096;
   const MAX_CAPTURE_PIXELS = 16 * 1024 * 1024;
   const PLAN_TARGET_TTL = 1800;
@@ -479,12 +481,13 @@
         !Array.isArray(selectors) || selectors.length > 131072) return entries;
     for (const gem of data.gems) {
       if (!validNode(gem?.id) || !Number.isSafeInteger(gem.gameId) || typeof gem.support !== 'boolean' ||
-          gem.legacy || gem.tags?.meta) continue;
+          gem.legacy) continue;
       const id = selectors[gem.gameId];
       if (typeof id !== 'string' || id.length > 160 ||
           !/^Metadata\/Items\/Gems?\/(?:SkillGem|Support)[A-Za-z0-9_]+$/.test(id) ||
           id.includes('/SkillGemPlayerDefault')) continue;
-      const entry={id, support:gem.support, skillId:boundedText(gem.skillId,160)};
+      const entry={id, support:gem.support, skillId:boundedText(gem.skillId,160),label:boundedText(gem.label,100)};
+      if (gem.tags?.meta) entry.meta=true;
       entries.set(gem.id,entry);
       const alias=gem.support && supportAliasesById.get(id);
       if (alias && alias.skillId===entry.skillId && boundedText(gem.label,100)) {
@@ -545,7 +548,8 @@
     const [, start, count] = group;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) ||
         start < 0 || count < 1 || count > 32 || start + count > view.gems.length) return [];
-    return view.gems.slice(start, start + count).map((row,i) => catalogue.get(row?.[0]) || renamed?.get(start+i)).filter(Boolean);
+    return view.gems.slice(start, start + count).map((row,i) => catalogue.get(row?.[0]) || renamed?.get(start+i))
+      .filter(gem=>gem && !gem.meta);
   }
 
   function nativeGuideSkills(view, catalogue, renamed) {
@@ -601,6 +605,32 @@
       (model.pair === undefined || model.pair?.buildId === display.engine.slice(enginePrefix.length));
   }
 
+  // Full guide imports disambiguate a PoB stage with the same name as a
+  // published one by adding "Author — ". Match versions by ID, since the
+  // saved labels and the calculated trees may be in different orders.
+  function olderAuthorLoadouts(specs,view) {
+    const ids=view.spec_ids,versions=view.spec_tree_versions;
+    if (!Array.isArray(specs) || specs.length<2 || specs.length>MAX_NODES ||
+        !Array.isArray(ids) || ids.length!==view.specs || !Array.isArray(versions) ||
+        versions.length!==ids.length || ids.length>MAX_NODES) return;
+    const byId=new Map(ids.map((id,i)=>[id,versions[i]]));
+    if (byId.size!==ids.length) return;
+    const titles=new Map(),older=new Map();
+    for (const spec of specs) {
+      const title=spec?.[1],version=byId.get(spec?.[0]);
+      if (typeof title!=='string' || !title || !Number.isSafeInteger(version) || version<1) continue;
+      const key=title.toLowerCase();
+      titles.set(key,titles.has(key)?null:{title,version});
+    }
+    const prefix='Author — ';
+    for (const stage of titles.values()) {
+      if (!stage?.title.startsWith(prefix)) continue;
+      const current=titles.get(stage.title.slice(prefix.length).toLowerCase());
+      if (current && current.version>stage.version) older.set(stage.title,current.title);
+    }
+    return older.size?older:undefined;
+  }
+
   function readSelection(storage, ui = {}, tabStorage = null, pathname = '/poe2', gemCatalogue = null, guideView = null) {
     const game=routeGame(pathname,ui.game);
     if (ui.loading || !game || (ui.game && ui.game!==game)) return null;
@@ -642,6 +672,9 @@
         (game==='poe2' ? view.game!==2 : view.game!==undefined && view.game!==1) ||
         !Number.isSafeInteger(view.tree_version) || view.tree_version < 1 ||
         view.tree_version > (game==='poe2'?255:65535)) return null;
+    // An old tree opened in Manage loadouts can lack a projectable build.
+    // Its verified list of versions still describes the pickers.
+    if (guideView && game==='poe2') guideView.olderLoadouts=olderAuthorLoadouts(model.meta?.meta?.specs,view);
 
     // A coherent stored pair may still describe the previous build.
     // Check independent, real visible calculation counters when present.
@@ -662,6 +695,10 @@
     const sourceLinked=!!active&&(model.savedSource===active.sourceValue ||
       (active.scope==='local' && active.sourceValue===active.libraryCode &&
        model.savedSource===codeSource(active.libraryCode)) ||
+      // Classic can normalize a legacy XML import when opening the library
+      // row. The calculation fingerprints the converted active source.
+      (game==='poe1' && active.scope==='local' && active.libraryCode!==undefined &&
+       validLibraryCode(active.sourceValue) && model.savedSource===codeSource(active.sourceValue)) ||
       (model.savedSource===undefined && currentEvidence &&
        isBaselineSource(active.sourceValue) &&
        savedBaselineSource(model)===active.sourceValue));
@@ -750,7 +787,15 @@
       selected_ids: ids(ui.selectedIds)
     };
     if (skills.length) build.skills = skills;
-    if (guideView) guideView.renamed = renamed;
+    if (guideView) {
+      guideView.renamed = renamed;
+      if (game==='poe2' && guideView.track!==false) {
+        const sets=model.meta?.meta?.skill_sets;
+        const stage=Array.isArray(sets) && sets.find(row=>row?.[0]===view.active_skill_set);
+        if (!ui.skillSetTitle || !stage?.[1] || boundedText(stage[1],240)===ui.skillSetTitle)
+          guideView.gems=gemTracker?.guide(view,gemCatalogue,renamed);
+      }
+    }
     const query = boundedUtf8(ui.searchQuery,MAX_SEARCH_QUERY_BYTES);
     if (query) build.search_query = query;
     // The engine's class and ascendancy numbers are internal indexes.
@@ -1080,6 +1125,7 @@
   const guideImport = typeof createMobalyticsImport === 'function' ? createMobalyticsImport(win, post, guideGame, guideTracking, i18n) : null;
   const currentCharacter = typeof createCharacterComparison === 'function' ?
     createCharacterComparison(win,guideGame,i18n,switchTrack,codeSource,{openDeviceLibrary,deviceBuildCode}) : null;
+  const showMissingGems = currentCharacter && gemTracker?.panel(doc,i18n,schedule);
   const CSS = `
 [data-overexile-character-settings] { display:grid; gap:6px; margin-block:10px; }
 [data-overexile-character-settings] label { display:flex; align-items:center; gap:8px; }
@@ -1422,19 +1468,19 @@ ${DESK_HEADER}[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   gap: 8px !important; padding: 0 4px !important; background: transparent !important;
   border: 0 !important; box-shadow: none !important;
 }
-:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"]) .se-switch-glyph {
+:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph {
   flex: none; display: inline-block; position: relative; box-sizing: border-box;
   width: 34px; height: 18px; border: 1px solid var(--wb-line-hi, #384054);
   border-radius: var(--wb-r, 2px); background: var(--wb-toggle-off-track, #08090c);
 }
-:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"]) .se-switch-glyph > span {
+:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph > span {
   position: absolute; inset: 2px auto auto 2px; width: 12px; height: 12px; border-radius: 1px;
   background: var(--wb-toggle-off-thumb, #6c7488);
 }
-:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"])[aria-checked="true"] .se-switch-glyph {
+:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope])[aria-checked="true"] .se-switch-glyph {
   border-color: var(--wb-accent, #7cb8f6); background: var(--wb-sel-bed, #1c2231);
 }
-:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"])[aria-checked="true"] .se-switch-glyph > span {
+:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope])[aria-checked="true"] .se-switch-glyph > span {
   transform: translateX(16px); background: var(--wb-accent, #7cb8f6);
 }
 [data-overexile-mode-switch]:focus-visible { outline: none !important; }
@@ -1442,7 +1488,7 @@ ${DESK_HEADER}[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   outline: 2px solid var(--wb-accent, Highlight); outline-offset: 2px;
 }
 @media (prefers-reduced-motion: no-preference) {
-  html:not(.se-low-perf) :is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"]) .se-switch-glyph > span {
+  html:not(.se-low-perf) :is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph > span {
     transition: transform 90ms, background-color 90ms;
   }
 }
@@ -1515,6 +1561,39 @@ html[data-oe-panel-mask] body { mask: var(--oe-panel-mask) !important; }
 [data-overexile-wheel] .oe-wheel-choices {grid-column:1/-1;}
 [data-overexile-wheel] button {pointer-events:auto;margin:3px 4px 0 0;font:inherit;}
 [data-overexile-wheel] button[aria-pressed="true"] {outline:1px solid var(--se-ink-2,#d7dbe3);}
+[data-overexile-passives] {
+  position:fixed !important; z-index:9998; pointer-events:none !important;
+  display:grid; grid-template-columns:minmax(0,1fr) auto; width:max-content;
+  box-sizing:border-box; padding:3px; border:1px solid var(--border-card,#434954);
+  border-radius:4px; background:var(--se-surface-raised,#171a21);
+  color:var(--se-ink-2,#d7dbe3); font:inherit; font-size:13px; line-height:1.4;
+}
+[data-overexile-passives] button {
+  pointer-events:auto; padding:4px 8px; border:0; border-radius:3px; background:none;
+  text-align:left; color:inherit; cursor:pointer; font:inherit; overflow-wrap:anywhere;
+}
+[data-overexile-passives] button:hover,[data-overexile-passives] button:focus-visible,
+[data-overexile-passives] button[aria-pressed=true] {background:var(--se-surface-hover,#303746);}
+[data-overexile-passives] [role=group] {display:flex;flex-wrap:wrap;gap:2px;}
+[data-overexile-passives] [data-passive-priority] {font-weight:600;font-size:12px;text-align:center;flex:auto;}
+[data-overexile-passives] [aria-pressed=true] {color:var(--se-accent,#8bc3ff);box-shadow:inset 0 -2px currentColor;}
+[data-overexile-passives] [data-passive-clear] {align-self:start;}
+[data-overexile-passives] [data-passive-scope] {
+  grid-column:1/-1; display:flex; align-items:center; justify-content:center;
+  gap:8px; padding:4px; font-size:12px; text-align:center;
+}
+[data-passive-scope] > span:not(.se-switch-glyph) {flex:1;min-width:0;}
+[data-passive-scope][aria-checked=false] > span:first-child,
+[data-passive-scope][aria-checked=true] > span:last-child {color:var(--se-accent,#8bc3ff);font-weight:600;}
+[data-overexile-passives] output {
+  grid-column:1/-1; margin-top:3px; padding:5px 8px; overflow-wrap:anywhere;
+  border-top:1px solid var(--border-card,#434954);
+}
+[data-overexile-passives] output strong {display:block;font-weight:600;}
+[data-overexile-passives] output strong::before {content:'◇';color:#ffd36c;margin-right:6px;}
+[data-overexile-passives] output span {float:right;margin-left:8px;color:#ffd36c;font-size:12px;}
+[data-overexile-passives] output small {display:block;font-size:12px;}
+[data-overexile-older-loadout] {display:none !important;}
 [data-overexile-select-menu] {
   position: fixed !important; z-index: 2147483000 !important;
   display: flex !important; flex-direction: column !important;
@@ -1629,6 +1708,34 @@ html[data-overexile-mode="guide"] body [data-overexile-guide-pane] ${ITEMS_SCROL
   background: var(--se-ink-2,#84765b); border: 2px solid var(--se-surface-solid,#25272b);
 }
 [data-overexile-guide-pane]:has([data-testid="skills-orrery"]) { container: skills-guide / inline-size; }
+[data-overexile-missing-gems] {
+  margin: 0 0 8px; font-size: 13px; line-height: 1.4; color: var(--se-ink-1, #e7e3db);
+  overflow-wrap: anywhere; white-space: normal;
+}
+[data-overexile-missing-gems] > summary {
+  cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border: 1px solid var(--border-card,#746e62); border-radius: 5px;
+}
+[data-overexile-missing-gems] > summary::before {
+  content: ''; width: 6px; height: 6px; flex: none; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+[data-overexile-missing-gems][open] > summary::before { transform: rotate(45deg); }
+[data-overexile-missing-gems] > summary:hover { border-color: var(--se-accent,#c2aa7a); }
+[data-overexile-missing-gems] > summary > span {
+  margin-inline-start: auto; font-size: 12px; text-align: end; color: var(--se-ink-2,#ccc6bc);
+}
+[data-overexile-missing-gems] > div { padding: 6px 10px 8px; }
+[data-overexile-missing-gems] p { margin: 2px 0; color: var(--se-ink-2,#ccc6bc); font-size: 12px; }
+[data-overexile-missing-gems] > div > div {
+  border-top: 1px solid var(--border-card,#746e62); margin-top: 6px; padding-top: 5px;
+}
+[data-overexile-missing-gems] > div > div > div {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 8px; padding-block: 1px;
+}
+[data-overexile-missing-gems] > div > div > div > span:last-child {
+  margin-inline-start: auto; color: var(--se-accent-ink,#e3bf82); font-size: 12px;
+}
 /* The planner assigns each card an inline grid column and row span. A flex
    column keeps every group in source order as the popup crosses that breakpoint. */
 [data-overexile-guide-pane] [data-skills-cols] {
@@ -1759,6 +1866,17 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   const nodeTooltipSwitches = new Map();
   let nodeTooltips = readNodeTooltips(selectedGame);
   let wheelCard, observedWheel=null, wheelChoice=null, wheelPaint='';
+  let passiveCard, passivePlanKey='', passiveTargets=[], passiveTarget=null, passiveRoute, passivePaint='';
+  const passivePref='overexile:passive-priority';
+  const passiveScopePref='overexile:passive-off-build';
+  const passiveScopes=[false,true].map(off=>({off,options:null,
+    scores:typeof passiveScoring!=='undefined'?passiveScoring.create(win,characterProfiles,schedule):null}));
+  let passiveScope=passiveScopes[Number(readOptIn(passiveScopePref))],currentPassiveNodes;
+  let passivePriority='both',passivePaused=false,passiveCandidates=null,passiveChoice=null;
+  try {
+    const pref=storage()?.getItem(passivePref);
+    if (['dps','defence'].includes(pref)) passivePriority=pref;
+  } catch {}
   let cardToggle, showAscendancyCard=!readOptIn(ASCENDANCY_CARD_PREF,'false');
   let ascendancyGuide=null, ascendancyGuidePlanKey='', currentAscendancyPlanKey='';
   let showAllocated = readOptIn(SHOW_ALLOCATED_PREF);
@@ -2389,7 +2507,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // Site portal popups can be siblings of the app root rather than
     // standard ARIA widgets. Capture visible, interactive floating hosts.
     for (const element of doc.body?.children || []) {
-      if (element === controls || element === modeSwitch || element === markerCanvas || element === planHitLayer || element === showControl || element === cameraProgress ||
+      if (element === controls || element === modeSwitch || element === markerCanvas || element === planHitLayer || element === showControl || element === cameraProgress || element === passiveCard ||
           element.hasAttribute('data-build-root')) continue;
       // Solved Exile's combobox puts a viewport-sized outside-click target
       // directly before its bounded menu. Only the menu gets a native crop.
@@ -2818,7 +2936,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     }
     const parts=new Map();
     const safe=gamePanel?guideBounds(viewport,gamePanel):{x:0,y:0,width:0,height:0};
-    let frame=null, guideScroll=null;
+    let frame=null, guideScroll=null, trackerList=null;
     if (guidePane && safe.width>48) {
       const padding=8, gutter=12;
       const center=gamePanel.space || gamePanel.oppositeEdge!==null?safe.x+safe.width/2:viewport[0]/2;
@@ -2850,6 +2968,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         guideScroll=(!guideDetail || sideBySide)?guidePane.querySelector(ITEMS_SCROLL):null;
       } else if (!guideDetail || sideBySide) {
         guideScroll=skillList?.parentElement;
+        if (selectedGame==='poe2') trackerList=skillList;
       }
       if (kind==='inventory' && guideScroll?.lastElementChild && !guideDetail) {
         // Measure the natural end of the last column, independent of the
@@ -2858,8 +2977,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         const bottomPadding=parseFloat(win.getComputedStyle(guideScroll).paddingBottom)||0;
         height=Math.min(maxHeight,Math.max(80,Math.ceil(end-guidePane.getBoundingClientRect().top+bottomPadding)));
       } else if (skillList && !guideDetail) {
-        const toolbarHeight=skillList.parentElement.getBoundingClientRect().top-guidePane.getBoundingClientRect().top;
-        height=Math.min(maxHeight,Math.max(80,Math.ceil(toolbarHeight+skillList.scrollHeight)));
+        const aboveList=skillList.getBoundingClientRect().top+guideScroll.scrollTop-guidePane.getBoundingClientRect().top;
+        height=Math.min(maxHeight,Math.max(80,Math.ceil(aboveList+skillList.scrollHeight)));
       }
       // Keep the skill-set selector in place while the list grows, shrinks or
       // opens a gem. Only the bottom edge of its backdrop follows the content.
@@ -2909,7 +3028,70 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // WebEngine texture itself would expose stale opaque pixels in the gaps.
     if (guideSession?.editor && (!frame || !guideEditorAt(guideSession.editor) || !visible(guideSession.editor,viewport,true)))
       guideSession.editor=null;
-    return {kind,frame,editing:!!guideSession?.editor,foldedOverPassives,...measured};
+    return {kind,frame,trackerList,editing:!!guideSession?.editor,foldedOverPassives,...measured};
+  }
+
+  // Hide only in quick pickers, leaving the full manager, saved document
+  // and option indices intact. A set without a replacement remains usable.
+  const hiddenLoadoutRows=new Set(),skippedTrees=new WeakSet();
+  let olderLoadouts;
+  function showCurrentLoadouts(older) {
+    olderLoadouts=older;
+    if (!older && !hiddenLoadoutRows.size) return;
+    const hide=new Set();
+    if (older) {
+      for (const select of doc.querySelectorAll('select[data-testid="tree-spec-select"]')) {
+        const options=[...select.options].filter(o=>/^\d+$/.test(o.value));
+        const matches=(o,title)=>o.label===title || o.label.startsWith(title+' — ');
+        for (const [title,current] of older) {
+          const row=options.find(o=>matches(o,title));
+          if (row && options.some(o=>o!==row && matches(o,current))) hide.add(row);
+        }
+      }
+      for (const menu of doc.querySelectorAll('[data-testid="build-loadout-menu"],[data-testid="item-set-menu"],'+
+          '[data-testid="skill-set-menu"],[data-testid="config-set-menu"]')) {
+        const rows=new Map();
+        for (const button of menu.querySelectorAll('button[data-set-menu-row]')) {
+          const title=button.textContent.trim();
+          rows.set(title,rows.has(title)?null:button.closest('.se-setmenu-row')||button);
+        }
+        for (const [title,current] of older)
+          if (rows.get(title) && rows.get(current)) hide.add(rows.get(title));
+      }
+    }
+    for (const row of hiddenLoadoutRows) if (!hide.has(row)) {
+      row.removeAttribute('data-overexile-older-loadout');
+      if (skippedTrees.delete(row)) row.removeAttribute('data-wheel-skip');
+      hiddenLoadoutRows.delete(row);
+    }
+    for (const row of hide) {
+      setAttr(row,'data-overexile-older-loadout','');
+      if (row.tagName==='OPTION' && !row.hasAttribute('data-wheel-skip')) {
+        row.setAttribute('data-wheel-skip','');
+        skippedTrees.add(row);
+      }
+      hiddenLoadoutRows.add(row);
+    }
+  }
+
+  // The header steps through the underlying loadouts even with its menu
+  // closed. Stop at the old PoB entries prepended by the full-guide importer.
+  function guardLoadoutStep(event) {
+    if (!olderLoadouts || !event.isTrusted || event.defaultPrevented || event.ctrlKey ||
+        event.altKey || event.metaKey || event.shiftKey || !liveRoute()) return;
+    const wheel=event.type==='wheel';
+    if (wheel ? !event.target.closest?.('[data-testid="build-loadout-bar"]') ||
+        Math.abs(event.deltaY)<=Math.abs(event.deltaX) :
+        !['[',']'].includes(event.key) || editableField(event.target) || event.isComposing) return;
+    const bar=doc.querySelector('[data-testid="build-loadout-name"]');
+    const names=win.__seModel?.loadouts;
+    if (!bar?.getClientRects().length || !Array.isArray(names) ||
+        (!wheel && !bar.dataset.hint?.includes('[ / ]'))) return;
+    const index=names.indexOf(bar.textContent.trim());
+    const direction=wheel?Math.sign(event.deltaY):event.key==='['?-1:1;
+    if (index<0 || !olderLoadouts.has(names[index+direction])) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   }
 
   function dropdownSelect(target,viewport=[win.innerWidth,win.innerHeight]) {
@@ -3565,6 +3747,206 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return covered?null:rect;
   }
 
+  function resetPassiveGuide() {
+    passivePlanKey='';passiveTargets=[];passiveTarget=null;passiveRoute=undefined;
+    for (const scope of passiveScopes) {scope.scores?.reset();scope.options=null;}
+    passivePaused=false;passiveChoice=null;passiveCandidates=null;
+    passiveCard?.remove();
+  }
+
+  function setPassiveCandidates(options,sourceRevision,off=false) {
+    update();
+    if (sourceRevision!==revision||!passivePlanKey||effectiveMode!=='game'||off!==passiveScope.off||
+        !Array.isArray(options?.unspent)||options.unspent.length>MAX_NODES||!options.unspent.every(validNode)||
+        !Array.isArray(options.routes)||options.routes.length>MAX_MARKERS) return false;
+    const ids=new Set(options.unspent),targets=new Set(passiveTargets.map(t=>t.id));
+    const guide=new Set(currentPassiveNodes);
+    if (ids.size!==options.unspent.length||!options.unspent.every(id=>guide.has(id))) return false;
+    if (off) {
+      if (!Array.isArray(options.allocated)||options.allocated.length>MAX_NODES||
+          !options.allocated.every(id=>validNode(id)&&!guide.has(id))) return false;
+      const spent=new Set(options.allocated),seen=new Set();
+      if (spent.size!==options.allocated.length) return false;
+      for (const route of options.routes) {
+        if (!validNode(route?.id)||targets.has(route.id)||seen.has(route.id)||
+            typeof route.name!=='string'||!route.name.trim()||route.name.length>512||
+            !Array.isArray(route.path)||!route.path.length||route.path.length>MAX_NODES||
+            guide.has(route.path.at(-1))||new Set(route.path).size!==route.path.length||
+            !route.path.every(id=>validNode(id)&&!spent.has(id)&&(!guide.has(id)||ids.has(id)))) return false;
+        seen.add(route.id);
+      }
+    } else if (options.allocated!==undefined||!options.routes.every(route=>targets.delete(route?.id)&&
+        Array.isArray(route.path)&&route.path.length>0&&route.path.length<=ids.size&&route.path.every(id=>ids.has(id)))) return false;
+    // Only reuse a completed comparison after native code confirms the same
+    // allocated nodes and routes for the newly selected scope.
+    if (JSON.stringify(options)!==JSON.stringify(passiveScope.options)) passiveScope.options=options;
+    if (passiveCandidates!==passiveScope.options) {
+      passiveCandidates=passiveScope.options;
+      schedule();
+    }
+    return true;
+  }
+
+  function followPassiveGuide(mode,build,model) {
+    if (passivePaused || !passiveCandidates || !passiveScope.scores || mode!=='game' || cameraSync) return;
+    passiveChoice=passiveScope.scores.read(model,build,passiveCandidates,passivePriority);
+    const target=passiveChoice?.id??null;
+    if (target!==passiveTarget) {passiveTarget=target;passiveRoute=undefined;}
+  }
+
+  function setPassiveGuide(targets,sourceRevision) {
+    update();
+    if (sourceRevision!==revision) return false;
+    if (targets==null) {resetPassiveGuide();schedule();return true;}
+    if (!currentAscendancyPlanKey||!Array.isArray(targets)||targets.length>MAX_MARKERS||
+        !targets.every(n=>Number.isSafeInteger(n?.id)&&n.id>=0&&typeof n.name==='string'&&
+          n.name.length>0&&n.name.length<=512&&[0,1,2].includes(n.set))) return false;
+    passivePlanKey=currentAscendancyPlanKey;
+    passiveTargets=targets;
+    if (!passiveScope.off && !targets.some(n=>n.id===passiveTarget)) {passiveTarget=null;passiveRoute=undefined;}
+    schedule();
+    return true;
+  }
+
+  function setPassiveRoute(target,route,sourceRevision) {
+    update();
+    if (sourceRevision!==revision||!passivePlanKey||target!==passiveTarget||effectiveMode!=='game') return false;
+    if (route!==null && (!Number.isSafeInteger(route?.remaining)||route.remaining<0||
+        typeof route.estimated!=='boolean'||(route.remaining>0&&typeof route.next!=='string'))) return false;
+    passiveRoute=route;
+    schedule();
+    return true;
+  }
+
+  function paintPassiveCard() {
+    const modes=[['dps','DPS'],['defence',t('Defenses')],['both',t('Best of both')]];
+    // Keep the controls mounted across calculations so keyboard focus and
+    // pointer clicks survive a new recommendation.
+    if (!passiveCard.firstChild) {
+      const group=doc.createElement('div');
+      group.setAttribute('role','group');
+      for (const [mode] of modes) {
+        const button=doc.createElement('button');
+        button.type='button';
+        button.setAttribute('data-passive-priority',mode);
+        button.addEventListener('click',event=>{
+          event.stopPropagation();
+          passivePriority=mode;passivePaused=false;
+          try {storage()?.setItem(passivePref,mode);} catch {}
+          update();
+        });
+        group.append(button);
+      }
+      const pause=doc.createElement('button');
+      pause.type='button';pause.textContent='×';
+      pause.setAttribute('data-passive-clear','');
+      pause.addEventListener('click',event=>{
+        event.stopPropagation();
+        // Cancel unfinished work. Completed scores are still valid on
+        // resume if the guide, calculation and spent points are unchanged.
+        if (passiveChoice?.pending) passiveScope.scores?.reset();
+        passivePaused=true;passiveChoice=null;passiveTarget=null;passiveRoute=undefined;
+        update();
+      });
+      const scope=doc.createElement('button');
+      scope.type='button';
+      scope.setAttribute('role','switch');
+      scope.setAttribute('data-passive-scope','');
+      scope.append(doc.createElement('span'),switchTrack(),doc.createElement('span'));
+      scope.addEventListener('click',event=>{
+        event.stopPropagation();
+        if (passiveChoice?.pending) passiveScope.scores?.reset();
+        passiveScope=passiveScopes[Number(!passiveScope.off)];
+        passiveCandidates=null;passiveChoice=null;passiveTarget=null;passiveRoute=undefined;
+        try {storage()?.setItem(passiveScopePref,String(passiveScope.off));} catch {}
+        update();
+      });
+      passiveCard.append(group,pause,scope,doc.createElement('output'));
+    }
+    const [group,pause,scope,output]=passiveCard.children;
+    group.setAttribute('aria-label',t('Choose a route by gain per point'));
+    for (const [index,[mode,title]] of modes.entries()) {
+      const button=group.children[index];
+      button.textContent=title;
+      button.setAttribute('aria-pressed',String(!passivePaused && passivePriority===mode));
+    }
+    pause.hidden=passivePaused;
+    pause.setAttribute('aria-label',pause.title=t('Pause guidance'));
+    scope.firstElementChild.textContent=t('On build');
+    scope.lastElementChild.textContent=t('Off build');
+    scope.setAttribute('aria-checked',String(passiveScope.off));
+    scope.setAttribute('aria-label',t('Off build'));
+
+    const target=(passiveScope.off?passiveCandidates?.routes:passiveTargets)?.find(n=>n.id===passiveTarget);
+    output.replaceChildren();
+    if (passivePaused) output.textContent=t('Guidance paused');
+    else if (!passiveCandidates||passiveChoice?.pending) {
+      output.textContent=t('Comparing routes…');
+      if (passiveChoice?.done) output.append(' '+passiveChoice.done+' / '+passiveCandidates.routes.length);
+    }
+    else if (!target) {
+      if (!passiveCandidates.routes.length && (passiveScope.off||!passiveTargets.length))
+        output.textContent=t('No reachable notables');
+      else if (passiveCandidates.routes.length===0)
+        output.textContent=passiveCandidates.unspent.length?t('Pan to a connected, allocated passive in the guide.'):t('Allocated');
+      else output.textContent=t('Next passive');
+    } else {
+      if (passiveRoute?.remaining) {
+        const {remaining:count,estimated}=passiveRoute;
+        const cost=doc.createElement('span');
+        cost.textContent=estimated ? (count===1?t('Up to 1 point'):t('Up to {count} points',{count})) :
+          (count===1?t('1 point left'):t('{count} points left',{count}));
+        output.append(cost);
+      }
+      const name=doc.createElement('strong');
+      name.textContent=target.name+(target.set===1?' · I':target.set===2?' · II':'');
+      output.append(name);
+      if (passiveChoice?.id===target.id && passiveRoute?.remaining!==0) {
+        const score=doc.createElement('small');
+        if (passiveChoice.nearest) score.textContent=t('Nearest reachable notable');
+        else score.textContent=Object.entries(passiveChoice.gains).map(([key,value])=>{
+          const gain=value.toLocaleString(i18n.locale,{maximumSignificantDigits:3,signDisplay:'exceptZero'});
+          const metric=key==='dps'?'DPS':key==='life'?t('Life'):'EHP';
+          return t('{gain}% {metric}',{gain,metric});
+        }).join(' · ');
+        output.append(score);
+      }
+      if (passiveRoute===undefined) output.append(t('Aligning visible tree…'));
+      else if (!passiveRoute) output.append(t('Pan to a connected, allocated passive in the guide.'));
+      else if (!passiveRoute.remaining) output.append(t('Allocated'));
+      else output.append('① '+passiveRoute.next);
+    }
+  }
+
+  function positionPassiveCard(mode,centre,viewport,hud,panels,rects) {
+    if (mode!=='game'||cameraSync||!passivePlanKey||!centre||centre.width<220||
+        !opacity.tree||!opacity.projection||panels.length>=MAX_REGIONS||rects.length+5>MAX_REGIONS) {
+      passiveCard?.remove();return;
+    }
+    if (!passiveCard) {
+      passiveCard=doc.createElement('aside');
+      passiveCard.setAttribute('data-overexile-passives','');
+    }
+    const paint=JSON.stringify([passiveTargets,passiveTarget,passiveRoute,passivePaused,passivePriority,passiveChoice,passiveScope.off,
+      passiveCandidates?.routes.length,passiveCandidates?.unspent.length,i18n.locale]);
+    if (paint!==passivePaint) {passivePaint=paint;paintPassiveCard();}
+    if (!passiveCard.isConnected) doc.body.append(passiveCard);
+    const left=centre.x+12, width=Math.min(290,centre.width-24);
+    let top=centre.y+8;
+    for (const h of hud) if (h.x<left+width && h.x+h.width>left && h.y<centre.y+centre.height/3)
+      top=Math.max(top,h.y+h.height+8);
+    setPosition(passiveCard,left,top);
+    setCss(passiveCard,'max-width',width+'px');
+    const r=box(passiveCard,viewport);
+    // Yield to site menus, tooltips and the expanded ascendancy wheel.
+    const covered=!r||r.y+r.height>centre.y+centre.height||panels.some(p=>
+      r.x<p.x+p.width && r.x+r.width>p.x && r.y<p.y+p.height && r.y+r.height>p.y);
+    setCss(passiveCard,'visibility',covered?'hidden':'visible');
+    if (covered) return;
+    panels.push(r);
+    for (const button of passiveCard.querySelectorAll('button:not([hidden])')) addRect(rects,button,viewport);
+  }
+
   function clearAscendancyGuide() {
     if (!ascendancyGuide) return;
     ascendancyGuide=null;
@@ -4140,6 +4522,19 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     ctx.beginPath();ctx.arc(marker.x,marker.y,Math.max(0,marker.r-1),0,Math.PI*2);ctx.stroke();
   }
 
+  function passiveRing(ctx,n) {
+    ctx.save();
+    const width=n.step===1?3:2;
+    ctx.lineWidth=width;
+    ctx.strokeStyle=n.color;
+    ctx.beginPath();ctx.arc(n.x,n.y,n.r-width/2,0,Math.PI*2);ctx.stroke();
+    ctx.fillStyle=n.color;ctx.strokeStyle='#19150b';ctx.lineWidth=1;
+    ctx.beginPath();ctx.arc(n.x,n.y-n.r,8,0,Math.PI*2);ctx.fill();ctx.stroke();
+    ctx.font='bold 12px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillStyle='#19150b';ctx.fillText(String(n.step),n.x,n.y-n.r);
+    ctx.restore();
+  }
+
   function normalizeProjection(projection,viewport) {
     if (!projection || typeof projection!=='object') return null;
     const color = (value,kind) => {
@@ -4160,9 +4555,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const nodes=(Array.isArray(projection.nodes)?projection.nodes:[]).slice(0,MAX_MARKERS).flatMap(n=>{
       if (!n || ![n.x,n.y,n.r].every(Number.isFinite) || n.r<=0 || n.r>160) return [];
       const k=kind(n.kind);
+      if (k==='next' && (!Number.isInteger(n.step)||n.step<1||n.step>5||n.r<2)) return [];
       const margin=clip_regions&&['missing','incorrect','completed'].includes(k)?n.r:0;
       if (n.x< -margin||n.x>viewport[0]+margin||n.y< -margin||n.y>viewport[1]+margin) return [];
-      return [{x:n.x,y:n.y,r:n.r,color:color(n.color,k),kind:k}];
+      return [{x:n.x,y:n.y,r:n.r,color:color(n.color,k),kind:k,step:n.step}];
     });
     const paths=(Array.isArray(projection.paths)?projection.paths:[]).slice(0,MAX_MARKERS).flatMap(p=>{
       if (!p||!Array.isArray(p.points)||p.points.length<2||p.points.length>64||
@@ -4186,7 +4582,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   function paintProjection(ctx,dpr,width,height,projection) {
-    const fallbackKind = k => ['extra','fallback','mismatch','offscreen','missing','incorrect','completed','search'].includes(k);
+    const fallbackKind = k => ['extra','fallback','mismatch','offscreen','missing','incorrect','completed','search','next'].includes(k);
     const source=siteSnapshots.find(f=>f.frame_id===projection.frame_id&&f.revision===revision);
     const m=projection.matrix;
     const frame=source&&m&&sameRect(source.rect,projection.source_rect)?source:null;
@@ -4225,8 +4621,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     for (const p of otherPaths) {
       ctx.strokeStyle=p.color.slice(0,7)+(p.kind==='missing'||p.kind==='incorrect'?'c8':'65');paintPath(ctx,p);
     }
-    for (const n of otherNodes) if (n.kind!=='search') glow(ctx,n);
+    for (const n of otherNodes) if (n.kind!=='search'&&n.kind!=='next') glow(ctx,n);
     for (const n of otherNodes) if (n.kind==='search') searchRing(ctx,n);
+    for (const n of otherNodes) if (n.kind==='next') passiveRing(ctx,n);
     if(projection.power_layer&&frame?.powerSource&&projection.power_clip.length) {
       // Draw the actual extracted labels/dots after comparison paths so
       // their original pixels remain readable. The native host supplies
@@ -4852,6 +5249,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     };
     if (mode==='collapsed') {add('buttons',box(showControl,viewport));return fades;}
     add('tips',nodeCard);
+    if (passiveCard?.isConnected) add('tree',visibleRect(passiveCard,viewport));
     for (const rect of visualRegions([],viewport)) add('tips',rect);
     measure('tips','[role="tooltip"]:not(#se-hint),[data-testid="item-hover-tooltip"],[data-overexile-guide-part="tip"],'+ROLLUP_CARD);
     measure('menus',FLOATING_POPUPS+', [role="menu"],[role="listbox"]');
@@ -5375,10 +5773,18 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const notice = transparentMode(preferredMode)&&layout.atlasSelected&&!layout.dialog ? 'Atlas planner · Select Passives for Actual allocation' : '';
     if (notice!==layoutNotice) {layoutNotice=notice;refreshStatus();}
     const ui=liveRoute()?readUi(viewport,layout):null;
-    const guideView={};
+    const model=win.__seModel;
+    const guideView={track:!!guide?.trackerList && !model?.pending && !model?.error && model?.rev===model?.replyRev};
     const build=ui?readCurrentSelection(ui,guideView):null;
+    showCurrentLoadouts(guideView.olderLoadouts);
     showRenamedSupports(guideView.renamed);
+    // Read the verified selection once. When the tracker changes size, publish
+    // the new input and paint regions together in this very same snapshot.
+    if (showMissingGems?.(guide?.trackerList,guideView.gems,guide?.trackerList && currentCharacter.gemState()))
+      guide=updateGameGuide(viewport);
     currentAscendancyPlanKey=ascendancyPlanKey(build);
+    currentPassiveNodes=build?.nodes;
+    if (passivePlanKey && passivePlanKey!==currentAscendancyPlanKey) resetPassiveGuide();
     if (ascendancyGuide&&ascendancyGuidePlanKey!==currentAscendancyPlanKey) clearAscendancyGuide();
     const full = [{x: 0, y: 0, width: viewport[0], height: viewport[1]}];
     const cameraTree=cameraSync?siteTreeGeometry(layout,viewport):null;
@@ -5466,6 +5872,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       } else if (mode==='game'&&cameraTree) cameraSync.awaitingTree=false;
     }
 
+    followPassiveGuide(mode,build,model);
     const search_query=mode!=='collapsed'&&layout.tree?ui?.searchQuery||'':'';
     const search_ids=search_query?ui.searchIds:[];
     const planner_dirty=!!ui&&!!doc.querySelector(DESK_HEADER+' [data-testid="desk-save"] .desk-tb-save-dot, '+
@@ -5475,6 +5882,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const state = {mode, tree: !guide&&mode!=='collapsed'&&layout.tree, interactive:guide?true:mode!=='collapsed'&&layout.interactive,
       ...(guide?{game_panel:guide.kind}:{}), ...(guide?.frame?{guide_frame:guide.frame,guide_colors:guideFrameColors()}:{}),
       ...(guideContext?{guide_context:guideContext}:{}),
+      ...(mode==='game'&&passiveTarget!==null?{next_passive_target:passiveTarget}:{}),
+      ...(mode==='game'&&passiveScope.off?{passive_off_build:true}:{}),
       ...(passiveButtons && !guide?{guide_buttons:passiveButtons.input}:{}),
       ...(guide?.editing?{guide_editing:true}:{}),
       show_allocated:showAllocated, ...(wheelChoice?{wheel_choice:wheelChoice}:{}), omit_allocated_passives:selectedGame==='poe2' && omitAllocated.enabled, highlight_colors:highlightColors, node_tooltips:nodeTooltips,
@@ -5522,6 +5931,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       const buttons=Array.from(wheelCard.querySelectorAll('button'),button=>box(button,viewport)).filter(Boolean);
       if (state.rects.length+buttons.length<=MAX_REGIONS) state.rects=[...state.rects,...buttons];
     }
+    positionPassiveCard(mode,centre,viewport,hud,visiblePanels,state.rects);
     const fades=panelFades(mode,layout,viewport,hud,nodeCard,guide);
     // Fragmented layouts can exceed the native texture budget. The page
     // mask can represent the same regions without dropping a layout update.
@@ -5555,7 +5965,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       opacity=panelOpacity(null);
       try {storage()?.removeItem(OPACITY_PREF);} catch (_) {}
       applyPanelOpacity();schedule();
-    },tradeFinished,setGame,setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setObservedAscendancy,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,recenterPowerTree,alignCamera,finishCameraSync,openSearch,
+    },tradeFinished,setGame,setMode,setGamePanel,setGuideCutouts,setMarkers,setStatus,setUpdateReady,setAscendancyGuide,setObservedAscendancy,setPassiveGuide,setPassiveCandidates,setPassiveRoute,setProjection,setPlanTargets,setGameTooltip,captureTree,planAt,panTree,zoomTree,recenterPowerTree,alignCamera,finishCameraSync,openSearch,
       receiveGuideTracking:payload=>guideTracking?.receive(payload),
       setCharacterGamePresent:value=>currentCharacter?.setPresence(value),
       receiveMobalytics:payload=>guideImport?.receive(payload)}),
@@ -5628,6 +6038,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     waitingForSite=null;
     timerStarted = true;
     installNativeListboxes();
+    for (const type of ['keydown','wheel'])
+      win.addEventListener(type,guardLoadoutStep,{capture:true,passive:false});
     new MutationObserver(records => {
       // Publish menu openings and closings before the next paint. Waiting for
       // a later animation frame leaves the old native input region in place.
@@ -5640,7 +6052,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       if (records.some(record =>
         record.target !== controls && !controls.contains(record.target) &&
         !modeSwitch.contains(record.target) && record.target !== settingsTab &&
-        !reloadButton?.contains(record.target) &&
+        !reloadButton?.contains(record.target) && !passiveCard?.contains(record.target) &&
         record.target !== markerCanvas && record.target !== planHitLayer && record.target !== showControl && record.target !== cameraProgress && !record.target.hasAttribute?.('data-overexile-guide-toggle') && record.target!==guideFrame &&
         !planHitLayer.contains(record.target) && record.target !== style &&
         !['data-overexile-mode','data-overexile-camera-hold','data-overexile-guide-part','data-overexile-guide-pane','data-overexile-tree-backdrop'].includes(record.attributeName))) schedule();

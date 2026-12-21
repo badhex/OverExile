@@ -82,6 +82,17 @@ test('a cloud reference reads the exact saved revision through the planner and n
   assert.equal(await guideSavedCode(win,cloud,{...state,savedSource:'code:unrelated'}),null);
   assert.equal(await guideSavedCode(win,{...cloud,cloudUpdatedAt:null},state),null);
   assert.equal(reads.length,1);
+  // A Notes save can recalculate the cloud title while the open tab still
+  // carries the title generated for the previous main skill.
+  const auto={...cloud,name:'Lightning Arrow Acolyte of Chayula',autoNamed:true};
+  row={...savedRow,name:'Ice Shot Acolyte of Chayula',autoNamed:true};
+  assert.equal(await guideSavedCode(win,auto,state),saved);
+  assert.equal(await guideSavedCode(win,cloud,state),null);
+  for(const changes of [{autoNamed:false},{name:''},{updatedAt:'newer'},{id:'other'},
+    {gameId:'poe1'},{code:'SEJ1:other'}]){
+    row={...savedRow,name:'Ice Shot Acolyte of Chayula',autoNamed:true,...changes};
+    assert.equal(await guideSavedCode(win,auto,state),null);
+  }
   for(const changes of [{id:'other'},{name:'Renamed'},{gameId:'poe1'},{updatedAt:'newer'},
     {code:'SEJ1:different'},{code:''},{code:'SEJ1:'+'a'.repeat(2097152)}]){
     row={...savedRow,...changes};

@@ -1101,7 +1101,7 @@ try:
     script += '(() => {\nconst guideSources=' + Path('assets/guide-sources.json').read_text() + ';\n'
     script += Path('browser-import/device-library.js').read_text() + '\n'
     script += '\n'.join((Path('assets') / name).read_text() for name in
-                        ('guide-history.js', 'guide-tracking.js', 'character-tooltip.js', 'character-profile.js', 'character-comparison.js', 'mobalytics.js', 'bridge.js')) + '\n})();'
+                        ('guide-history.js', 'guide-tracking.js', 'character-tooltip.js', 'missing-gems.js', 'character-profile.js', 'passive-scoring.js', 'character-comparison.js', 'mobalytics.js', 'bridge.js')) + '\n})();'
     script += '\nwindow.__privatePastes=[];document.addEventListener("paste",e=>{' \
               'if(e.target.matches(' + json.dumps(field) + '))window.__privatePastes.push({' \
               'trusted:e.isTrusted,fixture:' + json.dumps(tokens) + '.includes(e.clipboardData?.getData("text/plain"))});},true);'
