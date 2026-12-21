@@ -1478,6 +1478,16 @@ test('only valid planned node IDs and bounded explicitly exposed highlights reac
   assert.equal(readSelection({getItem: () => 'x'.repeat(2 * 1024 * 1024 + 1)},{}), null);
 });
 
+test('a three-set planner distinguishes exclusive set III from combined mode', () => {
+  const {readSelection}=load();
+  const f=fixture(),view=f.values.display_v1.shown.view;
+  Object.assign(view,{tree_version:100,weapon_set_count:3});
+  view.node_modes.push([19,3,0]);
+  assert.deepEqual(readSelection(f.storage,f.ui).weapon_sets,[{id:11,set:1},{id:19,set:3},{id:42,set:2}]);
+  view.weapon_set_count=2;
+  assert.deepEqual(readSelection(f.storage,f.ui).weapon_sets,[{id:11,set:1},{id:42,set:2}]);
+});
+
 test('combined weapon-set mode keeps planned nodes without an exclusive native assignment', () => {
   const {readSelection}=load();
   const f=fixture(),view=f.values.display_v1.shown.view;

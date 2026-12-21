@@ -83,7 +83,7 @@ const GUIDE_DESCRIPTION: &str =
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WeaponSet {
     pub id: u32,
-    /// 0 = shared; 1 and 2 = the two weapon sets.
+    /// 0 = shared. Master at Arms can also allocate a third weapon set.
     pub set: u8,
 }
 
@@ -1633,10 +1633,20 @@ fn planned_passives<'a>(
     );
 
     let selected: BTreeSet<u32> = selection.nodes.iter().copied().collect();
+    // Manifold Master grants one free mastery per set. Its adjacent
+    // notables are the choices, the small passive leading in is shared.
+    let manifold = selected
+        .iter()
+        .filter_map(|id| graph.nodes.get(id))
+        .find(|n| {
+            graph.tree_version == POE2_1_0_TREE_VERSION
+                && n.passive_id.as_deref() == Some("AscendancyDuelist1ThreeWeaponSetsNode_")
+        });
     let mut weapons = BTreeMap::new();
     for assignment in &selection.weapon_sets {
         ensure!(
-            assignment.set <= 2 && selected.contains(&assignment.id),
+            (assignment.set <= 2 || (assignment.set == 3 && manifold.is_some()))
+                && selected.contains(&assignment.id),
             "Invalid selected passive weapon-set assignment"
         );
         if let Some(previous) = weapons.insert(assignment.id, assignment.set) {
@@ -1664,12 +1674,15 @@ fn planned_passives<'a>(
             "Selection contains two skills for one passive tree position"
         );
         let set = weapons.get(id).copied().unwrap_or(0);
-        // These anchors have no allocatable passive but commonly occur in
-        // the website's calculated numeric node list.
-        if node.is_class_start || node.is_ascendancy_start {
+        // Solved Exile includes anchors and item-granted Sinister jewel
+        // sockets in the calculated tree. Neither costs a passive point.
+        if node.is_class_start
+            || node.is_ascendancy_start
+            || (node.is_blighted && node.is_jewel_socket)
+        {
             ensure!(
                 node.passive_id.is_some() && set == 0,
-                "Invalid selected class or ascendancy start"
+                "Invalid selected start or item-granted socket"
             );
             continue;
         }
@@ -1678,9 +1691,16 @@ fn planned_passives<'a>(
             "Selection contains a passive that is not a playable tree node"
         );
         ensure!(
-            node.ascendancy.is_none() || set == 0,
+            node.ascendancy.is_none()
+                || set == 0
+                || (node.is_notable && manifold.is_some_and(|m| m.neighbors.contains(&node.id))),
             "Ascendancy passive cannot belong to a weapon set"
         );
+        // GGG's .build format supports only shared and weapon sets I/II.
+        // Leave set III available in the planner without marking it shared.
+        if set == 3 {
+            continue;
+        }
         // On the 1.0 main tree, the in-game planner follows the placed
         // node (e.g. attack_speed25). A class skill such as monk_class_start19
         // changes its stats but has no position of its own. Alternate
@@ -1742,6 +1762,12 @@ fn guide_for_layout(
         .map(|(_, id, set)| json!({"id":id,"weapon_set":set}))
         .collect();
     let mut guide = guide_document(Some(&selection.name), passives);
+    if selection.weapon_sets.iter().any(|w| w.set == 3) {
+        guide["description"] = Value::String(format!(
+            "{GUIDE_DESCRIPTION}\n{}\nSee Solved Exile for passives exclusive to Weapon Set III.",
+            selection.name
+        ));
+    }
     if let Some(ascendancy) = plan.ascendancy {
         guide["ascendancy"] = Value::String(ascendancy);
     }
@@ -2969,6 +2995,61 @@ mod tests {
                 {"id":"melee17", "weapon_set":2}
             ])
         );
+    }
+
+    #[test]
+    fn guide_skips_only_item_granted_jewel_sockets() {
+        let mut data: Value = serde_json::from_str(&graph_json()).unwrap();
+        data["nodes"]["80"] = json!({"id":"voices_jewel_slot1","skill":80,"name":"Sinister Jewel Socket",
+            "x":0,"y":0,"isBlighted":true,"isJewelSocket":true});
+        let graph = TreeGraph::from_json(&data.to_string()).unwrap();
+        let mut build = selection();
+        build.nodes.push(70);
+        let expected = native_guide(&build, &graph).unwrap();
+        build.nodes.push(80);
+        assert_eq!(native_guide(&build, &graph).unwrap(), expected);
+        build.weapon_sets.push(WeaponSet { id: 80, set: 1 });
+        assert!(native_guide(&build, &graph).is_err());
+        build.weapon_sets.pop();
+        data["nodes"]["80"]["isJewelSocket"] = json!(false);
+        let graph = TreeGraph::from_json(&data.to_string()).unwrap();
+        assert!(native_guide(&build, &graph).is_err());
+    }
+
+    #[test]
+    fn guide_keeps_manifold_master_choices_in_their_supported_weapon_sets() {
+        let graph = TreeGraph::from_poe2_json(&json!({"tree":"Default","nodes":{
+            "1":{"id":"AscendancyDuelist1ThreeWeaponSetsNode_","skill":1,"name":"Manifold Master",
+                "ascendancyId":"Duelist1","isNotable":true,"x":1,"y":1,"out":["2","3","4"],"in":["5"]},
+            "2":{"id":"ruin","skill":2,"name":"Ruin","ascendancyId":"Duelist1","isNotable":true,"x":2,"y":2},
+            "3":{"id":"determination","skill":3,"name":"Determination","ascendancyId":"Duelist1","isNotable":true,"x":3,"y":3},
+            "4":{"id":"pinpoint","skill":4,"name":"Pinpoint","ascendancyId":"Duelist1","isNotable":true,"x":4,"y":4},
+            "5":{"id":"points","skill":5,"name":"Passive Points","ascendancyId":"Duelist1","x":5,"y":5},
+            "6":{"id":"strike","skill":6,"name":"Strike","x":6,"y":6}
+        }}).to_string(), POE2_1_0_TREE_VERSION).unwrap();
+        let mut build: BuildSelection = serde_json::from_value(json!({
+            "id":"master","name":"Master at Arms","tree_version":100,"nodes":[1,2,3,4,5,6],
+            "weapon_sets":[{"id":2,"set":1},{"id":3,"set":2},{"id":4,"set":3},{"id":6,"set":3}]
+        }))
+        .unwrap();
+        let guide = native_guide(&build, &graph).unwrap();
+        assert!(guide["description"]
+            .as_str()
+            .unwrap()
+            .contains("Weapon Set III"));
+        assert_eq!(
+            guide["passives"],
+            json!([
+                {"id":"AscendancyDuelist1ThreeWeaponSetsNode_","weapon_set":0},
+                {"id":"ruin","weapon_set":1},{"id":"determination","weapon_set":2},
+                {"id":"points","weapon_set":0}
+            ])
+        );
+        build.weapon_sets.push(WeaponSet { id: 5, set: 2 });
+        assert!(native_guide(&build, &graph).is_err());
+        build.weapon_sets.pop();
+        build.nodes.remove(0);
+        assert!(native_guide(&build, &graph).is_err());
     }
 
     #[test]
