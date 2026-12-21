@@ -142,6 +142,36 @@ fn offset(element: &mut Element, key: &str, delta: usize) -> Result<()> {
     Ok(())
 }
 
+/// Normalize legacy rows before the linked importer labels and offsets sets.
+pub(crate) fn ensure_set(target: &mut Element, set: &str, allow_empty: bool) {
+    if children(target, set).next().is_none() {
+        let mut default = Element::new(set);
+        if set != "Spec" {
+            default.attributes.insert("id".into(), "1".into());
+        }
+        // Old PoB versions placed their active slots, gem groups and options
+        // directly in the container. They belong to the author's original set.
+        let legacy = match target.name.as_str() {
+            "Items" => "Slot",
+            "Skills" => "Skill",
+            "Config" => "Input",
+            _ => "",
+        };
+        let mut kept = Vec::new();
+        for e in target.children.drain(..) {
+            if e.as_element().is_some_and(|n| n.name == legacy) {
+                default.children.push(e);
+            } else {
+                kept.push(e);
+            }
+        }
+        target.children = kept;
+        if allow_empty || !default.children.is_empty() {
+            target.children.push(XMLNode::Element(default));
+        }
+    }
+}
+
 pub(crate) fn combine(code: &str, published: &str, base_label: &str) -> Result<String> {
     combine_for(Game::Poe2, code, published, base_label)
 }
@@ -204,32 +234,7 @@ pub(crate) fn combine_for(
         let target = child(&mut main, section);
         // An author can supply a tree with no equipment, gems or options. Give
         // that loadout empty counterparts so it remains selectable as a whole.
-        if children(target, set).next().is_none() {
-            let mut default = Element::new(set);
-            if set != "Spec" {
-                default.attributes.insert("id".into(), "1".into());
-            }
-            // Old PoB versions placed their active slots, gem groups and options
-            // directly in the container. They belong to the author's original set.
-            let legacy = match section {
-                "Items" => "Slot",
-                "Skills" => "Skill",
-                "Config" => "Input",
-                _ => "",
-            };
-            let mut kept = Vec::new();
-            for e in target.children.drain(..) {
-                if e.as_element().is_some_and(|n| n.name == legacy) {
-                    default.children.push(e);
-                } else {
-                    kept.push(e);
-                }
-            }
-            target.children = kept;
-            if one_loadout || !default.children.is_empty() {
-                target.children.push(XMLNode::Element(default));
-            }
-        }
+        ensure_set(target, set, one_loadout);
         for existing in target
             .children
             .iter_mut()

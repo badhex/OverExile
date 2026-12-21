@@ -231,12 +231,17 @@ impl BindingSettings {
                     None => Bindings::for_game(self.game),
                     Some((i, _, len)) if len <= 2 * 1024 * 1024 => {
                         let mut contents = String::new();
-                        fs::File::open(&self.paths[i])
-                            .and_then(|f| f.take(2 * 1024 * 1024 + 1).read_to_string(&mut contents))
-                            .ok()
-                            .filter(|&len| len <= 2 * 1024 * 1024)
-                            .map(|_| parse(self.game, &contents))
-                            .unwrap_or_default()
+                        // The game may briefly lock the file while saving. Keep
+                        // the last good binding and retry this stamp next poll.
+                        let Ok(read) = fs::File::open(&self.paths[i]).and_then(|f| {
+                            f.take(2 * 1024 * 1024 + 1).read_to_string(&mut contents)
+                        }) else {
+                            return self.binding;
+                        };
+                        if read > 2 * 1024 * 1024 {
+                            return self.binding;
+                        }
+                        parse(self.game, &contents)
                     }
                     _ => Bindings::default(),
                 };
@@ -301,6 +306,51 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn retries_unreadable_settings_even_when_the_file_stamp_is_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("poe2_production_Config.ini");
+        let contents = "[ACTION_KEYS]\nopen_passive_skills_panel=118 2\n";
+        fs::write(&path, contents).unwrap();
+        let mut settings = BindingSettings::new(Game::Poe2, None);
+        settings.paths = vec![path.clone()];
+        let now = Instant::now();
+        #[cfg(windows)]
+        let lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        fs::write(&path, vec![0xff; contents.len()]).unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(fs::read_to_string(&path).is_err());
+        let during = settings.current(now);
+        #[cfg(windows)]
+        drop(lock);
+        #[cfg(not(windows))]
+        {
+            fs::write(&path, contents).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+        for elapsed in [3, 30] {
+            assert_eq!(
+                settings.current(now + Duration::from_secs(elapsed)).tree,
+                parse(contents)
+            );
+        }
+        assert_eq!(during, Bindings::for_game(Game::Poe2));
+    }
+
     #[test]
     fn reloads_a_changed_binding_and_keeps_order_when_escape_and_toggle_share_a_poll() {
         let tmp = tempfile::tempdir().unwrap();

@@ -2175,16 +2175,35 @@ pub fn write_native_guide_excluding(
 }
 
 /// A validated guide can be compared and then written without rebuilding it.
-#[derive(PartialEq)]
-pub struct NativeGuide(Value);
+#[derive(Clone, PartialEq)]
+pub struct NativeGuide {
+    document: Value,
+    plan_key: [u8; 32],
+}
 
 impl NativeGuide {
+    fn new(selection: &BuildSelection, document: Value) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        // Search and highlighting can change without changing the route.
+        let route = (
+            &selection.id,
+            selection.tree_version,
+            &selection.nodes,
+            &selection.weapon_sets,
+        );
+        let plan_key = Sha256::digest(serde_json::to_vec(&route)?).into();
+        Ok(Self { document, plan_key })
+    }
+
     pub fn from_plan(
         selection: &BuildSelection,
         graph: &TreeGraph,
         allocations: &impl GuideAllocations,
     ) -> Result<Self> {
-        native_guide_excluding(selection, graph, allocations).map(Self)
+        Self::new(
+            selection,
+            native_guide_excluding(selection, graph, allocations)?,
+        )
     }
 
     pub fn on_game_layout(
@@ -2194,32 +2213,62 @@ impl NativeGuide {
         allocations: &impl GuideAllocations,
         lit_links: &BTreeSet<(u32, u32)>,
     ) -> Result<Self> {
-        guide_for_layout(selection, planner, game_layout, allocations, lit_links).map(Self)
+        Self::new(
+            selection,
+            guide_for_layout(selection, planner, game_layout, allocations, lit_links)?,
+        )
     }
 
-    /// Keep an already filtered managed file until the first measured tree.
-    /// All guide metadata and each retained passive's weapon set must match.
-    pub fn filtered_copy_at(&self, directory: &Path) -> Result<Option<Self>> {
+    fn filter_stamp(&self) -> Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        Ok(Sha256::new()
+            .chain_update(self.plan_key)
+            .chain_update(serde_json::to_vec(&self.document)?)
+            .finalize()
+            .into())
+    }
+
+    /// Keep filter provenance outside the game's .build format. A missing
+    /// record is safe: the full route is shown until the next measured tree.
+    pub fn record_filter(&self, file: &Path) -> Result<()> {
+        let mut tmp =
+            NamedTempFile::new_in(file.parent().context("Missing filter cache directory")?)?;
+        tmp.write_all(&self.filter_stamp()?)?;
+        tmp.persist(file)?;
+        Ok(())
+    }
+
+    /// A shorter stage can also be an ordered subset. Require a record
+    /// linking this exact managed file to the current unfiltered route.
+    pub fn filtered_copy_at(&self, directory: &Path, file: &Path) -> Result<Option<Self>> {
+        let Ok(stamp) = read_limited(file, 32) else {
+            return Ok(None);
+        };
         let Some((_, saved)) = existing_guide(&directory.join(GUIDE_FILENAME))? else {
             return Ok(None);
         };
-        let (Some(stored), Some(full)) = (saved.as_object(), self.0.as_object()) else {
+        let (Some(stored), Some(full)) = (saved.as_object(), self.document.as_object()) else {
             return Ok(None);
         };
         let same_build = stored.len() == full.len()
             && full
                 .iter()
                 .all(|(k, v)| k == "passives" || stored.get(k) == Some(v));
-        let (Some(points), Some(plan)) =
-            (saved["passives"].as_array(), self.0["passives"].as_array())
-        else {
+        let (Some(points), Some(plan)) = (
+            saved["passives"].as_array(),
+            self.document["passives"].as_array(),
+        ) else {
             return Ok(None);
         };
         let mut planned = plan.iter();
-        Ok((same_build
+        let subset = same_build
             && points.len() < plan.len()
-            && points.iter().all(|p| planned.any(|expected| expected == p)))
-        .then_some(Self(saved)))
+            && points.iter().all(|p| planned.any(|expected| expected == p));
+        let candidate = Self {
+            document: saved,
+            plan_key: self.plan_key,
+        };
+        Ok((subset && candidate.filter_stamp()? == stamp.as_slice()).then_some(candidate))
     }
 
     pub fn write_to(&self, directory: &Path) -> Result<PathBuf> {
@@ -2229,7 +2278,7 @@ impl NativeGuide {
 
     /// Return true only when the game will see a new file.
     pub fn write_if_changed(&self, directory: &Path) -> Result<bool> {
-        persist_guide(directory, Some(&self.0))
+        persist_guide(directory, Some(&self.document))
     }
 }
 

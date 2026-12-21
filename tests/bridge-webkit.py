@@ -3555,7 +3555,7 @@ history.replaceState(null,'','/poe1');window.__overexile.setGame('poe1');
 window.fixtureTransferResult=null;
 const key='solved_exile_builds_v1',active='solved_exile_active_build';
 const code='eJyzCUgsyfBPcyrNzEnJzEu3swkpSk21swkuSE1WyMtPSS22VTI01DG01DExUtK3s9GHSOuj6QIAM40Wvw==';
-const one={id:'b_shared',name:'Device PoE1',code,savedAt:14},two={...one,name:'Device PoE2',code:'SEB1:other'};
+const one={id:'b_shared',name:'Device PoE1',code,savedAt:14},two={...one,name:'Device PoE2',code:'SEB1:fixture-new'};
 localStorage.setItem(key,JSON.stringify([{...one,name:'Legacy copy',code:'SEB1:old'}]));
 localStorage.setItem(active,JSON.stringify({scope:'local',id:one.id,name:one.name,sourceValue:code,libraryCode:code}));
 const open=indexedDB.open('solved_exile_local_builds_v1');
@@ -3601,11 +3601,34 @@ def device_imported(state):
     assert state.get("transfer")=={"one":["Device PoE1","Imported build"],"two":["Device PoE2"],
                                   "active":True,"otherUntouched":True,"pending":None},state.get("transfer")
 
+DEVICE_FIRST_SAVE_IMPORT = """
+window.fixtureTransferResult=null;
+const key='solved_exile_poe2_builds_v1',activeKey='solved_exile_poe2_active_build';
+const active={scope:'local',id:'b_shared',name:'Device PoE2',sourceValue:'code:597ebbc0bf0afade'};
+localStorage.removeItem(key);
+localStorage.removeItem(activeKey);
+sessionStorage.setItem(activeKey,JSON.stringify(active));
+const conflict={id:active.id,name:active.name,code:'SEB1:other',savedAt:99};
+window.fixtureImportBuilds({game:'poe2',force:true,preserveActive:true,run:'first-save'},{
+  [key]:JSON.stringify([conflict])
+});
+window.__overexileImportReady.then(async()=>{
+  const result=await window.fixtureCollectBuilds();
+  window.fixtureTransferResult={code:result.bundle?.builds[0].code,error:window.__overexileImportError,
+    active:sessionStorage.getItem(activeKey)===JSON.stringify(active),legacy:localStorage.getItem(key)};
+});
+"""
+
+def device_first_save_imported(state):
+    assert state.get("transfer")=={"code":"SEB1:fixture-new","error":"","active":True,"legacy":None},state.get("transfer")
+
 browser_transfer_checks=[
     ("the companion exports the current game's IndexedDB device library and compressed active source",
      DEVICE_LIBRARY_SETUP,device_exported,650),
     ("the import merges the active game's device rows and preserves the retained and opposite-game builds",
      DEVICE_IMPORT,device_imported,650),
+    ("a tab's first local save survives a newer browser import into IndexedDB",
+     DEVICE_FIRST_SAVE_IMPORT,device_first_save_imported,650),
 ]
 
 SAVED_FAILURE_SETUP = """

@@ -249,6 +249,7 @@ fn resolve(
             ("Config", "ConfigSet"),
         ] {
             if let Some(section) = doc.get_mut_child(section) {
+                author::ensure_set(section, set, false);
                 let mut rows: Vec<_> = section
                     .children
                     .iter_mut()
@@ -257,6 +258,15 @@ fn resolve(
                     .collect();
                 if let [one] = rows.as_mut_slice() {
                     one.attributes.insert("title".into(), label.clone());
+                    let id = one
+                        .attributes
+                        .get("id")
+                        .cloned()
+                        .unwrap_or_else(|| "1".into());
+                    section
+                        .attributes
+                        .entry(format!("active{set}"))
+                        .or_insert(id);
                 }
             }
         }
@@ -327,6 +337,55 @@ mod tests {
         assert_eq!(article.links.len(), 1);
         assert_eq!(article.links[0].1.path(), "/gladiator");
         assert!(article.notes.contains("Equip axes."));
+    }
+
+    #[test]
+    fn linked_legacy_pob_sets_keep_their_own_items_skills_and_config() {
+        let article = Article {
+            title: "Leveling".into(),
+            notes: String::new(),
+            links: ["First", "Second"]
+                .map(|label| {
+                    (
+                        label.into(),
+                        Url::parse(&format!("https://pobb.in/{label}")).unwrap(),
+                    )
+                })
+                .into(),
+        };
+        let guide = resolve(Game::Poe1, article, "poebuilds", true, |url| {
+            let n = if url.path()=="/First" { 1 } else { 2 };
+            let xml = format!(r#"<PathOfBuilding><Build level="{n}"/><Tree><Spec nodes="{n}"/></Tree>
+                <Items><Item id="1">Boots {n}</Item><Slot name="Boots" itemId="1"/></Items>
+                <Skills><Skill label="Gems {n}"/></Skills><Config><Input name="stage" number="{n}"/></Config>
+                </PathOfBuilding>"#);
+            let doc = xmltree::Element::parse(xml.as_bytes())?;
+            super::super::pob::from_code(Game::Poe1, "PoB", &author::write_code(&doc)?, "")
+        }).unwrap();
+        let doc = author::document_for(Game::Poe1, &guide.full_guide.unwrap().code).unwrap();
+        for (section, set, child, active) in [
+            ("Items", "ItemSet", "Slot", "activeItemSet"),
+            ("Skills", "SkillSet", "Skill", "activeSkillSet"),
+            ("Config", "ConfigSet", "Input", "activeConfigSet"),
+        ] {
+            let section = doc.get_child(section).unwrap();
+            let sets: Vec<_> = section
+                .children
+                .iter()
+                .filter_map(xmltree::XMLNode::as_element)
+                .filter(|e| e.name == set)
+                .collect();
+            assert_eq!(sets.len(), 2, "{set}");
+            assert!(section.get_child(child).is_none());
+            assert_eq!(section.attributes[active], "2");
+            for (i, row) in sets.iter().enumerate() {
+                assert_eq!(row.attributes["title"], ["First", "Second"][i]);
+                let entry = row.get_child(child).unwrap();
+                if child == "Slot" {
+                    assert_eq!(entry.attributes["itemId"], (i + 1).to_string());
+                }
+            }
+        }
     }
 
     #[test]

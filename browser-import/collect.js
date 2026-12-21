@@ -88,7 +88,13 @@ async function collectLocalBuilds() {
     // A stale or account-only active record is not a local saved build.
     // The complete library can still be transferred without it.
     try {
-      const rawActive = window.localStorage.getItem(prefix+'active_build');
+      // Match the bridge's calculation store. A tab in transition must
+      // never inherit a different tab's active pointer from localStorage.
+      const tab = window.sessionStorage;
+      const tabModel = tab?.getItem(prefix+'model_v1') != null;
+      const tabDisplay = tab?.getItem(prefix+'display_v1') != null;
+      const selection = tabModel || tabDisplay ? tab : window.localStorage;
+      const rawActive = tabModel === tabDisplay ? selection.getItem(prefix+'active_build') : null;
       const current = text(rawActive, maxLibrary) ? JSON.parse(rawActive) : null;
       if (object(current) && current.scope === 'local' && validId(current.id) &&
           (code(current.sourceValue, 'code:') || current.sourceValue===current.libraryCode) &&

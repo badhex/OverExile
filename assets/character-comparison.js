@@ -58,6 +58,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   let section, toggle, picker, interval, refreshButton, link, status, message = '';
   const elements = new Set(), comparisonCache = new Map(), toggleIcons = new WeakMap();
   let calculator, presentation, loadingPresentation, lastRows, rowsById, rowsByStat;
+  let retryPresentationAt=0;
   const headlines=new WeakMap();
   const tooltip=typeof characterTooltip!=='undefined' ? characterTooltip.controller(win,i18n) : null;
   let sheetJob;
@@ -152,6 +153,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     if (!active() || fetchJob || win.Date.now()<blockedUntil) return;
     const controller=new win.AbortController(), signal=controller.signal;
     const manual = reason !== 'timer' || linkChanged;
+    if (manual) retryPresentationAt=0;
     linkChanged = false;
     fetchJob=controller; win.clearTimeout(timer); message='';syncSettings();
     const deadline=win.setTimeout(() => controller.abort(),105000);
@@ -351,8 +353,16 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     const model=win.__seModel, used=new Set();
     const sidebars=doc.querySelectorAll('[data-testid="stats-sidebar"]');
     if (profile && model?.loaded && sidebars.length) {
-      if (!loadingPresentation && api.presentation) {
-        loadingPresentation=api.presentation(win).then(value=>{presentation=value;render();}).catch(()=>{});
+      if (!presentation && !loadingPresentation && api.presentation && win.Date.now()>=retryPresentationAt) {
+        loadingPresentation=api.presentation(win).catch(()=>null).then(value=>{
+          loadingPresentation=null;
+          if (!value) {
+            retryPresentationAt=win.Date.now()+5000;
+            return;
+          }
+          presentation=value;
+          render();
+        });
       }
       const confirmed=!model.pending && !model.error && model.rev===model.replyRev;
       const selection=api.selection(model);
