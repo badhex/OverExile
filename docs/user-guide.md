@@ -1,6 +1,6 @@
 # OverExile user guide
 
-[Back to README](../README.md)
+[Back to README](../README.md) · [Path guidance](#follow-a-route-to-a-notable)
 
 OverExile detects Path of Exile 1 and 2. If both run, focus the game you want to use. The planner and Library select that game and disable the other selector.
 
@@ -108,22 +108,47 @@ The Items guide starts with **Stash** collapsed. Select **Stash** to see spare g
 
 ### Follow a route to a notable
 
-Open the passive tree with **P** and switch to **Game tree**. Use the switch on the guidance card near the upper left to choose where OverExile looks for a notable.
+Path guidance is available in [OverExile 0.7.6](releases/v0.7.6.md) and later.
 
-- **On build** follows only the paths in your current guide stage. This is the default.
-- **Off build** looks for notables outside that stage within five points of your class start or a shared passive OverExile has seen you spend. If none are that close, it compares the nearest reachable alternatives. Routes can share travel nodes with the guide. They avoid weapon-set branches and unspent keystones.
+1. Open a build in Solved Exile and select the guide stage you want to follow.
+2. Open the passive tree in PoE1 or PoE2 (default **P**) and choose **Game tree**. Look for the guidance card below **Passives**, near the upper left.
+3. Choose a priority and either **On build** or **Off build**. OverExile recommends a notable automatically. Start at the gold ring marked **1** and spend the point in game.
 
-Choose a priority for either setting.
+![PoE2 Ice Shot tree with the guidance card below Passives on the left and gold rings 1–5 on the lower-right branch.](screenshots/overexile-path-guidance.png)
 
-- **DPS** favors the largest percentage increase in damage per point.
-- **Defenses** favors effective health (EHP) in PoE2 and Life in PoE1.
-- **Best of both** gives equal weight to the percentage changes in damage and defense. A loss in one stat offsets a gain in the other. If only one stat can be measured, OverExile uses that stat.
+#### Read the recommendation
 
-OverExile ranks the shortest route to each candidate by improvement per remaining point. Shorter routes win ties. The card shows the estimated changes for the **whole route**, the remaining cost and your next passive. Solved Exile uses your guide’s skills, gear and settings with the guide passives OverExile has seen you spend. **Off build** also includes observed shared passives outside the guide. Your character’s actual gain can differ. If there’s no measurable improvement or the calculator is unavailable, **Nearest reachable notable** picks the shortest route.
+In this Ice Shot example, **DPS** and **On build** are selected. The [guidance card](screenshots/overexile-path-card.png) recommends **Coming Calamity** with **6 points left**. The estimated **+15% DPS** applies to the whole six-point route, including travel nodes. **① Attribute** names the first passive to take.
 
-Gold rings number up to five steps from a spent passive or your class start. Start at **1** and spend points in the game as usual. **Up to** means some allocations are still unknown. Pan across your spent passives to help OverExile update the route. In PoE2, **I** and **II** identify weapon-set targets. Routes exclude ascendancy wheels and PoE1 cluster jewels.
+Follow the [numbered gold rings](screenshots/overexile-path-steps.png) from **1** upward. OverExile marks up to five steps at once. As it sees you spend points, it updates the route and renumbers the next steps. In PoE2, **I** and **II** beside a notable identify its weapon set.
 
-**Best of both** is the default priority. OverExile remembers your priority and the switch position. Select **×** to pause guidance and choose any priority to resume. The switch only changes recommendations. Your saved build, in-game guide and off-build warnings stay the same.
+#### Choose what to improve
+
+| Priority | How OverExile compares routes |
+| --- | --- |
+| **DPS** | Percentage increase in damage per remaining point. |
+| **Defenses** | Percentage increase per point in effective health (EHP) for PoE2 or Life for PoE1. |
+| **Best of both** (default) | Average of the two percentage changes per remaining point. A loss in one offsets a gain in the other. If only one is measurable, OverExile uses it. |
+
+OverExile compares the shortest connected path to each eligible notable. The highest gain per point wins, with shorter paths winning ties. For example, **+15% DPS in six points** averages **2.5% per point**. A different route with **+9% in three points** would rank higher for DPS at **3% per point**.
+
+#### Choose where to look
+
+- **On build** (default) keeps the whole route inside the current guide stage.
+- **Off build** looks for notables outside that stage within five points of your class start or a shared passive OverExile has seen you allocate. If none are that close, it compares the nearest alternatives. Routes can use shared travel nodes in the guide. They avoid weapon-set branches and unspent keystones.
+
+Both modes skip ascendancy wheels and PoE1 cluster jewels. The switch changes recommendations only. Your saved build, PoE2’s in-game guide and off-build warnings stay the same. OverExile remembers your priority and switch position. Select **×** to pause guidance and choose any priority to resume.
+
+#### Understand the estimates
+
+Solved Exile uses the guide’s skills, gear and settings with the guide passives OverExile has seen you spend. **Off build** also includes observed shared passives outside the guide. Your character’s actual gain can differ.
+
+| What you see | What it means |
+| --- | --- |
+| **Comparing routes…** | Solved Exile is calculating gains. A counter shows progress when it checks routes individually. |
+| **Up to** a number of points | Some allocations are still unknown. Pan across your spent passives and release the mouse to refresh the route. |
+| **Nearest reachable notable** | The calculator was unavailable or found no measurable gain. The card shows the shortest available path. |
+| **No reachable notables** | Check the selected stage and switch position. Bring your class start or a connected, allocated branch into view. |
 
 ### Actual allocation and Planning
 
@@ -148,6 +173,7 @@ After a restart, OverExile keeps a filtered guide only when its local record mat
 | Red | Verified allocation outside the selected build. |
 | Soft cyan | Correctly allocated node or path when **Show allocated** is on. |
 | No highlight | Matching or unverified allocation, by default. |
+| Numbered gold ring | A suggested step toward a notable. Follow [path guidance](#follow-a-route-to-a-notable) from **1**. |
 | Coral ring | Passive-tree search result. |
 
 Hover a passive to see Solved Exile’s tooltip. By default it appears on allocated passives and on unallocated passives in your build. The game handles clicks as usual. If the game tooltip hides the allocation, OverExile can still show the Solved Exile card when your settings allow both allocation states for that passive. If OverExile cannot identify the passive or retrieve its card, you see the game tooltip.

@@ -16,6 +16,7 @@ OverExile selects the Solved Exile planner and build Library for the active game
 
 ## Features
 
+- **[Get a path recommendation](#path-guidance)** for your next passive points in PoE1 or PoE2. Compare routes by damage, defense or both, then follow the numbered gold rings in game.
 - **[Compare your current PoE2 character](#current-character-comparison)** with a guide in the **Skill DPS** panel. See the difference for each stat and hover over a value to inspect the calculation.
 - Use Solved Exile’s calculations, build selector, inspector, history, notes, items, and skills. In PoE2, OverExile automatically writes your active guide to `OverExile.build` for the in-game Build Planner.
 - Open the **[Items overlay](#items-overlay)** or **[Skills overlay](#skills-overlay)** with one click to see your build’s gear or gems beside your in-game inventory or skills. PoE2 uses the same `.build` file to suggest skill and support gems in **Gemcutting**.
@@ -29,6 +30,24 @@ OverExile selects the Solved Exile planner and build Library for the active game
 OverExile uses rendered game pixels and public tree data. It does not read game memory, inject code into the game, or automate gameplay.
 
 ## In action
+
+### Path guidance
+
+In [OverExile 0.7.6](docs/releases/v0.7.6.md) or later, open the passive tree (default **P**) and choose **Game tree**. On the card below **Passives**, select **DPS**, **Defenses** or **Best of both**. OverExile uses Solved Exile’s calculations to recommend the route with the greatest estimated gain per passive point.
+
+With **DPS** and **On build** selected, OverExile recommends **Coming Calamity** for this Ice Shot build. Solved Exile estimates **+15% DPS** for the full six-point route.
+
+<p align="center">
+  <img src="docs/screenshots/overexile-path-card.png" alt="Coming Calamity, 6 points left, +15% DPS. The first passive is Attribute." width="293" align="middle">
+  &nbsp;
+  <img src="docs/screenshots/overexile-path-steps.png" alt="Five gold rings trace the route from 1 at the bottom through 2 and 3 to 4 and 5 on the right." width="260" align="middle">
+</p>
+
+Start at the gold **1**. In this example, the first passive is **Attribute**. OverExile numbers up to five steps at a time and updates the route as you spend points in game.
+
+**On build** follows the current guide stage. Switch to **Off build** to explore nearby notables outside it. Your saved build and in-game guide stay unchanged.
+
+[View the full Ice Shot tree](docs/screenshots/overexile-path-guidance.png) · [How recommendations work](docs/user-guide.md#follow-a-route-to-a-notable)
 
 ### Current character comparison
 
@@ -49,8 +68,6 @@ OverExile saves the character separately in **My builds → This device**. After
 OverExile can select its guide for your next PoE2 launch. It uses the sole character in the game’s saved guide settings, or the character you name with `--guide-character "CharacterName"`. If PoE2 is already open, choose **Passive Skills → Build Planner → OverExile** to use it immediately.
 
 Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
-
-In **Game tree**, choose **DPS**, **Defenses** or **Best of both** on the guidance card. Use **On build** to follow your current guide stage or **Off build** to explore nearby notables outside it. OverExile uses Solved Exile’s calculations to rank routes by improvement per passive point. Gold rings number up to five steps toward the suggested notable. [How to follow a route](docs/user-guide.md#follow-a-route-to-a-notable)
 
 Expand your character’s ascendancy wheel in **Game tree** to see the allocations OverExile can identify alongside your guide’s ascendancy. If several ascendancies share the wheel, select your character’s ascendancy on the comparison card. To hide it, turn off **Settings → OverExile → Show ascendancy card**.
 
