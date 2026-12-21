@@ -43,7 +43,8 @@ inline bool fallbackKind(const QString &kind)
     return kind == QStringLiteral("extra") || kind == QStringLiteral("fallback")
         || kind == QStringLiteral("mismatch") || kind == QStringLiteral("offscreen")
         || kind == QStringLiteral("missing") || kind == QStringLiteral("incorrect")
-        || kind == QStringLiteral("completed") || kind == QStringLiteral("search");
+        || kind == QStringLiteral("completed") || kind == QStringLiteral("search")
+        || kind == QStringLiteral("next");
 }
 
 inline bool differenceKind(const QString &kind)
@@ -343,7 +344,7 @@ public:
                 && s.y() >= sourceRect->top() && s.y() < sourceRect->bottom();
         };
 
-        struct Node { QPointF position; double radius; QColor color; bool fromSource; bool difference; bool search; };
+        struct Node { QPointF position; double radius; QColor color; bool fromSource; bool difference; bool ring; int step; };
         struct Path { QPainterPath geometry; double width; QColor color; bool fromSource; bool difference; };
         std::vector<Node> nodes;
         std::vector<Path> paths;
@@ -367,9 +368,13 @@ public:
             if (p.x() < -margin || p.x() > viewport.width()+margin
                 || p.y() < -margin || p.y() > viewport.height()+margin)
                 continue;
+            const bool next = kind == QStringLiteral("next");
+            const int step = next ? n["step"].toInt() : 0;
+            if (next && (step < 1 || step > 5))
+                continue;
             const bool fromSource = !powerLayer && covered(p) && !fallbackKind(kind);
             nodes.push_back({p, r, projectionColor(n["color"], kind), fromSource, differenceKind(kind),
-                             kind == QStringLiteral("search")});
+                             kind == QStringLiteral("search") || next, step});
             needSource |= fromSource;
         }
 
@@ -472,7 +477,7 @@ public:
         }
         fallback.setPen(Qt::NoPen);
         for (const auto &node : nodes) {
-            if (node.fromSource || node.search)
+            if (node.fromSource || node.ring)
                 continue;
             QRadialGradient glow(node.position, node.radius);
             QColor color(node.color);
@@ -484,16 +489,32 @@ public:
             damage_.markLogical(QRectF(node.position.x()-node.radius,node.position.y()-node.radius,
                                      node.radius*2,node.radius*2),scale);
         }
-        // Search outlines occupy the outer two logical pixels of the icon radius.
+        // Both rings leave the in-game allocation and comparison glyph visible.
         fallback.setBrush(Qt::NoBrush);
         for (const auto &node : nodes) {
-            if (!node.search)
+            if (!node.ring)
                 continue;
-            fallback.setPen(QPen(node.color,2));
-            const double radius=std::max(0.,node.radius-1.);
+            const double width=node.step==1 ? 3. : 2.;
+            fallback.setPen(QPen(node.color,width));
+            const double radius=std::max(0.,node.radius-width/2);
             fallback.drawEllipse(node.position,radius,radius);
-            damage_.markLogical(QRectF(node.position.x()-node.radius,node.position.y()-node.radius,
-                                     node.radius*2,node.radius*2),scale);
+            QRectF bounds(node.position.x()-node.radius,node.position.y()-node.radius,
+                          node.radius*2,node.radius*2);
+            if (node.step) {
+                const QRectF badge(node.position.x()-8,bounds.top()-8,16,16);
+                fallback.save();
+                fallback.setBrush(node.color);
+                fallback.setPen(QColor(QStringLiteral("#19150b")));
+                fallback.drawEllipse(badge);
+                auto font=fallback.font();
+                font.setPixelSize(12);
+                font.setBold(true);
+                fallback.setFont(font);
+                fallback.drawText(badge,Qt::AlignCenter,QString::number(node.step));
+                fallback.restore();
+                bounds=bounds.united(badge.adjusted(-1,-1,1,1));
+            }
+            damage_.markLogical(bounds,scale);
         }
         fallback.end();
 

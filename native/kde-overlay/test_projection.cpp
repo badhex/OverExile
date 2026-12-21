@@ -1,6 +1,6 @@
 #include "projection_renderer.h"
 
-#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QImage>
 #include <cstdlib>
@@ -113,7 +113,8 @@ void verifyRealEffects(const QString &path)
 
 int main(int argc, char **argv)
 {
-    QCoreApplication app(argc, argv);
+    qputenv("QT_QPA_PLATFORM","offscreen");
+    QGuiApplication app(argc, argv);
     QImage source(8, 8, QImage::Format_ARGB32_Premultiplied);
     source.fill(QColor(31, 155, 219));
     ProjectionRaster raster;
@@ -228,6 +229,19 @@ int main(int argc, char **argv)
                 "search ring has a filled interior or leaking exterior");
         require(raster.render(searchSize,1,baseline,&source),"search clear failed");
         require(raster.image()==comparison,"clearing search changed comparison pixels");
+        auto route=searched;
+        searchNodes.append(object(R"JSON({"x":45,"y":35,"r":20,"kind":"next","step":1,"color":"#ffd36c"})JSON"));
+        route["nodes"]=searchNodes;
+        require(raster.render(searchSize,1,route,&source),"next passive render failed");
+        verifyDamage(raster);
+        require(raster.image().pixelColor(45,35)==comparison.pixelColor(45,35)
+                && raster.image().pixelColor(59,35).green()<130,
+                "guidance obscured allocation or search");
+        require(raster.image().pixelColor(64,35).green()>190
+                && raster.image().pixelColor(50,15).alpha()>200,
+                "next passive ring or number badge missing");
+        require(raster.render(searchSize,1,baseline,&source)&&raster.image()==comparison,
+                "clearing guidance left a stale number");
     }
 
     {

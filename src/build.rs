@@ -21,6 +21,7 @@ mod browser_bundle;
 pub mod guides;
 pub mod mobalytics;
 pub mod native_selection;
+pub mod passive_route;
 mod poe1_tree;
 mod search;
 pub mod trade;
@@ -3472,6 +3473,14 @@ mod tests {
         .unwrap();
         let guide = native_guide(&plan, &graph).unwrap();
         assert_eq!(guide["ascendancy"], "Monk3");
+        let guidance = passive_route::PassivePlan::new(&plan, &graph).unwrap();
+        let route = guidance.route(34233, []).unwrap();
+        assert_eq!(route.steps, [10364, 42857, 7576, 33866, 49220]);
+        assert_eq!(route.remaining, 7);
+        let after_water = guidance
+            .route(34233, [(49220, Allocation::Allocated)])
+            .unwrap();
+        assert_eq!(after_water.steps, [14725, 34233]);
         let path = &plan.nodes[1..];
         let passives = guide["passives"].as_array().unwrap();
         assert_eq!(passives.len(), path.len() - 1);

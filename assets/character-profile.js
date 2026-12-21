@@ -210,7 +210,10 @@ const characterProfiles = (() => {
       });
       const summary = {level:c.level, className:result.view?.class || c.class, mainSkill:result.main_skill?.name};
       if (result.view?.ascend && result.view.ascend !== 'None') summary.ascendancy = result.view.ascend;
-      return {name:who.name, code, effects, base:resultStats(result), summary,
+      const reader=typeof missingGems!=='undefined' ? missingGems :
+        (typeof module==='object' && module.exports ? require('./missing-gems.js') : null);
+      const gems=reader?.character(c.skills,result.view?.groups) ?? null;
+      return {name:who.name, code, effects, base:resultStats(result), summary, gems,
         fetched:win.Date.now(), whoKey:JSON.stringify([who.account, who.id || c.id || who.name])};
     });
   }

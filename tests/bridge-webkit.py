@@ -288,6 +288,7 @@ capture = """(() => {
  const status=document.querySelector('[data-overexile-status]');
  const ascGuide=document.querySelector('[data-overexile-ascendancy-guide]');
  const wheel=document.querySelector('[data-overexile-wheel]');
+ const passives=document.querySelector('[data-overexile-passives]');
  const cameraProgress=document.querySelector('[data-overexile-camera-progress]');
  const treeTools=document.querySelector('[data-tree-hud-tools-col]');
  const treeLeftHud=document.querySelector('[data-testid=tree-hud-topleft]');
@@ -449,6 +450,11 @@ capture = """(() => {
    statusText:status?.textContent,statusTitle:status?.title,statusVisible:realVisible(status),versionTitle:versionButton?.title,
    wheel:{visible:realVisible(wheel),names:[...(wheel?.querySelectorAll('section > div')||[])].map(n=>n.textContent),
      maps:wheel?.querySelectorAll('svg').length||0,rect:r(wheel?.querySelector('svg')),button:r(wheel?.querySelector('button'))},
+   passiveGuide:{text:passives?.innerText||'',button:r(passives?.querySelector('button')),
+     scope:r(passives?.querySelector('[data-passive-scope][role=switch]')),
+     off:passives?.querySelector('[data-passive-scope]')?.getAttribute('aria-checked'),
+     priorities:[...(passives?.querySelectorAll('[data-passive-priority]')||[])].map(b=>[b.textContent,b.getAttribute('aria-pressed'),r(b)]),
+     picker:!!passives?.querySelector('[data-passive-target]'),details:r(passives?.querySelector('output'))},
    plannedSection:!!ascGuide,
    wheelSelected:wheel?.querySelectorAll('section:last-of-type [data-overexile-ascendancy-node][data-selected="true"]').length,
    wheelPaths:wheel?.querySelectorAll('section:last-of-type polyline').length,
@@ -2481,6 +2487,7 @@ node_search_checks=[
     ("clearing node search discards retained semantic IDs and rejects late old-revision rings",
      "window.oldRevision="+SEARCH_SNAPSHOT+".revision;"+NODE_QUERY+".value='';window.actionResult="+SEARCH_API+".setProjection("+SEARCH_PROJECTION+",window.oldRevision,3)",node_search_cleared),
     ("a draft without a linked build still exports its real node-search query",
+     "window.beforeSearchDraft=localStorage.getItem('solved_exile_poe2_active_build');"+
      "localStorage.removeItem('solved_exile_poe2_active_build');document.querySelector('#fixture-node-results').replaceChildren();"+NODE_QUERY+".value='damage'",
      lambda s:node_query(s,"damage",linked=False)),
     ("search-only projection can paint on an unlinked game tree without a site capture",SEARCH_RING,only_node_search),
@@ -2506,6 +2513,12 @@ node_search_checks=[
      SEARCH_API+".setMode('collapsed')",lambda s:(assert_layout_collapsed(s),node_query(s,"",linked=False))),
     ("restored transparent tree publishes the retained search query",
      SEARCH_API+".setMode('game')",lambda s:(game(s),node_query(s,"life",linked=False))),
+    ("closing the search fixture restores the linked guide for subsequent panels", """
+     document.querySelector('#fixture-node-query').remove();
+     document.querySelector('#fixture-node-results').remove();
+     localStorage.setItem('solved_exile_poe2_active_build',window.beforeSearchDraft);
+     delete window.beforeSearchDraft;
+    """,lambda s:node_query(s,"")),
 ]
 
 def assert_full_node_search(state):
@@ -2719,6 +2732,193 @@ source_selection_checks = [
     """,game),
 ]
 
+def check_passive(text, target=None, active='Best of both', off=False):
+    def check(state):
+        game(state)
+        card=state["passiveGuide"]
+        assert text in card["text"],card
+        assert state["s"].get("next_passive_target")==target,state["s"]
+        assert not card["picker"],card
+        assert card.get('off')==str(off).lower() and state["s"].get("passive_off_build",False)==off,card
+        assert 'On build' in card['text'] and 'Off build' in card['text'],card
+        x,y,w,h=card["scope"]
+        assert w>0 and h>0 and covers(state["s"]["rects"],x+w/2,y+h/2),card
+        assert [row[0] for row in card["priorities"]]==['DPS','Defenses','Best of both'],card
+        for label,pressed,(x,y,w,h) in card["priorities"]:
+            assert pressed==str(active==label).lower(),card
+            assert w>0 and h>0 and covers(state["s"]["rects"],x+w/2,y+h/2),card
+        if card["details"]:
+            x,y,w,h=card["details"]
+            assert covers(state["s"]["panel_rects"],x+w/2,y+h/2),card
+            assert not covers(state["s"]["rects"],x+w/2,y+h/2),card
+    return check
+
+def passive_invalidated(state):
+    assert state["actionResult"] is False
+    assert not state["passiveGuide"]["button"] and "next_passive_target" not in state["s"]
+
+author_loadout_checks=[
+    ("opening a full guide keeps its saved stages and original selection", """
+     const key='solved_exile_poe2_';
+     const m=localStorage.getItem(key+'model_v1'),d=localStorage.getItem(key+'display_v1');
+     window.loadoutOriginal=[m,d];
+     const model=JSON.parse(m),display=JSON.parse(d);
+     model.meta={meta:{specs:[[1,'Author — Maps'],[2,'Maps'],[3,'Author — Solo']]}};
+     Object.assign(display.shown.view,{specs:3,spec_ids:[1,2,3],spec_tree_versions:[5,100,5],active_spec:1});
+     localStorage.setItem(key+'model_v1',JSON.stringify(model));
+     localStorage.setItem(key+'display_v1',JSON.stringify(display));
+     const host=document.createElement('div');host.id='loadout-fixture';
+     host.style.cssText='position:fixed;left:8px;top:60px';
+     host.innerHTML='<select data-testid="tree-spec-select"><option value="1">Author — Maps — Monk</option>'+
+       '<option value="2" selected>Maps — Monk</option><option value="3">Author — Solo — Monk</option>'+
+       '<option value="manage" data-wheel-skip="">Manage trees…</option></select>';
+     for (const menu of ['build-loadout-menu','skill-set-menu','item-set-menu','config-set-menu','loadout-manager']) {
+       const el=document.createElement('div');el.dataset.testid=menu;
+       for (const name of ['Author — Maps','Maps','Author — Solo','Manage']) {
+         const row=document.createElement('div');row.className='se-setmenu-row';
+         const btn=document.createElement('button');btn.textContent=name;
+         btn.dataset.setMenuRow='true';btn.dataset.testid='build-loadout-option-exact:'+name;
+         row.append(btn);el.append(row);
+       }
+       host.append(el);
+     }
+     const door=document.createElement('button');
+     door.dataset.testid='build-loadout-name';door.dataset.hint='Loadout: Maps ([ / ])';door.textContent='Maps';
+     host.append(door);
+     window.originalLoadoutModel=window.__seModel;
+     window.__seModel={loadouts:['Author — Maps','Maps','Author — Solo']};
+     window.loadoutSteps=[];
+     window.trackLoadoutStep=e=>{if(e.key==='[' || e.key===']')loadoutSteps.push(e.key)};
+     document.addEventListener('keydown',trackLoadoutStep);
+     document.body.append(host);door.focus();window.__overexile.refreshLayout();
+    """,game),
+    ("the previous shortcut stops before a hidden loadout", "@previous-loadout",game),
+    ("the next shortcut still reaches an unmatched author stage", "@next-loadout",game),
+    ("only outdated paired choices are hidden in regular menus", """
+     document.removeEventListener('keydown',trackLoadoutStep);
+     window.__seModel=window.originalLoadoutModel;
+     if(loadoutSteps.join()!==']')throw Error('Unexpected loadout navigation: '+loadoutSteps);
+     const host=document.getElementById('loadout-fixture'),select=host.querySelector('select');
+     const visible=e=>getComputedStyle(e).display!=='none';
+     if(select.value!=='2'||select.options.length!==4||Array.from(select.options).filter(visible).map(o=>o.value).join()!=='2,3,manage')
+       throw Error('The passive tree choices are incorrect');
+     if(!select.options[0].hasAttribute('data-wheel-skip'))throw Error('Wheel still selects an outdated tree');
+     for (const menu of host.querySelectorAll(':scope > div')) {
+       const labels=Array.from(menu.children).filter(visible).map(e=>e.textContent);
+       const expected=menu.dataset.testid==='loadout-manager'?'Author — Maps,Maps,Author — Solo,Manage':'Maps,Author — Solo,Manage';
+       if(labels.join()!==expected)throw Error(menu.dataset.testid+': '+labels);
+     }
+     const k='solved_exile_poe2_display_v1',d=JSON.parse(localStorage.getItem(k));
+     d.shown.view.spec_tree_versions[0]=100;localStorage.setItem(k,JSON.stringify(d));
+     window.__overexile.refreshLayout();
+    """,game),
+    ("current Author sets reappear without reopening the menu", """
+     const host=document.getElementById('loadout-fixture');
+     if([...host.querySelectorAll('option,.se-setmenu-row')].some(e=>getComputedStyle(e).display==='none'))
+       throw Error('A current author row is still hidden');
+     if([...host.querySelectorAll('option[data-wheel-skip]')].map(o=>o.value).join()!=='manage')
+       throw Error('Incorrect wheel order after changing builds');
+     host.remove();
+     ['model_v1','display_v1'].forEach((key,i)=>localStorage.setItem('solved_exile_poe2_'+key,window.loadoutOriginal[i]));
+     window.__overexile.refreshLayout();
+    """,game),
+]
+
+passive_checks=[
+    ("three visible priorities default to the best combined route", """
+     const api=window.__overexile, s=window.messages.filter(m=>m.type==='snapshot').at(-1);
+     const key='solved_exile_poe2_display_v1';
+     window.originalAutoDisplay=localStorage.getItem(key);
+     const display=JSON.parse(originalAutoDisplay);
+     display.shown.view.nodes=[11,19,77];display.shown.view.node_modes=[];
+     localStorage.setItem(key,JSON.stringify(display));
+     window.originalAutoModel=window.__seModel;
+     window.__seModel={loaded:true,rev:1,replyRev:1,docEpoch:5,game:'poe2',token:'fixture'};
+     window.originalAutoApi={modules:fixtureProfile.modules,engine:fixtureProfile.engine};
+     fixtureProfile.modules=async()=>()=>({R:async function exportDoc(){
+       return {game:2,trees:{active:1,specs:[{nodes:[11,19,77]}]}};
+     }});
+     window.passiveCalculations=0;
+     fixtureProfile.engine=()=>({close(){},run(signal,fn){
+       window.passiveCalculations++;
+       return fn(async (op,data)=>op==='loadDoc'?{ok:true,view:{nodes:data.doc.trees.specs[0].nodes}}:
+         {ok:true,base:{dps:100,ehp:100},path_results:data.req.nodes[0]===90?[{node:90,dps:125,ehp:102}]:
+           [{node:11,dps:110,ehp:100},{node:19,dps:100,ehp:112},{node:77,dps:107,ehp:107}]});
+     }});
+     api.refreshLayout();
+     const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+     api.setPassiveGuide([{id:11,name:'Offence',set:0},{id:19,name:'Defence',set:0},{id:77,name:'Flow State',set:1}],rev);
+     api.setPassiveCandidates({unspent:[11,19,77],routes:[{id:11,path:[11]},{id:19,path:[19]},{id:77,path:[77]}]},rev);
+    """,check_passive("+7% DPS · +7% EHP",77),700),
+    ("the DPS priority immediately changes the automatic target",
+     "document.querySelector('[data-passive-priority=dps]').click();",check_passive("+10% DPS",11,"DPS")),
+    ("the Defenses priority switches to effective health",
+     "document.querySelector('[data-passive-priority=defence]').click();",check_passive("+12% EHP",19,"Defenses")),
+    ("the chosen priority survives a new calculation", """
+     if(localStorage.getItem('overexile:passive-priority')!=='defence')throw Error('Priority was not saved');
+     window.__seModel.rev=window.__seModel.replyRev=2;
+    """,check_passive("+12% EHP",19,"Defenses"),650),
+    ("Best of both returns to the balanced suggestion and its weapon set",
+     "document.querySelector('[data-passive-priority=both]').click()",check_passive("Flow State · I",77)),
+    ("guidance reports the next passive and estimated point cost in a click-through area",
+     "window.__overexile.setPassiveRoute(77,{remaining:7,estimated:true,next:'Attack Damage'},"+SEARCH_SNAPSHOT+".revision)",
+     check_passive("Up to 7 points",77)),
+    ("numbered guidance is hollow and renders without a search",
+     """const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+        const api=window.__overexile;
+        api.setPassiveRoute(77,{remaining:1,estimated:false,next:'Flow State'},rev);
+        api.setProjection({nodes:[{kind:'next',x:550,y:300,r:20,step:1,color:'#ffd36c'}]},rev,810);
+        const ctx=document.querySelector('[data-overexile-markers]').getContext('2d');
+        const alpha=(x,y)=>ctx.getImageData(x*devicePixelRatio,y*devicePixelRatio,1,1).data[3];
+        if(alpha(550,300)>0 || alpha(569,300)<150 || alpha(555,280)<150)throw Error('Bad route markers');
+     """,check_passive("1 point left",77)),
+    ("unconnected stages offer a recovery hint",
+     "window.__overexile.setPassiveRoute(77,null,"+SEARCH_SNAPSHOT+".revision)",check_passive("Pan to",77)),
+    ("a spent target is marked as allocated",
+     "window.__overexile.setPassiveRoute(77,{remaining:0,estimated:false,next:null},"+SEARCH_SNAPSHOT+".revision)",check_passive("Allocated",77)),
+    ("pause removes the route and keeps the priorities available",
+     "document.querySelector('[data-passive-clear]').click()",check_passive("Guidance paused",None,None)),
+    ("resuming on the same build reuses the completed calculation",
+     "document.querySelector('[data-passive-priority=both]').click()",check_passive("Aligning visible tree",77),150),
+    ("switching off build drops the previous route and rejects late guide results", """
+     const api=window.__overexile, rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+     document.querySelector('[data-passive-scope]').click();
+     const now=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+     if(api.setPassiveRoute(77,null,rev)||api.setPassiveCandidates({unspent:[11],routes:[{id:11,path:[11]}]},now))
+       throw Error("Stale guide results");
+     if(localStorage.getItem('overexile:passive-off-build')!=='true')throw Error("Switch not saved");
+    """,check_passive('Comparing routes',off=True)),
+    ("off-build routes can use shared travel to reach an outside notable", """
+     const api=window.__overexile,rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+     const nearby={unspent:[11,19,77],allocated:[81],routes:[{id:90,name:'Outside',path:[11,90]}]};
+     if(api.setPassiveCandidates({...nearby,routes:[{id:77,name:'Inside',path:[77]}]},rev,true) ||
+        api.setPassiveCandidates({...nearby,routes:[{id:90,name:'Bad',path:[81,90]}]},rev,true))
+       throw Error('Invalid detour');
+     api.setPassiveCandidates(nearby,rev,true);
+    """,check_passive('Outside',90,off=True),700),
+    ("the chosen priority still works off build",
+     "document.querySelector('[data-passive-priority=dps]').click()",check_passive('+25% DPS',90,'DPS',True)),
+    ("a completed guide can switch back without showing a stale detour", """
+      const api=window.__overexile;
+      document.querySelector('[data-passive-scope]').click();
+      const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+      api.setPassiveCandidates({unspent:[11,19,77],routes:[{id:11,path:[11]},{id:19,path:[19]},{id:77,path:[77]}]},rev,false);
+    """,check_passive('+10% DPS',11,'DPS'),150),
+    ("changing the build discards the target and rejects late guidance",
+     """if(window.passiveCalculations!==3)throw Error('Unexpected route recalculation');
+        const key='solved_exile_poe2_display_v1',old=localStorage.getItem(key);
+        const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+        const d=JSON.parse(old);d.shown.view.nodes=[888];d.shown.view.node_modes=[];
+        localStorage.setItem(key,JSON.stringify(d));
+        window.actionResult=window.__overexile.setPassiveRoute(77,null,rev);
+     """,passive_invalidated),
+    ("restore the previous guide","""
+      Object.assign(fixtureProfile,window.originalAutoApi);
+      window.__seModel=window.originalAutoModel;
+      localStorage.setItem('solved_exile_poe2_display_v1',window.originalAutoDisplay);
+     """,game),
+]
+
 ASCENDANCY_GUIDE = {
     "name":"Fixture guide ascendancy",
     "nodes":[
@@ -2883,6 +3083,21 @@ edge_clip_checks = [
      +SEARCH_SNAPSHOT+".revision,904)",edge_hidden),
 ]
 
+GEM_FIXTURE = """
+const originalFetch=window.fetch;
+window.fetch=async function(url,...args){
+  const sha256='a'.repeat(64),pin='fixture',filename='poe2-display.'+sha256+'.json';
+  const json=value=>new Response(JSON.stringify(value),{headers:{'Content-Type':'application/json'}});
+  if(String(url).endsWith('/data/poe2/e4-display.json'))return json({game:'poe2',pin,filename,sha256});
+  if(String(url).endsWith('/'+filename))return json({game:'poe2',pin,
+    gems:['Spark','Pierce','Arc','Tempo'].map((label,i)=>({id:i+1,gameId:i+1,skillId:label,label,support:i%2===1})),
+    native:{spaces:{'import/selector':['','Metadata/Items/Gems/SkillGemSpark','Metadata/Items/Gems/SupportGemPierce',
+      'Metadata/Items/Gems/SkillGemArc','Metadata/Items/Gems/SupportGemTempo']}}});
+  if(String(url).startsWith('/api/poe/me/characters?'))return json({accountName:'Test',characters:[{name:'FixtureHero',current:true}]});
+  return originalFetch.call(this,url,...args);
+};
+"""
+
 GUIDE_SETUP = """
 document.querySelector('[data-testid=observatory]')?.remove();
 document.querySelector('[data-testid=desk-search]').disabled=false;
@@ -2939,7 +3154,11 @@ window.inspectGameGuide=()=>{
    return [e.getAttribute('aria-controls'),{box:box(e),label:e.innerText,open:e.getAttribute('aria-expanded')==='true',fits:labelFits(e),
      hit:e.contains(document.elementFromPoint(x,y)) && hit(x,y,'rects') && hit(x,y,'panel_rects')}];
  }));
- return {buttons,toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
+ const tracker=document.querySelector('[data-overexile-missing-gems]'),summary=tracker?.querySelector('summary');
+ const r=summary?.getBoundingClientRect(),x=r?.x+r?.width/2,y=r?.y+r?.height/2;
+ return {tracker:tracker?{open:tracker.open,text:tracker.innerText,box:box(tracker),
+   hit:hit(x,y,'rects') && hit(x,y,'panel_rects') && summary.contains(document.elementFromPoint(x,y))}:null,
+   buttons,toggle:box(toggle),open:toggle?.getAttribute('aria-expanded'),name:toggle?.getAttribute('aria-label'),
    disabled:toggle?.disabled,gear:buttonHit('guide-item-'+(scroll.scrollTop?5:0)),skill:buttonHit('guide-skill'),
    detail:buttonHit('guide-gem-level'),back:!!document.querySelector('[data-overexile-guide-back][data-overexile-guide-part]'),
    gap:sc&&[hit(sc[0]+58,sc[1]+40,'rects'),contains(s.guide_frame,sc[0]+58,sc[1]+40)],tab:main.dataset.deskTab,
@@ -3002,6 +3221,18 @@ def guide_skills(state):
     assert guide["open"]=="true" and guide["tab"]=="skills" and guide["skill"]==[True,True], guide
     assert not covers(state["s"]["rects"],160,450),state["s"]
 
+def tracker_state(state, expanded, *labels, gemcutting=False):
+    tracker=state["gameGuide"]["tracker"]
+    assert tracker and tracker["open"]==expanded and tracker["hit"],tracker
+    assert all(label in tracker["text"] for label in ("Missing gems",*labels)),tracker
+    assert "FixtureHero" not in json.dumps(state["s"]),state["s"]
+    if gemcutting:
+        x,y,w,h=tracker["box"]
+        assert 0<=x and x+w<=state["s"]["viewport"][0]*.26,tracker
+
+def no_tracker(state):
+    assert state["gameGuide"]["tracker"] is None,state["gameGuide"]["tracker"]
+
 def guide_original_tab(state):
     guide=state["gameGuide"]
     assert guide["tab"]=="config" and guide["draft"]=="Unsaved planner note",guide
@@ -3011,6 +3242,7 @@ def guide_restored(state):
     assert state["s"]["mode"]=="planner" and state["gameGuide"]["restored"]==["guide",0],state["gameGuide"]
 
 def guide_details(state):
+    no_tracker(state)
     guide=state["gameGuide"]
     assert guide["back"] and guide["detail"]==[True,True] and guide["skill"]!=[True,True], guide
 
@@ -3058,6 +3290,7 @@ def assert_no_guide_buttons(state):
     assert not state["gameGuide"]["buttons"] and not state["s"].get("guide_buttons"),state
 
 def classic_inventory_guides(state, expanded=None, character=False, tree=False):
+    no_tracker(state)
     guide,s=state["gameGuide"],state["s"]
     assert set(guide["buttons"])=={"tabpanel-items","tabpanel-skills"},guide
     items,skills=(guide["buttons"]["tabpanel-"+tab] for tab in ("items","skills"))
@@ -3121,6 +3354,48 @@ game_guide_checks=[
     ("switching to game Skills discards the Inventory surfaces",
      "window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35})",lambda s:guide_launcher(s,"skills")),
     ("the website's actual Skills card responds inside the clear viewport",TOGGLE_GUIDE,guide_skills),
+    ("the PoE2 tracker starts folded", "",lambda s:tracker_state(s,False)),
+    ("an unavailable character never shows an all-clear", """
+     document.querySelector('[data-overexile-missing-gems] summary').click();
+     """,lambda s:tracker_state(s,True,"Waiting for PoE2.")),
+    ("the last character refresh supplies grouped cuts, moves and levels", """
+     window.fixtureOriginalDisplay=localStorage.getItem('solved_exile_poe2_display_v1');
+     window.fixtureStage=(groups,gems,stage)=>{
+       const display=JSON.parse(window.fixtureOriginalDisplay);
+       Object.assign(display.shown.view,{groups,gems,active_skill_set:stage});
+       localStorage.setItem('solved_exile_poe2_display_v1',JSON.stringify(display));
+       document.querySelector('#tabpanel-skills [data-testid=skill-set-door]').textContent='Act '+stage;
+     };
+     window.fixtureStage([[1,0,3],[1,3,1]],[[1,9,0,1],[2,1,0,1],[4,1,0,1],[3,1,0,1]],1);
+     const gem=(id,level)=>({id,name:id,level});
+     localStorage.setItem('overexile:poe2:current:last',JSON.stringify({name:'FixtureHero',fetched:Date.now(),
+       code:'private',accountKey:JSON.stringify(['Test','FixtureHero']),base:{},effects:[],
+       gems:{groups:[{...gem('Spark',5),supports:[]},{...gem('Nova',1),supports:[gem('Pierce',1)]}]}}));
+     window.__seModel={loaded:true,rev:1,replyRev:1};
+     window.__overexile.setCharacterGamePresent(true);
+     """,lambda s:tracker_state(s,True,"FixtureHero","Spark","Level 5 → 9","Pierce","Move from Nova",
+                                "Missing support","Tempo","Arc","Missing skill"),450),
+    ("the tracker follows the next stage in narrow Gemcutting space", """
+     window.fixtureStage([[1,0,1]],[[1,5,0,1]],2);
+     window.__overexile.setGamePanel({kind:'skills',anchor:[.27,.835],edge:.26,gemcutting_space:[0,.26]});
+     """,lambda s:tracker_state(s,True,"All gems match",gemcutting=True)),
+    ("a pending calculation hides the previous skill set even before storage changes", """
+     window.__seModel.rev=2;
+     window.__overexile.refreshLayout();
+     """,lambda s:tracker_state(s,True,"Guide gems unavailable")),
+    ("a pending selection clears the previous result", """
+     window.__seModel.replyRev=2;
+     const key='solved_exile_poe2_display_v1',d=JSON.parse(localStorage.getItem(key));
+     d.token='pending';localStorage.setItem(key,JSON.stringify(d));
+     window.__overexile.refreshLayout();
+     """,lambda s:tracker_state(s,True,"Guide gems unavailable")),
+    ("folding restores the Skills list and preserves the guide controls", """
+     document.querySelector('[data-overexile-missing-gems] summary').click();
+     localStorage.setItem('solved_exile_poe2_display_v1',window.fixtureOriginalDisplay);
+     window.__overexile.setCharacterGamePresent(false);delete window.__seModel;
+     localStorage.removeItem('overexile:poe2:current:last');
+     window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35});
+     """,lambda s:(guide_skills(s),tracker_state(s,False))),
     ("Skills fits in the middle while the inventory stays visible",
      "window.__overexile.setGamePanel({kind:'skills',anchor:[.34,.835],edge:.35,opposite_edge:.61})",
      lambda s:guide_between_panels(s,385,671,"skills")),
@@ -3974,6 +4249,10 @@ elif "--source-selection-only" in sys.argv:
     checks=source_selection_checks
 elif "--ascendancy-guide-only" in sys.argv:
     checks=ascendancy_guide_checks
+elif "--author-loadouts-only" in sys.argv:
+    checks=author_loadout_checks
+elif "--next-passives-only" in sys.argv:
+    checks=passive_checks
 elif "--paste-only" in sys.argv:
     checks=paste_checks
 elif "--node-search-only" in sys.argv:
@@ -4045,7 +4324,7 @@ elif "--native-tree-only" in sys.argv:
 else:
     checks[0:0] = theme_checks
     checks.extend(consent_checks+popup_checks+native_tree_checks)
-    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+panel_opacity_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+panel_opacity_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+author_loadout_checks+passive_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
 
     checks.extend(trade_checks)
 
@@ -4206,7 +4485,8 @@ manager.add_script(WebKit2.UserScript.new(
     "\nwindow.fixtureCollectBuilds=collectLocalBuilds;window.fixtureImportBuilds=importPlannerBuilds;})();",
     WebKit2.UserContentInjectedFrames.TOP_FRAME, WebKit2.UserScriptInjectionTime.START, None, None))
 manager.add_script(WebKit2.UserScript.new(
-    seed_script + ("localStorage.setItem('se:locale','fr');" if "--locale-only" in sys.argv else "") +
+    seed_script + (GEM_FIXTURE if game_guide_checks[0] in checks else "") +
+    ("localStorage.setItem('se:locale','fr');" if "--locale-only" in sys.argv else "") +
     # Moving controls into a crowded toolbar must finish on an idle page.
     ("window.setInterval=()=>0;" if "--version-only" in sys.argv else "") +
     "window.messages=[];window.__overexileChannel='a'.repeat(64);window.ipc={postMessage(s){window.messages.push(JSON.parse(s));}};" +
@@ -4220,8 +4500,8 @@ manager.add_script(WebKit2.UserScript.new(
 manager.add_script(WebKit2.UserScript.new(
     "(()=>{const overlayLocales="+json.dumps(OVERLAY_LOCALES)+";\nconst guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+
     (companion/"device-library.js").read_text()+"\n"+
-    "\n".join(BRIDGE.with_name(name).read_text() for name in ("guide-history.js","guide-tracking.js","character-tooltip.js","character-profile.js","character-comparison.js","mobalytics.js"))+"\n"+
-    "window.fixtureCharacterComparison=createCharacterComparison;window.fixtureCharacterTooltip=characterTooltip.controller;\n"+BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
+    "\n".join(BRIDGE.with_name(name).read_text() for name in ("guide-history.js","guide-tracking.js","character-tooltip.js","missing-gems.js","character-profile.js","passive-scoring.js","character-comparison.js","mobalytics.js"))+"\n"+
+    "window.fixtureProfile=characterProfiles;window.fixtureCharacterComparison=createCharacterComparison;window.fixtureCharacterTooltip=characterTooltip.controller;\n"+BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))
 app.add(view)
@@ -4251,7 +4531,7 @@ def trusted_input(action,point=None):
     xtst.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
     x11.XFlush.argtypes=[ctypes.c_void_p]
     x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
-    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@button-enter"):
+    if action in ("@trusted-key","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@button-enter","@previous-loadout","@next-loadout"):
         x11.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
         x11.XKeysymToKeycode.restype=ctypes.c_uint
         xtst.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
@@ -4266,7 +4546,8 @@ def trusted_input(action,point=None):
                 assert xtst.XTestFakeKeyEvent(dpy,code,pressed,0)
         else:
             view.grab_focus()
-            keysym={"@button-enter":0xff0d,"@guide-help-key":0xff0d,"@escape":0xff1b,"@guide-help-escape":0xff1b}.get(action,0xFFC5)
+            keysym={"@button-enter":0xff0d,"@guide-help-key":0xff0d,"@escape":0xff1b,"@guide-help-escape":0xff1b,
+                    "@previous-loadout":ord("["),"@next-loadout":ord("]")}.get(action,0xFFC5)
             key=x11.XKeysymToKeycode(dpy,keysym)
             assert key and xtst.XTestFakeKeyEvent(dpy,key,1,0)
             assert xtst.XTestFakeKeyEvent(dpy,key,0,0)
@@ -4342,7 +4623,7 @@ def check(index):
             except Exception as exc:
                 return fail(exc)
         view.evaluate_javascript("(()=>{const p=e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]};return JSON.stringify([p(document.querySelector("+json.dumps(IMPORT_TOGGLE)+")),p(document.querySelector('#fixture-import-other'))]);})()",-1,None,None,None,located)
-    elif action in ("@trusted-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@button-enter"):
+    elif action in ("@trusted-click", "@trusted-header-click", "@trusted-wheel", "@trusted-center-wheel", "@trusted-key", "@leave-toolbar-tooltip","@import-paste-key","@guide-help-key","@guide-help-escape","@escape","@button-enter","@previous-loadout","@next-loadout"):
         trusted_input(action)
         view.evaluate_javascript("'ok'", -1, None, None, None, after_action)
     else:
