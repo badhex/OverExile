@@ -1,6 +1,6 @@
 # OverExile user guide
 
-[Back to README](../README.md) · [Path guidance](#follow-a-route-to-a-notable)
+[Back to README](../README.md) · [Upgrade guidance](#choose-your-next-poe2-upgrade) · [Path guidance](#follow-a-route-to-a-notable)
 
 OverExile detects Path of Exile 1 and 2. If both run, focus the game you want to use. The planner and Library select that game and disable the other selector.
 
@@ -184,9 +184,9 @@ Choose which passives show Solved Exile tooltips using **Allocated in build**, *
 
 Enable **Settings → OverExile → Highlight planned passives in PoE2** to draw the remaining nodes and their connections alongside the in-game Build Planner. The switch defaults to off. The **Needs allocation** color applies to OverExile’s planned path in both games.
 
-With **Show ascendancy card** enabled, expand your character’s ascendancy wheel to compare **In-game ascendancy** with **Guide ascendancy**. The first map uses the **Allocated** color for spent nodes and lit connections visible in the game. A faint dashed node means the capture could not establish its state. The second map uses **Needs allocation** for your guide’s selected route. The diagrams let clicks reach the game.
+Expand your ascendancy wheel in **Game tree**. If your ascendancy matches the guide’s, OverExile leaves the card hidden even when you have allocated different points. If the ascendancies differ, the **Guide ascendancy** card shows the target ascendancy and planned path in the **Needs allocation** color. Clicks pass through the map to the game.
 
-When both ascendancies use the same skills, the usual highlight settings also apply directly to the expanded wheel. Different branches or tree revisions appear side by side. For a shared layout such as Lich and Abyssal Lich, choose your character’s ascendancy on the card to compare its variant-specific passives. The choice lasts for this opening of the tree. Panning or closing the wheel clears its overlay.
+Some ascendancies, such as Lich and Abyssal Lich, share a layout. OverExile checks the last-played PoE2 character when a recent refresh is available. If the wheel could still match your guide, the card stays hidden. Normal highlights remain available on compatible passives.
 
 Under **Highlight colors**, select a swatch to adjust its red, green, and blue values, or enter a six-digit hex color. **Incorrect allocation**, **Allocated**, and **Search matches** also apply to both games. Select **Reset colors** to restore the defaults.
 
@@ -209,6 +209,26 @@ On KDE Wayland, the overlay follows the active game window. Other windows, deskt
 
 Open **Builds → My builds** to switch between saved builds. When you open a Live build from the PTR, choose **Switch to 0.5 Live** to open the original or **Open copy in 1.0 PTR** to work in the test realm. For a slow account build, **Close My builds** returns to the planner. If a build fails to open, the message beside its name stays visible. Choose **Retry** to open it again, **Versions** to check its history, or **Import** if you have the original code or file.
 
+### Choose your next PoE2 upgrade
+
+Open a guide, select your target loadout in the build toolbar, then choose **Guidance** beside **Notes** on the right. If the sidebar is closed, open the Inspector first. The panel shows the character, refresh time, build and loadout used for the comparison. After switching characters, use **Refresh now**. [Connect or choose a character](#compare-your-poe2-character-with-a-guide) if the panel is waiting for one.
+
+The highlighted **Next upgrade** is the largest measured improvement for your priority.
+
+![Ice Shot with Best of both selected. Cultist Bow leads at +60.89% DPS. Plate Belt adds 11.13% EHP.](screenshots/overexile-guidance.png)
+
+| Priority | How Guidance ranks changes |
+| --- | --- |
+| **DPS** | Percentage increase in damage for the guide’s main skill on your character |
+| **Defenses** | Percentage increase in effective hit points (EHP) |
+| **Best of both** | Average of the two percentage changes, including any loss in either stat |
+
+Solved Exile calculates each change separately on a copy of your character at its current level. Guidance checks the next reachable guide passives, a single gem level, individual support changes and equipment from the target loadout. For example, you can compare a bow swap with a support gem and see how each affects both damage and EHP. Each estimate assumes the same starting equipment and skills, so refresh after making changes. The list follows the loadout selector automatically.
+
+Only positive results for the chosen priority lead the list. Expand **Other guide changes** to review tradeoffs, missing skills, unmet requirements and changes without a measurable gain. If the guide skill is missing or ambiguous, use **Defenses** until the skill is available. These comparisons do not account for trade prices.
+
+Select **Done** after an upgrade or **Dismiss** to keep a preferred item or skill. **Done or dismissed → Restore** brings a suggestion back. Progress for saved builds stays on this device, separately for each character, build and loadout. The diagonal arrows beside **Refresh now** open the list in **Full screen**. Press **Escape** or select **×** to return to the sidebar. Guidance never spends points or changes your build.
+
 ### Compare your PoE2 character with a guide
 
 In the overlay, open **Builds → Import** and connect the Path of Exile account you play on. After authorization, OverExile reads the active character and saves a separate build under that character’s name in **Builds → My builds → This device**, in the overlay’s browser profile. You can switch guides and loadouts while comparing the same character. If you edit a saved character snapshot, OverExile preserves your copy.
@@ -229,15 +249,15 @@ After switching characters in PoE2, select **Refresh now**. If the account still
 
 The first launch can import builds saved in Firefox’s older local storage. Use the browser export companion below for device builds stored in IndexedDB. Each game has its own library. OverExile also remembers the last selected PoE2 realm.
 
-To open a planner build file, select **File** in the planner's import panel. Choose the file to import it, or cancel to return to the same panel.
+To open a planner build file, select **Upload file** in the planner’s import panel (**File** in older layouts). Choose the file to import it, or cancel to return to the same panel.
 
-To import a public guide, open **Builds → Import** and expand **Import a guide** below the source tabs. It’s available even when **Your characters** is selected. With no build open, look below **Paste a build**. The **?** lists supported sites and link types. Mobalytics profile links can end in a guide name or a document ID.
+To import a public guide, open **Builds → Import**. Choose **Import a guide** with the **OE** icon beside **Upload file**. In the older import layout, expand **Import a guide** below **Paste a build**. The **?** lists supported sites and link types. Mobalytics profile links can end in a guide name or a document ID.
 
 Paste the URL and select **Load guide**. Select **Import full guide as one build** to keep all published stages together, or choose a **Build variant** and select **Import selected variant**. Both actions open a new build. Use Solved Exile’s **Save** to keep it. Switch stages with the build’s loadout selector. The build’s **Notes** include guide-wide advice and notes labeled by stage.
 
 A full PoE2 guide can include both the author’s Path of Building export and the stages published on Mobalytics. When a published stage uses a newer passive tree, OverExile hides its older **Author —** counterpart in the quick menus. Open **Manage loadouts** to see both versions. This also works for previously saved guides and leaves equipment, skills, configuration and Notes intact.
 
-For a single PoB share or exported build file you can use Solved Exile’s own **Paste a build** or **File** action. Use **Import a guide** to combine stages or track future guide updates.
+For a single PoB share or exported build file you can use Solved Exile’s **Paste code or link** or **Upload file** option. Use **Import a guide** to combine stages or track future guide updates.
 
 For PoE2, the importer accepts Mobalytics, Maxroll, PoE2 Vault, PoE Vault, PoEBuilds.cc and RaidDex guides, plus pobb.in and poe.ninja build shares. On PoE Vault and PoEBuilds.cc, choose a guide page that links a supported build or planner. For a PoE Vault article with only an embedded planner, open its planner and choose **Export .build**, then select **Paste a build → File → Open guide build** in Solved Exile. PoE2 Vault’s suggested passive names appear in Notes when the author has only published recommendations.
 

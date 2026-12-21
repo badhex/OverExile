@@ -61,8 +61,7 @@ const passiveScoring = (() => {
     return results;
   }
 
-  async function evaluate(win,api,build,options,signal,progress) {
-    if (build.game==='poe1') return classicPreview(win,build,options,signal,progress);
+  async function guideDocument(win,api,build,signal) {
     const load=await api.modules(win);
     const exportDoc=load?.(172393)?.R;
     // Module IDs can change between site releases. Only call the recognized
@@ -73,6 +72,13 @@ const passiveScoring = (() => {
     signal.throwIfAborted();
     const index=doc?.trees?.active-1, spec=doc?.trees?.specs?.[index];
     if (doc?.game!==2 || !sameNodes(spec?.nodes,build.nodes)) throw Error('stage');
+    return doc;
+  }
+
+  async function evaluate(win,api,build,options,signal,progress) {
+    if (build.game==='poe1') return classicPreview(win,build,options,signal,progress);
+    const doc=await guideDocument(win,api,build,signal);
+    const index=doc.trees.active-1, spec=doc.trees.specs[index];
     const base=spentNodes(spec.nodes,options);
     const paths=options.routes.map(r=>r.path);
     const calculator=api.engine(win);
@@ -161,6 +167,6 @@ const passiveScoring = (() => {
     }
     return {read,reset};
   }
-  return {create,rank,evaluate};
+  return {create,rank,evaluate,guideDocument,sameNodes};
 })();
 if (typeof module==='object' && module.exports) module.exports=passiveScoring;

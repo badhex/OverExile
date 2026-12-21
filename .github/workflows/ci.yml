@@ -54,7 +54,7 @@ jobs:
           test -n "$loader"
           cygpath -wa "$(dirname "$loader")" >> "$GITHUB_PATH"
       - run: cargo test --locked
-      - run: node --test tests/bridge.test.cjs tests/browser-import.test.cjs tests/guide-history.test.cjs
+      - run: node --test tests/bridge.test.cjs tests/browser-import.test.cjs tests/guide-history.test.cjs tests/guidance.test.cjs tests/passive-scoring.test.cjs
       - name: Release orchestration tests
         if: runner.os == 'Linux'
         run: python3 scripts/test-release.py

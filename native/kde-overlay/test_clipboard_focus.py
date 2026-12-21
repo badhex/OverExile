@@ -307,7 +307,7 @@ def click(selector):
 
 
 field = 'textarea[data-testid="build-import-textarea"]'
-toggle = 'button[data-testid="import-paste-toggle"]'
+toggle = 'button[data-testid="import-paste-toggle"],button[data-testid="import-source-paste"]'
 tokens = ['SEB1:private-clipboard-one', 'SEB1:private-clipboard-two', 'SEB1:private-clipboard-three']
 owners = []
 
@@ -363,8 +363,11 @@ def mobalytics_import():
     import zlib
 
     open_import()
-    click(toggle)  # start with the site's built-in importer closed
-    click('[data-overexile-guide] summary')
+    if rect('[data-overexile-guide-tab]'):
+        click('[data-overexile-guide-tab]')
+    else:
+        click(toggle)
+        click('[data-overexile-guide] summary')
     url = '#overexile-guide-url'
     load = '[data-overexile-guide-load]'
     status = '#overexile-guide-status'
@@ -1099,9 +1102,10 @@ try:
         copy_from_external_source(tokens[0])
     script += 'window.__overexileVersion=' + json.dumps(package_version) + ';\n'
     script += '(() => {\nconst guideSources=' + Path('assets/guide-sources.json').read_text() + ';\n'
+    script += 'const overexileIcon=' + json.dumps(Path('assets/overexile-icon.svg').read_text()) + ';\n'
     script += Path('browser-import/device-library.js').read_text() + '\n'
     script += '\n'.join((Path('assets') / name).read_text() for name in
-                        ('guide-history.js', 'guide-tracking.js', 'character-tooltip.js', 'missing-gems.js', 'character-profile.js', 'passive-scoring.js', 'character-comparison.js', 'mobalytics.js', 'bridge.js')) + '\n})();'
+                        ('guide-history.js', 'guide-tracking.js', 'character-tooltip.js', 'missing-gems.js', 'character-profile.js', 'passive-scoring.js', 'guidance.js', 'character-comparison.js', 'mobalytics.js', 'bridge.js')) + '\n})();'
     script += '\nwindow.__privatePastes=[];document.addEventListener("paste",e=>{' \
               'if(e.target.matches(' + json.dumps(field) + '))window.__privatePastes.push({' \
               'trusted:e.isTrusted,fixture:' + json.dumps(tokens) + '.includes(e.clipboardData?.getData("text/plain"))});},true);'

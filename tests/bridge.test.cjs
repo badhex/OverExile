@@ -353,6 +353,8 @@ test('each Solved Exile UI language supplies the same controls, guide help and n
   const keys = Object.keys(locales.fr).sort();
   const tracker=fs.readFileSync(path.join(__dirname,'../assets/missing-gems.js'),'utf8');
   for (const [,key] of tracker.matchAll(/\bt\('([^']+)'/g)) assert.ok(keys.includes(key),key);
+  const guidance=fs.readFileSync(path.join(__dirname,'../assets/guidance.js'),'utf8');
+  for (const [,key] of guidance.matchAll(/\bt\('([^']+)'/g)) assert.ok(keys.includes(key),key);
   const passiveCard=fs.readFileSync(bridgePath,'utf8').split('function paintPassiveCard()')[1].split('function positionPassiveCard(')[0];
   for (const [,key] of passiveCard.matchAll(/\bt\('([^']+)'/g)) assert.ok(keys.includes(key),key);
   const parameters = text => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();

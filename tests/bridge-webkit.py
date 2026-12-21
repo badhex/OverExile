@@ -2824,6 +2824,120 @@ author_loadout_checks=[
     """,game),
 ]
 
+def guidance_open(state):
+    assert state['s'].get('guidance_open'),state['s']
+    assert 'GuidanceHero' not in json.dumps(state['s']),state['s']
+
+guidance_checks=[
+    ("the right panel offers Guidance beside Notes", """
+      const right=document.querySelector('.desk-insp'),header=document.createElement('div');
+      header.id='fixture-right-tabs';
+      right.style.cssText='display:flex;flex-direction:column;min-height:0;max-height:calc(100vh - 44px)';
+      header.innerHTML='<div role="tablist"><button role="tab" data-testid="desk-rp-tab-inspector" aria-selected="true">Inspector</button><button role="tab" data-testid="desk-rp-tab-notes">Notes</button></div>';
+      const body=document.createElement('div');body.className='desk-rp-body';body.textContent='Existing notes';
+      right.append(header,body);
+    """,game),
+    ("Guidance opens beside Notes with a verified PoE2 character", """
+      const tab=document.querySelector('[data-overexile-guidance-tab]');
+      if(tab?.previousElementSibling?.dataset.testid!=='desk-rp-tab-notes')throw Error('Guidance not next to Notes');
+      const displayKey='solved_exile_poe2_display_v1';
+      window.savedGuidance={model:window.__seModel,last:localStorage.getItem('overexile:poe2:current:last'),
+        display:localStorage.getItem(displayKey),profile:{...fixtureProfile}};
+      const who={name:'GuidanceHero',account:'Fixture'};
+      localStorage.setItem('overexile:poe2:current:last',JSON.stringify({name:who.name,identity:'guidance-hero',
+        code:'private',accountKey:JSON.stringify([who.account,who.name]),fetched:Date.now(),base:{player:{},minion:{}},effects:[]}));
+      fixtureProfile.roster=async()=>({active:who,characters:[who]});
+      fixtureProfile.unpack=async()=>'<fixture/>';
+      const plan=target=>({game:2,build:{level:20,mainSocketGroup:1},trees:{active:1,
+        specs:[{title:'Act 2',classInternalId:1,treeVersion:'0_5',nodes:target?[11,19]:[11]}]},
+        items:{activeSet:6,sets:[{id:6,title:'Act 2',slots:[]}],list:[]},
+        skills:{activeSet:7,sets:[{id:7,title:'Act 2',groups:[{enabled:true,
+          gems:[{enabled:true,nameSpec:'Spark',skillId:'Spark',level:target?12:10}]}]}]}});
+      // Seed the selected tree from the same guide the fixture exports. Other
+      // tests change the selection and a mismatched tree must be rejected.
+      const display=JSON.parse(savedGuidance.display);
+      Object.assign(display.shown.view,{nodes:plan(true).trees.specs[0].nodes,node_modes:[]});
+      localStorage.setItem(displayKey,JSON.stringify(display));
+      fixtureProfile.modules=async()=>()=>({R:async function exportDoc(){return plan(true)}});
+      window.upgradeRuns=0;
+      fixtureProfile.engine=()=>({close(){},run(signal,task){
+        window.upgradeRuns++;
+        return task(async(op,data)=>{
+          if(op==='exportDoc')return plan(false);
+          if(op==='evalCandidates')return {ok:true,results:data.candidates.map(([e])=>({ok:true,
+            outputs:{CombinedDPS:e.op==='gem_level'?110:100,TotalEHP:e.op==='alloc_node'?130:100}}))};
+          const d=data?.doc || plan(false),nodes=d.trees.specs[0].nodes,level=d.skills.sets[0].groups[0].gems[0].level;
+          return {ok:true,view:{level:20,nodes,groups:[{index:1,gems:[{skill_id:'Spark',level}]}]},
+            main_skill:{group:1,name:'Spark'},outputs:{CombinedDPS:level*10,TotalEHP:nodes.length>1?130:100}};
+        });
+      }});
+      window.__seModel={loaded:true,game:'poe2',rev:1,replyRev:1,docEpoch:1,token:'current'};
+      window.__overexile.setCharacterGamePresent(true);
+      tab.click();
+     """,guidance_open),
+    ("Guidance only requests guide edges and keeps player details local", """
+      window.__overexile.setPassiveGuide([],"""+SEARCH_SNAPSHOT+""".revision,[[19,'Ward',[11]]]);
+    """,guidance_open,800),
+    ("the highest positive upgrade leads and the whole panel takes input", """
+      const panel=document.querySelector('#oe-guidance'),r=panel.getBoundingClientRect();
+      const inside=rect=>rect.x<=r.left+3&&rect.x+rect.width>=r.right-3&&rect.y<=r.top+3&&rect.y+rect.height>=r.bottom-3;
+      const snapshot="""+SEARCH_SNAPSHOT+""";
+      if(!panel.querySelector('.oe-next')?.innerText.includes('Ward'))throw Error('Unexpected upgrade: '+panel.innerText);
+      if(!snapshot.rects.some(inside)||!snapshot.panel_rects.some(inside))
+        throw Error('Guidance panel '+JSON.stringify([r,snapshot.rects,snapshot.panel_rects]));
+      window.beforePriority=upgradeRuns;
+      if(!panel.closest('.desk-insp') || document.querySelector('.desk-rp-body').offsetHeight)throw Error('Sidebar overlap');
+      panel.querySelector('[data-guidance-fullscreen]').click();
+    """,guidance_open),
+    ("full-screen Guidance keeps the ranked list and returns to the same tab", """
+      const dlg=document.querySelector('[data-overexile-guidance-fullscreen][open]');
+      if(!dlg?.querySelector('.oe-next')?.innerText.includes('Ward') || dlg.offsetWidth<innerWidth*.8 ||
+          """+SEARCH_SNAPSHOT+""".mode!=='planner')throw Error('Full screen did not open');
+      dlg.querySelector('[data-guidance-priority=dps]').click();
+    """,guidance_open),
+    ("return to the sidebar without another calculation", """
+      const dlg=document.querySelector('[data-overexile-guidance-fullscreen][open]');
+      if(!dlg.querySelector('.oe-next')?.innerText.includes('Spark'))throw Error('Fullscreen priority');
+      dlg.querySelector('[data-guidance-close]').click();
+    """,guidance_open),
+    ("the sidebar owns the list again", """
+      if(!document.querySelector('.desk-insp #oe-guidance') || document.querySelector('dialog[open]'))throw Error('No sidebar');
+    """,guidance_open),
+    ("priority changes reuse the scores and a dismissal hides only that step", """
+      const row=document.querySelector('#oe-guidance .oe-next');
+      if (!row?.innerText.includes('Spark')||!row.innerText.includes('+10% DPS')||beforePriority!==upgradeRuns)
+        throw Error('Priority did not update');
+      row.querySelector('.oe-upgrade-actions button:last-child').click();
+    """,guidance_open),
+    ("dismissed upgrades can be reviewed", """
+      const panel=document.querySelector('#oe-guidance');
+      if(panel.querySelector('.oe-next'))throw Error('Dismissed choice still shown');
+      panel.querySelectorAll('.oe-guidance-heading')[1].querySelector('button').click();
+    """,guidance_open),
+    ("restore returns the upgrade to its original priority", """
+      document.querySelector('#oe-guidance .oe-upgrade-actions button').click();
+    """,guidance_open),
+    ("an in-flight loadout switch clears recommendations immediately", """
+      if (!document.querySelector('#oe-guidance .oe-next')?.innerText.includes('Spark'))throw Error('No restored gem');
+      window.__seModel.pending=true;window.__overexile.refreshLayout();
+      if (document.querySelector('#oe-guidance .oe-upgrade'))throw Error('Stale result');
+    """,guidance_open),
+    ("closing Guidance returns input to the game", """
+      document.querySelector('[data-testid=desk-rp-tab-notes]').click();
+      if (document.querySelector('#oe-guidance') || !document.querySelector('.desk-rp-body').offsetHeight)
+        throw Error('Notes body not restored');
+      document.getElementById('fixture-right-tabs').remove();document.querySelector('.desk-rp-body').remove();
+      document.querySelector('.desk-insp').style.cssText='';
+      window.__overexile.setCharacterGamePresent(false);
+      window.__seModel=savedGuidance.model;
+      localStorage.setItem('solved_exile_poe2_display_v1',savedGuidance.display);
+      Object.assign(fixtureProfile,savedGuidance.profile);
+      const key='overexile:poe2:current:last';
+      if(savedGuidance.last)localStorage.setItem(key,savedGuidance.last);else localStorage.removeItem(key);
+      localStorage.removeItem('overexile:guidance-priority');
+    """,toolbar_closed),
+]
+
 passive_checks=[
     ("three visible priorities default to the best combined route", """
      const api=window.__overexile, s=window.messages.filter(m=>m.type==='snapshot').at(-1);
@@ -2975,29 +3089,33 @@ ascendancy_guide_checks=[
 
 def wheel_visible(state):
     wheel=state["wheel"]
-    assert state["actionResult"] and wheel["maps"]==2 and wheel["visible"], wheel
-    assert wheel["names"]==["Character wheel","Fixture guide ascendancy"],wheel
+    assert state["actionResult"] and wheel["maps"]==1 and wheel["visible"], wheel
+    assert wheel["names"]==["Fixture guide ascendancy"] and not wheel["button"],wheel
     assert state["wheelSelected"]==2 and state["wheelPaths"]==2,state
     x,y,w,h=wheel["rect"]
     assert covers(state["s"]["panel_rects"],x+w/2,y+h/2) and not covers(state["s"]["rects"],x+w/2,y+h/2),wheel
-    x,y,w,h=wheel["button"]
-    assert covers(state["s"]["rects"],x+w/2,y+h/2),wheel
-
-def wheel_chosen(state):
-    assert state["s"].get("wheel_choice")=={"session":"test.1","name":"Character variant"},state["s"]
 
 def wheel_hidden(state):
     assert not state["wheel"]["visible"], state["wheel"]
 
 ascendancy_guide_checks += [
-    ("an expanded wheel displays character allocations and another guide side by side with click-through maps",
+    ("an expanded wheel with a different ascendancy shows just the click-through guide map",
      "const api=window.__overexile; const rev="+SEARCH_SNAPSHOT+".revision;"+
      "api.setAscendancyGuide(window.fixtureAscendancyGuide,rev);"+
      "window.wheelData={session:'test.1',x:.8,names:['Character wheel','Character variant'],diagram:{...window.fixtureAscendancyGuide,name:'Character wheel'}};"+
      "window.actionResult=api.setObservedAscendancy(window.wheelData,rev)",wheel_visible),
-    ("shared wheel confirmation is scoped to the observed character tree",
-     "document.querySelectorAll('[data-overexile-wheel] button')[1].click()",wheel_chosen),
-    ("closing or moving the wheel clears both diagrams and their hit regions",
+    ("matching ascendancy hides the card even when the player's allocations differ",
+     "const name=window.fixtureAscendancyGuide.name;"+
+     "window.actionResult=window.__overexile.setObservedAscendancy({...window.wheelData,names:[name],"+
+     "diagram:{...window.wheelData.diagram,name,nodes:window.wheelData.diagram.nodes.map(n=>({...n,selected:false}))}},"+SEARCH_SNAPSHOT+".revision)",wheel_hidden),
+    ("an ambiguous shared wheel is not a confirmed mismatch",
+     "window.actionResult=window.__overexile.setObservedAscendancy({...window.wheelData,names:['Other',window.fixtureAscendancyGuide.name]},"+SEARCH_SNAPSHOT+".revision)",wheel_hidden),
+    ("a missing guide cannot leave a character diagram",
+     "window.__overexile.setAscendancyGuide(null,"+SEARCH_SNAPSHOT+".revision);"+
+     "window.actionResult=window.__overexile.setObservedAscendancy(window.wheelData,"+SEARCH_SNAPSHOT+".revision)",wheel_hidden),
+    ("a different guide restores the reference",
+     "window.actionResult=window.__overexile.setAscendancyGuide(window.fixtureAscendancyGuide,"+SEARCH_SNAPSHOT+".revision)",wheel_visible),
+    ("closing or moving the wheel clears the diagram",
      "window.__overexile.setObservedAscendancy(null)",wheel_hidden),
     ("a delayed wheel from the previous revision cannot reopen the card",
      "window.actionResult=window.__overexile.setObservedAscendancy(window.wheelData,0)",wheel_hidden),
@@ -3019,7 +3137,7 @@ ascendancy_guide_checks += [
     ("reopening Settings retains the disabled choice",OPEN_SETTINGS,lambda s:saved_card(s,False)),
     ("turn the card back on",CARD_TOGGLE,lambda s:saved_card(s,True)),
     ("return to the tree before reading a new wheel",CLOSE_SETTINGS,toolbar_closed),
-    ("a fresh wheel draws both maps again",SHOW_WHEEL,wheel_visible),
+    ("a fresh wheel draws the guide again",SHOW_WHEEL,wheel_visible),
     ("closing the wheel clears its restored card","window.__overexile.setObservedAscendancy(null)",wheel_hidden),
 ]
 
@@ -3696,7 +3814,20 @@ mobalytics_checks.extend([
        };
      },50);
      """,moba_expect(mounted=True,anchor="import-source-tabs",files=[])),
-    ("open the persistent guide field", "document.querySelector('[data-overexile-guide]').open=true",moba_expect(mounted=True)),
+    ("the branded Import a guide tab opens its own panel and returns to the other sources", """
+     const tabs=document.querySelector('[data-testid=import-source-tabs]'), guide=tabs.querySelector('[data-overexile-guide-tab]');
+     const field=document.querySelector('[data-overexile-guide]'), panel=document.querySelector('#source-panel');
+     panel.textContent='Character panel';
+     if (!guide || guide.textContent!=='Import a guide' || !guide.querySelector('img')?.naturalWidth ||
+         guide.getAttribute('aria-selected')!=='false' || field.getClientRects().length)throw Error('Guide tab missing');
+     guide.click();
+     if (guide.getAttribute('aria-selected')!=='true' || !field.open || panel.getClientRects().length ||
+         tabs.querySelectorAll('[aria-selected=true]').length!==1)throw Error('Overlapping import sources');
+     tabs.firstElementChild.click();
+     if (field.open || !panel.getClientRects().length || tabs.firstElementChild.getAttribute('aria-selected')!=='true')
+       throw Error('Cannot switch back to character import');
+     guide.click();
+     """,moba_expect(mounted=True)),
     ("load a guide from the account tab","@guide-url:https://mobalytics.gg/poe-2/builds/fixture",
      moba_expect(status="Loading guide…")),
     ("mounting the Paste panel preserves the pending request and its reply", """
@@ -4251,6 +4382,8 @@ elif "--ascendancy-guide-only" in sys.argv:
     checks=ascendancy_guide_checks
 elif "--author-loadouts-only" in sys.argv:
     checks=author_loadout_checks
+elif "--guidance-only" in sys.argv:
+    checks=guidance_checks
 elif "--next-passives-only" in sys.argv:
     checks=passive_checks
 elif "--paste-only" in sys.argv:
@@ -4324,7 +4457,7 @@ elif "--native-tree-only" in sys.argv:
 else:
     checks[0:0] = theme_checks
     checks.extend(consent_checks+popup_checks+native_tree_checks)
-    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+panel_opacity_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+author_loadout_checks+passive_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
+    checks.extend(camera_checks+layout_checks+tooltip_checks+version_checks+panel_opacity_checks+update_checks+edge_clip_checks+source_selection_checks+ascendancy_guide_checks+author_loadout_checks+passive_checks+guidance_checks+node_search_checks+paste_checks+game_guide_checks+mobalytics_checks+saved_build_checks+realm_choice_checks+poe1_game_checks+browser_transfer_checks)
 
     checks.extend(trade_checks)
 
@@ -4499,8 +4632,9 @@ manager.add_script(WebKit2.UserScript.new(
 ))
 manager.add_script(WebKit2.UserScript.new(
     "(()=>{const overlayLocales="+json.dumps(OVERLAY_LOCALES)+";\nconst guideSources="+json.dumps(GUIDE_SOURCES)+";\n"+
+    "const overexileIcon="+json.dumps(BRIDGE.with_name("overexile-icon.svg").read_text())+";\n"+
     (companion/"device-library.js").read_text()+"\n"+
-    "\n".join(BRIDGE.with_name(name).read_text() for name in ("guide-history.js","guide-tracking.js","character-tooltip.js","missing-gems.js","character-profile.js","passive-scoring.js","character-comparison.js","mobalytics.js"))+"\n"+
+    "\n".join(BRIDGE.with_name(name).read_text() for name in ("guide-history.js","guide-tracking.js","character-tooltip.js","missing-gems.js","character-profile.js","passive-scoring.js","guidance.js","character-comparison.js","mobalytics.js"))+"\n"+
     "window.fixtureProfile=characterProfiles;window.fixtureCharacterComparison=createCharacterComparison;window.fixtureCharacterTooltip=characterTooltip.controller;\n"+BRIDGE.read_text()+"\n})();", WebKit2.UserContentInjectedFrames.TOP_FRAME,
     WebKit2.UserScriptInjectionTime.START, None, None,
 ))

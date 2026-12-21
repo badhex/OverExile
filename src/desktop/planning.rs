@@ -771,9 +771,15 @@ impl PlanningState {
         if publish_targets {
             state.last_route = None;
             state.last_candidates = None;
+            let steps = state
+                .passives
+                .as_ref()
+                .filter(|_| targets.is_some() && snapshot.is_some_and(|s| s.guidance_open))
+                .map(PassivePlan::guidance_steps);
             commands.push(HostCommand::Script(format!(
-                "window.__overexile?.setPassiveGuide?.({},{revision})",
-                json!(targets)
+                "window.__overexile?.setPassiveGuide?.({},{revision},{})",
+                json!(targets),
+                json!(steps)
             )));
         }
         if publish {
@@ -4963,6 +4969,7 @@ mod tests {
             show_allocated: false,
             wheel_choice: None,
             next_passive_target: None,
+            guidance_open: false,
             passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
@@ -5103,6 +5110,7 @@ mod tests {
             show_allocated: false,
             wheel_choice: None,
             next_passive_target: None,
+            guidance_open: false,
             passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
@@ -5540,6 +5548,7 @@ mod tests {
             show_allocated: false,
             wheel_choice: None,
             next_passive_target: None,
+            guidance_open: false,
             passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,

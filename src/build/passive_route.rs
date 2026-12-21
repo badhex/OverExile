@@ -188,6 +188,28 @@ impl PassivePlan {
         self.start.is_some() || !self.nodes.is_empty()
     }
 
+    /// Valid incoming guide edges, using calculator IDs even for replacement
+    /// skills. Zero denotes the free class start. Character data stays in the page.
+    pub fn guidance_steps(&self) -> Vec<(u32, &str, Vec<u32>)> {
+        self.nodes
+            .values()
+            .map(|step| {
+                let previous = step
+                    .previous
+                    .iter()
+                    .filter_map(|id| {
+                        if Some(*id) == self.start {
+                            Some(0)
+                        } else {
+                            self.nodes.get(id).map(|s| s.skill)
+                        }
+                    })
+                    .collect();
+                (step.skill, step.name.as_str(), previous)
+            })
+            .collect()
+    }
+
     fn unspent(&self, spent: &BTreeSet<u32>) -> Vec<u32> {
         self.nodes
             .iter()
@@ -383,6 +405,16 @@ mod tests {
         }))
         .unwrap();
         (graph, selection)
+    }
+
+    #[test]
+    fn guidance_exposes_only_on_plan_predecessors_for_the_next_point() {
+        let (graph, selection) = fixture();
+        let plan = PassivePlan::new(&selection, &graph).unwrap();
+        let steps = plan.guidance_steps();
+        assert!(steps.contains(&(2, "A", vec![0, 3])));
+        assert!(steps.contains(&(8, "Goal", vec![7])));
+        assert!(!steps.iter().any(|(id, _, _)| *id == 9));
     }
 
     #[test]

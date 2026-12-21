@@ -211,7 +211,12 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
     if (newBuild && newBuild.getAttribute('aria-checked') !== 'true') newBuild.click();
     if (staged) {
       const tab = find('import-source-file');
-      if (tab?.getAttribute('aria-selected') !== 'true') tab?.click();
+      if (tab?.getAttribute('aria-selected') !== 'true') {
+        // The hidden file input is still the planner's import handoff.
+        // Keep the guide request alive while the native panel mounts.
+        state.staging=true;
+        try {tab?.click();} finally {state.staging=false;}
+      }
     } else {
       const toggle = find('import-paste-toggle');
       if (toggle?.getAttribute('aria-expanded') === 'false' || !file()) toggle?.click();
@@ -259,6 +264,51 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
     deliver();
   }
 
+  function mountSourceTab(state) {
+    const {root,anchor,url}=state;
+    root.dataset.tabbed='';
+    root.id='overexile-guide-source';
+    root.setAttribute('role','tabpanel');
+    const tab=doc.createElement('button');
+    tab.type='button';
+    tab.id='overexile-import-guide';
+    tab.dataset.overexileGuideTab='';
+    tab.className=anchor.querySelector('button')?.className || '';
+    tab.setAttribute('role','tab');
+    tab.setAttribute('aria-controls',root.id);
+    tab.setAttribute('aria-selected','false');
+    root.setAttribute('aria-labelledby',tab.id);
+    const icon=element('img','',tab);
+    icon.alt='';
+    icon.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(overexileIcon);
+    element('span','Import a guide',tab);
+    let previous;
+    function selectGuide() {
+      if (!root.open) {
+        previous=anchor.querySelector('button[aria-selected="true"]');
+        previous?.setAttribute('aria-selected','false');
+        tab.setAttribute('aria-selected','true');
+        root.open=true;
+      }
+      url.focus();
+    }
+    function leaveGuide(event) {
+      if (!root.open || state.staging || tab.contains(event?.target) ||
+          (event && !event.target.closest('button'))) return;
+      root.open=false;
+      tab.setAttribute('aria-selected','false');
+      if (!anchor.querySelector('button[aria-selected="true"]')) previous?.setAttribute('aria-selected','true');
+    }
+    tab.addEventListener('click',selectGuide);
+    anchor.addEventListener('click',leaveGuide,true);
+    anchor.append(tab);
+    state.unmount=()=>{
+      leaveGuide();
+      anchor.removeEventListener('click',leaveGuide,true);
+      tab.remove();
+    };
+  }
+
   function mount(enabled) {
     updateNotice();
     const game = enabled && getGame();
@@ -269,6 +319,7 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
         current.path === win.location.pathname && current.root.isConnected) return;
     if (current) {
       reset(current);
+      current.unmount?.();
       current.root.remove();
       current = null;
     }
@@ -359,6 +410,7 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
       else if (doc.activeElement === summary) url.focus();
     });
     anchor.after(root);
+    if (anchor.matches(sourceTabs)) mountSourceTab(state);
   }
 
   function receive(payload) {

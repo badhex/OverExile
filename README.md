@@ -16,6 +16,7 @@ OverExile selects the Solved Exile planner and build Library for the active game
 
 ## Features
 
+- **[Find your next PoE2 upgrade](#upgrade-guidance)** in **Guidance** beside **Notes**. Solved Exile tests gear, gems and passive points on a copy of your current character. Pick **DPS**, **Defenses** or **Best of both** to rank the changes.
 - **[Get a path recommendation](#path-guidance)** for your next passive points in PoE1 or PoE2. Compare routes by damage, defense or both, then follow the numbered gold rings in game.
 - **[Compare your current PoE2 character](#current-character-comparison)** with a guide in the **Skill DPS** panel. See the difference for each stat and hover over a value to inspect the calculation.
 - Use Solved Exile’s calculations, build selector, inspector, history, notes, items, and skills. In PoE2, OverExile automatically writes your active guide to `OverExile.build` for the in-game Build Planner.
@@ -30,6 +31,18 @@ OverExile selects the Solved Exile planner and build Library for the active game
 OverExile uses rendered game pixels and public tree data. It does not read game memory, inject code into the game, or automate gameplay.
 
 ## In action
+
+### Upgrade guidance
+
+In [OverExile 0.7.7](docs/releases/v0.7.7.md), select a PoE2 guide loadout and open **Guidance** beside **Notes** on the right. Choose a priority to see which single change would help your character most.
+
+<p align="center">
+  <img src="docs/screenshots/overexile-guidance.png" alt="Ice Shot with Best of both selected. Cultist Bow leads at +60.89% DPS. Plate Belt adds 11.13% EHP." width="380">
+</p>
+
+For this Ice Shot character, Solved Exile estimates that switching to **Cultist Bow** would raise DPS by **60.89%**. If you need more effective hit points (EHP), **Plate Belt** offers the largest defensive gain shown at **11.13%**.
+
+Use the diagonal arrows beside **Refresh now** to open the full-screen checklist. Mark upgrades **Done**, **Dismiss** changes you want to skip, or **Restore** them later. Refresh after changing your gear, gems or passives. [How Guidance ranks upgrades](docs/user-guide.md#choose-your-next-poe2-upgrade)
 
 ### Path guidance
 
@@ -69,7 +82,7 @@ OverExile can select its guide for your next PoE2 launch. It uses the sole chara
 
 Changing builds or stages in Solved Exile updates the same `OverExile.build` file, including weapon-set assignments. The in-game description shows the selected build name. Off-build warnings, optional allocated-node marks, search rings, and Node power come from OverExile in both games.
 
-Expand your character’s ascendancy wheel in **Game tree** to see the allocations OverExile can identify alongside your guide’s ascendancy. If several ascendancies share the wheel, select your character’s ascendancy on the comparison card. To hide it, turn off **Settings → OverExile → Show ascendancy card**.
+Expand your ascendancy wheel in **Game tree**. When your ascendancy differs from the guide’s, a small card shows the guide’s ascendancy and planned allocations. A matching ascendancy leaves the wheel clear. Turn off **Settings → OverExile → Show ascendancy card** to hide the card.
 
 Enable **Settings → OverExile → Highlight planned passives in PoE2** to draw OverExile’s colored path alongside the in-game Build Planner. Choose its color under **Needs allocation**. The switch defaults to off.
 
@@ -83,7 +96,7 @@ In an item inspector, **Trade** beside **Copy** opens the official trade search 
 
 ### Build importer
 
-Open **Builds → Import** and expand **Import a guide** below the source tabs. Paste a public guide URL and select **Load guide**. [Supported sites and link types](https://github.com/badhex/OverExile/wiki/Builds-and-imports#guide-import-support-by-site)
+Open **Builds → Import** and choose **Import a guide** beside **Upload file**. Look for the **OE** icon. Paste a public guide URL and select **Load guide**. [Supported sites and link types](https://github.com/badhex/OverExile/wiki/Builds-and-imports#guide-import-support-by-site)
 
 Choose **Import full guide as one build** to keep the stages together. Use the build’s loadout selector to switch stages. For one stage, choose a **Build variant** and select **Import selected variant**. Select **Save** to keep the new build.
 
