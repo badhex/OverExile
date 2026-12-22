@@ -38,6 +38,15 @@ KWinFocusGuard::KWinFocusGuard(QObject *parent) : QObject(parent)
         unavailable("no timely compositor acknowledgement");
         if (changed) changed();
     });
+    // KWin can unload the script during a long pause even while the browser
+    // stays healthy. A click-through overlay never requests keyboard focus.
+    leaseWatchdog_.setSingleShot(true);
+    connect(&leaseWatchdog_, &QTimer::timeout, this, [this]() {
+        if (stopping_ || !target_) return;
+        // Back off while KWin is busy. Never replay an outstanding gesture.
+        leaseWatchdog_.start(5000);
+        if (!preparation_.requested()) restoreMissingScript();
+    });
 }
 
 KWinFocusGuard::~KWinFocusGuard()
@@ -51,23 +60,33 @@ void KWinFocusGuard::setTarget(quint32 xid, const QString &output)
     cancel();
     target_ = xid;
     output_ = output;
-    if (target_ && !attempted_ && !stopping_) startScript();
+    leaseWatchdog_.stop();
+    if (!target_ || stopping_) return;
+    if (!attempted_) startScript();
+    // Give an existing script a few 75 ms polls to pick up the new game.
+    if (scriptStarted_) leaseWatchdog_.start(350);
+}
+
+void KWinFocusGuard::restoreMissingScript()
+{
+    if (!bus_ || plugin_.isEmpty()) return;
+    const QDBusReply<bool> loaded = bus_->call(
+        scriptingCall(QStringLiteral("isScriptLoaded"), {plugin_}), QDBus::Block, 350);
+    // A delayed reply is not evidence of removal. Only replace a script
+    // confirmed absent, using a fresh private endpoint and compositor owner.
+    if (!loaded.isValid() || loaded.value()) return;
+    unregisterEndpoint();
+    scriptStarted_ = granted_ = unavailable_ = false;
+    startScript();
+    if (scriptStarted_)
+        std::fprintf(stderr, "OverExile: restarted the missing KWin stacking script.\n");
 }
 
 void KWinFocusGuard::request(qint64 pointerAt)
 {
     if (stopping_ || !preparation_.request()) return;
-    // If KWin unloaded our script, only a new, explicit opening can start
-    // a new lease. Never replay the gesture that timed out.
-    if (unavailable_ && bus_ && !plugin_.isEmpty()) {
-        const QDBusReply<bool> loaded = bus_->call(
-            scriptingCall(QStringLiteral("isScriptLoaded"), {plugin_}), QDBus::Block, 350);
-        if (loaded.isValid() && !loaded.value()) {
-            unregisterEndpoint();
-            scriptStarted_ = granted_ = unavailable_ = false;
-            startScript();
-        }
-    }
+    // A fresh user gesture can retry before the watchdog fires.
+    if (unavailable_) restoreMissingScript();
     // Only a fresh native pointer gesture may hand focus over from a
     // different application. A repeated press cannot extend an old lease.
     pointerAt_ = pointerAt;
@@ -84,6 +103,7 @@ void KWinFocusGuard::cancel()
 bool KWinFocusGuard::stop()
 {
     stopping_ = true;
+    leaseWatchdog_.stop();
     cancel();
     retireUnusedScript();
     return scriptStarted_;
@@ -113,6 +133,8 @@ QString KWinFocusGuard::lease(const QString &token)
 {
     if (!authenticated(token)) return {};
     if (stopping_ || unavailable_) return jsonString({{"stop", true}});
+    // Allow KWin's 1.5 s cleanup watchdog to release its constraints first.
+    if (target_) leaseWatchdog_.start(2000);
     granted_ = granted_ || target_ != 0;
     return jsonString({{"target_id", double(target_)}, {"output", output_},
         {"epoch", QString::number(preparation_.epoch())}, {"interactive", preparation_.requested()},

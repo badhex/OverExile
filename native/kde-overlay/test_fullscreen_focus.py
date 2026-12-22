@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -44,6 +45,7 @@ store_name = signature('XStoreName', integer, ptr, ulong, C.c_char_p)
 change_property = signature('XChangeProperty', integer, ptr, ulong, ulong, ulong,
                             integer, integer, ptr, integer)
 map_window = signature('XMapWindow', integer, ptr, ulong)
+destroy_window = signature('XDestroyWindow', integer, ptr, ulong)
 flush = signature('XFlush', integer, ptr)
 close_display = signature('XCloseDisplay', integer, ptr)
 send_event = signature('XSendEvent', integer, ptr, ulong, integer, C.c_long, ptr)
@@ -168,23 +170,27 @@ try:
          script="window.__overexile={openSearch(){const i=document.createElement('input');i.id='private-focus-input';document.body.append(i);i.focus();}};")
     send('configure',x=0,y=0,width=900,height=600,target_id=game)
     wait(lambda e:e.get('kind')=='loaded',20)
-    names=subprocess.check_output(['gdbus','call','--session','--dest','org.freedesktop.DBus',
-        '--object-path','/org/freedesktop/DBus','--method','org.freedesktop.DBus.ListNames'],text=True)
-    match=re.search(rf'org\.overexile\.FocusGuard\.p{host.pid}\.u([0-9a-f]{{32}})',names)
-    assert match,'Private helper did not export a stacking lease endpoint'
-    plugin='overexile-focus-'+str(uuid.UUID(hex=match.group(1)))
-    def script_loaded():
+    def current_plugin():
+        names=subprocess.check_output(['gdbus','call','--session','--dest','org.freedesktop.DBus',
+            '--object-path','/org/freedesktop/DBus','--method','org.freedesktop.DBus.ListNames'],text=True)
+        matches=re.findall(rf'org\.overexile\.FocusGuard\.p{host.pid}\.u([0-9a-f]{{32}})',names)
+        assert len(matches)<=1,'Duplicate stacking lease endpoints'
+        return 'overexile-focus-'+str(uuid.UUID(hex=matches[0])) if matches else None
+    def script_loaded(plugin):
+        if not plugin:return False
         result=subprocess.check_output(['gdbus','call','--session','--dest','org.kde.KWin',
             '--object-path','/Scripting','--method','org.kde.kwin.Scripting.isScriptLoaded',plugin],text=True)
         return result.strip()=='(true,)'
-    assert script_loaded(),'Private stacking script did not load'
-    if os.getenv('OVEREXILE_TEST_FOCUS_STALL')=='1':
-        # Simulate an unresponsive compositor script *before* ever granting
-        # stacking permission. The helper must not replay this click after
-        # its timeout once the synthetic foreign window owns focus.
+    def unload_script(plugin):
         subprocess.check_call(['gdbus','call','--session','--dest','org.kde.KWin',
             '--object-path','/Scripting','--method','org.kde.kwin.Scripting.unloadScript',plugin])
-        wait_until(lambda:not script_loaded(),'Idle private script did not unload')
+        wait_until(lambda:not script_loaded(plugin),'Idle private script did not unload')
+    plugin=current_plugin()
+    assert script_loaded(plugin),'Private stacking script did not load'
+    if os.getenv('OVEREXILE_TEST_FOCUS_STALL')=='1':
+        # The helper must not replay this click after its timeout once
+        # the synthetic foreign window owns focus.
+        unload_script(plugin)
         enable();invoke_search()
         wait(lambda e:e.get('kind')=='focus' and e.get('active') is True and e.get('native') is False)
         foreign=fixture('Private unrelated window',120,100,400,300,0x504040)
@@ -192,6 +198,7 @@ try:
         activate(foreign)
         wait_until(lambda:active(foreign),'Private unrelated fixture did not take focus')
         wait(lambda e:e.get('kind')=='focus' and e.get('active') is False,3)
+        wait_until(lambda:script_loaded(current_plugin()),'Stacking did not recover with another app focused',timeout=7)
         time.sleep(.25)
         assert active(foreign) and not any(e.get('kind')=='focus' and e.get('native') is True for e in observed), \
             'Timed-out keyboard request stole foreign focus'
@@ -203,6 +210,18 @@ try:
         send('quit');host.wait(timeout=6)
         assert host.returncode==0
         raise SystemExit(0)
+    # Keep the browser open between two game sessions. A missing KWin
+    # script must be restored on the new game without a keyboard request.
+    send('unconfigure')
+    destroy_window(display,game);flush(display)
+    wait_until(lambda:game not in ids('_NET_CLIENT_LIST_STACKING'),'Previous game did not close')
+    unload_script(plugin)
+    game=fixture('Path of Exile 2',0,0,900,600,0x304050,state='_NET_WM_STATE_FULLSCREEN')
+    activate(game)
+    wait_until(lambda:active(game),'New game did not take focus')
+    send('configure',x=0,y=0,width=900,height=600,target_id=game)
+    wait_until(lambda:script_loaded(current_plugin()),'Missing script after reopening the game')
+    plugin=current_plugin()
     send('script', script="""const patch=document.createElement('div');patch.style.cssText=
         'position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:#c24599';
         document.body.appendChild(patch)""")
@@ -210,6 +229,21 @@ try:
     send('projection',generation=1,projection={'nodes':[dict(x=250,y=250,r=22,kind='missing',color='#12ff15')],
          'paths':[],'matrix':[1,0,0,1,0,0],'source_rect':dict(x=0,y=0,width=900,height=600)})
     wait_until(game_pixels,'Both overlay surfaces must paint above the focused game',timeout=10)
+    assert active(game)
+    print('FULLSCREEN planner and highlights returned on the new game window',flush=True)
+    # Suspend just our private helper until KWin releases its constraints,
+    # as can happen across a long desktop pause. No click or shortcut follows.
+    host.send_signal(signal.SIGSTOP)
+    try:
+        wait_until(lambda:not script_loaded(plugin),'KWin did not retire the stalled helper script')
+        wait_until(lambda:not game_pixels(),'The game never covered the stalled overlay')
+    finally:
+        host.send_signal(signal.SIGCONT)
+    wait_until(lambda:script_loaded(current_plugin()),'Lost stacking script did not recover automatically',timeout=7)
+    plugin=current_plugin()
+    wait_until(game_pixels,'Planner or raster stayed below the game after recovery')
+    assert active(game) and not above(game),'Recovery changed game focus or stacking flags'
+    print('FULLSCREEN recovered the planner and raster without a keyboard request',flush=True)
     open_focus()
     print('FULLSCREEN native keyboard, planner and raster above game, taskbar visibility preserved',flush=True)
     disable()
@@ -239,7 +273,7 @@ try:
     open_focus()
     host.kill();host.wait(timeout=5)
     wait_until(lambda:not above(game),'Compositor watchdog retained promotion after helper death',timeout=4)
-    wait_until(lambda:not script_loaded(),'Dead-helper stacking script did not unload itself',timeout=4)
+    wait_until(lambda:not script_loaded(plugin),'Dead-helper stacking script did not unload itself',timeout=4)
     assert '_NET_WM_STATE_BELOW' not in property_text(game,'_NET_WM_STATE')
     print('FULLSCREEN helper crash watchdog restored original flags and unloaded its script',flush=True)
 finally:
