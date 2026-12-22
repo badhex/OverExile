@@ -135,16 +135,27 @@ OverExile compares the shortest connected path to each eligible notable. The hig
 #### Choose where to look
 
 - **On build** (default) keeps the whole route inside the current guide stage.
-- **Off build** looks for notables outside that stage within five points of your class start or a shared passive OverExile has seen you allocate. If none are that close, it compares the nearest alternatives. Routes can use shared travel nodes in the guide. They avoid weapon-set branches and unspent keystones.
+- **Off build** looks for notables outside that stage within five points of your class start or a shared passive you’ve allocated. If none are that close, it compares the nearest alternatives. Routes can use shared travel nodes in the guide. They avoid weapon-set branches and unspent keystones.
 
 Both modes skip ascendancy wheels and PoE1 cluster jewels. The switch changes recommendations only. Your saved build, PoE2’s in-game guide and off-build warnings stay the same. OverExile remembers your priority and switch position. Select **×** to pause guidance and choose any priority to resume.
 
+During a session, OverExile keeps the last completed comparison for **On build** and **Off build** separately. Reopening the same tree reuses the result once OverExile confirms the character, guide, allocations and routes still match. Changing the priority ranks those results again immediately. Spending or refunding a point that changes the available routes starts a new comparison.
+
+#### Resume your PoE2 tree
+
+With [character tracking](#compare-your-poe2-character-with-a-guide) enabled, OverExile starts from the last-played character’s refreshed main tree. You can reopen the tree, pan to another area or switch guide stages without showing every spent point again. OverExile still checks the camera before drawing rings at the current zoom.
+
+Clear visual readings update the route as you spend or refund points. An obscured node keeps its last known state. A refresh adds changes from the character API and preserves visual corrections where the API still reports the old state. Those corrections last for the current character and game window while OverExile is running.
+
+After changing characters, use **Refresh now** in **Guidance**. If the last-played character or tree version cannot be verified, OverExile falls back to what it can see. Selecting a different character just for comparison won’t put that character’s points on your tree.
+
 #### Understand the estimates
 
-Solved Exile uses the guide’s skills, gear and settings with the guide passives OverExile has seen you spend. **Off build** also includes observed shared passives outside the guide. Your character’s actual gain can differ.
+Solved Exile uses the guide’s skills, gear and settings with the guide passives OverExile knows you’ve spent. **Off build** also includes allocated shared passives outside the guide. Your character’s actual gain can differ.
 
 | What you see | What it means |
 | --- | --- |
+| **Aligning visible tree…** | OverExile is checking the current view so it can place the numbered rings. |
 | **Comparing routes…** | Solved Exile is calculating gains. A counter shows progress when it checks routes individually. |
 | **Up to** a number of points | Some allocations are still unknown. Pan across your spent passives and release the mouse to refresh the route. |
 | **Nearest reachable notable** | The calculator was unavailable or found no measurable gain. The card shows the shortest available path. |
@@ -164,7 +175,7 @@ PoE2 saves each character’s guide choice on exit. Leave OverExile running in t
 
 To show the remaining branches, enable **Settings → OverExile → Hide allocated passives in the PoE2 in-game guide**. This is off by default. OverExile checks the tree visible in the game, including when a saved build uses an older layout. For points spent on Weapon Set I or II, OverExile checks the node artwork and its connections on both Passive Skills and Refund Passives. Planned nodes can also have a colored outline. Each remaining branch keeps its first connection to the allocated tree. Between unfinished branches in the same weapon set, PoE2 draws the already-lit connections between spent nodes. The guide keeps the endpoints of any span whose connection OverExile has yet to confirm is lit. While the tree is open, OverExile checks a change to a previously seen allocation or connection on a second input before updating the guide. This keeps a momentary highlight from making the in-game planner flicker.
 
-After a restart, OverExile keeps a filtered guide only when its local record matches the current build, stage, and guide file. If that record is missing, including on the first launch after an upgrade from 0.7.4, the full route appears until OverExile can read the in-game tree again. Changing stages or builds, or disabling the filter, updates the guide immediately. It keeps previously confirmed spent nodes when the new view matches, and checks unfinished branches again. For an older build, a confirmed game layout supplies the connections and available passives. Solved Exile keeps the full tree.
+After a restart, OverExile can reuse a filtered guide when its local record matches the current build, stage and guide file. Otherwise the full route appears until the current character’s tree or a game capture provides allocation data. Changing stages or builds, or disabling the filter, updates the guide immediately. For an older build, a confirmed game layout supplies the connections and available passives. Solved Exile keeps the full tree.
 
 | Default highlight | Meaning |
 | --- | --- |

@@ -283,20 +283,28 @@ test('changing guides does not fetch a new character, and the timer, switch and 
       return {active:characters.find(c=>c.name===name) || null,characters};},
     character:async(w,who)=>{characterCalls++;return {id:who.id};},
     snapshot:async(w,engine,who)=>({name:who.name,whoKey:who.name,code:who.name,base:{},effects:[],fetched:now,
+      passives:{tree_version:100,nodes:who.name==='PlayerA'?[1,2]:[3]},
       gems:{groups:[{name:who.name+' skill',supports:[]}]}}),
     save:async(w,p,s)=>{s.throwIfAborted();saved.push(p.name);}});
   ui.mount();await advance(0);assert.equal(accountCalls,0);
   ui.setPresence(true);await advance(0);assert.deepEqual(saved,['PlayerA']);
   assert.equal(ui.gemState().gems.groups[0].name,'PlayerA skill');
+  const firstTree=ui.playerPassives();
+  assert.ok(Number.isSafeInteger(firstTree.session));
+  assert.deepEqual(firstTree,{session:firstTree.session,tree_version:100,nodes:[1,2]});
   assert.equal(ui.gemState().code,undefined);
   win.__seModel.docEpoch++;ui.mount();await advance(14*60000);assert.equal(accountCalls,1);
   name='PlayerB';await advance(60000);assert.deepEqual(saved,['PlayerA','PlayerB']);
+  const nextTree=ui.playerPassives();
+  assert.notEqual(nextTree.session,firstTree.session);
+  assert.deepEqual(nextTree.nodes,[3]);
   assert.equal(ui.gemState().gems.groups[0].name,'PlayerB skill');
   const settings=ui.settings(), refresh=settings.children.find(e=>e.dataset?.overexileCharacterRefresh!==undefined);
   const toggle=settings.children.find(e=>e.dataset?.overexileCharacterEnabled!==undefined);
   const input=settings.children.find(e=>e.tag==='label').children.find(e=>e.tag==='input');
   input.valueAsNumber=2;input.onchange();await advance(119999);assert.equal(accountCalls,2);
   await advance(1);assert.equal(accountCalls,3);
+  assert.deepEqual(ui.playerPassives(),nextTree);
   let release;pause=new Promise(r=>{release=r;});
   refresh.onclick();refresh.onclick();assert.equal(accountCalls,4);
   assert.equal(ui.gemState().gems,null);
@@ -304,6 +312,7 @@ test('changing guides does not fetch a new character, and the timer, switch and 
   assert.equal(ui.gemState().gems,null);
   assert.equal(characterCalls,3);assert.deepEqual(saved,['PlayerA','PlayerB','PlayerB']);
   assert.equal(JSON.parse(data.get('overexile:poe2:current:enabled')),false);
+  assert.equal(ui.playerPassives(),null);
   events.get('se:poe-link-claimed')?.();await advance(0);
   assert.equal(accountCalls,4);
   pause=null;toggle.onclick();await advance(0);
@@ -315,6 +324,7 @@ test('changing guides does not fetch a new character, and the timer, switch and 
   assert.deepEqual(picker.children.map(e=>e.value),['','NewlyLinked','PlayerA','PlayerB']);
   picker.value='PlayerA';picker.onchange();await flush();
   assert.equal(accountCalls,afterEnable+1);
+  assert.equal(ui.playerPassives(),null,'a comparison with another character cannot seed the game tree');
   assert.equal(saved.at(-1),'PlayerA');
   name=null;refresh.onclick();await flush();assert.equal(picker.value,'PlayerA');
   name='NewlyLinked';

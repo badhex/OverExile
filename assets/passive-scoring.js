@@ -133,17 +133,23 @@ const passiveScoring = (() => {
       job.controller.abort();
       job=null;
     }
-    function read(model,build,options,priority) {
+    // Keep one completed comparison per scope while the tree is hidden.
+    // A cancelled preview or calculator failure should retry on reopen.
+    function suspend() {
+      if (job && (job.pending || !job.results?.[0]?.ok || job.results.length!==job.options.routes.length+1)) reset();
+    }
+    function read(model,build,options,priority,plan,player) {
       if (!options?.routes.length || !build || !model?.loaded || model.pending || model.error ||
           model.game!==build.game || model.rev!==model.replyRev || model.optimistic) {
-        reset();
+        suspend();
         return null;
       }
       // A selection, search or pan can change the overlay revision without
       // changing the underlying model or the set of available allocations.
-      if (!job || job.options!==options || job.epoch!==model.docEpoch || job.token!==model.token || job.rev!==model.rev) {
+      if (!job || job.plan!==plan || job.player!==player || job.options!==options ||
+          job.epoch!==model.docEpoch || job.token!==model.token || job.rev!==model.rev) {
         reset();
-        const item=job={options,epoch:model.docEpoch,token:model.token,rev:model.rev,
+        const item=job={options,plan,player,epoch:model.docEpoch,token:model.token,rev:model.rev,
           controller:new win.AbortController(),pending:true};
         item.timer=win.setTimeout(async()=>{
           try {
@@ -165,7 +171,7 @@ const passiveScoring = (() => {
       }
       return job.choice;
     }
-    return {read,reset};
+    return {read,reset,suspend};
   }
   return {create,rank,evaluate,guideDocument,sameNodes};
 })();

@@ -2845,7 +2845,8 @@ guidance_checks=[
         display:localStorage.getItem(displayKey),profile:{...fixtureProfile}};
       const who={name:'GuidanceHero',account:'Fixture'};
       localStorage.setItem('overexile:poe2:current:last',JSON.stringify({name:who.name,identity:'guidance-hero',
-        code:'private',accountKey:JSON.stringify([who.account,who.name]),fetched:Date.now(),base:{player:{},minion:{}},effects:[]}));
+        code:'private',accountKey:JSON.stringify([who.account,who.name]),fetched:Date.now(),base:{player:{},minion:{}},effects:[],
+        passives:{tree_version:5,nodes:[11]}}));
       fixtureProfile.roster=async()=>({active:who,characters:[who]});
       fixtureProfile.unpack=async()=>'<fixture/>';
       const plan=target=>({game:2,build:{level:20,mainSocketGroup:1},trees:{active:1,
@@ -2876,6 +2877,9 @@ guidance_checks=[
       tab.click();
      """,guidance_open),
     ("Guidance only requests guide edges and keeps player details local", """
+      const player="""+SEARCH_SNAPSHOT+""".player_passives;
+      if(!Number.isSafeInteger(player?.session)||player.tree_version!==5||player.nodes.join()!=='11'||
+        Object.keys(player).sort().join()!=='nodes,session,tree_version')throw Error('Missing or excessive player data');
       window.__overexile.setPassiveGuide([],"""+SEARCH_SNAPSHOT+""".revision,[[19,'Ward',[11]]]);
     """,guidance_open,800),
     ("the highest positive upgrade leads and the whole panel takes input", """
@@ -2956,16 +2960,39 @@ passive_checks=[
      fixtureProfile.engine=()=>({close(){},run(signal,fn){
        window.passiveCalculations++;
        return fn(async (op,data)=>op==='loadDoc'?{ok:true,view:{nodes:data.doc.trees.specs[0].nodes}}:
-         {ok:true,base:{dps:100,ehp:100},path_results:data.req.nodes[0]===90?[{node:90,dps:125,ehp:102}]:
-           [{node:11,dps:110,ehp:100},{node:19,dps:100,ehp:112},{node:77,dps:107,ehp:107}]});
+         {ok:true,base:{dps:100,ehp:100},path_results:data.req.nodes.map(node=>({
+           node,dps:({11:110,19:100,77:107,90:125})[node],ehp:({11:100,19:112,77:107,90:102})[node]}))});
      }});
-     api.refreshLayout();
-     const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
-     api.setPassiveGuide([{id:11,name:'Offence',set:0},{id:19,name:'Defence',set:0},{id:77,name:'Flow State',set:1}],rev);
-     api.setPassiveCandidates({unspent:[11,19,77],routes:[{id:11,path:[11]},{id:19,path:[19]},{id:77,path:[77]}]},rev);
+     window.sendPassiveGuide=()=>{
+       const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+       if (!api.setPassiveGuide([{id:11,name:'Offence',set:0},{id:19,name:'Defence',set:0},{id:77,name:'Flow State',set:1}],rev) ||
+           !api.setPassiveCandidates({unspent:[11,19,77],routes:[{id:11,path:[11]},{id:19,path:[19]},{id:77,path:[77]}]},rev))
+         throw Error('Fresh guide rejected');
+     };
+     api.setGamePanel(null,0,1);
+     sendPassiveGuide();
     """,check_passive("+7% DPS · +7% EHP",77),700),
+    ("closing the tree drops the marker until the new opening confirms its routes", """
+     const api=window.__overexile;
+     api.setGamePanel(null,1,null);
+     api.setGamePanel(null,1,2);
+    """,check_passive("Aligning visible tree")),
+    ("the same routes restore the best node without waiting for the calculator",
+     "sendPassiveGuide()",check_passive("+7% DPS · +7% EHP",77),150),
+    ("temporarily losing the guide hides the previous result", """
+     const api=window.__overexile;
+     api.setGamePanel(null,2,null);
+     const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+     api.setPassiveGuide(null,rev);
+     window.actionResult=api.setPassiveRoute(77,null,rev);
+    """,passive_invalidated),
+    ("reopening a verified guide reuses its completed calculation", """
+     window.__overexile.setGamePanel(null,2,3);
+     sendPassiveGuide();
+    """,check_passive("+7% DPS · +7% EHP",77),150),
     ("the DPS priority immediately changes the automatic target",
-     "document.querySelector('[data-passive-priority=dps]').click();",check_passive("+10% DPS",11,"DPS")),
+     """if(window.passiveCalculations!==1)throw Error('Reopening recalculated the tree');
+        document.querySelector('[data-passive-priority=dps]').click();""",check_passive("+10% DPS",11,"DPS")),
     ("the Defenses priority switches to effective health",
      "document.querySelector('[data-passive-priority=defence]').click();",check_passive("+12% EHP",19,"Defenses")),
     ("the chosen priority survives a new calculation", """
@@ -3012,14 +3039,29 @@ passive_checks=[
     """,check_passive('Outside',90,off=True),700),
     ("the chosen priority still works off build",
      "document.querySelector('[data-passive-priority=dps]').click()",check_passive('+25% DPS',90,'DPS',True)),
+    ("reopening off build restores its own recommendation and priority", """
+     const api=window.__overexile;
+     api.setGamePanel(null,3,null);
+     api.setGamePanel(null,3,4);
+     const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+     api.setPassiveCandidates({unspent:[11,19,77],allocated:[81],routes:[{id:90,name:'Outside',path:[11,90]}]},rev,true);
+    """,check_passive('+25% DPS',90,'DPS',True),150),
     ("a completed guide can switch back without showing a stale detour", """
       const api=window.__overexile;
       document.querySelector('[data-passive-scope]').click();
       const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
       api.setPassiveCandidates({unspent:[11,19,77],routes:[{id:11,path:[11]},{id:19,path:[19]},{id:77,path:[77]}]},rev,false);
     """,check_passive('+10% DPS',11,'DPS'),150),
+    ("a point spent between openings replaces the old target", """
+     if(window.passiveCalculations!==3)throw Error('Unexpected route recalculation');
+     const api=window.__overexile;
+     api.setGamePanel(null,4,null);
+     api.setGamePanel(null,4,5);
+     const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+     api.setPassiveCandidates({unspent:[19,77],routes:[{id:19,path:[19]},{id:77,path:[77]}]},rev);
+    """,check_passive('+7% DPS',77,'DPS'),700),
     ("changing the build discards the target and rejects late guidance",
-     """if(window.passiveCalculations!==3)throw Error('Unexpected route recalculation');
+     """if(window.passiveCalculations!==4)throw Error('Spent point should cause one new calculation');
         const key='solved_exile_poe2_display_v1',old=localStorage.getItem(key);
         const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
         const d=JSON.parse(old);d.shown.view.nodes=[888];d.shown.view.node_modes=[];
@@ -3027,6 +3069,8 @@ passive_checks=[
         window.actionResult=window.__overexile.setPassiveRoute(77,null,rev);
      """,passive_invalidated),
     ("restore the previous guide","""
+      window.__overexile.setGamePanel(null,0,null);
+      delete window.sendPassiveGuide;
       Object.assign(fixtureProfile,window.originalAutoApi);
       window.__seModel=window.originalAutoModel;
       localStorage.setItem('solved_exile_poe2_display_v1',window.originalAutoDisplay);
@@ -3486,7 +3530,7 @@ game_guide_checks=[
      };
      window.fixtureStage([[1,0,3],[1,3,1]],[[1,9,0,1],[2,1,0,1],[4,1,0,1],[3,1,0,1]],1);
      const gem=(id,level)=>({id,name:id,level});
-     localStorage.setItem('overexile:poe2:current:last',JSON.stringify({name:'FixtureHero',fetched:Date.now(),
+     localStorage.setItem('overexile:poe2:current:last',JSON.stringify({name:'FixtureHero',fetched:Date.now(),passives:null,
        code:'private',accountKey:JSON.stringify(['Test','FixtureHero']),base:{},effects:[],
        gems:{groups:[{...gem('Spark',5),supports:[]},{...gem('Nova',1),supports:[gem('Pierce',1)]}]}}));
      window.__seModel={loaded:true,rev:1,replyRev:1};

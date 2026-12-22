@@ -1244,6 +1244,12 @@ struct GuideSync {
     startup_plan: Option<build::NativeGuide>,
     filter_file: Option<PathBuf>,
     allocations: BTreeMap<u32, Allocation>,
+    // Only spatial slot IDs outlive an opening. Never keep a screen position,
+    // tooltip, or registration in the character's tree.
+    player_seed: Option<overlay::PlayerPassives>,
+    player_spent: Option<Arc<BTreeSet<u32>>>,
+    // Guidance still tracks player changes when file filtering is off.
+    tracking_only: bool,
     lit_guide_links: BTreeSet<(u32, u32)>,
     pending: PendingGuideChanges,
     allocation_window: Option<(u64, u32)>,
@@ -1272,6 +1278,9 @@ impl GuideSync {
             startup_plan: None,
             filter_file: None,
             allocations: BTreeMap::new(),
+            player_seed: None,
+            player_spent: None,
+            tracking_only: false,
             lit_guide_links: BTreeSet::new(),
             pending: PendingGuideChanges::default(),
             allocation_window: None,
@@ -1301,7 +1310,10 @@ impl GuideSync {
         !settled
             || build_changed
             || self.file_check_due()
-            || previous.is_none_or(|s| s.omit_allocated_passives != next.omit_allocated_passives)
+            || previous.is_none_or(|s| {
+                s.omit_allocated_passives != next.omit_allocated_passives
+                    || s.player_passives != next.player_passives
+            })
     }
 
     fn reconcile(
@@ -1313,6 +1325,15 @@ impl GuideSync {
         snapshot: Option<&Snapshot>,
         planner_changed: bool,
     ) {
+        let enabled = path.is_some() && snapshot.is_some_and(|s| s.omit_allocated_passives);
+        self.tracking_only = !enabled;
+        let mut changed = self.sync_player(snapshot, graph, frame);
+        let track = enabled || snapshot.is_some_and(|s| s.player_passives.is_some());
+        changed |= match frame {
+            Some(frame) => self.observe_allocations(track, frame, graph),
+            None if !track => self.reset_observations(None),
+            None => false,
+        };
         // During navigation the bridge can report no build for several
         // heartbeats. Start the stale-guide timer only on a usable page.
         if selection.is_none() && snapshot.is_none_or(|s| !s.tree && !s.interactive) {
@@ -1320,24 +1341,110 @@ impl GuideSync {
             self.invalid_since = None;
             return;
         }
-        let enabled = path.is_some() && snapshot.is_some_and(|s| s.omit_allocated_passives);
-        let changed = match frame {
-            Some(frame) => self.observe_allocations(enabled, frame, graph),
-            None if !enabled => self.reset_observations(None),
-            None => false,
-        };
-        if changed || planner_changed || self.file_check_due() {
+        if (changed && enabled) || planner_changed || self.file_check_due() {
             self.update(
                 path,
                 selection,
                 graph,
-                enabled && self.tree_opening.is_none(),
+                enabled && self.tree_opening.is_none() && self.player_seed.is_none(),
             );
         }
     }
 
+    fn sync_player(
+        &mut self,
+        snapshot: Option<&Snapshot>,
+        graph: Option<&TreeGraph>,
+        frame: Option<&FrameUpdate>,
+    ) -> bool {
+        let window = frame
+            .and_then(|f| f.target.as_ref())
+            .map(|t| t.id)
+            .or_else(|| self.allocation_window.map(|w| w.0));
+        let player = snapshot
+            .filter(|s| s.planner_game == Game::Poe2 && s.planner_ptr == Some(false))
+            .and_then(|s| s.player_passives.as_ref());
+        let revision = frame
+            .filter(|f| f.tree && !f.locked && f.registration.is_some())
+            .and_then(|f| f.guide_evidence.as_ref()?.revision)
+            .or(self
+                .observed_revision
+                .filter(|_| window == self.allocation_window.map(|w| w.0)));
+        let Some(((source, graph), window)) =
+            player.zip(graph).zip(window).filter(|((s, g), _)| {
+                g.game == Game::Poe2
+                    && g.tree_version == s.tree_version
+                    && revision.is_none_or(|v| v == s.tree_version)
+                    && frame
+                        .and_then(|f| f.target.as_ref())
+                        .is_none_or(|t| t.game == Game::Poe2)
+            })
+        else {
+            if self.player_seed.is_some() {
+                self.reset_observations(None);
+                return true;
+            }
+            return false;
+        };
+        let scope = Some((window, graph.tree_version));
+        if self.allocation_window == scope && self.player_seed.as_ref() == Some(source) {
+            return false;
+        }
+        let slots = |seed: &overlay::PlayerPassives| {
+            seed.nodes
+                .iter()
+                .filter_map(|&id| graph.main_tree_slot(id))
+                .collect::<BTreeSet<_>>()
+        };
+        let before = if let Some(old) = self
+            .player_seed
+            .as_ref()
+            .filter(|old| self.allocation_window == scope && old.session == source.session)
+        {
+            slots(old)
+        } else {
+            let last = self.pending.captured_at;
+            self.reset_observations(scope);
+            // The last capture belongs to the former character. A roster
+            // change can arrive before another game image is authorized.
+            self.pending.captured_at = last;
+            BTreeSet::new()
+        };
+        // Apply API deltas only. An unchanged server response can lag a
+        // visible spend or refund by a refresh interval.
+        let after = slots(source);
+        eprintln!(
+            "Using PoE2 character tree revision {} ({} allocated main-tree nodes).",
+            source.tree_version,
+            after.len()
+        );
+        let spent = Arc::make_mut(self.player_spent.get_or_insert_with(Arc::default));
+        for &id in before.symmetric_difference(&after) {
+            let state = if after.contains(&id) {
+                spent.insert(id);
+                Allocation::Allocated
+            } else {
+                spent.remove(&id);
+                Allocation::Unallocated
+            };
+            self.allocations.insert(id, state);
+            self.pending.allocations.remove(&id);
+        }
+        self.lit_guide_links.retain(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|id| self.allocations.get(id) == Some(&Allocation::Allocated))
+        });
+        self.player_seed = Some(source.clone());
+        true
+    }
+
     fn reset_observations(&mut self, window: Option<(u64, u32)>) -> bool {
-        let changed = !self.allocations.is_empty() || self.game_layout.is_some();
+        let changed = !self.allocations.is_empty()
+            || self.game_layout.is_some()
+            || self.player_seed.is_some();
+        self.player_seed = None;
+        self.player_spent = None;
         self.allocations.clear();
         self.lit_guide_links.clear();
         self.pending = PendingGuideChanges::default();
@@ -1371,21 +1478,20 @@ impl GuideSync {
         if self.allocation_window != window {
             changed = self.reset_observations(window);
         }
-        if opening.is_none()
-            || frame.registration.is_none()
-            || frame
-                .guide_evidence
-                .as_ref()
-                .map_or(frame.nodes.is_empty(), |e| {
-                    e.states.is_empty() && (opening != self.tree_opening || e.links.is_empty())
-                })
-        {
+        if opening.is_none() || frame.registration.is_none() || frame.pan_edge {
             return changed;
         }
         let evidence = frame.guide_evidence.as_deref();
         // A planner-only projection can arrive while the comparison worker
         // is reloading. It cannot overturn a verified different game layout.
-        if evidence.is_none() && self.game_layout.is_some() {
+        if evidence.is_none()
+            && (frame.nodes.is_empty()
+                || self.game_layout.is_some()
+                || self
+                    .observed_revision
+                    .zip(graph)
+                    .is_some_and(|(v, g)| v != g.tree_version))
+        {
             return changed;
         }
         let revision = match evidence {
@@ -1408,6 +1514,12 @@ impl GuideSync {
             }
             self.observed_revision = Some(revision);
         }
+        // An empty view may still have identified a different game layout.
+        if evidence.is_some_and(|e| {
+            e.states.is_empty() && (opening != self.tree_opening || e.links.is_empty())
+        }) {
+            return changed;
+        }
         let observations = evidence
             .into_iter()
             .flat_map(|e| e.states.iter().copied())
@@ -1418,7 +1530,11 @@ impl GuideSync {
                     .filter(|_| evidence.is_none())
                     .map(|n| (n.id, n.allocation)),
             );
-        if opening != self.tree_opening {
+        if opening != self.tree_opening && self.player_seed.is_some() {
+            self.tree_opening = opening;
+            self.pending.allocations.clear();
+            self.pending.links.clear();
+        } else if opening != self.tree_opening {
             self.pending = PendingGuideChanges::default();
             // Avoid writing the whole route between the opening and its first
             // registered image. Carry spent points over only when the new
@@ -1451,7 +1567,11 @@ impl GuideSync {
             }
             self.tree_opening = opening;
         }
-        if self.pending.captured_at == Some(frame.captured_at) {
+        if self
+            .pending
+            .captured_at
+            .is_some_and(|at| at >= frame.captured_at)
+        {
             return changed;
         }
         // Guide highlights and hover effects can briefly change the sampled
@@ -1460,8 +1580,23 @@ impl GuideSync {
         let previous = std::mem::take(&mut self.pending);
         self.pending.captured_at = Some(frame.captured_at);
         for (id, allocation) in observations {
+            // The overlay follows a clear spend or refund immediately, even
+            // when the tree closes before the file's confirmation capture.
+            if allocation == Allocation::Unknown {
+                continue;
+            }
+            if let Some(player) = self.player_spent.as_mut().filter(|p| {
+                p.contains(&id) != (allocation == Allocation::Allocated)
+                    && graph.is_some_and(|g| g.main_tree_slot(id) == Some(id))
+            }) {
+                if allocation == Allocation::Allocated {
+                    Arc::make_mut(player).insert(id);
+                } else {
+                    Arc::make_mut(player).remove(&id);
+                }
+            }
             let known = self.allocations.get(&id);
-            if allocation == Allocation::Unknown || known == Some(&allocation) {
+            if known == Some(&allocation) {
                 continue;
             }
             if known.is_some() && previous.allocations.get(&id) != Some(&allocation) {
@@ -1516,9 +1651,11 @@ impl GuideSync {
             return Ok(());
         }
         if let Some(filtered) = guide.filter(|_| {
-            self.allocations
-                .values()
-                .any(|state| *state == Allocation::Allocated)
+            !self.tracking_only
+                && self
+                    .allocations
+                    .values()
+                    .any(|state| *state == Allocation::Allocated)
         }) {
             filtered.record_filter(file)?;
         } else if file.is_file() {
@@ -1540,12 +1677,18 @@ impl GuideSync {
         };
         let now = Instant::now();
         self.next_file_check = now + Duration::from_secs(3);
+        let unfiltered = BTreeMap::new();
+        let allocations = if self.tracking_only {
+            &unfiltered
+        } else {
+            &self.allocations
+        };
         let mut wanted = selection.zip(graph).and_then(|(s, g)| {
             build::NativeGuide::on_game_layout(
                 s,
                 g,
                 self.game_layout.as_deref(),
-                &self.allocations,
+                allocations,
                 &self.lit_guide_links,
             )
             .ok()
@@ -2565,7 +2708,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                         }
                     }
                 }
-                planning.set_native_guide(guide_sync.current, snapshot.as_ref());
+                planning.set_guide_state(&guide_sync, snapshot.as_ref());
                 planning.set_camera_hidden(releases.as_ref().is_some_and(|r| r.hides_passives(frame)));
                 let commands=planning.tick(snapshot.as_ref(),selection.as_ref(),trees.active.graph.as_deref(),
                     frame,dims,visible&&page_ready&&!options.planner_only,frame_dirty);
@@ -2894,6 +3037,173 @@ mod tests {
         assert!(take_frame(&frames).is_some());
         assert!(started.elapsed() < Duration::from_millis(500));
     }
+    #[test]
+    fn player_passives_reject_old_frames_and_an_incompatible_game_layout() {
+        let graph = TreeGraph::from_json(
+            r#"{"tree":"Default","nodes":{
+            "1":{"id":"one","name":"One","x":0,"y":0},
+            "2":{"id":"two","name":"Two","x":200,"y":0}}}"#,
+        )
+        .unwrap();
+        let mut frame = FrameUpdate::absent(false);
+        frame.target = Some(window_for_game(10, Game::Poe2));
+        frame.tree = true;
+        frame.tree_opening = Some(1);
+        frame.registration = Some(Registration {
+            scale: 1.,
+            tx: 0.,
+            ty: 0.,
+            confidence: 1.,
+        });
+        let start = Instant::now();
+        let mut sync = GuideSync::new();
+        let mut sample = |tick, session, source, revision, states: Vec<(u32, Allocation)>| {
+            frame.captured_at = start + Duration::from_millis(tick);
+            frame.guide_evidence = Some(Arc::new(GuideEvidence {
+                revision,
+                alternate_layout: None,
+                states,
+                links: vec![],
+            }));
+            let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+                "mode":"game","tree":true,"planner_ptr":false,
+                "player_passives":{"session":session,"tree_version":source,"nodes":[1]}
+            }))
+            .unwrap();
+            sync.reconcile(
+                None,
+                None,
+                Some(&graph),
+                Some(&frame),
+                Some(&snapshot),
+                false,
+            );
+            sync.player_spent
+                .as_deref()
+                .map(|s| s.iter().copied().collect::<Vec<_>>())
+        };
+        use Allocation::Allocated;
+        assert_eq!(
+            sample(1, 1, 5, Some(5), vec![(2, Allocated)]),
+            Some(vec![1, 2])
+        );
+        assert_eq!(
+            sample(1, 2, 5, Some(5), vec![(2, Allocated)]),
+            Some(vec![1])
+        );
+        assert_eq!(sample(2, 2, 5, Some(100), vec![]), None);
+        assert_eq!(
+            sample(3, 2, 5, None, vec![]),
+            None,
+            "an ambiguous camera cannot clear a layout mismatch"
+        );
+        assert_eq!(sample(4, 2, 5, Some(5), vec![]), Some(vec![1]));
+        assert_eq!(sample(5, 2, 100, Some(5), vec![]), None);
+    }
+
+    #[test]
+    fn player_passives_filter_offscreen_points_and_keep_visual_edits_over_reopen() {
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let graph = TreeGraph::from_json(
+            r#"{"tree":"Default","nodes":{
+            "1":{"id":"lightning19","name":"Lightning","x":0,"y":0},
+            "2":{"id":"dexterity2","name":"Dexterity","x":8,"y":7},
+            "3":{"id":"life3","name":"Life","x":20,"y":10}}}"#,
+        )
+        .unwrap();
+        let plan: BuildSelection = serde_json::from_value(json!({
+            "id":"plan","name":"Current","tree_version":5,"nodes":[1,2,3]
+        }))
+        .unwrap();
+        let mut sync = GuideSync::new();
+        let mut frame = FrameUpdate::absent(false);
+        frame.target = Some(window_for_game(40, Game::Poe2));
+        frame.registration = Some(Registration {
+            scale: 1.,
+            tx: 0.,
+            ty: 0.,
+            confidence: 1.,
+        });
+        let start = Instant::now();
+        let mut sample =
+            |tick, opening, session, nodes: Vec<u32>, states: Vec<(u32, Allocation)>, enabled| {
+                frame.tree_opening = opening;
+                frame.tree = opening.is_some();
+                frame.captured_at = start + Duration::from_millis(tick);
+                frame.guide_evidence = Some(Arc::new(GuideEvidence {
+                    revision: Some(graph.tree_version),
+                    alternate_layout: None,
+                    states,
+                    links: vec![],
+                }));
+                let snapshot: Snapshot = serde_json::from_value(json!({
+                    "mode":"game","tree":true,"planner_ptr":false,"omit_allocated_passives":enabled,
+                    "player_passives":{"session":session,"tree_version":5,"nodes":nodes}
+                }))
+                .unwrap();
+                sync.reconcile(
+                    Some(temp.path()),
+                    Some(&plan),
+                    Some(&graph),
+                    Some(&frame),
+                    Some(&snapshot),
+                    true,
+                );
+                let doc: Value =
+                    serde_json::from_slice(&fs::read(temp.path().join("OverExile.build")).unwrap())
+                        .unwrap();
+                doc["passives"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p["id"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            };
+        use Allocation::{Allocated, Unallocated, Unknown};
+        assert_eq!(
+            sample(1, Some(1), 1, vec![1], vec![(3, Unknown)], true),
+            ["dexterity2", "life3"]
+        );
+        assert_eq!(
+            sample(2, Some(1), 1, vec![1], vec![(2, Allocated)], true),
+            ["life3"]
+        );
+        sample(3, None, 1, vec![1], vec![], true);
+        assert_eq!(
+            sample(40000, Some(2), 1, vec![1], vec![(3, Unallocated)], true),
+            ["life3"]
+        );
+        // A refund needs two different captures before rewriting the native file.
+        for tick in [40001, 40001] {
+            assert_eq!(
+                sample(tick, Some(2), 1, vec![1], vec![(1, Unallocated)], true),
+                ["life3"]
+            );
+        }
+        assert_eq!(
+            sample(40002, Some(2), 1, vec![1], vec![(1, Unallocated)], true),
+            ["lightning19", "life3"]
+        );
+        // The API learned about a third point but still predates the other changes.
+        assert_eq!(
+            sample(40003, Some(3), 1, vec![1, 3], vec![], true),
+            ["lightning19"]
+        );
+        assert_eq!(
+            sample(40004, Some(3), 1, vec![1, 3], vec![], false),
+            ["lightning19", "dexterity2", "life3"]
+        );
+        assert_eq!(
+            sample(40005, Some(3), 1, vec![1, 3], vec![], true),
+            ["lightning19"]
+        );
+        assert_eq!(
+            sample(40006, Some(3), 2, vec![3], vec![], true),
+            ["lightning19", "dexterity2"]
+        );
+    }
+
     #[test]
     fn native_guide_ignores_transient_readings_and_cached_replays_until_a_change_is_confirmed() {
         use Allocation::{Allocated, Unallocated, Unknown};

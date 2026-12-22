@@ -373,26 +373,43 @@ struct PlannerBuild {
 }
 
 impl PlannerBuild {
+    fn observe_opening(&mut self, frame: &FrameUpdate) {
+        let opening = frame
+            .tree_opening
+            .map(|id| (frame.target.as_ref().map_or(0, |t| t.id), id));
+        if self.passive_opening != opening {
+            // The browser drops its visible target on each opening, even
+            // when a quick reopen leaves the planner revision unchanged.
+            self.passive_opening = opening;
+            self.spent.clear();
+            self.last_candidates = None;
+            self.last_route = None;
+        }
+    }
+
     fn route_steps(
         &mut self,
         snapshot: &Snapshot,
         graph: &TreeGraph,
         frame: &FrameUpdate,
+        player: Option<&BTreeSet<u32>>,
         commands: &mut Vec<HostCommand>,
     ) -> &[u32] {
         let Some(plan) = &self.passives else {
             return &[];
         };
-        // The projection cache expires off-screen coordinates during long
-        // pans. Keep only spent IDs for this opening, never old positions.
-        let opening = frame
-            .tree_opening
-            .map(|id| (frame.target.as_ref().map_or(0, |t| t.id), id));
-        if opening.is_none() || self.passive_opening != opening {
+        // Without a verified player, visual evidence is scoped to one
+        // opening. A linked character survives both reopening and guide edits.
+        if player.is_some() || self.passive_opening.is_none() {
             self.spent.clear();
-            self.passive_opening = opening;
         }
-        let observations = frame.known_endpoints.iter().chain(&frame.nodes);
+        // The host has already reconciled linked observations against the
+        // current roster and rejects old captures and clipped endpoints.
+        let observations = frame
+            .known_endpoints
+            .iter()
+            .chain(&frame.nodes)
+            .filter(|_| player.is_none());
         for node in observations
             .clone()
             .filter(|n| graph.main_tree_slot(n.id) == Some(n.id))
@@ -410,8 +427,8 @@ impl PlannerBuild {
         // Remember all observations across switches, but avoid restarting a
         // guide-only calculation when an unrelated spent node comes into view.
         let off_build = snapshot.passive_off_build;
-        let spent: BTreeSet<_> = self
-            .spent
+        let actual = player.unwrap_or(&self.spent);
+        let spent: BTreeSet<_> = actual
             .iter()
             .copied()
             .filter(|&id| off_build || plan.contains(id))
@@ -432,19 +449,20 @@ impl PlannerBuild {
             self.last_route = None;
             return &[];
         };
-        let allocations = self
-            .spent
-            .iter()
-            .map(|&id| (id, Allocation::Allocated))
-            .chain(
-                observations
-                    .filter(|n| n.allocation == Allocation::Unallocated)
-                    .map(|n| (n.id, n.allocation)),
-            );
-        let route = match &self.nearby {
+        let allocations = actual.iter().map(|&id| (id, Allocation::Allocated)).chain(
+            observations
+                .filter(|n| n.allocation == Allocation::Unallocated)
+                .map(|n| (n.id, n.allocation)),
+        );
+        let mut route = match &self.nearby {
             Some(choices) => choices.route(target, allocations),
             None => plan.route(target, allocations),
         };
+        if let (Some(route), Some(_)) = (&mut route, player) {
+            // Unlike a partial scan the character export also identifies
+            // unspent nodes outside this viewport.
+            route.estimated = false;
+        }
         let result = (target, route);
         if self.last_route.as_ref() != Some(&result) {
             commands.push(HostCommand::Script(format!(
@@ -513,6 +531,7 @@ pub(super) struct PlanningState {
     rendered_colors: overlay::HighlightColors,
     search: SearchMatches,
     planner_build: Option<PlannerBuild>,
+    player_spent: Option<Arc<BTreeSet<u32>>>,
     passive_targets_visible: bool,
     ascendancy_guide_payload: Value,
     observed_wheel: Option<(Instant, u64)>,
@@ -555,6 +574,7 @@ impl PlanningState {
             rendered_colors: overlay::HighlightColors::default(),
             search: SearchMatches::default(),
             planner_build: None,
+            player_spent: None,
             passive_targets_visible: false,
             ascendancy_guide_payload: Value::Null,
             observed_wheel: None,
@@ -1242,10 +1262,21 @@ impl PlanningState {
             }
         }
     }
-    pub(super) fn set_native_guide(&mut self, current: bool, snapshot: Option<&Snapshot>) {
-        let native_only = current && !snapshot.is_some_and(|s| s.highlight_poe2_planned_path);
-        if self.native_path_only != native_only {
+    pub(super) fn set_guide_state(&mut self, guide: &GuideSync, snapshot: Option<&Snapshot>) {
+        let native_only = guide.current && !snapshot.is_some_and(|s| s.highlight_poe2_planned_path);
+        let player = guide.player_spent.as_ref().filter(|_| {
+            snapshot.is_some_and(|s| {
+                s.player_passives.is_some() && s.player_passives == guide.player_seed
+            })
+        });
+        let same_player = match (self.player_spent.as_ref(), player) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if self.native_path_only != native_only || !same_player {
             self.native_path_only = native_only;
+            self.player_spent = player.cloned();
             self.rendered_signature = None;
             // Repaint the last authorized game frame without invalidating Node Power's site bitmap.
             self.rendered_release = None;
@@ -1313,7 +1344,7 @@ impl PlanningState {
         if self.camera_hidden {
             return commands;
         }
-        let wheel_snapshot = snapshot.filter(|s| {
+        let game_tree = snapshot.filter(|s| {
             ready
                 && s.mode == Mode::Game
                 && s.tree
@@ -1322,7 +1353,23 @@ impl PlanningState {
                 && !frame.locked
                 && !frame.pan_edge
         });
-        let observed = wheel_snapshot
+        if let (Some(s), Some(graph), Some(state)) = (
+            game_tree.filter(|_| self.passive_targets_visible),
+            graph,
+            self.planner_build.as_mut(),
+        ) {
+            state.observe_opening(frame);
+            // Confirm linked routes on the first image so the card can reuse
+            // its scores. Rings still require the registered frame below.
+            if let Some(spent) = self.player_spent.as_deref().filter(|_| {
+                state.passive_opening.is_some()
+                    && state.last_candidates.is_none()
+                    && frame.registration.is_none()
+            }) {
+                state.route_steps(s, graph, frame, Some(spent), &mut commands);
+            }
+        }
+        let observed = game_tree
             .zip(graph)
             .zip(frame.ascendancy.as_deref())
             .and_then(|((s, g), obs)| {
@@ -1739,7 +1786,7 @@ impl PlanningState {
                     self.passive_targets_visible && s.mode == Mode::Game && s.camera_sync.is_none()
                 })
                 .map_or(&[][..], |state| {
-                    state.route_steps(s, graph, frame, &mut commands)
+                    state.route_steps(s, graph, frame, self.player_spent.as_deref(), &mut commands)
                 });
             let projection = make_projection(
                 frame,
@@ -1751,6 +1798,7 @@ impl PlanningState {
                 &self.search.ids,
                 steps,
                 self.native_path_only,
+                self.player_spent.as_deref(),
             );
             self.projection_published = !projection.is_null();
             commands.push(HostCommand::Projection {
@@ -2058,6 +2106,7 @@ fn make_difference_projection(
     reg: &Registration,
     clip_regions: &[Rect],
     draw_missing: bool,
+    player: Option<&BTreeSet<u32>>,
 ) -> Value {
     if frame.size.0 == 0 || frame.size.1 == 0 {
         return Value::Null;
@@ -2101,7 +2150,18 @@ fn make_difference_projection(
             y,
             r,
             planned: planned.contains(&visible.id),
-            allocation: visible.allocation,
+            // Fill only an ambiguous reading at a currently projected node.
+            // Never synthesize screen positions or active connections.
+            allocation: match (visible.allocation, player) {
+                (Allocation::Unknown, Some(spent)) => {
+                    if spent.contains(&visible.id) {
+                        Allocation::Allocated
+                    } else {
+                        Allocation::Unallocated
+                    }
+                }
+                (state, _) => state,
+            },
         };
         let key = ((x * 2.).round() as i64, (y * 2.).round() as i64);
         unique
@@ -2510,6 +2570,7 @@ fn make_projection(
     search: &HashSet<u32>,
     steps: &[u32],
     native_path_only: bool,
+    player: Option<&BTreeSet<u32>>,
 ) -> Value {
     if !frame.surface.can_project() {
         return Value::Null;
@@ -2537,6 +2598,7 @@ fn make_projection(
                 reg,
                 &clip_regions,
                 draw_missing,
+                player,
             )
         } else {
             json!({"matrix":[1.,0.,0.,1.,0.,0.],
@@ -2711,6 +2773,7 @@ mod tests {
             &search.ids,
             &[],
             false,
+            None,
         )
     }
 
@@ -2786,6 +2849,7 @@ mod tests {
                     &HashSet::new(),
                     &[],
                     native_only,
+                    None,
                 )
             };
         let count = |p: &Value, kind: &str| {
@@ -3627,6 +3691,7 @@ mod tests {
                 &state.ids,
                 &[],
                 false,
+                None,
             ))
         };
         snapshot.search_query = Some("Distinct Arcane Damage".into());
@@ -3987,6 +4052,155 @@ mod tests {
     }
 
     #[test]
+    fn reopening_confirms_linked_candidates_before_camera_registration() {
+        let (mut graph, mut frame, mut selection, snapshot) = search_fixture();
+        graph.nodes.get_mut(&4).unwrap().neighbors = vec![2];
+        selection.nodes.push(4);
+        frame.tree_opening = Some(2);
+        frame.nodes.clear();
+        frame.registration = None;
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let render = |state: &mut PlanningState, frame: &FrameUpdate| {
+            let commands = state.tick(
+                Some(&snapshot),
+                Some(&selection),
+                Some(&graph),
+                frame,
+                (1200., 800.),
+                true,
+                true,
+            );
+            assert!(!commands.iter().any(|cmd| matches!(cmd,
+                HostCommand::Projection { projection, .. } if !projection.is_null()
+            )));
+            commands.into_iter().find_map(|cmd| match cmd {
+                HostCommand::Script(js) if js.contains("setPassiveCandidates") => Some(js),
+                _ => None,
+            })
+        };
+        assert!(
+            render(&mut state, &frame).is_none(),
+            "wait for visual evidence"
+        );
+        state.player_spent = Some(Arc::new(BTreeSet::from([1, 2])));
+        let candidates = render(&mut state, &frame).unwrap();
+        assert!(candidates.contains(r#""path":[4]"#));
+        assert!(
+            render(&mut state, &frame).is_none(),
+            "send the same routes once"
+        );
+        // The capture mailbox may skip the intervening closed frame.
+        frame.tree_opening = Some(3);
+        assert_eq!(render(&mut state, &frame), Some(candidates));
+    }
+
+    #[test]
+    fn player_passives_resume_the_route_after_close_without_reusing_screen_positions() {
+        let (mut graph, mut frame, mut selection, mut snapshot) = search_fixture();
+        graph.nodes.get_mut(&4).unwrap().neighbors = vec![2];
+        selection.nodes.push(4);
+        frame.target = Some(GameTarget {
+            game: Game::Poe2,
+            id: 1,
+            focused: true,
+            viewport: Viewport {
+                x: 0,
+                y: 0,
+                width: 1200,
+                height: 800,
+            },
+        });
+        frame.nodes.retain(|n| n.id == 4);
+        frame.nodes[0].allocation = Allocation::Unallocated;
+        snapshot.next_passive_target = Some(4);
+        snapshot.planner_ptr = Some(false);
+        snapshot.player_passives = Some(overlay::PlayerPassives {
+            session: 1,
+            tree_version: 5,
+            nodes: vec![1, 2],
+        });
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let mut sync = GuideSync::new();
+        let start = Instant::now();
+        let mut render =
+            |frame: &mut FrameUpdate, snapshot: &Snapshot, tick, opening: Option<u64>| {
+                frame.tree = opening.is_some();
+                frame.tree_opening = opening;
+                frame.captured_at = start + Duration::from_secs(tick);
+                sync.reconcile(
+                    None,
+                    Some(&selection),
+                    Some(&graph),
+                    Some(frame),
+                    Some(snapshot),
+                    true,
+                );
+                state.set_guide_state(&sync, Some(snapshot));
+                let commands = state.tick(
+                    Some(snapshot),
+                    Some(&selection),
+                    Some(&graph),
+                    frame,
+                    (1200., 800.),
+                    frame.tree,
+                    true,
+                );
+                commands
+                    .into_iter()
+                    .find_map(|cmd| match cmd {
+                        HostCommand::Projection { projection, .. } => {
+                            projection["nodes"].as_array().cloned()
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            };
+        let step = |marks: &[Value]| {
+            marks
+                .iter()
+                .find(|n| n["kind"] == "next")
+                .and_then(|n| n["step"].as_u64())
+        };
+        let marks = render(&mut frame, &snapshot, 0, Some(1));
+        assert_eq!(
+            step(&marks),
+            Some(1),
+            "offscreen points from the character already count"
+        );
+        assert!(
+            marks.iter().all(|n| n["x"] == 700.),
+            "no remembered coordinates"
+        );
+        assert!(render(&mut frame, &snapshot, 1, None).is_empty());
+        frame.nodes[0].x = 620.;
+        let marks = render(&mut frame, &snapshot, 35, Some(2));
+        assert_eq!(step(&marks), Some(1));
+        assert!(marks.iter().all(|n| n["x"] == 620.));
+        // A purchase persists even after the player closes the tree and
+        // the next view cannot read this node's color.
+        frame.nodes[0].allocation = Allocation::Allocated;
+        assert_eq!(step(&render(&mut frame, &snapshot, 36, Some(2))), None);
+        render(&mut frame, &snapshot, 37, None);
+        frame.nodes[0].allocation = Allocation::Unknown;
+        snapshot.show_allocated = true;
+        snapshot.revision = Some(2);
+        let marks = render(&mut frame, &snapshot, 75, Some(3));
+        assert_eq!(step(&marks), None);
+        assert!(marks.iter().any(|n| n["kind"] == "completed"));
+        // A single clearly visible refund also updates the suggestions
+        // immediately, independently of the file's two-capture rule.
+        frame.nodes[0].allocation = Allocation::Unallocated;
+        assert_eq!(step(&render(&mut frame, &snapshot, 76, Some(3))), Some(1));
+        render(&mut frame, &snapshot, 77, None);
+        frame.nodes[0].allocation = Allocation::Unknown;
+        assert_eq!(step(&render(&mut frame, &snapshot, 95, Some(4))), Some(1));
+        snapshot.player_passives.as_mut().unwrap().session = 2;
+        snapshot.player_passives.as_mut().unwrap().nodes = vec![1];
+        snapshot.revision = Some(3);
+        assert_eq!(step(&render(&mut frame, &snapshot, 96, Some(4))), Some(2));
+    }
+
+    #[test]
     fn next_passives_advance_and_stay_independent_of_search_and_the_native_guide() {
         let (mut graph, mut frame, mut selection, mut snapshot) = search_fixture();
         graph.nodes.get_mut(&4).unwrap().neighbors = vec![2];
@@ -3995,7 +4209,13 @@ mod tests {
         snapshot.next_passive_target = Some(4);
         snapshot.search_query = Some("Life".into());
         let mut state = PlanningState::new(Arc::new(vec![]));
-        state.set_native_guide(true, Some(&snapshot));
+        state.set_guide_state(
+            &GuideSync {
+                current: true,
+                ..GuideSync::new()
+            },
+            Some(&snapshot),
+        );
         let render = |state: &mut PlanningState, frame: &FrameUpdate, snapshot: &Snapshot| {
             let commands = state.tick(
                 Some(snapshot),
@@ -4084,7 +4304,13 @@ mod tests {
         state.revision = snapshot.revision;
         state.map = Some(captured_power_map(&frame));
         let render = |state: &mut PlanningState, snapshot: &Snapshot, native: bool| {
-            state.set_native_guide(native, Some(snapshot));
+            state.set_guide_state(
+                &GuideSync {
+                    current: native,
+                    ..GuideSync::new()
+                },
+                Some(snapshot),
+            );
             state
                 .tick(
                     Some(snapshot),
@@ -4970,6 +5196,7 @@ mod tests {
             wheel_choice: None,
             next_passive_target: None,
             guidance_open: false,
+            player_passives: None,
             passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
@@ -5111,6 +5338,7 @@ mod tests {
             wheel_choice: None,
             next_passive_target: None,
             guidance_open: false,
+            player_passives: None,
             passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,
@@ -5172,6 +5400,7 @@ mod tests {
             &HashSet::new(),
             &[],
             true,
+            None,
         );
         let incorrect_paths: Vec<_> = paths
             .iter()
@@ -5549,6 +5778,7 @@ mod tests {
             wheel_choice: None,
             next_passive_target: None,
             guidance_open: false,
+            player_passives: None,
             passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,

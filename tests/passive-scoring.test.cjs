@@ -147,8 +147,56 @@ test('caches identical calculations, changes priority without a new sweep and dr
   model.pending=true;
   assert.equal(read(),null);
   model.pending=false;
+  assert.equal(read().id,9);
+  model.rev=model.replyRev=3;
   read();await wait();
   scorer.reset();assert.equal(runs[2].signal.aborted,true);
+});
+test('a completed comparison survives closing only for the same guide, player and routes',async()=>{
+  const {win,model,api}=fixture();
+  let calls=0,ready;
+  const scorer=create(win,api,()=>ready(),async()=>{calls++;return results},0);
+  let plan='guide A',player=1,routes=options;
+  const read=()=>scorer.read(model,build,routes,'both',plan,player);
+  async function compare() {
+    const done=new Promise(resolve=>ready=resolve);
+    assert.equal(read().pending,true);
+    await done;
+    assert.equal(read().id,9);
+    scorer.suspend();
+  }
+  await compare();
+  assert.equal(read().id,9);
+  assert.equal(calls,1);
+  plan='guide B';await compare();
+  player=2;await compare();
+  model.docEpoch++;await compare();
+  model.token='another';await compare();
+  routes=structuredClone(options);
+  routes.unspent=routes.unspent.filter(id=>id!==8);
+  routes.routes[1].path=[9];
+  await compare();
+  assert.equal(calls,6);
+});
+test('a suspended calculation cannot restore a late result or keep a calculator failure',async()=>{
+  const {win,model,api}=fixture();
+  const runs=[];
+  const scorer=create(win,api,()=>{},(w,a,b,c,signal)=>new Promise((resolve,reject)=>runs.push({resolve,reject,signal})),0);
+  const read=()=>scorer.read(model,build,options,'both');
+  const wait=()=>new Promise(r=>setTimeout(r,10));
+  read();await wait();
+  scorer.suspend();
+  assert.equal(runs[0].signal.aborted,true);
+  runs[0].resolve(results);
+  await wait();
+  assert.equal(read().pending,true);
+  await wait();
+  runs[1].reject(Error('offline'));
+  await wait();
+  assert.equal(read().nearest,true);
+  scorer.suspend();
+  assert.equal(read().pending,true);
+  scorer.reset();
 });
 test('no calculator or no improvement falls back to a reachable target without claiming DPS',async()=>{
   const {win,model,api}=fixture();

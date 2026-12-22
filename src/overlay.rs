@@ -185,6 +185,16 @@ pub struct WheelChoice {
     pub name: String,
 }
 
+/// The live PoE2 roster's last-played tree. Session changes retire visual
+/// corrections without transmitting a player name or a stable account ID.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerPassives {
+    pub session: u64,
+    pub tree_version: u32,
+    pub nodes: Vec<u32>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Snapshot {
     #[serde(default = "crate::build::legacy_planner_game")]
@@ -232,6 +242,8 @@ pub struct Snapshot {
     /// Request the guide's next-point choices for the PoE2 Guidance tab.
     #[serde(default)]
     pub guidance_open: bool,
+    #[serde(default)]
+    pub player_passives: Option<PlayerPassives>,
     /// Allow suggestions outside the guide only when explicitly selected.
     #[serde(default)]
     pub passive_off_build: bool,
@@ -450,6 +462,17 @@ fn decode_message(body: &str) -> Option<Message> {
         }
     }
     if let Message::Snapshot(s) = &message {
+        if s.player_passives.as_ref().is_some_and(|p| {
+            s.planner_game != crate::game::Game::Poe2
+                || s.planner_ptr != Some(false)
+                || !(1..=9_007_199_254_740_991).contains(&p.session)
+                || p.tree_version == 0
+                || p.nodes.len() > 512
+                || p.nodes.first() == Some(&0)
+                || p.nodes.windows(2).any(|w| w[0] >= w[1])
+        }) {
+            return None;
+        }
         if s.wheel_choice
             .as_ref()
             .is_some_and(|c| c.session.len() > 96 || c.name.len() > 160)
@@ -889,6 +912,33 @@ mod tests {
     }
 
     #[test]
+    fn player_passives_require_a_bounded_live_poe2_tree() {
+        let snapshot = serde_json::json!({
+            "type":"snapshot","tree":true,"mode":"game","planner_game":"poe2","planner_ptr":false,
+            "player_passives":{"session":1,"tree_version":100,"nodes":[11,19]}
+        });
+        assert!(parse_message(SITE, &snapshot.to_string()).is_some());
+        for nodes in [vec![0], vec![7, 7], vec![4, 2], (1..=513).collect()] {
+            let mut invalid = snapshot.clone();
+            invalid["player_passives"]["nodes"] = serde_json::json!(nodes);
+            assert!(parse_message(SITE, &invalid.to_string()).is_none());
+        }
+        for key in ["tree_version", "session"] {
+            let mut invalid = snapshot.clone();
+            invalid["player_passives"][key] = serde_json::json!(0);
+            assert!(parse_message(SITE, &invalid.to_string()).is_none());
+        }
+        for (key, value) in [
+            ("planner_game", serde_json::json!("poe1")),
+            ("planner_ptr", serde_json::json!(true)),
+        ] {
+            let mut invalid = snapshot.clone();
+            invalid[key] = value;
+            assert!(parse_message(SITE, &invalid.to_string()).is_none());
+        }
+    }
+
+    #[test]
     fn camera_sync_requests_are_bounded_and_require_a_transparent_tree() {
         let valid =
             r#"{"type":"snapshot","mode":"game","tree":true,"revision":10,"camera_sync":20}"#;
@@ -1024,6 +1074,7 @@ mod tests {
             wheel_choice: None,
             next_passive_target: None,
             guidance_open: false,
+            player_passives: None,
             passive_off_build: false,
             highlight_poe2_planned_path: false,
             omit_allocated_passives: false,

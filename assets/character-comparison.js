@@ -55,6 +55,9 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   let fetchJob = null, compareJob = null, requestedSkill = '', profile = null, metrics = null;
   let linkChanged = false;
   let roster = null, choice = null;
+  // The host needs to notice a different character, never the account,
+  // character ID, name or the persistent library fingerprint.
+  let playerSession=win.Date.now();
   let section, toggle, picker, interval, refreshButton, link, status, message = '';
   const elements = new Set(), comparisonCache = new Map(), toggleIcons = new WeakMap();
   let calculator, presentation, loadingPresentation, lastRows, rowsById, rowsByStat;
@@ -95,6 +98,8 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     elements.clear();
   }
   function useProfile(value) {
+    if (value && (profile?.identity!==value.identity || profile?.accountKey!==value.accountKey ||
+        profile?.rosterId!==value.rosterId)) playerSession++;
     if (profile?.identity === value?.identity && profile?.code === value?.code && profile?.base?.weapon===value?.base?.weapon) {profile=value;return;}
     dropComparison(); profile=value;
   }
@@ -146,6 +151,15 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
         profile.accountKey!==JSON.stringify([roster.active.account,roster.active.name])) return null;
     return profile.summary?.ascendancy || null;
   }
+  function playerPassives() {
+    const who=roster?.active, tree=profile?.passives;
+    if (!active() || message || !tree || !who || profile.accountKey!==JSON.stringify([who.account,who.name]) ||
+        (who.id && profile.rosterId!==who.id) || !Number.isInteger(tree.tree_version) ||
+        tree.tree_version<=0 || tree.tree_version>0xffffffff || !Array.isArray(tree.nodes) ||
+        tree.nodes.length>512 || !tree.nodes.every((n,i)=>Number.isInteger(n) && n>0 && n<=0xffffffff &&
+          (i===0 || n>tree.nodes[i-1]))) return null;
+    return {session:playerSession,tree_version:tree.tree_version,nodes:tree.nodes};
+  }
   function guidanceState() {
     // The roster may have changed even when the previous profile is still
     // cached for the stats sidebar. Never label those gems as current.
@@ -193,7 +207,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
       const cached=last;
       if (cached?.accountKey === accountKey && (!who.id || cached.rosterId === who.id) && cached.base && cached.code && Array.isArray(cached.effects)) {
         useProfile(cached);
-        if (!manual && win.Date.now() < cached.fetched + minutes*60000) {
+        if (!manual && Object.hasOwn(cached,'passives') && win.Date.now() < cached.fetched + minutes*60000) {
           nextAt=cached.fetched+minutes*60000;return;
         }
       } else useProfile(null);
@@ -432,7 +446,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     cancel();linkChanged=true;reconcile();syncSettings();
   });
   win.addEventListener('pagehide',()=>{cancel();calculator?.close();calculator=null;});
-  return {settings,mount,gemState,guidanceState,refreshNow:()=>refresh('manual'),lastPlayedAscendancy,
+  return {settings,mount,gemState,guidanceState,refreshNow:()=>refresh('manual'),lastPlayedAscendancy,playerPassives,
     setPresence(value){present=value===true;mount();}};
 }
 if (typeof module === 'object' && module.exports) module.exports={createCharacterComparison,currentStat,rowStat,headlineStat};
