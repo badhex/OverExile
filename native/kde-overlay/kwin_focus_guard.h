@@ -40,6 +40,7 @@ public slots:
 
 private:
     void startScript();
+    void restoreMissingScript();
     void unavailable(const char *reason);
     bool authenticated(const QString &token) const;
     void unregisterEndpoint();
@@ -47,6 +48,7 @@ private:
 
     FocusPreparation preparation_;
     QTimer timeout_;
+    QTimer leaseWatchdog_;
     quint32 target_ = 0;
     qint64 pointerAt_ = 0;
     QString output_, token_, service_, plugin_, compositorOwner_;
