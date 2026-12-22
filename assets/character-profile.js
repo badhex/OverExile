@@ -196,11 +196,29 @@ const characterProfiles = (() => {
     return {player,minion:numbers(result.minion),...resultSelection(result)};
   }
 
+  // The character importer resolves weapon sets and replacement IDs. Its
+  // view lacks a tree version, so verify it against that same worker’s export.
+  function importedPassives(result,doc) {
+    const spec=doc?.trees?.specs?.[doc.trees.active-1], nodes=spec?.nodes;
+    const version=/^(\d+)_(\d{1,2})$/.exec(spec?.treeVersion);
+    const tree_version=version && Number(version[1])*100+Number(version[2]);
+    const view=result.view?.nodes;
+    if (!result.ok || doc?.game!==2 || !tree_version || tree_version>0xffffffff ||
+        !Array.isArray(nodes) || nodes.length>512 || !Array.isArray(view) || nodes.length!==view.length ||
+        !nodes.every(id=>Number.isInteger(id) && id>0 && id<=0xffffffff)) return null;
+    const ids=new Set(view);
+    if (ids.size!==nodes.length || !nodes.every(id=>ids.delete(id))) return null;
+    return {tree_version,nodes:[...nodes].sort((a,b)=>a-b)};
+  }
+
   async function snapshot(win, calculator, who, c, signal) {
     return calculator.run(signal, async send => {
       const result = await send('importCharacter',{req:{character:{character:c},fresh:true,part:'all'}});
       const {xml} = await send('exportXml');
       const code = await pack(win,xml);
+      let passives=null;
+      try {passives=importedPassives(result,await send('exportDoc'));}
+      catch {signal.throwIfAborted();} // Preserve stats and gems if the tree format changes.
       const groups=new Map((result.view?.groups || []).filter(g=>g.enabled).map(g=>[g.index,g]));
       const effects = (result.view?.active_effects || []).filter(e => e.enabled && text(e.granted_effect) && groups.has(e.group)).map(e => {
         const group=groups.get(e.group);
@@ -213,7 +231,7 @@ const characterProfiles = (() => {
       const reader=typeof missingGems!=='undefined' ? missingGems :
         (typeof module==='object' && module.exports ? require('./missing-gems.js') : null);
       const gems=reader?.character(c.skills,result.view?.groups) ?? null;
-      return {name:who.name, code, effects, base:resultStats(result), summary, gems,
+      return {name:who.name, code, effects, base:resultStats(result), summary, gems, passives,
         fetched:win.Date.now(), whoKey:JSON.stringify([who.account, who.id || c.id || who.name])};
     });
   }

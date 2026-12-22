@@ -156,9 +156,11 @@ test('the saved character worker imports all parts, exports XML, and is always t
     postMessage(msg){
       calls.push(msg);
       const result=msg.op==='importCharacter'?{ok:true,outputs:{CombinedDPS:33},view:{
-        class:'Monk',ascend:'Acolyte of Chayula',groups:[{enabled:true,index:1}],
+        class:'Monk',ascend:'Acolyte of Chayula',nodes:[52,12],groups:[{enabled:true,index:1}],
         active_effects:[{enabled:true,group:1,index:1,granted_effect:'Spark'}]},
-        main_skill:{name:'Spark',group:1,active_index:1}}:{xml:'<PathOfBuilding2><Tree/></PathOfBuilding2>'};
+        main_skill:{name:'Spark',group:1,active_index:1}}:msg.op==='exportDoc'?
+          {game:2,trees:{active:2,specs:[{nodes:[100]},{treeVersion:'1_0',nodes:[12,52]}]}}:
+          {xml:'<PathOfBuilding2><Tree/></PathOfBuilding2>'};
       this.onmessage({data:{id:msg.id,ok:true,result}});
     }
     terminate(){stopped++;}
@@ -168,7 +170,8 @@ test('the saved character worker imports all parts, exports XML, and is always t
   const engine=profiles.engine(win), hero={level:35,skills:[]};
   const profile=await profiles.snapshot(win,engine,{name:'Player',account:'Account'},hero,signal());
   assert.deepEqual(calls,[{id:2,op:'importCharacter',req:{character:{character:hero},fresh:true,part:'all'}},
-    {id:3,op:'exportXml'}]);
+    {id:3,op:'exportXml'},{id:4,op:'exportDoc'}]);
+  assert.deepEqual(profile.passives,{tree_version:100,nodes:[12,52]});
   assert.equal(profile.summary.ascendancy,'Acolyte of Chayula');
   assert.equal(profile.base.skill,'Spark');
   assert.equal(profile.base.player.CombinedDPS,33);
@@ -177,4 +180,23 @@ test('the saved character worker imports all parts, exports XML, and is always t
   await assert.rejects(engine.run(signal(),async()=>{throw Error('contract');}),/contract/);
   assert.equal(stopped,2);
   engine.close();
+});
+
+test('character passive memory rejects mixed snapshots without losing the comparison',async()=>{
+  const api=require('../assets/character-profile.js');
+  const read=async(nodes,treeVersion='0_5',view=[21])=>{
+    const engine={run:(_,task)=>task(async op=>{
+      if(op==='importCharacter')return {ok:true,view:{nodes:view},outputs:{Life:90}};
+      if(op==='exportXml')return {xml:'<PathOfBuilding2><Tree/></PathOfBuilding2>'};
+      if(op==='exportDoc')return {game:2,trees:{active:1,specs:[{treeVersion,nodes}]}};
+    })};
+    const result=await api.snapshot(globalThis,engine,{name:'Fixture',account:'A'},{level:20},signal());
+    assert.equal(result.base.player.Life,90);
+    return result.passives;
+  };
+  assert.deepEqual(await read([21]),{tree_version:5,nodes:[21]});
+  assert.equal(await read([55]),null);
+  assert.equal(await read([21],'bad'),null);
+  for(const nodes of [[0],[21,21],[-1],['12'],[2**32],Array.from({length:513},(_,i)=>i+1)])
+    assert.equal(await read(nodes,'1_0',nodes),null);
 });

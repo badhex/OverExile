@@ -38,6 +38,19 @@ test('public Solved Exile still supports the OverExile calculation bridge',{time
     });
     assert.deepEqual(result,{game:2,sidebar:true,readers:true});
   });
+  await t.test('PoE2 character import and export agree on the allocated tree',async()=>{
+    const tree=await page.evaluate(async()=>{
+      const api=oeContract.characterProfiles,calculator=api.engine(window);
+      const character={name:'Fixture',class:'Ranger',realm:'poe2',level:42,equipment:[],skills:[],jewels:[],
+        passives:{hashes:[56651,38143],mastery_effects:{},specialisations:{},skill_overrides:{},jewel_data:{},quest_stats:[]}};
+      try {
+        return (await api.snapshot(window,calculator,{account:'Test',name:character.name},character,
+          new AbortController().signal)).passives;
+      } finally {calculator.close();}
+    });
+    assert.ok(tree.tree_version>0);
+    assert.ok(tree.nodes.includes(56651) && tree.nodes.includes(38143));
+  });
   await t.test('native edits, node power, skill calculations and independent upgrade previews',async()=>{
     const result=await page.evaluate(async xml=>{
       const {characterProfiles:api,characterTooltip,upgradeGuidance}=oeContract;

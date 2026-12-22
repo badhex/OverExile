@@ -2724,7 +2724,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       clearCameraSync();
     }
     guideContext=context;
-    if (nativeTreeOpening!==opening) clickedTreeButton=null;
+    if (nativeTreeOpening!==opening) {
+      clickedTreeButton=null;
+      if (nativeTreeOpening!==null) suspendPassiveRoute();
+    }
     nativeTreeOpening=opening;
     guideTree=guideLaunchers.length===2 && value.tree===true;
     if (!guideLaunchers.some(p=>p.kind===selectedGuide)) {
@@ -3805,11 +3808,15 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return covered?null:rect;
   }
 
+  function suspendPassiveRoute() {
+    passiveScope.scores?.suspend();
+    passiveCandidates=null;passiveChoice=null;passiveTarget=null;passiveRoute=undefined;
+  }
+
   function resetPassiveGuide() {
+    suspendPassiveRoute();
     guidanceSteps=null;
-    passivePlanKey='';passiveTargets=[];passiveTarget=null;passiveRoute=undefined;
-    for (const scope of passiveScopes) {scope.scores?.reset();scope.options=null;}
-    passivePaused=false;passiveChoice=null;passiveCandidates=null;
+    passivePlanKey='';passiveTargets=[];passivePaused=false;
     passiveCard?.remove();
   }
 
@@ -3836,8 +3843,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       }
     } else if (options.allocated!==undefined||!options.routes.every(route=>targets.delete(route?.id)&&
         Array.isArray(route.path)&&route.path.length>0&&route.path.length<=ids.size&&route.path.every(id=>ids.has(id)))) return false;
-    // Only reuse a completed comparison after native code confirms the same
-    // allocated nodes and routes for the newly selected scope.
+    // Preserve object identity for the scorer only after the host confirms
+    // the same allocations and paths in this opening and scope.
     if (JSON.stringify(options)!==JSON.stringify(passiveScope.options)) passiveScope.options=options;
     if (passiveCandidates!==passiveScope.options) {
       passiveCandidates=passiveScope.options;
@@ -3846,9 +3853,9 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return true;
   }
 
-  function followPassiveGuide(mode,build,model) {
+  function followPassiveGuide(mode,build,model,player) {
     if (passivePaused || !passiveCandidates || !passiveScope.scores || mode!=='game' || cameraSync) return;
-    passiveChoice=passiveScope.scores.read(model,build,passiveCandidates,passivePriority);
+    passiveChoice=passiveScope.scores.read(model,build,passiveCandidates,passivePriority,passivePlanKey,player?.session);
     const target=passiveChoice?.id??null;
     if (target!==passiveTarget) {passiveTarget=target;passiveRoute=undefined;}
   }
@@ -3906,7 +3913,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         event.stopPropagation();
         // Cancel unfinished work. Completed scores are still valid on
         // resume if the guide, calculation and spent points are unchanged.
-        if (passiveChoice?.pending) passiveScope.scores?.reset();
+        passiveScope.scores?.suspend();
         passivePaused=true;passiveChoice=null;passiveTarget=null;passiveRoute=undefined;
         update();
       });
@@ -3917,9 +3924,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       scope.append(doc.createElement('span'),switchTrack(),doc.createElement('span'));
       scope.addEventListener('click',event=>{
         event.stopPropagation();
-        if (passiveChoice?.pending) passiveScope.scores?.reset();
+        suspendPassiveRoute();
         passiveScope=passiveScopes[Number(!passiveScope.off)];
-        passiveCandidates=null;passiveChoice=null;passiveTarget=null;passiveRoute=undefined;
         try {storage()?.setItem(passiveScopePref,String(passiveScope.off));} catch {}
         update();
       });
@@ -3942,6 +3948,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const target=(passiveScope.off?passiveCandidates?.routes:passiveTargets)?.find(n=>n.id===passiveTarget);
     output.replaceChildren();
     if (passivePaused) output.textContent=t('Guidance paused');
+    else if (!passiveCandidates && passiveScope.options) output.textContent=t('Aligning visible tree…');
     else if (!passiveCandidates||passiveChoice?.pending) {
       output.textContent=t('Comparing routes…');
       if (passiveChoice?.done) output.append(' '+passiveChoice.done+' / '+passiveCandidates.routes.length);
@@ -5942,7 +5949,6 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       } else if (mode==='game'&&cameraTree) cameraSync.awaitingTree=false;
     }
 
-    followPassiveGuide(mode,build,model);
     const search_query=mode!=='collapsed'&&layout.tree?ui?.searchQuery||'':'';
     const search_ids=search_query?ui.searchIds:[];
     const planner_dirty=!!ui&&!!doc.querySelector(DESK_HEADER+' [data-testid="desk-save"] .desk-tb-save-dot, '+
@@ -5950,12 +5956,15 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const planner_game=ui?selectedGame:undefined;
     const wheelChoice=sharedWheelChoice();
     const planner_ptr=planner_game==='poe2'?realmPrefix(win.location.pathname,selectedGame)===PTR_PREFIX:undefined;
+    const player=planner_game==='poe2' && !planner_ptr && currentCharacter?.playerPassives();
+    followPassiveGuide(mode,build,model,player);
     const state = {mode, tree: !guide&&mode!=='collapsed'&&layout.tree, interactive:guide?true:mode!=='collapsed'&&layout.interactive,
       ...(guide?{game_panel:guide.kind}:{}), ...(guide?.frame?{guide_frame:guide.frame,guide_colors:guideFrameColors()}:{}),
       ...(guideContext?{guide_context:guideContext}:{}),
       ...(mode==='game'&&passiveTarget!==null?{next_passive_target:passiveTarget}:{}),
       ...(mode==='game'&&passiveScope.off?{passive_off_build:true}:{}),
       ...(guidancePanel?{guidance_open:true}:{}),
+      ...(player?{player_passives:player}:{}),
       ...(passiveButtons && !guide?{guide_buttons:passiveButtons.input}:{}),
       ...(guide?.editing?{guide_editing:true}:{}),
       show_allocated:showAllocated, ...(wheelChoice?{wheel_choice:wheelChoice}:{}), omit_allocated_passives:selectedGame==='poe2' && omitAllocated.enabled, highlight_colors:highlightColors, node_tooltips:nodeTooltips,
