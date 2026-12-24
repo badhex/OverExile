@@ -257,7 +257,7 @@ function createGuideChecks(win, post, notify, remember = () => {}) {
 if (typeof module === 'object' && module.exports)
   module.exports = {createGuideChecks, guideKey, guideNoteUrl, readGuideNotes, writeGuideNotes, matchesGuideBuild, guideSaveConfirmed};
 
-function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash, codeSource, savedBaselineSource, i18n) {
+function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash, codeSource, savedBaselineSource, i18n, parseModel) {
   const doc = win.document;
   const {t}=i18n;
   const test = (id, root = doc) => root.querySelector('[data-testid="' + id + '"]');
@@ -306,7 +306,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
   }
 
   function storedModel(ctx) {
-    try { return JSON.parse(ctx.store?.getItem(ctx.realm + 'model_v1')); } catch (_) { return null; }
+    try { return parseModel(ctx.store?.getItem(ctx.realm + 'model_v1')); } catch (_) { return null; }
   }
 
   function model(ctx) {

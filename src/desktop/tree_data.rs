@@ -97,12 +97,12 @@ pub(super) struct PlannerTrees {
 }
 
 impl PlannerTrees {
-    pub(super) fn open(options: &Options, dir: &Path, game: Game, ptr: bool) -> Self {
+    pub(super) fn open(options: &Options, dir: &Path, game: Game) -> Self {
         let cache = dir.join("tree");
         let (path, revision) = match game {
             Game::Poe1 => (&options.poe1_tree_data, build::POE1_TREE_VERSION),
-            Game::Poe2 if ptr => (&options.tree_data, build::POE2_1_0_TREE_VERSION),
-            Game::Poe2 => (&options.tree_data, build::TREE_VERSION),
+            // Both realms use 1.0. Follow older unconverted builds once selected.
+            Game::Poe2 => (&options.tree_data, build::POE2_1_0_TREE_VERSION),
         };
         let export = TREE_EXPORTS
             .iter()
