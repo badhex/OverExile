@@ -1999,7 +1999,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
         );
         (monitor, releases)
     });
-    let mut trees = PlannerTrees::open(&options, &dir, game, realm.is_ptr());
+    let mut trees = PlannerTrees::open(&options, &dir, game);
     if options.inspect {
         let capture = Capture::new()?;
         println!("Target: {:?}", capture.target()?);

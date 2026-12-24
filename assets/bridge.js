@@ -327,20 +327,53 @@
     return /^\/poe2\/ptr(?:\/|$)/.test(pathname)?PTR_PREFIX:POE2_PREFIX;
   }
 
-  // Read the current storage text on every refresh. Same-tab edits do not fire
-  // a storage event. Only the last bounded value of each record stays decoded.
-  function cachedStoredJson() {
+  // Solved Exile can store a calculation as z1: + base64url(zlib(UTF-8 JSON)).
+  // Bound the expanded text while reading, before parsing it or passing it on.
+  async function decodeCalculation(raw) {
+    try {
+      const binary = atob(raw.slice(3).replace(/-/g, '+').replace(/_/g, '/'));
+      const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+      const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+      const decoder = new TextDecoder('utf-8', {fatal:true});
+      let text = '';
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) return parseStoredJson(text + decoder.decode());
+        text += decoder.decode(value, {stream:true});
+        if (text.length > MAX_STORAGE) {
+          await reader.cancel();
+          return null;
+        }
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Same-tab edits do not fire a storage event. Drop the previous value
+  // immediately and let only the current record trigger a fresh UI check.
+  function cachedStoredJson(calculation = false) {
     let previous = null, parsed = null;
     return raw => {
       const text = typeof raw === 'string' && raw.length <= MAX_STORAGE ? raw : null;
       if (text !== previous) {
         previous = text;
-        parsed = parseStoredJson(text);
+        if (calculation && text?.startsWith('z1:')) {
+          parsed = null;
+          decodeCalculation(text).then(value => {
+            if (previous !== text || !value) return;
+            parsed = value;
+            calculationReady?.();
+          });
+        } else {
+          parsed = parseStoredJson(text);
+        }
       }
       return parsed;
     };
   }
-  const parseModel = cachedStoredJson(), parseDisplay = cachedStoredJson();
+  let calculationReady;
+  const parseModel = cachedStoredJson(true), parseDisplay = cachedStoredJson(true);
   const parseActive = cachedStoredJson(), parseLibrary = cachedStoredJson();
 
   function boundedText(value, limit) {
@@ -1122,10 +1155,11 @@
     refreshReloadButton(); refreshStatus(); schedule();
   });
   const {t,bind}=i18n;
+  calculationReady = schedule;
   const guideGame = () => liveRoute() ? selectedGame : null;
   const guideTracking = typeof createGuideTracking === 'function' ?
     createGuideTracking(win, post, guideGame, realmPrefix, openSettings,
-      value => sourceHash(value) + sourceHash(value,0x050c5d1f), codeSource, savedBaselineSource, i18n) : null;
+      value => sourceHash(value) + sourceHash(value,0x050c5d1f), codeSource, savedBaselineSource, i18n, parseModel) : null;
   const guideImport = typeof createMobalyticsImport === 'function' ? createMobalyticsImport(win, post, guideGame, guideTracking, i18n) : null;
   const currentCharacter = typeof createCharacterComparison === 'function' ?
     createCharacterComparison(win,guideGame,i18n,switchTrack,codeSource,{openDeviceLibrary,deviceBuildCode}) : null;

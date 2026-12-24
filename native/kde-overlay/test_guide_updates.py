@@ -33,19 +33,14 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
     save = '[data-testid="desk-save"]'
 
     def state():
-        return evaluate("""(() => {
+        current = evaluate("""(() => {
           const pre = 'solved_exile_poe2_';
-          const read = key => JSON.parse(sessionStorage.getItem(pre + key));
-          const m = read('model_v1'), a = read('active_build');
-          const meta = m?.meta?.meta;
-          const children = meta?._poe2?.notes?.children || [];
-          const notes = meta?.display?.notes_markdown ?? meta?.display?.notes ??
-            children.filter(row => row.kind === 'Text').at(-1)?.value ?? '';
+          const a = JSON.parse(sessionStorage.getItem(pre+'active_build'));
+          const model = sessionStorage.getItem(pre+'model_v1');
           const sel = q => document.querySelector(q);
           const records = Object.keys(localStorage).filter(k => k.startsWith('overexile:tracked-guide:v1:'));
           const r = a && JSON.parse(localStorage.getItem('overexile:tracked-guide:v1:'+pre+':'+a.scope+':'+a.id));
-          return {id:a?.id, name:a?.name, source:a?.sourceValue, savedSource:m?.savedSource,
-            saved:m?.saved === true, notes,
+          return {id:a?.id, name:a?.name, source:a?.sourceValue, model,
             loadout:sel('[data-testid=build-loadout-name]')?.textContent,
             tone:sel('[data-testid=desk-save]')?.dataset.tone, records:records.length, tracked:r,
             button:sel('[data-overexile-track-guide]')?.textContent,
@@ -55,6 +50,22 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
             sheet:!!sel('[data-testid=observatory]')?.getClientRects().length,
             gate:!!sel('[data-testid=unsaved-gate-cancel]')?.getClientRects().length};
         })()""")
+
+        if not current:
+            return None
+        # Independently check the synthetic save, including Solved Exile's compressed form.
+        raw = current.pop('model') or '{}'
+        if raw.startswith('z1:'):
+            raw = zlib.decompress(base64.urlsafe_b64decode(raw[3:] + '==='))
+        model = json.loads(raw) or {}
+        meta = model.get('meta', {}).get('meta', {})
+        display = meta.get('display', {})
+        children = meta.get('_poe2', {}).get('notes', {}).get('children', [])
+        notes = display.get('notes_markdown', display.get('notes'))
+        if notes is None:
+            notes = next((row['value'] for row in reversed(children) if row.get('kind') == 'Text'), '')
+        current.update(savedSource=model.get('savedSource'), saved=model.get('saved') is True, notes=notes)
+        return current
 
     def expect(label, predicate, timeout=15):
         def matching():

@@ -70,9 +70,9 @@ pub const TREE_EXPORTS: &[TreeExport] = &[
         url: POE1_TREE_EXPORT_URL, sha256: POE1_TREE_EXPORT_SHA256 },
     TreeExport { game: Game::Poe2, revision: TREE_VERSION, filename: "poe2-0.5.5.json",
         url: TREE_EXPORT_URL, sha256: TREE_EXPORT_SHA256 },
-    TreeExport { game: Game::Poe2, revision: POE2_1_0_TREE_VERSION, filename: "poe2-1.0.0.json",
-        url: "https://raw.githubusercontent.com/grindinggear/poe2-skilltree-export/73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18/data.json",
-        sha256: "765bcfa6f95d7361d8f0dbd820a38b32fe0a02ecf616bfbac75eba4b8e0f5966" },
+    TreeExport { game: Game::Poe2, revision: POE2_1_0_TREE_VERSION, filename: "poe2-1.0.1.json",
+        url: "https://raw.githubusercontent.com/grindinggear/poe2-skilltree-export/1a72b08b75823aae3110523a81f164a99511e7e7/data.json",
+        sha256: "568b170cc9eccdefd9a83aef051d8e047eafca1badd6016e0e77e22a839e4e9b" },
 ];
 
 const GUIDE_FILENAME: &str = "OverExile.build";
@@ -3500,13 +3500,14 @@ mod tests {
         let graph = TreeGraph::from_pinned_json(&data).unwrap();
         let mut draft: BuildSelection = serde_json::from_value(json!({
             "id":"overexile-current-draft","name":"Converted draft","tree_version":100,
-            "nodes":[10048]
+            "nodes":[10048, 16395]
         }))
         .unwrap();
         assert_eq!(graph.tree_version, 100);
         assert_eq!(
             native_guide(&draft, &graph).unwrap()["passives"],
-            json!([{"id":"duelist52","weapon_set":0}])
+            // Harmony of Elements joined the tree in 1.0.1, still revision 100.
+            json!([{"id":"duelist52","weapon_set":0},{"id":"elemental38","weapon_set":0}])
         );
         draft.tree_version = 5;
         assert!(!graph.can_project_selection(&draft));

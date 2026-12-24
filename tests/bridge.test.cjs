@@ -1071,6 +1071,60 @@ function telosFixture() {
   return f;
 }
 
+const compressedRecord = value => 'z1:' + require('node:zlib').deflateSync(JSON.stringify(value)).toString('base64url');
+
+async function waitForSelection(read) {
+  const deadline = Date.now() + 1500;
+  let build;
+  while (!(build = read()) && Date.now() < deadline)
+    await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(build, 'the current calculation should yield a verified selection');
+  return build;
+}
+
+test('compressed Solved Exile calculations supply the passive overlay and native skill guide', async () => {
+  const {readSelection} = load();
+  const f = telosFixture();
+  const {model_v1:model, display_v1:display} = f.values;
+  const skill = 'Metadata/Items/Gems/SkillGemSpark';
+  const catalogue = new Map([[11,{id:skill,support:false}]]);
+  Object.assign(display.shown.view,{groups:[[1,0,1]],gems:[[11]]});
+  model.savedSource = f.values.active_build.sourceValue = 'code:étape-二';
+  const records = new Map([[KEY+'model_v1',compressedRecord(model)],[KEY+'display_v1',compressedRecord(display)]]);
+  const store = {getItem:key=>records.get(key) ?? f.storage.getItem(key)};
+  const read = () => readSelection(store,f.ui,null,'/poe2',catalogue);
+  const build = await waitForSelection(read);
+  assert.deepEqual(build.nodes,[11,19,42]);
+  assert.deepEqual(build.weapon_sets,[{id:11,set:1},{id:42,set:2}]);
+  assert.deepEqual(build.skills,[{id:skill}]);
+  assert.equal(build.tree_version,100);
+  f.ui.pointsUsed++;
+  assert.equal(read(),null,'cached records still require live UI agreement');
+});
+
+test('a compressed tab change never reuses a previous or global guide', async () => {
+  const {readSelection} = load();
+  const f = telosFixture(), global = telosFixture();
+  const {model_v1:model,display_v1:display} = f.values;
+  const records = new Map([[KEY+'model_v1',compressedRecord(model)]]);
+  const tab = {getItem:key=>records.get(key) ?? f.storage.getItem(key)};
+  const read = () => readSelection(global.storage,f.ui,tab);
+  assert.deepEqual((await waitForSelection(read)).nodes,[11,19,42]);
+  display.shown.view.nodes = [77];
+  records.set(KEY+'display_v1',compressedRecord(display));
+  assert.equal(read(),null,'wait for the new display');
+  display.shown.view.nodes = [88];
+  records.set(KEY+'display_v1',compressedRecord(display));
+  assert.deepEqual((await waitForSelection(read)).nodes,[88]);
+  records.set(KEY+'model_v1','z1:not-valid!');
+  assert.equal(read(),null);
+  records.set(KEY+'model_v1',compressedRecord({...model,token:'telos:stale'}));
+  records.set(KEY+'display_v1',compressedRecord({...display,token:'telos:other'}));
+  assert.equal(read(),null);
+  records.set(KEY+'model_v1',compressedRecord({...model,token:'telos:other'}));
+  assert.deepEqual((await waitForSelection(read)).nodes,[88]);
+});
+
 test('the current PoE2 Telos calculation exports planned passives, weapon sets and socketed gems', () => {
   const {readSelection} = load();
   const f = telosFixture();

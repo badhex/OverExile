@@ -5,10 +5,12 @@ Linux: GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py
 The fixture has no external assets or network requests. Its HTML uses only
 a few known selectors from the live site, not the site's UI or artwork.
 """
+import base64
 import json
 import math
 import os
 import sys
+import zlib
 import ctypes
 from pathlib import Path
 
@@ -2635,6 +2637,24 @@ def gemcutting_cloud_plan(state, expected):
     else:
         assert build is None, build
 
+def compressed_calculation(value):
+    data = zlib.compress(json.dumps(value).encode())
+    return "z1:" + base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+# Use a new calculation, so the test cannot pass by retaining the previous build.
+compressed_model = {"v":1, "game":"poe2", "token":"telos:fixture", "savedSource":"code:external-fixture"}
+compressed_display = {"v":1, "token":"telos:fixture", "engine":"poe2|poe2|test",
+                      "shown":{"outputs":{}, "view":{"game":2, "tree_version":100, "ascend":0,
+                        "level":69, "points_used":3, "main_group":6, "nodes":[16395], "node_modes":[]}}}
+
+
+def compressed_plan_selected(state):
+    game(state)
+    build = state["s"]["build"]
+    assert build and build["id"] == "b_cloud" and build["tree_version"] == 100 and build["nodes"] == [16395], build
+
+
 source_selection_checks = [
     ("a visible current source-backed tab calculation exports its nodes without a saved library selection",SOURCE_PLAN_SETUP,source_plan_selected),
     ("a source-backed calculation cannot survive a changed live point counter",
@@ -2720,6 +2740,18 @@ source_selection_checks = [
      const key='solved_exile_poe2_model_v1',model=JSON.parse(sessionStorage.getItem(key));
      model.saved.token='wrong-baseline';sessionStorage.setItem(key,JSON.stringify(model));
     """,source_plan_unverified),
+    ("compressed calculation records repopulate the native guide after a planner reload", """
+     sessionStorage.setItem('solved_exile_poe2_active_build',JSON.stringify({id:'b_cloud',name:'Current external plan',scope:'cloud',sourceValue:'code:external-fixture'}));
+     sessionStorage.setItem('solved_exile_poe2_model_v1','%s');
+     sessionStorage.setItem('solved_exile_poe2_display_v1','%s');
+     window.__overexile.refreshLayout();
+    """ % (compressed_calculation(compressed_model), compressed_calculation(compressed_display)), compressed_plan_selected),
+    ("compressed calculations still require matching versions",
+     "sessionStorage.setItem('solved_exile_poe2_model_v1','%s');window.__overexile.refreshLayout()" %
+     compressed_calculation(dict(compressed_model, token='telos:older')), source_plan_unverified),
+    ("an oversized expanded calculation cannot authorize a guide",
+     "sessionStorage.setItem('solved_exile_poe2_model_v1','%s');window.__overexile.refreshLayout()" %
+     compressed_calculation(dict(compressed_model, pad='x' * (2 * 1024 * 1024))), source_plan_unverified),
     ("restore the synthetic linked-build fixture", """
      for(const [i,s] of [localStorage,sessionStorage].entries()){
        for(const [k,v] of window.sourcePlanBefore.entries[i]){
