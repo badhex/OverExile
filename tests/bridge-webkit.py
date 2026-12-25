@@ -3876,8 +3876,12 @@ mobalytics_checks.extend([
      const panel=sheet.querySelector('#source-panel'),submit=sheet.querySelector('[data-testid=build-import-analyze]');
      dest.firstChild.onclick=()=>{dest.dataset.value='new';dest.firstChild.setAttribute('aria-checked','true')};
      submit.onclick=()=>window.guideSubmits.push(dest.dataset.value);
+     // Your characters has no destination controls. File mounts them with the last choice.
+     dest.remove();
      tab.onclick=()=>setTimeout(()=>{
+       if(panel.querySelector('input[type=file]'))return; // reselecting File is a no-op
        tab.setAttribute('aria-selected','true');
+       panel.after(dest);
        panel.innerHTML='<input type="file" data-testid="build-import-file-input">';
        panel.firstChild.onchange=async e=>{
          const file=e.target.files[0];e.target.value='';
@@ -3911,7 +3915,7 @@ mobalytics_checks.extend([
      window.mobaReply({fullGuide:{name:'Campaign guide',code:'FULL'}});
      window.changeTarget=true;
      """,moba_expect(anchor="import-source-tabs",full=True)),
-    ("changing destination while a file is staged never updates the current build",
+    ("a late New build choice is selected before staging and a later destination change stops submission",
      "@moba-single",moba_expect(submits=[],files=[["Campaign guide - Endgame.txt","LATE"]],noticeRole="alert"),650),
     ("a retry with a different file still staged cannot submit that file",
      "@moba-full",moba_expect(submits=[],files=[["Campaign guide - Endgame.txt","LATE"]],noticeRole="alert")),
@@ -3920,7 +3924,17 @@ mobalytics_checks.extend([
      document.querySelector('[data-testid=import-file-selected]').remove();
      document.querySelector('[data-testid=build-import-analyze]').disabled=true;
      """,moba_expect(full=True)),
-    ("the tabbed importer submits the selected file as a new build exactly once",
+    ("return to the already mounted File tab before importing a full guide", """
+     document.querySelector('[data-testid=import-source-file]').click();
+     """,moba_expect(full=False)),
+    ("open Import a guide over File and load another guide", """
+     document.querySelector('[data-overexile-guide-tab]').click();
+     """,moba_expect(mounted=True)),
+    ("request the guide from File","@guide-url:https://mobalytics.gg/poe-2/builds/fixture",
+     moba_expect(status="Loading guide…")),
+    ("offer a full guide while File is still mounted",
+     "window.mobaReply({fullGuide:{name:'Campaign guide',code:'FULL'}})",moba_expect(full=True)),
+    ("the tabbed importer reuses File and submits the full guide as a new build exactly once",
      "@moba-full",moba_expect(submits=["new"],files=[["Campaign guide.txt","FULL"]],noticeRole="status"),650),
     ("the new build confirms the guide import", """
      document.querySelector('[data-testid=observatory]').remove();
