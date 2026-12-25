@@ -207,15 +207,13 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
     const find = id => state.sheet.querySelector('[data-testid="' + id + '"]');
     const staged = state.anchor.matches(sourceTabs);
     const file = () => state.sheet.querySelector('input[type=file][data-testid="build-import-file-input"]');
-    const newBuild = find('import-dest-new');
-    if (newBuild && newBuild.getAttribute('aria-checked') !== 'true') newBuild.click();
+    const fileSelected = () => state.activeSource()?.dataset.testid === 'import-source-file';
     if (staged) {
-      const tab = find('import-source-file');
-      if (tab?.getAttribute('aria-selected') !== 'true') {
+      if (!fileSelected()) {
         // The hidden file input is still the planner's import handoff.
         // Keep the guide request alive while the native panel mounts.
         state.staging=true;
-        try {tab?.click();} finally {state.staging=false;}
+        try {find('import-source-file')?.click();} finally {state.staging=false;}
       }
     } else {
       const toggle = find('import-paste-toggle');
@@ -223,7 +221,7 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
     }
     const request = state.request;
     const deadline = Date.now() + (staged ? 5000 : 1500);
-    let filename;
+    let filename, requestedNew = false;
     function unavailable() {
       finishNotice('The planner could not open its build importer. Reopen Import and try again.', true);
     }
@@ -237,10 +235,18 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
         finishNotice({key:'Import closed or changed before the planner received “{title}”. Open Import to try again.',values:{title}}, true);
         return;
       }
+      if (staged && !fileSelected()) return filename ? unavailable() : wait();
+      // File mounts its destination controls after leaving Your characters.
+      // Choose New once, then stop if the destination changes during staging.
       const destination = find('import-destination');
-      const ready = staged ? destination?.dataset.value === 'new' &&
-        find('import-dest-new')?.getAttribute('aria-checked') === 'true' &&
-        find('import-source-file')?.getAttribute('aria-selected') === 'true' :
+      const newBuild = find('import-dest-new');
+      const isNew = newBuild?.getAttribute('aria-checked') === 'true';
+      if (!filename && !requestedNew && newBuild && !newBuild.disabled && !isNew) {
+        requestedNew = true;
+        newBuild.click();
+        return wait();
+      }
+      const ready = staged ? destination?.dataset.value === 'new' && isNew :
         !destination || destination.dataset.value === 'new';
       if (!ready) return filename ? unavailable() : wait();
       // The old disclosure imports on change. The tabbed flow clears the
@@ -283,9 +289,13 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
     icon.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(overexileIcon);
     element('span','Import a guide',tab);
     let previous;
+    const selected = () => anchor.querySelector('button[aria-selected="true"]:not([data-overexile-guide-tab])');
+    // We hide the underlying tab's selection while Guide is open. If File
+    // was already active, clicking it again won't make the site reselect it.
+    state.activeSource = () => selected() || (previous?.isConnected ? previous : null);
     function selectGuide() {
       if (!root.open) {
-        previous=anchor.querySelector('button[aria-selected="true"]');
+        previous=selected();
         previous?.setAttribute('aria-selected','false');
         tab.setAttribute('aria-selected','true');
         root.open=true;
@@ -297,7 +307,7 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
           (event && !event.target.closest('button'))) return;
       root.open=false;
       tab.setAttribute('aria-selected','false');
-      if (!anchor.querySelector('button[aria-selected="true"]')) previous?.setAttribute('aria-selected','true');
+      if (!selected()) previous?.setAttribute('aria-selected','true');
     }
     tab.addEventListener('click',selectGuide);
     anchor.addEventListener('click',leaveGuide,true);

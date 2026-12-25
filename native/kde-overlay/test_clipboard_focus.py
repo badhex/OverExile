@@ -363,10 +363,29 @@ def mobalytics_import():
     import zlib
 
     open_import()
+    full_import = os.getenv('OE_TEST_MOBALYTICS_GUIDE') == 'full'
+    if full_import and not rect('[data-overexile-guide-tab]'):
+        # First run has a simpler import form. Load a disposable build to get
+        # the tabbed sheet with a choice of import destinations.
+        copy_from_external_source(Path('tests/fixtures/planner-file-import.txt').read_text().strip())
+        keys('Control_L', 'v')
+        click('[data-testid="build-import-analyze"]')
+        wait_until(lambda: latest and 56651 in (latest.get('build') or {}).get('nodes', []),
+                   'Initial Ranger build did not load', 25)
+        click('[data-testid="desk-builds-button"]')
+        click('[data-testid="builds-import"]')
+    if full_import:
+        click('[data-testid="import-source-file"]')
+        click('[data-testid="import-dest-current"]')
+        evaluate("""window.guideDestinations=[];
+          document.addEventListener('click', e => {
+            if (e.target.closest('[data-testid=build-import-analyze]'))
+              window.guideDestinations.push(document.querySelector('[data-testid=import-destination]')?.dataset.value);
+          }, true);""")
     if rect('[data-overexile-guide-tab]'):
         click('[data-overexile-guide-tab]')
     else:
-        click(toggle)
+        if rect(toggle): click(toggle)
         click('[data-overexile-guide] summary')
     url = '#overexile-guide-url'
     load = '[data-overexile-guide-load]'
@@ -399,22 +418,34 @@ def mobalytics_import():
         code = Path('tests/fixtures/planner-file-import.txt').read_text().strip()
         guide = {'title':'Private guide', 'selected':0, 'variants':[
             {'name':'Leveling', 'code':code}, {'name':'Endgame', 'code':code}]}
-        if os.getenv('OE_TEST_MOBALYTICS_GUIDE') == 'full':
+        if full_import:
             xml = Path('tests/fixtures/full-guide.xml').read_bytes()
             guide['fullGuide'] = {'name':'Campaign guide', 'code':base64.urlsafe_b64encode(zlib.compress(xml)).decode()}
     reply(dict(guide, request=host_actions[-1]['request']))
-    if os.getenv('OE_TEST_MOBALYTICS_GUIDE') == 'full':
+    if full_import:
         raw=guide['fullGuide']['code']
         full=ET.fromstring(zlib.decompress(base64.urlsafe_b64decode(raw+'===')))
         specs=full.findall('./Tree/Spec')
         labels=[spec.get('title') for spec in specs]
-        assert len(labels)>1 and all(labels)
+        assert labels and all(labels)
         selected=int(full.find('Tree').get('activeSpec','1'))-1
         click('[data-overexile-guide-full]')
+        wait_until(lambda: not rect('[data-testid="observatory-close"]'), 'Import did not close', 30)
+        assert evaluate('window.guideDestinations') == ['new'], 'Expected exactly one new build'
+        if source and len(labels) == 1:
+            nodes = {int(v) for v in specs[0].attrib['nodes'].split(',') if v}
+            assert nodes
+            wait_until(lambda: latest and nodes.issubset((latest.get('build') or {}).get('nodes', [])),
+                       'Full guide did not load its tree', 30)
+            print('FULL GUIDE imported', guide['title'], 'with', len(nodes), 'guide passives', flush=True)
+            return
+        assert len(labels)>1
         picker='[data-testid="build-loadout-name"]'
         wait_until(lambda: rect(picker) and labels[selected] in evaluate(
             'document.querySelector('+json.dumps(picker)+').textContent'), 'Full guide did not select its active loadout',30)
         click(picker)
+        wait_until(lambda: rect('[data-testid^="build-loadout-option-exact:"]'),
+                   'The loadout menu did not open')
         options=evaluate("""[...document.querySelectorAll('[data-testid^="build-loadout-option-exact:"]')]
           .filter(e=>e.getBoundingClientRect().width).map(e=>e.dataset.testid.slice('build-loadout-option-exact:'.length))""")
         assert options==labels,(options,labels)
