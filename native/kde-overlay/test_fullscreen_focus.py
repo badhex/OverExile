@@ -225,6 +225,34 @@ try:
     send('script', script="""const patch=document.createElement('div');patch.style.cssText=
         'position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:#c24599';
         document.body.appendChild(patch)""")
+    # The Items guide and its launcher are two separate crops of one
+    # pointer-only surface. Neither may drop behind the game on a slow reply.
+    button=dict(x=100,y=400,width=100,height=40)
+    def guide_pixels():
+        image=screenshot('items-guide')
+        return all(image.getpixel(p)==(194,69,153) for p in [(150,420),(650,250)])
+    send('ready',ready=True)
+    send('show',visible=True)
+    send('regions',rects=[panel,button],mode='guide',guide_frame=panel)
+    wait_until(guide_pixels,'The guide and its button did not appear')
+    host.send_signal(signal.SIGSTOP)
+    try:
+        time.sleep(1.8)
+        assert guide_pixels(),'A delayed guide reply hid the guide or its button'
+    finally:
+        host.send_signal(signal.SIGCONT)
+    time.sleep(.4)
+    assert current_plugin()==plugin and script_loaded(plugin) and guide_pixels()
+    assert active(game),'A slow guide took focus from the game'
+    print('FULLSCREEN guide and launcher stayed visible through a delayed helper reply',flush=True)
+    # KWin may also discard the script independently. Once absence is
+    # confirmed, there is no reason to wait out the slow-reply allowance.
+    unload_script(plugin)
+    wait_until(lambda:script_loaded(current_plugin()),'Guide stacking was slow to recover',timeout=1.4)
+    plugin=current_plugin()
+    wait_until(guide_pixels,'The open guide was lost when KWin dropped the script')
+    assert active(game)
+    print('FULLSCREEN missing guide script recovered without a click',flush=True)
     enable()
     send('projection',generation=1,projection={'nodes':[dict(x=250,y=250,r=22,kind='missing',color='#12ff15')],
          'paths':[],'matrix':[1,0,0,1,0,0],'source_rect':dict(x=0,y=0,width=900,height=600)})

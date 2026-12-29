@@ -76,6 +76,149 @@ test('special assignments are preserved on independent active tree copies',async
   assert.equal(JSON.stringify(doc),before);
   assert.equal(rank(options.routes,scores,'dps').id,3);
 });
+function withPerformanceMode(api,extra) {
+  const modules=api.modules;
+  api.modules=async win=>{
+    const load=await modules(win);
+    return id=>id===674706 ? {O:['low','balanced','turbo','overdrive'],V:()=>extra} : load(id);
+  };
+}
+test('the planner worker budget bounds batch and assigned routes and keeps out-of-order gains aligned',async()=>{
+  for (const assigned of [false,true]) for (const extra of [0,1,2,3,999]) {
+    const {api,win,doc}=fixture();
+    withPerformanceMode(api,extra);
+    if (assigned) doc.trees.specs[1].sockets={2:12};
+    const before=structuredClone(doc);
+    let active=0,peak=0,closed=0;
+    const seen=[],progress=[];
+    api.engine=()=>({close(){closed++},async run(signal,task){
+      peak=Math.max(peak,++active);
+      let busy=false,loaded=false;
+      try {
+        return await task(async(op,data)=>{
+          assert.equal(busy,false,'one request per private calculator');
+          busy=true;
+          try {
+            const nodes=data.doc?.trees.specs[1].nodes;
+            if (op==='loadDoc' && nodes.length===1) {
+              loaded=true;
+              return {...results[0],view:{nodes}};
+            }
+            const paths=assigned ? [nodes.slice(1)] : data.req.paths;
+            assert.equal(op,assigned?'loadDoc':'nodePower');
+            if (!assigned) assert.ok(loaded);
+            await new Promise(r=>setTimeout(r,paths[0].at(-1)===3?8:0));
+            const rows=paths.map(path=>{
+              const node=path.at(-1),index=options.routes.findIndex(r=>r.id===node);
+              assert.deepEqual(path,options.routes[index].path);
+              seen.push(node);
+              const {CombinedDPS:dps,TotalEHP:ehp}=results[index+1].outputs;
+              return {node,dps,ehp};
+            });
+            return assigned ? {...row(rows[0].dps,rows[0].ehp),view:{nodes}} :
+              {ok:true,base:{dps:100,ehp:1000},path_results:rows};
+          } finally {busy=false}
+        });
+      } finally {active--}
+    }});
+    const scores=await evaluate(win,api,build,options,new AbortController().signal,n=>progress.push(n));
+    assert.equal(peak,extra>3?1:Math.min(extra+1,options.routes.length));
+    assert.deepEqual(scores,results);
+    assert.deepEqual(seen.sort(),[3,7,9]);
+    assert.equal(active,0);
+    assert.equal(closed,1);
+    assert.deepEqual(doc,before);
+    assert.equal(progress.at(-1),options.routes.length);
+    assert.ok(progress.every((n,i)=>!i || n>progress[i-1]));
+  }
+});
+test('hidden trees never fan out even when the planner allows four workers',async()=>{
+  for (const game of ['poe1','poe2']) for (const state of ['hidden','mounted','closing']) {
+    const {win,api,model,doc}=fixture();
+    win.document={hidden:state==='hidden'};
+    win.__overexileReleaseCapture=state==='mounted';
+    if (state==='closing') api.modules=async()=>()=>({R:async function exportDoc(){
+      win.document.hidden=true;
+      return doc;
+    }});
+    withPerformanceMode(api,3);
+    let active=0,peak=0;
+    async function run(fn) {
+      peak=Math.max(peak,++active);
+      try {await new Promise(r=>setImmediate(r));return await fn();}
+      finally {active--;}
+    }
+    model.probeTreePreview=allocation=>run(()=>{
+      if (state==='closing') win.document.hidden=true;
+      return {allocation,engineFullDps:1,engineLife:1};
+    });
+    api.engine=()=>({close(){},run:(signal,task)=>run(()=>task(async(op,data)=>{
+      if(op==='loadDoc')return {...results[0],view:{nodes:data.doc.trees.specs[1].nodes}};
+      return {ok:true,base:{dps:1,ehp:1},path_results:data.req.nodes.map(node=>({node,dps:2,ehp:2}))};
+    }))});
+    const rows=await evaluate(win,api,{...build,game},options,new AbortController().signal);
+    assert.equal(rows.length,4);
+    assert.equal(peak,1,game+' '+state);
+  }
+});
+
+test('closing the native tree before the timer fires starts no route workers',async()=>{
+  const {win,api,model}=fixture();
+  let fire,open=true,runs=0;
+  win.setTimeout=fn=>{fire=fn;};
+  const scorer=create(win,api,()=>{},async()=>{runs++;return results;});
+  const read=()=>scorer.read(model,build,options,'both','plan',1,()=>open);
+  assert.ok(read().pending);
+  open=false;
+  await fire();
+  assert.equal(runs,0);
+  open=true;
+  assert.ok(read().pending);
+  await fire();
+  assert.equal(read().id,9);
+  assert.equal(runs,1);
+});
+
+test('a mismatched batch makes every route use the same individual calculation',async()=>{
+  const {api,win}=fixture(),priced=[];
+  withPerformanceMode(api,1);
+  api.engine=()=>({close(){},run(signal,task){
+    return task(async(op,data)=>{
+      if (op==='nodePower') {
+        const nodes=data.req.nodes;
+        return {ok:true,base:{dps:nodes.includes(3)?100:90,ehp:1000},
+          path_results:nodes.map(node=>({node,dps:999,ehp:999}))};
+      }
+      const nodes=data.doc.trees.specs[1].nodes;
+      if (nodes.length>1) priced.push(nodes.at(-1));
+      const i=options.routes.findIndex(r=>r.id===nodes.at(-1));
+      return {...results[i+1],view:{nodes}};
+    });
+  }});
+  const scores=await evaluate(win,api,build,options,new AbortController().signal);
+  assert.deepEqual(scores,results);
+  assert.deepEqual(priced.sort(),[3,7,9]);
+});
+test('a cancelled comparison stops all active workers before another path is started',{timeout:1500},async()=>{
+  const {api,win,doc}=fixture(),controller=new AbortController();
+  withPerformanceMode(api,1);
+  doc.trees.specs[1].weaponSets={3:1};
+  let started=0,stopped=0;
+  api.engine=()=>({close(){},async run(signal,task){
+    try {
+      return await task(async(op,data)=>{
+        const nodes=data.doc.trees.specs[1].nodes;
+        if (nodes.length===1) return {...results[0],view:{nodes}};
+        if (++started===2) controller.abort();
+        signal.throwIfAborted();
+        await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+      });
+    } finally {stopped++}
+  }});
+  await assert.rejects(evaluate(win,api,build,options,controller.signal),{name:'AbortError'});
+  assert.equal(started,2);
+  assert.equal(stopped,2);
+});
 test('off-build comparisons include spent detours in both baselines without editing the saved tree',async()=>{
   const {api,win,doc,calls,model}=fixture();
   doc.trees.specs[1].attributes={dex:[2]};
@@ -129,15 +272,47 @@ test('the classic tree preview scores full damage and explicitly identifies life
   assert.equal(rank(options.routes,rows,'both').id,9);
   assert.deepEqual(rank(options.routes,rows,'both').gains,{dps:0,life:100});
 });
-test('caches identical calculations, changes priority without a new sweep and drops late results',async()=>{
+test('classic previews share the same performance limit and keep the original route order',async()=>{
+  const {win,model,api}=fixture();
+  withPerformanceMode(api,1);
+  let active=0,peak=0;
+  model.probeTreePreview=async allocation=>{
+    peak=Math.max(peak,++active);
+    await new Promise(r=>setTimeout(r,allocation.at(-1)===3?8:0));
+    active--;
+    return {allocation,engineFullDps:allocation.at(-1),engineLife:400};
+  };
+  const rows=await evaluate(win,api,{...build,game:'poe1'},options,new AbortController().signal);
+  assert.equal(peak,2);
+  assert.deepEqual(rows.map(r=>r.outputs.CombinedDPS),[1,3,9,7]);
+});
+test('clicks and transient updates keep progress, while a spend or refund replaces the calculation once',async()=>{
   const {win,model,api}=fixture();
   const runs=[];
-  const scorer=create(win,api,()=>{},(w,a,b,c,signal)=>new Promise(resolve=>runs.push({resolve,signal})),0);
+  const scorer=create(win,api,()=>{},(w,a,b,c,signal,progress)=>new Promise(resolve=>runs.push({resolve,signal,progress})),0);
   const wait=()=>new Promise(r=>setTimeout(r,10));
-  const read=(mode='both')=>scorer.read(model,build,options,mode);
+  let candidates=options;
+  const read=(mode='both')=>scorer.read(model,build,candidates,mode);
   assert.equal(read().pending,true);
   await wait();read();assert.equal(runs.length,1);
-  model.rev=model.replyRev=2;
+  runs[0].progress(1);
+  model.rev=2;
+  model.pending=true;
+  assert.equal(read(),null);
+  model.pending=false;
+  assert.equal(read(),null);
+  model.replyRev=2;
+  model.optimistic=true;
+  assert.equal(read(),null);
+  model.optimistic=false;
+  candidates=structuredClone(options);
+  candidates.unspent.reverse();
+  assert.deepEqual(read('dps'),{pending:true,done:1});
+  await wait();
+  assert.equal(runs[0].signal.aborted,false);
+  assert.equal(runs.length,1);
+  candidates.unspent=candidates.unspent.filter(id=>id!==8);
+  candidates.routes[1].path=[9];
   read();await wait();assert.equal(runs[0].signal.aborted,true);
   runs[0].resolve(results);await wait();assert.equal(read().pending,true);
   runs[1].resolve(results);await wait();
@@ -149,7 +324,10 @@ test('caches identical calculations, changes priority without a new sweep and dr
   model.pending=false;
   assert.equal(read().id,9);
   model.rev=model.replyRev=3;
+  assert.equal(read().id,9);
+  candidates=options;
   read();await wait();
+  assert.equal(runs.length,3);
   scorer.reset();assert.equal(runs[2].signal.aborted,true);
 });
 test('a completed comparison survives closing only for the same guide, player and routes',async()=>{
@@ -198,7 +376,30 @@ test('a suspended calculation cannot restore a late result or keep a calculator 
   assert.equal(read().pending,true);
   scorer.reset();
 });
-test('no calculator or no improvement falls back to a reachable target without claiming DPS',async()=>{
+test('off build never recommends the first nearby notable without a measured gain',async()=>{
+  const {win,model,api}=fixture();
+  const nearby={unspent:options.unspent,allocated:[],routes:[
+    {id:5777,path:[58651,5777]},{id:6898,path:[43,6898]}
+  ]};
+  let fire,calls=0;
+  win.setTimeout=fn=>{fire=fn;};
+  const scorer=create(win,api,()=>{},async()=>{
+    if (++calls===1) throw Error('offline');
+    return [row(100,1000),row(100,1000),row(100,1050)];
+  });
+  const read=priority=>scorer.read(model,build,nearby,priority);
+  assert.equal(read('dps').pending,true);
+  await fire();
+  assert.deepEqual(read('dps'),{unavailable:true});
+  scorer.suspend();
+  assert.equal(read('dps').pending,true);
+  await fire();
+  assert.deepEqual(read('dps'),{noGain:true});
+  assert.equal(read('defence').id,6898);
+  assert.equal(read('both').id,6898);
+  assert.equal(calls,2);
+});
+test('on build keeps a reachable guide target without claiming DPS if the calculator fails',async()=>{
   const {win,model,api}=fixture();
   const scorer=create(win,api,()=>{},async()=>{throw Error('offline')},0);
   scorer.read(model,build,options,'both');

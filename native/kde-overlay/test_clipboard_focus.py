@@ -851,6 +851,7 @@ def planner_windows():
     actual('Atlas')
 
     for opener, surface in [
+        ('tree-timeless-door', testid('timeless-access')),
         ('character-readout', testid('character-setup-modal')),
         ('desk-search', testid('desk-palette')),
         ('desk-share-button', testid('share-popover')),
@@ -939,19 +940,20 @@ def planner_windows():
     # bypassing the gate. If the guest UI allows a native chooser, cancel it.
     control('desk-builds-button')
     full('Builds')
-    control('browse-place-builds')
-    full('My builds')
-    control('browse-place-library')
-    full('Library')
-    def library_locked():
+    def game_locked(prefix):
         return evaluate("""(() => {
-          const poe1=document.querySelector('[data-testid=library-build-game-poe1]');
-          const poe2=document.querySelector('[data-testid=library-build-game-poe2]');
-          return poe1?.disabled && !poe2?.disabled && poe2?.getAttribute('aria-pressed')==='true';
-        })()""")
-    wait_until(library_locked, 'Library did not select and lock PoE2')
-    trusted_click(wait_until(lambda: rect(testid('library-build-game-poe1')), 'Missing PoE1 filter'))
-    assert library_locked()
+          const poe1=document.querySelector('[data-testid=PREFIX-poe1]');
+          const poe2=document.querySelector('[data-testid=PREFIX-poe2]');
+          return poe1?.disabled && poe2 && !poe2.disabled &&
+            (poe2.getAttribute('aria-checked') ?? poe2.getAttribute('aria-pressed'))==='true';
+        })()""".replace('PREFIX', prefix))
+    for place, title, prefix in [('builds', 'My builds', 'builds-game'),
+                                 ('library', 'Library', 'library-build-game')]:
+        control('browse-place-' + place)
+        full(title)
+        wait_until(lambda: game_locked(prefix), title + ' did not select and lock PoE2')
+        trusted_click(wait_until(lambda: rect(testid(prefix + '-poe1')), 'Missing PoE1 filter'))
+        assert game_locked(prefix)
     control('builds-import')
     for action in ('folder-import-choose', 'folder-import-files'):
         folder_toggle = testid('folder-import-toggle')

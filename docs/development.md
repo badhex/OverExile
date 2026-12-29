@@ -105,7 +105,7 @@ The virtual-compositor tests require KWin, Spectacle, Xvfb, and the Qt runtime. 
 
 To test panel opacity in WebKit, run `GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 tests/bridge-webkit.py --panel-opacity-only`. It samples both side panels over a colored background and checks that the passive tree stays opaque after switching to Planner at 80% global opacity. The KDE `--real-site` test measures the left panel at 0%, 50%, and 100% in Config and Game tree, then checks the Planner tree at 90% global opacity.
 
-The fullscreen focus tests start a separate KWin/XWayland session with synthetic game and desktop panel windows. They verify that the planner and highlights return after KWin drops the stacking script, both across a game restart and after a pause with the tree open. The stall test checks that recovery leaves keyboard focus in the other application until a new user action.
+The fullscreen focus tests start a separate KWin/XWayland session with synthetic game and desktop panel windows. They check that the Items guide and its button stay visible during a brief delay and recover if KWin removes the stacking script. They also verify that the planner and highlights return after a game restart or a longer pause with the tree open. The stall test checks that recovery leaves keyboard focus in the other application until a new user action.
 
 The clipboard focus test requires `wl-copy` and `wl-paste` from `wl-clipboard`. It uses private Xvfb and KWin with disposable text fixtures.
 

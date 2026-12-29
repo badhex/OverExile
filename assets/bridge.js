@@ -177,7 +177,7 @@
   const IMPORT_TOGGLE = 'button[data-testid="import-paste-toggle"]';
   const IMPORT_INPUT = 'textarea[data-testid="build-import-textarea"]';
   const COMPACT_TREE_TAB = 'button[role="tab"][data-testid="mobile-tab-tree"][aria-controls="tabpanel-tree"]';
-  const GAME_PICKERS = ['header-game','pob-game','first-run-game','library-build-game','import-account-game'];
+  const GAME_PICKERS = ['header-game','pob-game','first-run-game','builds-game','library-build-game','import-account-game'];
   const gameControls = game => GAME_PICKERS.map(id=>'[data-testid="'+id+'-'+game+'"]').join(',');
   const GAME_SWITCH = {poe1:gameControls('poe1'),poe2:gameControls('poe2')};
   const TREE_TOOLS = '[data-tree-hud-band] > [data-tree-hud-tools-col]';
@@ -1141,6 +1141,7 @@
   const win = window;
   const doc = win.document;
   const releaseCapture = win.__overexileReleaseCapture === true;
+  const heartbeatMs = 1000;
   let selectedGame = ['poe1','poe2'].includes(win.__overexileGame)?win.__overexileGame:routeGame(win.location.pathname)||'poe2';
   let poe2Home = win.__overexilePlannerUrl===ORIGIN+'/poe2/ptr'?'/poe2/ptr':'/poe2';
   let redirectingFrom=null;
@@ -1520,33 +1521,33 @@ ${DESK_HEADER}[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
 [data-overexile-restore]:focus-visible {
   outline: 2px solid var(--accent, Highlight) !important; outline-offset: 2px !important;
 }
-/* SolvedExile's small switch, using its theme tokens even before Settings opens. */
+/* Match the planner's square toggle, including before Settings opens. */
 [data-overexile-mode-switch] {
   gap: 8px !important; padding: 0 4px !important; background: transparent !important;
   border: 0 !important; box-shadow: none !important;
 }
 :is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph {
-  flex: none; display: inline-block; position: relative; box-sizing: border-box;
-  width: 34px; height: 18px; border: 1px solid var(--wb-line-hi, #384054);
-  border-radius: var(--wb-r, 2px); background: var(--wb-toggle-off-track, #08090c);
+  flex: none; display: inline-flex; box-sizing: border-box; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border: 1px solid var(--wb-line-hi, #384054);
+  border-radius: var(--wb-r, 2px); background: var(--wb-toggle-off-track, #08090c); color: var(--wb-on-accent, #061221);
 }
-:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph > span {
-  position: absolute; inset: 2px auto auto 2px; width: 12px; height: 12px; border-radius: 1px;
-  background: var(--wb-toggle-off-thumb, #6c7488);
+:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph > svg {
+  width: 100%; height: 100%; display: block; fill: none; stroke: currentColor; stroke-width: 1.75;
+  stroke-linecap: square; opacity: 0;
 }
 :is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope])[aria-checked="true"] .se-switch-glyph {
-  border-color: var(--wb-accent, #7cb8f6); background: var(--wb-sel-bed, #1c2231);
+  border-color: var(--wb-accent, #7cb8f6); background: var(--wb-accent, #7cb8f6);
 }
-:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope])[aria-checked="true"] .se-switch-glyph > span {
-  transform: translateX(16px); background: var(--wb-accent, #7cb8f6);
+:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope])[aria-checked="true"] .se-switch-glyph > svg {
+  opacity: 1;
 }
 [data-overexile-mode-switch]:focus-visible { outline: none !important; }
 [data-overexile-mode-switch]:focus-visible .se-switch-glyph {
   outline: 2px solid var(--wb-accent, Highlight); outline-offset: 2px;
 }
 @media (prefers-reduced-motion: no-preference) {
-  html:not(.se-low-perf) :is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph > span {
-    transition: transform 90ms, background-color 90ms;
+  html:not(.se-low-perf) :is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph {
+    transition: background-color var(--se-dur-hover, 140ms), border-color var(--se-dur-hover, 140ms);
   }
 }
 [data-overexile-mode-switch]:disabled { opacity: .45; cursor: default !important; }
@@ -2186,6 +2187,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       selectedGame=game;
       currentCharacter?.mount();
       nodeTooltips=readNodeTooltips(game);
+      suspendPassiveRoute();
       nativeTreeOpening=null;handledTreeOpening=0;clickedTreeButton=null;
       win.__overexileGame=game;
       redirectingFrom=null;
@@ -2427,9 +2429,15 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       visible(element,viewport) && [...element.querySelectorAll(ENABLED_CONTROL)]
         .some(control=>visible(control,viewport,true)));
     const activePane=main&&tab&&tab!=='tree'?main.querySelector('[id="tabpanel-'+tab.replace(/[^a-zA-Z0-9_-]/g,'')+'"]'):null;
+    // Home can finish loading as a read-only summary. Check its rendered
+    // title and a usable way back to Tree before enabling the full planner.
+    const homeTitle=tab==='home' && activePane?.querySelector('[data-testid="desk-home"] [data-testid="summary-title"]');
+    const backToTree=homeTitle && sectionTab(nav,'tree');
+    const homeReady=homeTitle?.textContent?.trim() && visible(homeTitle,viewport) &&
+      backToTree?.matches(':enabled') && visible(backToTree,viewport,true);
     const interactivePane=liveRoute()&&visible(header,viewport)&&visible(main,viewport)&&visible(activePane,viewport)&&
-      [...activePane.querySelectorAll(ENABLED_CONTROL)]
-        .some(control=>visible(control,viewport,true));
+      (homeReady || [...activePane.querySelectorAll(ENABLED_CONTROL)]
+        .some(control=>visible(control,viewport,true)));
     // Atlas is a separate website-owned tree. It can be the initial view
     // after a reload, with no passive canvas present. Require the real
     // active mode and strategy control, not just an empty tree tab.
@@ -2760,7 +2768,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     guideContext=context;
     if (nativeTreeOpening!==opening) {
       clickedTreeButton=null;
-      if (nativeTreeOpening!==null) suspendPassiveRoute();
+      if (nativeTreeOpening!==null) suspendPassiveRoute({keepPending:true});
+      // The host can replace a camera in the same turn. If the tree really
+      // closed, stop queued and active workers before the next timer runs.
+      if (opening===null) win.queueMicrotask(()=>{
+        if (nativeTreeOpening===null) passiveScope.scores?.suspend();
+      });
     }
     nativeTreeOpening=opening;
     guideTree=guideLaunchers.length===2 && value.tree===true;
@@ -3514,11 +3527,11 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const target=event.target;
     if (!(target instanceof win.Element)) return;
     const other=selectedGame==='poe1'?'poe2':'poe1';
-    // The welcome radiogroup navigates its own item array on arrow keys,
+    // Planner radiogroups navigate their own item arrays on arrow keys,
     // including disabled DOM radios.
     const radioKey=event.type.startsWith('key') &&
       ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key) &&
-      target.closest('[data-testid="first-run-game-'+selectedGame+'"]');
+      target.closest(GAME_SWITCH[selectedGame])?.matches('[role="radio"]');
     if (!radioKey && (!target.closest(GAME_SWITCH[other]) ||
         (event.type.startsWith('key') && !['Enter',' ','Spacebar'].includes(event.key)))) return;
     event.preventDefault();
@@ -3842,19 +3855,21 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return covered?null:rect;
   }
 
-  function suspendPassiveRoute() {
-    passiveScope.scores?.suspend();
+  function suspendPassiveRoute(options) {
+    passiveScope.scores?.suspend(options);
     passiveCandidates=null;passiveChoice=null;passiveTarget=null;passiveRoute=undefined;
   }
 
   function resetPassiveGuide() {
-    suspendPassiveRoute();
+    suspendPassiveRoute({keepPending:!currentAscendancyPlanKey || passivePlanKey===currentAscendancyPlanKey});
     guidanceSteps=null;
     passivePlanKey='';passiveTargets=[];passivePaused=false;
     passiveCard?.remove();
   }
 
   function setPassiveCandidates(options,sourceRevision,off=false) {
+    // A late host reply can still have the last visible revision.
+    if (nativeTreeOpening===null) return false;
     update();
     if (sourceRevision!==revision||!passivePlanKey||effectiveMode!=='game'||off!==passiveScope.off||
         !Array.isArray(options?.unspent)||options.unspent.length>MAX_NODES||!options.unspent.every(validNode)||
@@ -3887,9 +3902,19 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     return true;
   }
 
+  function treeVisible() {
+    // On KDE the mounted browser itself stays visible between game panels.
+    return !doc.hidden && (!releaseCapture || nativeTreeOpening!==null);
+  }
+
+  function passiveTreeOpen() {
+    return nativeTreeOpening!==null && !doc.hidden && effectiveMode==='game' && !passivePaused;
+  }
+
   function followPassiveGuide(mode,build,model,player) {
-    if (passivePaused || !passiveCandidates || !passiveScope.scores || mode!=='game' || cameraSync) return;
-    passiveChoice=passiveScope.scores.read(model,build,passiveCandidates,passivePriority,passivePlanKey,player?.session);
+    if (nativeTreeOpening===null || doc.hidden || passivePaused || !passiveCandidates ||
+        !passiveScope.scores || mode!=='game' || cameraSync) return;
+    passiveChoice=passiveScope.scores.read(model,build,passiveCandidates,passivePriority,passivePlanKey,player?.session,passiveTreeOpen);
     const target=passiveChoice?.id??null;
     if (target!==passiveTarget) {passiveTarget=target;passiveRoute=undefined;}
   }
@@ -3987,6 +4012,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       output.textContent=t('Comparing routes…');
       if (passiveChoice?.done) output.append(' '+passiveChoice.done+' / '+passiveCandidates.routes.length);
     }
+    else if (passiveChoice?.unavailable) output.textContent=t('Could not compare this loadout.');
+    else if (passiveChoice?.noGain) output.textContent=t('No measured upgrade for this priority.');
     else if (!target) {
       if (!passiveCandidates.routes.length && (passiveScope.off||!passiveTargets.length))
         output.textContent=t('No reachable notables');
@@ -4022,7 +4049,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   function positionPassiveCard(mode,centre,viewport,hud,panels,rects) {
-    if (mode!=='game'||cameraSync||!passivePlanKey||!centre||centre.width<220||
+    if (nativeTreeOpening===null||mode!=='game'||cameraSync||!passivePlanKey||!centre||centre.width<220||
         !opacity.tree||!opacity.projection||panels.length>=MAX_REGIONS||rects.length+5>MAX_REGIONS) {
       passiveCard?.remove();return;
     }
@@ -4900,6 +4927,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     settingsRequest=null;
     const previous=preferredMode;
     if (mode!==previous) {
+      if (previous==='game') suspendPassiveRoute();
       clearCameraSync();
       // Only explicit switches between the real planner and the game
       // participate. Startup, collapse restore and ordinary tab changes
@@ -5152,7 +5180,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const track=doc.createElement('span');
     track.className='se-switch-glyph';
     track.setAttribute('aria-hidden','true');
-    track.append(doc.createElement('span'));
+    const tick=doc.createElementNS('http://www.w3.org/2000/svg','svg');
+    tick.setAttribute('viewBox','0 0 12 12');
+    tick.setAttribute('focusable','false');
+    const path=doc.createElementNS(tick.namespaceURI,'path');
+    path.setAttribute('d','M2.5 6 5 8.5 9.5 3.5');
+    tick.append(path);track.append(tick);
     return track;
   }
 
@@ -5839,7 +5872,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     mountItemTrade();
     showSavedOpenError();
     guideTracking?.mount();
-    currentCharacter?.mount();
+    currentCharacter?.mount(treeVisible());
     guideImport?.mount(liveRoute() && preferredMode !== 'collapsed');
     const viewport = [win.innerWidth, win.innerHeight];
     if (cameraSync&&!cameraSourceMatches(cameraSync,viewport)) clearCameraSync();
@@ -5933,7 +5966,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       if (Array.isArray(model.loadouts) && model.loadouts.includes(label)) guideView.stage.title=label;
     }
     const guidancePanel=guidance?.sync(build,guideView.stage,guidanceSteps,model,
-      realmPrefix(win.location.pathname,selectedGame));
+      realmPrefix(win.location.pathname,selectedGame),treeVisible());
     markToolbarRows(layout);
     positionTreeTools(layout,viewport,mode);
     positionSelectMenu(viewport,mode);
@@ -6057,10 +6090,18 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const now = Date.now();
     // The desktop host's safe input region expires without fresh evidence.
     // Send an unchanged heartbeat as well as immediate layout changes.
-    if ((serialized !== lastMessage || now - lastSentAt >= 1000) && post(message)) {
+    if ((serialized !== lastMessage || now - lastSentAt >= heartbeatMs) && post(message)) {
       lastMessage = serialized;
       lastSentAt = now;
     }
+  }
+
+  // The native browser stays mounted while the game panels are closed.
+  // Let background DOM and storage changes wait for the next heartbeat.
+  // Opening a panel calls update() directly, before the host shows it.
+  function betweenPanels() {
+    return releaseCapture && nativeTreeOpening===null && !guideLaunchers.length && !guideSession &&
+      !restore && !awaitingImport && !cameraSync && win.__seModel?.loaded && Date.now()-lastSentAt<heartbeatMs;
   }
 
   function schedule() {
@@ -6152,6 +6193,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     for (const type of ['keydown','wheel'])
       win.addEventListener(type,guardLoadoutStep,{capture:true,passive:false});
     new MutationObserver(records => {
+      if (betweenPanels()) return;
       // Publish menu openings and closings before the next paint. Waiting for
       // a later animation frame leaves the old native input region in place.
       if (guidePane && guideSession && !guideSession.closing && records.some(guideMenuChanged)) {
@@ -6192,7 +6234,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       schedule();
     });
     win.addEventListener('popstate', refreshCameraLayout);
-    doc.addEventListener('visibilitychange', schedule);
+    doc.addEventListener('visibilitychange',()=>{
+      if (doc.hidden) passiveScope.scores?.suspend();
+      schedule();
+    });
     doc.addEventListener('toggle',event=>{
       if (event.target instanceof win.Element && event.target.hasAttribute('popover')) schedule();
     },true);
@@ -6273,7 +6318,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // Same-document localStorage changes do not dispatch a storage event.
     // A bounded poll catches those and CSS-only layout changes without
     // modifying the site's browser APIs or reading its network traffic.
-    win.setInterval(update, 250);
+    win.setInterval(()=>{if (!betweenPanels()) update();},250);
     update();
   }
 

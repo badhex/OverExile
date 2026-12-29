@@ -258,6 +258,58 @@ test('character refresh preserves unrelated, edited, renamed, and open device bu
   assert.equal(rebound.id,next.id);assert.equal(rebound.rows.length,2);
 });
 
+test('hidden refreshes only import changed character inputs and defer sidebar work until the tree opens',async()=>{
+  let now=1000,imports=0,comparisons=0,reads=0,next,fail=false;
+  const who={account:'account',id:'one',name:'Hero'};
+  const data={level:20,experience:10,passives:{hashes:[1,2],specialisations:{a:1,b:2}},
+    equipment:[{name:'Boots'}],skills:[],jewels:[]};
+  const win={Date:{now:()=>now},AbortController,addEventListener(){},clearTimeout(){},
+    setTimeout(fn,delay){if(delay!==105000) next=fn;},localStorage:{getItem:()=>null,setItem(){}},
+    document:{querySelectorAll:()=>[{querySelector:()=>null}]},__seModel:{loaded:true}};
+  const ui=createCharacterComparison(win,()=>'poe2',{t:s=>s},null,s=>s,{},{
+    engine:()=>({}),roster:async()=>({active:who,characters:[who]}),
+    character:async()=>{reads++;return structuredClone(data)},
+    snapshot:async()=>{
+      imports++;
+      if (fail) throw Error('failed import');
+      return {name:who.name,whoKey:who.id,code:String(imports),base:{},effects:[{skill:'Spark'}],fetched:now,
+        passives:{tree_version:100,nodes:[...data.passives.hashes].sort()}};
+    },
+    save:async()=>{},selection:()=>({skill:'Spark'}),compareSkill:async()=>{comparisons++;return {}},
+  });
+  const tick=async()=>{now+=15*60000;next();await new Promise(r=>setImmediate(r))};
+  ui.mount(false);ui.setPresence(true);await tick();
+  const initial=ui.guidanceState().profile,tree=ui.playerPassives();
+  assert.equal(imports,1);
+  data.experience++;data.passives.hashes.reverse();data.passives.specialisations={b:2,a:1};
+  await tick();
+  assert.equal(reads,2);
+  assert.equal(imports,1,'unchanged refresh must skip worker startup');
+  assert.equal(ui.guidanceState().profile,initial);
+  assert.equal(initial.fetched,now);
+  assert.deepEqual(ui.playerPassives(),tree);
+  await ui.refreshNow();
+  assert.equal(imports,1);
+  assert.equal(comparisons,0,'a hidden sidebar must not start a second calculator');
+  data.passives.hashes.push(3);
+  await tick();await tick();
+  assert.equal(imports,2);
+  assert.deepEqual(ui.playerPassives(),{...tree,nodes:[1,2,3]});
+  data.equipment[0].name='Gloves';
+  fail=true;await tick();fail=false;await tick();await tick();
+  assert.equal(imports,4,'the next refresh retries a failed import once');
+  data.jewels.push({name:'Jewel'});await tick();
+  data.skills.push({name:'Spark'});await tick();
+  data.level++;await tick();
+  assert.equal(imports,7);
+  assert.equal(comparisons,0);
+  ui.mount(true);await tick();
+  assert.equal(comparisons,1);
+  assert.equal(imports,7);
+  who.id='two';await tick();
+  assert.equal(imports,8,'a replacement character needs a fresh snapshot');
+});
+
 test('changing guides does not fetch a new character, and the timer, switch and manual refresh share one request', async () => {
   class Element {
     constructor(tag) {this.tag=tag;this.children=[];this.attrs={};this.dataset={};this.textContent='';}
@@ -310,7 +362,7 @@ test('changing guides does not fetch a new character, and the timer, switch and 
   assert.equal(ui.gemState().gems,null);
   toggle.onclick();release();await flush();await advance(900000);
   assert.equal(ui.gemState().gems,null);
-  assert.equal(characterCalls,3);assert.deepEqual(saved,['PlayerA','PlayerB','PlayerB']);
+  assert.equal(characterCalls,3);assert.deepEqual(saved,['PlayerA','PlayerB']);
   assert.equal(JSON.parse(data.get('overexile:poe2:current:enabled')),false);
   assert.equal(ui.playerPassives(),null);
   events.get('se:poe-link-claimed')?.();await advance(0);

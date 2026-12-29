@@ -373,6 +373,24 @@ struct PlannerBuild {
 }
 
 impl PlannerBuild {
+    // Search and selection highlights change the projection, but must not
+    // discard spent points that have since moved outside the viewport.
+    fn same_plan(&self, selection: Option<&BuildSelection>) -> bool {
+        match (&self.selection, selection) {
+            (Some(a), Some(b)) => {
+                a.game == b.game
+                    && a.id == b.id
+                    && a.name == b.name
+                    && a.tree_version == b.tree_version
+                    && a.ascendancy == b.ascendancy
+                    && a.nodes == b.nodes
+                    && a.weapon_sets == b.weapon_sets
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     fn observe_opening(&mut self, frame: &FrameUpdate) {
         let opening = frame
             .tree_opening
@@ -724,7 +742,12 @@ impl PlanningState {
         ready: bool,
         commands: &mut Vec<HostCommand>,
     ) -> bool {
-        let Some(revision) = snapshot.filter(|_| ready).and_then(|s| s.revision) else {
+        // A visible Items or Skills guide also makes the browser ready.
+        // These panels never need the tree's graph or its candidate routes.
+        let Some(revision) = snapshot
+            .filter(|s| ready && s.mode != Mode::Guide)
+            .and_then(|s| s.revision)
+        else {
             self.planner_build = None;
             return false;
         };
@@ -734,11 +757,7 @@ impl PlanningState {
         let mut publish = revision_changed && !self.ascendancy_guide_payload.is_null();
         let mut publish_targets = revision_changed;
         let state = match &mut self.planner_build {
-            Some(state)
-                if state.graph == graph_identity && state.selection.as_ref() == selection =>
-            {
-                state
-            }
+            Some(state) if state.graph == graph_identity && state.same_plan(selection) => state,
             state => {
                 let (projectable, diagram) = selection
                     .zip(graph)
@@ -3993,6 +4012,80 @@ mod tests {
         s.passive_off_build = false;
         s.revision = Some(4);
         assert_eq!(render(&s).1, 0);
+    }
+
+    #[test]
+    fn standalone_side_panels_do_not_prepare_passive_routes() {
+        let (graph, _, selection, mut snapshot) = search_fixture();
+        let frame = FrameUpdate::absent(false);
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        snapshot.mode = Mode::Guide;
+        snapshot.tree = false;
+        for revision in 1..4 {
+            snapshot.revision = Some(revision);
+            let commands = state.tick(
+                Some(&snapshot),
+                Some(&selection),
+                Some(&graph),
+                &frame,
+                (1200., 800.),
+                true,
+                true,
+            );
+            assert!(state.planner_build.is_none());
+            assert!(!commands.iter().any(|command| matches!(command,
+                HostCommand::Script(script) if script.contains("setPassive"))));
+        }
+    }
+
+    #[test]
+    fn clicks_and_searches_keep_spent_passives_outside_the_viewport() {
+        let (mut graph, mut frame, mut selection, mut snapshot) = search_fixture();
+        graph.nodes.get_mut(&4).unwrap().neighbors = vec![2];
+        selection.nodes.push(4);
+        frame.tree_opening = Some(2);
+        let mut state = PlanningState::new(Arc::new(vec![]));
+        let mut candidates = |frame: &FrameUpdate, selection: &BuildSelection, s: &Snapshot| {
+            state
+                .tick(
+                    Some(s),
+                    Some(selection),
+                    Some(&graph),
+                    frame,
+                    (1200., 800.),
+                    true,
+                    true,
+                )
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    HostCommand::Script(js) if js.contains("setPassiveCandidates") => Some(js),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let first = candidates(&frame, &selection, &snapshot);
+        assert!(first.contains(r#""path":[2,4]"#), "{first}");
+        frame.nodes.retain(|n| n.id != 1);
+        selection.selected_ids = vec![4];
+        selection.search_query = Some("life".into());
+        selection.search_ids = vec![2, 4];
+        snapshot.revision = Some(2);
+        let refreshed = candidates(&frame, &selection, &snapshot);
+        assert!(refreshed.contains(r#""path":[2,4]"#), "{refreshed}");
+        frame
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == 2)
+            .unwrap()
+            .allocation = Allocation::Allocated;
+        assert!(candidates(&frame, &selection, &snapshot).contains(r#""path":[4]"#));
+        frame
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == 2)
+            .unwrap()
+            .allocation = Allocation::Unallocated;
+        assert!(candidates(&frame, &selection, &snapshot).contains(r#""path":[2,4]"#));
     }
 
     #[test]

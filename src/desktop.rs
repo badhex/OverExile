@@ -1264,6 +1264,7 @@ struct GuideSync {
 }
 impl GuideSync {
     const STATUS: &'static str = "PoE2 Build Planner → Active Build → OverExile";
+    const FILE_CHECK_INTERVAL: Duration = Duration::from_secs(3);
 
     fn with_data_dir(dir: &Path) -> Self {
         Self {
@@ -1309,7 +1310,6 @@ impl GuideSync {
             || (self.initialized && self.applied.is_none() && self.invalid_since.is_some());
         !settled
             || build_changed
-            || self.file_check_due()
             || previous.is_none_or(|s| {
                 s.omit_allocated_passives != next.omit_allocated_passives
                     || s.player_passives != next.player_passives
@@ -1341,13 +1341,24 @@ impl GuideSync {
             self.invalid_since = None;
             return;
         }
-        if (changed && enabled) || planner_changed || self.file_check_due() {
+        if (changed && enabled) || planner_changed {
             self.update(
                 path,
                 selection,
                 graph,
                 enabled && self.tree_opening.is_none() && self.player_seed.is_none(),
             );
+        } else if self.file_check_due() {
+            // Recheck ownership and repair a deleted file using the exact
+            // validated guide, including any restored allocation filter.
+            self.next_file_check = Instant::now() + Self::FILE_CHECK_INTERVAL;
+            if let Some((guide, dir)) = self.applied.as_ref().zip(path) {
+                if let Err(error) = guide.write_if_changed(dir) {
+                    eprintln!("Native guide synchronization waiting: {error:#}");
+                    self.current = false;
+                    self.retry_after = self.next_file_check;
+                }
+            }
         }
     }
 
@@ -1676,7 +1687,7 @@ impl GuideSync {
             return;
         };
         let now = Instant::now();
-        self.next_file_check = now + Duration::from_secs(3);
+        self.next_file_check = now + Self::FILE_CHECK_INTERVAL;
         let unfiltered = BTreeMap::new();
         let allocations = if self.tracking_only {
             &unfiltered
@@ -2439,7 +2450,7 @@ fn run_session(options: Options, mut startup_ack: Option<StartupAck>) -> Result<
                 trees.native_guide_reference(
                     guide_dir.is_some() && snapshot.as_ref().is_some_and(|s| s.omit_allocated_passives), &frames);
                 let captured = take_frame(&frames);
-                if guide_needs_sync || captured.is_some() {
+                if guide_needs_sync || captured.is_some() || guide_sync.file_check_due() {
                     guide_sync.reconcile(guide_dir.as_deref(), selection.as_ref(), trees.active.graph.as_deref(),
                         FrameUpdate::guide_capture(captured.as_ref(), &frame), snapshot.as_ref(), guide_needs_sync);
                     guide_needs_sync = false;
@@ -3544,7 +3555,11 @@ mod tests {
         assert!(!sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
         fs::remove_file(&path).unwrap();
         sync.next_file_check = Instant::now();
-        assert!(sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
+        assert!(sync.file_check_due());
+        assert!(
+            !sync.needs_snapshot_update(Some(&snapshot), &snapshot, false),
+            "a routine file check must not trigger route generation"
+        );
         sync.reconcile(
             Some(dir.path()),
             Some(&plan),
@@ -3555,8 +3570,17 @@ mod tests {
         );
         assert!(sync.current);
         assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!sync.file_check_due());
         fs::write(&path, b"someone else's guide").unwrap();
-        update(&mut sync);
+        sync.next_file_check = Instant::now();
+        sync.reconcile(
+            Some(dir.path()),
+            Some(&plan),
+            Some(&graph),
+            None,
+            Some(&snapshot),
+            false,
+        );
         assert!(!sync.current);
         assert!(sync.needs_snapshot_update(Some(&snapshot), &snapshot, false));
         assert_eq!(fs::read(&path).unwrap(), b"someone else's guide");

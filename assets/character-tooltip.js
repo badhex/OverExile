@@ -66,8 +66,12 @@ const characterTooltip = (() => {
   function cardRenderer(load) {
     const h=load(271645).createElement,createRoot=load(146480).createRoot;
     const styles=load(754001).default,parts=load(262027),layout=load(620327),rollups=load(14639);
+    const formatStep=typeof parts.t==='function'?parts.t:(number,mult)=>parts.s(number,{mult});
     const tr=load(424456).t;
-    const game=load(184176).e,view=load(17628).B,model=load(678718).u;
+    const game=load(184176).e,view=load(17628).B;
+    let model;
+    try { model=load(85872).u; } catch { /* Older planner bundle. */ }
+    if (!model?.Provider) model=load(678718).u;
     const empty=load(203712).s('poe2','overexile-current');
     const store={get:empty.get,subscribe:empty.subscribe};
     function content(spec,sheet,expanded,pin) {
@@ -76,7 +80,7 @@ const characterTooltip = (() => {
       const values=[spec.value,...Number.isFinite(spec.alt)?[spec.alt]:[]];
       const data=sheet && rollups.r(sheet.map,keys,values,spec.display);
       const calc=data?.calculation,ladder=calc && layout.r(calc,tr);
-      let steps=ladder?.rows || layout.U(data?.steps || [],(number,mult)=>parts.s(number,{mult}));
+      let steps=ladder?.rows || layout.U(data?.steps || [],formatStep);
       if (!steps.length && spec.full && sheet?.full?.combined_dps===spec.value) {
         steps=(sheet.full.skills || []).filter(s=>s.name && Number.isFinite(s.dps)).map((s,i)=>({
           id:String(i),label:(s.count>1?s.count+' × ':'')+s.name,
