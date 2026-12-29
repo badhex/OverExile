@@ -37,7 +37,10 @@ const characterProfiles = (() => {
   async function presentation(win) {
     const load=await modules(win);
     if (!load) return null;
-    const definitions=load(440301), project=load(764763).T, select=load(789259).X;
+    let definitions;
+    try { definitions=load(336853); } catch { /* Older planner bundle. */ }
+    if (!Array.isArray(definitions?.S) || !Array.isArray(definitions?.B)) definitions=load(440301);
+    const project=load(764763).T, select=load(789259).X;
     if (!Array.isArray(definitions.S) || !Array.isArray(definitions.B) ||
         typeof project!=='function' || typeof select!=='function') return null;
     // Solved Exile's PoE2 stat rows use a fixed-point formatter with ties to even.
@@ -128,7 +131,9 @@ const characterProfiles = (() => {
       for (const url of candidates) {
         signal.throwIfAborted();
         const worker = new win.Worker(url,{name:'overexile-character'});
-        let serial = 0, booted = false;
+        // The calculator returns the authored document beside the result.
+        // Keep it private to this worker, including during parallel sweeps.
+        let serial = 0, booted = false, current;
         function send(op, data = {}) {
           const id = ++serial;
           return new Promise((resolve,reject) => {
@@ -144,10 +149,17 @@ const characterProfiles = (() => {
             worker.onerror = () => finish(reject,failure('engine'));
             worker.onmessage = ({data:reply}) => {
               if (!op && reply?.op === 'booted') finish(resolve);
-              else if (op && reply?.id === id) finish(reply.ok ? resolve : reject, reply.ok ? reply.result : failure('engine'));
+              else if (op && reply?.id === id) {
+                if (reply.ok && reply.devDoc?.game===2)
+                  current={devDoc:reply.devDoc,devDocRevision:id};
+                finish(reply.ok ? resolve : reject, reply.ok ? reply.result : failure('engine'));
+              }
             };
             if (signal.aborted) abort();
-            else if (op) worker.postMessage({id,op,...data});
+            else if (op) {
+              if (op==='loadDoc' || op==='loadXml' || op==='importCharacter') current=undefined;
+              worker.postMessage({id,op,...data,...current});
+            }
           });
         }
         try {

@@ -53,7 +53,11 @@ function fixture() {
     const lease = {target_id: 42, output: 'one', epoch: '1', interactive: true, pointer_at: 0};
     return {ws, game, dock, helper, projection, foreign, policy, lease, ctx, constraints, constrained,
         raised: () => raised, advance(ms) {now += ms;}, replace(w) {windows = [w, dock, helper, foreign, projection];},
-        remove() {windows = [dock, helper, foreign];}};
+        remove() {
+            windows = windows.filter(w => w !== game);
+            // KWin removes edges incident on a destroyed window.
+            for (const edge of [...constraints]) if (edge.includes(game)) ws.unconstrain(...edge);
+        }};
 }
 
 {
@@ -338,12 +342,13 @@ for (const reason of ['fresh', 'shortcut', 'expired', 'competing activation']) {
     assert.equal(f.game.keepAbove, false);
 }
 
-// Exercise the real lease and watchdog loop. KWin sends callbacks via D-Bus;
-// make callbacks explicit so late delivery and disappearance are testable.
-for (const loss of ['timeout', 'stop']) {
+// KWin sends callbacks via D-Bus. Keep delivery and compositor ticks separate
+// so both an unresponsive helper and a paused compositor can be exercised.
+function runningGuard(interactive) {
     const f = fixture();
     let tick, unloaded = false;
     const replies = [], acks = [];
+    f.lease.interactive = interactive;
     f.ctx.workspace = f.ws;
     f.ctx.QTimer = function() { this.timeout = {connect(fn) {tick = fn;}};
         this.start = () => {}; this.stop = () => {}; };
@@ -354,30 +359,56 @@ for (const loss of ['timeout', 'stop']) {
     };
     f.ctx.startFullscreenFocusGuard(f.ws, 13, 'private.service', 'token', 'private-plugin');
     replies.shift()(JSON.stringify(f.lease));
+    assert(f.constrained(f.game, f.projection));
+    return {...f, tick, acks, replies, unloaded: () => unloaded};
+}
+
+for (const loss of ['timeout', 'stop']) {
+    const f = runningGuard(true);
+    const {tick, acks, replies} = f;
     assert.equal(acks.at(-1).epoch, '1');
     assert.equal(acks.at(-1).status, 'ready');
-    assert(f.constrained(f.game, f.projection));
     f.advance(100); tick();
     if (loss === 'stop') replies.shift()(JSON.stringify({stop: true}));
     else {f.advance(2000); tick();}
     assert.equal(f.constraints.length, 0, 'Helper loss releases the stacking relationship');
-    assert.equal(unloaded, true, 'The script must unload itself after restoring');
+    assert(f.unloaded(), 'The script must unload itself after restoring');
     for (const late of replies) late(JSON.stringify(f.lease));
     assert.equal(f.constraints.length, 0, 'A late reply cannot reopen a stopped script');
 }
 
 {
-    const f = fixture();
-    const replies = [];
-    let tick;
-    f.ctx.QTimer = function() { this.timeout = {connect(fn) {tick = fn;}};
-        this.start = () => {}; this.stop = () => {}; };
-    f.ctx.callDBus = (service, path, iface, method, ...args) => {
-        if (method === 'lease') replies.push(args.at(-1));
-    };
-    f.ctx.startFullscreenFocusGuard(f.ws, 13, 'private.service', 'token', 'private-plugin');
-    replies.shift()(JSON.stringify(f.lease));
-    assert(f.constrained(f.game, f.projection));
+    const f = runningGuard(false);
+    for (let pause = 0; pause < 2; ++pause) {
+        for (let i = 0; i < 24; ++i) { f.advance(75); f.tick(); }
+        assert(!f.unloaded(), 'A delayed guide must keep both layers above the game');
+        assert(f.constrained(f.game, f.projection) && f.constrained(f.projection, f.helper));
+        const newest = f.replies.pop();
+        newest(JSON.stringify(f.lease));
+        for (const stale of f.replies.splice(0))
+            stale(JSON.stringify({...f.lease, interactive: true, keyboard_ready: true}));
+        assert.equal(f.acks.length, 0, 'A late reply must not renew keyboard focus');
+    }
+    f.advance(75); f.tick();
+    f.replies.shift()(JSON.stringify({stop: true}));
+    assert(f.unloaded() && !f.constraints.length, 'Explicit stop releases the guide immediately');
+}
+
+for (const reason of ['removed', 'timeout', 'ticks']) {
+    const f = runningGuard(false);
+    if (reason === 'removed') f.remove();
+    if (reason === 'ticks') {
+        for (let i = 0; i < 41; ++i) f.tick();
+    } else {
+        f.advance(reason === 'removed' ? 1600 : 3100);
+        f.tick();
+    }
+    assert(f.unloaded() && !f.constraints.length, 'Pointer-only watchdog cleanup: ' + reason);
+}
+
+{
+    const f = runningGuard(true);
+    const {tick, replies} = f;
     f.advance(75); tick();
     const stale = replies.shift();
     // The old in-flight query is lost. A bounded retry sees cancellation,

@@ -182,6 +182,32 @@ test('the saved character worker imports all parts, exports XML, and is always t
   engine.close();
 });
 
+test('each private calculator carries its own document revision across reads and edits',async()=>{
+  const profiles=require('../assets/character-profile.js');
+  class Worker {
+    constructor(){queueMicrotask(()=>this.onmessage({data:{op:'booted'}}));}
+    postMessage({op,id,doc,devDoc,devDocRevision}){
+      const updated=op==='loadDoc'?doc:op==='apply'?{...devDoc,edited:true}:null;
+      this.onmessage({data:{id,op,ok:true,devDoc:updated,result:{devDoc,devDocRevision}}});
+    }
+    terminate(){}
+  }
+  const engine=profiles.engine({Worker,location:new URL('https://app.solvedexile.com/poe2'),
+    performance:{getEntriesByType:()=>[{name:'https://app.solvedexile.com/_next/static/chunks/turbopack-worker-guide.js'}]},
+    setTimeout,clearTimeout});
+  try {
+    await Promise.all(['left','right'].map(name=>engine.run(signal(),async send=>{
+      const doc={game:2,name};
+      assert.equal((await send('loadDoc',{doc})).devDoc,undefined);
+      assert.deepEqual(await send('nodePower'),{devDoc:doc,devDocRevision:2});
+      assert.deepEqual(await send('apply'),{devDoc:doc,devDocRevision:2});
+      assert.deepEqual(await send('exportDoc'),{devDoc:{...doc,edited:true},devDocRevision:4});
+      assert.equal((await send('loadDoc',{doc})).devDoc,undefined);
+      assert.deepEqual(await send('calcs'),{devDoc:doc,devDocRevision:6});
+    })));
+  } finally {engine.close();}
+});
+
 test('character passive memory rejects mixed snapshots without losing the comparison',async()=>{
   const api=require('../assets/character-profile.js');
   const read=async(nodes,treeVersion='0_5',view=[21])=>{

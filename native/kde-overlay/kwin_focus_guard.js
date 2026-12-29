@@ -159,13 +159,20 @@ function createFullscreenFocusGuard(workspace, helperPid) {
         return ready();
     }
 
-    return {update, restore, observeActivation};
+    function stillStacked() {
+        const windows = workspace.windowList();
+        return constraints.length > 0 && constraints.every(pair =>
+            pair.every(w => windows.includes(w) && !w.deleted));
+    }
+
+    return {update, restore, observeActivation, stillStacked};
 }
 
 function startFullscreenFocusGuard(workspace, helperPid, service, token, plugin) {
     const policy = createFullscreenFocusGuard(workspace, helperPid);
     const timer = new QTimer();
-    timer.interval = 75;
+    const pollMs = 75, leasePulses = 20;
+    timer.interval = pollMs;
     let stopped = false, applying = false, snapshot = null;
     let serial = 0, pending = false, pendingPulses = 0, missedPulses = 0;
     let renewedAt = Date.now();
@@ -182,9 +189,19 @@ function startFullscreenFocusGuard(workspace, helperPid, service, token, plugin)
         callDBus(service, '/FocusGuard', 'org.overexile.FocusGuard', method, token, ...args);
     }
 
+    function expired() {
+        const age = Date.now() - renewedAt;
+        if (missedPulses <= leasePulses && age <= leasePulses * pollMs) return false;
+        // A busy Qt event loop can delay a reply while the visible guide is
+        // still valid. Allow one more interval only for existing, live layers
+        // with no keyboard request. Never extend an interactive lease.
+        return !snapshot || snapshot.interactive || missedPulses > 2 * leasePulses ||
+            age > 2 * leasePulses * pollMs || !policy.stillStacked();
+    }
+
     function refresh() {
         if (stopped || applying || !snapshot) return;
-        if (Date.now() - renewedAt > 1500 || missedPulses > 20) { stop(); return; }
+        if (expired()) { stop(); return; }
         applying = true;
         try {
             let status;
@@ -196,7 +213,8 @@ function startFullscreenFocusGuard(workspace, helperPid, service, token, plugin)
 
     function poll() {
         if (stopped) return;
-        if (++missedPulses > 20 || Date.now() - renewedAt > 1500) { stop(); return; }
+        ++missedPulses;
+        if (expired()) { stop(); return; }
         // Retry one lost reply without letting its late callback revive an
         // obsolete lease. A dead helper cannot extend the watchdog.
         if (pending && ++pendingPulses < 4) return;

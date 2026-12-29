@@ -470,13 +470,20 @@ function createGuidancePanel(win,i18n,character,schedule,hash,calculate=upgradeG
     }
   }
 
-  function sync(build,stage,steps,model,realm) {
+  function sync(build,stage,steps,model,realm,visible=true) {
     if (!open || !panel.isConnected) return null;
+    // The native overlay keeps the planner mounted between game screens.
+    if (!visible) {
+      if (job && !job.result) reset();
+      return null;
+    }
     const state=character.guidanceState(), profile=state.profile;
     const ready=profile && build?.game==='poe2' && stage && model?.loaded && model.game===build.game &&
       !model.pending && !model.error && !model.optimistic && model.rev===model.replyRev;
     if (!ready) {
-      if (job) reset();
+      // The comparison hides the profile during a refresh. Reuse its results
+      // if the refresh confirms the same profile and loadout.
+      if (job && !state.refreshing) reset();
     } else {
       const key=JSON.stringify([realm,build.id,build.tree_version,build.nodes,stage,steps,model.docEpoch,model.rev,model.token]);
       if (job?.key!==key || job.profile!==profile)

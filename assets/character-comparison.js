@@ -53,6 +53,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   let collapsed=read('collapsed',false)===true;
   let present = false, route = false, timer, started = false, nextAt = 0, blockedUntil = Number(read('blocked',0)) || 0;
   let fetchJob = null, compareJob = null, requestedSkill = '', profile = null, metrics = null;
+  let sidebarVisible=true;
   let linkChanged = false;
   let roster = null, choice = null;
   // The host needs to notice a different character, never the account,
@@ -164,7 +165,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     // The roster may have changed even when the previous profile is still
     // cached for the stats sidebar. Never label those gems as current.
     const ready=active() && !fetchJob && !message && win.Date.now()>=blockedUntil;
-    return {enabled,status:characterStatus(),profile:ready ? profile : null,
+    return {enabled,status:characterStatus(),profile:ready ? profile : null,refreshing:!!fetchJob,
       canRefresh:active() && !fetchJob && win.Date.now()>=blockedUntil};
   }
   function gemState() {
@@ -181,6 +182,18 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     setFlag(picker,'disabled',refreshButton.disabled);
     setFlag(link,'hidden',message !== 'link' || !enabled);
     setText(status,characterStatus());
+  }
+  function characterInputs(c) {
+    // Experience and presence change throughout a zone without changing the
+    // build. Passive hashes are a set, but skill and socket order matters.
+    const {experience,current,lastActive,online,...inputs}=c;
+    if (Array.isArray(inputs.passives?.hashes)) inputs.passives={...inputs.passives,
+      hashes:[...inputs.passives.hashes].sort((a,b)=>a-b)};
+    // The API can return object members in any order. Only store the compact
+    // fingerprint alongside the local profile, never the raw API response.
+    return fingerprint(JSON.stringify(inputs,(_,value)=>
+      value && typeof value==='object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])) : value));
   }
   async function refresh(reason) {
     if (!active() || fetchJob || win.Date.now()<blockedUntil) return;
@@ -212,10 +225,23 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
         }
       } else useProfile(null);
       const c=await api.character(win,who,signal,!!choice);
+      signal.throwIfAborted();
+      const inputKey=characterInputs(c);
+      const rosterId=who.id || c.id || null;
+      if (profile && profile.accountKey===accountKey && profile.rosterId===rosterId && profile.inputKey===inputKey) {
+        // Keep the profile identity, skill cache and guidance scores intact.
+        // A manual refresh can still restore a missing device-library copy.
+        if (manual) await api.save(win,profile,signal,library,fingerprint);
+        signal.throwIfAborted();
+        profile.fetched=win.Date.now();
+        write('last',profile);
+        nextAt=profile.fetched+minutes*60000;
+        return;
+      }
       const next=await api.snapshot(win,getEngine(),who,c,signal);
       signal.throwIfAborted();
       next.identity=fingerprint(next.whoKey); delete next.whoKey;
-      next.accountKey=accountKey;next.rosterId=who.id || c.id || null;
+      next.accountKey=accountKey;next.rosterId=rosterId;next.inputKey=inputKey;
       await api.save(win,next,signal,library,fingerprint);
       signal.throwIfAborted();
       if (manual && !metrics) {requestedSkill='';comparisonCache.clear();}
@@ -382,7 +408,7 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
   }
 
   function render() {
-    if (!active()) return;
+    if (!active() || !sidebarVisible) return;
     const model=win.__seModel, used=new Set();
     const sidebars=doc.querySelectorAll('[data-testid="stats-sidebar"]');
     if (profile && model?.loaded && sidebars.length) {
@@ -436,7 +462,12 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
     }
     for (const el of elements) if (!used.has(el)) {removeElement(el);elements.delete(el);}
   }
-  function mount() {
+  function mount(visible=sidebarVisible) {
+    if (!visible && sidebarVisible) {
+      clearSheet();
+      if (compareJob) {compareJob.abort();compareJob=null;requestedSkill='';}
+    }
+    sidebarVisible=visible;
     route=game()==='poe2';
     if (route && enabled) getEngine();
     reconcile();syncSettings();render();

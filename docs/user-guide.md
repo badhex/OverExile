@@ -139,7 +139,11 @@ OverExile compares the shortest connected path to each eligible notable. The hig
 
 Both modes skip ascendancy wheels and PoE1 cluster jewels. The switch changes recommendations only. Your saved build, PoE2’s in-game guide and off-build warnings stay the same. OverExile remembers your priority and switch position. Select **×** to pause guidance and choose any priority to resume.
 
-During a session, OverExile keeps the last completed comparison for **On build** and **Off build** separately. Reopening the same tree reuses the result once OverExile confirms the character, guide, allocations and routes still match. Changing the priority ranks those results again immediately. Spending or refunding a point that changes the available routes starts a new comparison.
+While the passive tree is open, route comparisons use Solved Exile’s **Settings → Appearance → Performance mode**. Choose **Low Power** for one calculation at a time. **Balanced**, **Turbo** and **Overdrive** allow up to two, three and four at a time, depending on the device. Changes take effect on the next comparison.
+
+Clicking around, searching or panning keeps the current comparison running. Spending or refunding a point that changes the available routes starts a new comparison. Changing the priority ranks the same results again immediately.
+
+Closing the tree stops unfinished comparisons. Opening Items or Skills alone won’t start a comparison. OverExile keeps completed results for **On build** and **Off build** separately during a session. When you reopen the tree, it checks the character, guide, allocations and routes before reusing the results or starting a fresh comparison.
 
 #### Resume your PoE2 tree
 
@@ -151,14 +155,16 @@ After changing characters, use **Refresh now** in **Guidance**. If the last-play
 
 #### Understand the estimates
 
-Solved Exile uses the guide’s skills, gear and settings with the guide passives OverExile knows you’ve spent. **Off build** also includes allocated shared passives outside the guide. Your character’s actual gain can differ.
+Solved Exile uses the guide’s skills, gear, jewels and settings with the guide passives OverExile knows you’ve spent. **Off build** also includes allocated shared passives outside the guide. The percentage covers the entire route. A jewel equipped only on your character can change how much you actually gain.
 
 | What you see | What it means |
 | --- | --- |
 | **Aligning visible tree…** | OverExile is checking the current view so it can place the numbered rings. |
 | **Comparing routes…** | Solved Exile is calculating gains. A counter shows progress when it checks routes individually. |
 | **Up to** a number of points | Some allocations are still unknown. Pan across your spent passives and release the mouse to refresh the route. |
-| **Nearest reachable notable** | The calculator was unavailable or found no measurable gain. The card shows the shortest available path. |
+| **Nearest reachable notable** | **On build** can still show the shortest path to a guide notable when the calculator is unavailable or finds no measurable gain. |
+| **No measured upgrade for this priority.** | **Off build** found no improvement for the selected priority. Try another priority to compare the same results. |
+| **Could not compare this loadout.** | **Off build** leaves the tree unmarked when the calculation fails. Reopen the tree to retry. |
 | **No reachable notables** | Check the selected stage and switch position. Bring your class start or a connected, allocated branch into view. |
 
 ### Actual allocation and Planning
@@ -253,6 +259,8 @@ Hover or keyboard-focus a **Current** cell to see your character’s actual valu
 Solved Exile calculates both DPS values for the selected skill, damage mode and weapon set. Each build supplies its own gem levels, supports, gear and configuration. Choosing another skill set in the guide can change the comparison. The in-game tooltip can also differ from Solved Exile’s estimate.
 
 **Settings → OverExile → Current character** contains the tracking switch, the refresh interval and **Refresh now**. Tracking starts enabled and checks every 15 minutes while PoE2 is open. The refresh control reports account connection and rate-limit messages.
+
+Background checks reuse your last calculation when the character’s build is unchanged. Gaining experience alone won’t restart it. A new character or a change to your level, equipment, jewels, skills or allocated points triggers a refresh using one calculator.
 
 After switching characters in PoE2, select **Refresh now**. If the account still shows the previous character, choose the new one from the list under **Track active PoE2 character**. This immediately refreshes the comparison and leaves the open build alone. OverExile returns to **Automatic (last played)** when the account reports a switch or the session ends. You can also select **Automatic (last played)** yourself.
 

@@ -738,7 +738,7 @@ pub(super) fn run(
             &frames,
         );
         let captured = take_frame(&frames);
-        if guide_needs_sync || captured.is_some() {
+        if guide_needs_sync || captured.is_some() || guide_sync.file_check_due() {
             guide_sync.reconcile(
                 guide_dir.as_deref(),
                 selection.as_ref(),

@@ -273,7 +273,7 @@ capture = """(() => {
  const show=document.querySelector('[data-overexile-restore]');
  const modes=document.querySelector('[data-overexile-mode-switch]');
  const glyph=modes?.querySelector('.se-switch-glyph');
- const thumb=glyph?.firstElementChild;
+ const tick=glyph?.querySelector('svg');
  const sheet=document.querySelector('[data-testid=settings-sheet]');
  const tabs=[...sheet.querySelectorAll('nav button')];
  const cardToggle=document.querySelector('[data-overexile-show-ascendancy]');
@@ -403,8 +403,8 @@ capture = """(() => {
    switchVisible:realVisible(modes),switchHit:realHit(modes),switchText:modes?.textContent,switchRect:r(modes),
    switchAdjacent:!!modes&&modes.previousElementSibling===compare,switchCount:document.querySelectorAll('[data-overexile-mode-switch]').length,
    switchPosition:modes&&getComputedStyle(modes).position,switchDisabled:modes?.disabled,switchName:modes?.getAttribute('aria-label'),
-   switchGlyph:glyph && thumb && {track:r(glyph),thumb:r(thumb),trackRadius:getComputedStyle(glyph).borderTopLeftRadius,
-     thumbRadius:getComputedStyle(thumb).borderTopLeftRadius,hidden:glyph.getAttribute('aria-hidden')},
+   switchGlyph:glyph && tick && {track:r(glyph),tick:r(tick),trackRadius:getComputedStyle(glyph).borderTopLeftRadius,
+     checked:getComputedStyle(tick).opacity==='1',hidden:glyph.getAttribute('aria-hidden')},
    switchDeskView:modes?.getAttribute('data-desk-view'),singleSwitch:modes?.matches('button[role=switch]') && !modes.querySelector('button'),
    compareRect:r(compare),sectionVisible:realVisible(options),triggerCount:document.querySelectorAll('[data-overexile-trigger]').length,
    updateVisible:realVisible(updateButton),updateHit:realHit(updateButton),updateRect:r(updateButton),
@@ -636,12 +636,11 @@ REPORT_BUG_REQUEST={"type":"report-bug","channel":"a"*64,"solved_version":"f00ca
 
 def square_switch(state, checked):
     glyph=state.get("switchGlyph")
-    assert glyph and glyph["hidden"]=="true", "Missing decorative tree switch track and thumb"
+    assert glyph and glyph["hidden"]=="true", "Missing decorative tree switch and checkmark"
     x,y,w,h=glyph["track"]
-    tx,ty,tw,th=glyph["thumb"]
-    assert (w,h,tw,th)==(34,18,12,12) and abs(ty-y-3)<1, glyph
-    assert abs((x+w-tx-tw if checked else tx-x)-3)<1, glyph
-    assert glyph["trackRadius"]=="2px" and glyph["thumbRadius"]=="1px", glyph
+    tx,ty,tw,th=glyph["tick"]
+    assert (w,h,tw,th)==(16,16,14,14) and abs(ty-y-1)<1 and abs(tx-x-1)<1, glyph
+    assert glyph["trackRadius"]=="2px" and glyph["checked"]==checked, glyph
 
 def toolbar_closed(state):
     game(state)
@@ -1726,6 +1725,20 @@ def modifier_impact(state, mode):
     assert all(covers(state["s"][key], 392, 352) for key in ("rects", "panel_rects"))
 
 layout_checks=[
+    ("an empty Home panel waits for the summary", """
+     delete window.__overexileCameraSyncEnabled;window.__overexile.setMode('game');
+     const main=document.querySelector('main');main.dataset.deskTab='home';
+     const pane=document.createElement('div');pane.id='tabpanel-home';pane.style.cssText='position:absolute;inset:0';
+     pane.innerHTML='<div data-testid="desk-home"><header data-testid="summary-identity"><h1 data-testid="summary-title"></h1></header></div>';
+     main.append(pane)""", noninteractive_loading),
+    ("read-only Home with a build title and a usable Tree tab keeps planner input",
+     "document.querySelector('[data-testid=summary-title]').textContent='Ranger'", interactive_login),
+    ("a read-only summary without working navigation waits for the Tree tab",
+     "document.getElementById('tab-tree').disabled=true", noninteractive_loading),
+    ("a parked Home summary cannot reveal the planner",
+     "document.getElementById('tab-tree').disabled=false;document.getElementById('tabpanel-home').hidden=true", noninteractive_loading),
+    ("return from Home restores tree pass-through",
+     "document.getElementById('tabpanel-home').remove();document.querySelector('main').dataset.deskTab='tree'", game),
     ("Show on tree reveals the site's comparison canvas and the active build", """
      window.layoutTest={originalNodes:window.messages.filter(m=>m.type==='snapshot').at(-1).build.nodes};
      const bar=document.createElement('div');bar.dataset.testid='compare-bar';bar.setAttribute('role','status');
@@ -2862,6 +2875,7 @@ def guidance_open(state):
 
 guidance_checks=[
     ("the right panel offers Guidance beside Notes", """
+      window.__overexile.setGamePanel(null,0,1);
       const right=document.querySelector('.desk-insp'),header=document.createElement('div');
       header.id='fixture-right-tabs';
       right.style.cssText='display:flex;flex-direction:column;min-height:0;max-height:calc(100vh - 44px)';
@@ -2958,7 +2972,18 @@ guidance_checks=[
       window.__seModel.pending=true;window.__overexile.refreshLayout();
       if (document.querySelector('#oe-guidance .oe-upgrade'))throw Error('Stale result');
     """,guidance_open),
+    ("an open Guidance tab cannot start upgrade calculations behind a hidden overlay", """
+      window.hiddenUpgradeCount=upgradeRuns;
+      if(!window.__overexileReleaseCapture)Object.defineProperty(document,'hidden',{configurable:true,value:true});
+      window.__overexile.setGamePanel(null,1,null);
+      window.__seModel.pending=false;
+      window.__seModel.rev=window.__seModel.replyRev=2;
+      window.__overexile.refreshLayout();
+    """,game,600),
     ("closing Guidance returns input to the game", """
+      delete document.hidden;
+      if(upgradeRuns!==hiddenUpgradeCount)throw Error('Hidden upgrade calculation');
+      delete window.hiddenUpgradeCount;
       document.querySelector('[data-testid=desk-rp-tab-notes]').click();
       if (document.querySelector('#oe-guidance') || !document.querySelector('.desk-rp-body').offsetHeight)
         throw Error('Notes body not restored');
@@ -2989,11 +3014,15 @@ passive_checks=[
        return {game:2,trees:{active:1,specs:[{nodes:[11,19,77]}]}};
      }});
      window.passiveCalculations=0;
-     fixtureProfile.engine=()=>({close(){},run(signal,fn){
+     window.passiveGate=new Promise(resolve=>window.finishPassiveComparison=resolve);
+     fixtureProfile.engine=()=>({close(){},async run(signal,fn){
        window.passiveCalculations++;
+       window.heldRouteSignals?.push(signal);
+       await window.passiveGate;
+       signal.throwIfAborted();
        return fn(async (op,data)=>op==='loadDoc'?{ok:true,view:{nodes:data.doc.trees.specs[0].nodes}}:
          {ok:true,base:{dps:100,ehp:100},path_results:data.req.nodes.map(node=>({
-           node,dps:({11:110,19:100,77:107,90:125})[node],ehp:({11:100,19:112,77:107,90:102})[node]}))});
+           node,dps:({11:110,19:100,77:107,90:125})[node],ehp:({11:100,19:112,77:107,90:100})[node]}))});
      }});
      window.sendPassiveGuide=()=>{
        const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
@@ -3003,6 +3032,19 @@ passive_checks=[
      };
      api.setGamePanel(null,0,1);
      sendPassiveGuide();
+    """,check_passive("Comparing routes"),550),
+    ("clicks, a pending reply and a new camera opening keep the same comparison", """
+     if(window.passiveCalculations!==1)throw Error('Expected a running comparison');
+     const api=window.__overexile;
+     window.__seModel.pending=true;
+     document.querySelector('[data-passive-priority=dps]').click();
+     window.__seModel.pending=false;
+     window.__seModel.rev=window.__seModel.replyRev=2;
+     document.querySelector('[data-passive-priority=both]').click();
+     api.setGamePanel(null,0,null);
+     api.setGamePanel(null,0,1);
+     sendPassiveGuide();
+     window.finishPassiveComparison();
     """,check_passive("+7% DPS · +7% EHP",77),700),
     ("closing the tree drops the marker until the new opening confirms its routes", """
      const api=window.__overexile;
@@ -3027,9 +3069,9 @@ passive_checks=[
         document.querySelector('[data-passive-priority=dps]').click();""",check_passive("+10% DPS",11,"DPS")),
     ("the Defenses priority switches to effective health",
      "document.querySelector('[data-passive-priority=defence]').click();",check_passive("+12% EHP",19,"Defenses")),
-    ("the chosen priority survives a new calculation", """
+    ("a planner revision alone leaves the chosen result in place", """
      if(localStorage.getItem('overexile:passive-priority')!=='defence')throw Error('Priority was not saved');
-     window.__seModel.rev=window.__seModel.replyRev=2;
+     window.__seModel.rev=window.__seModel.replyRev=3;
     """,check_passive("+12% EHP",19,"Defenses"),650),
     ("Best of both returns to the balanced suggestion and its weapon set",
      "document.querySelector('[data-passive-priority=both]').click()",check_passive("Flow State · I",77)),
@@ -3069,6 +3111,9 @@ passive_checks=[
        throw Error('Invalid detour');
      api.setPassiveCandidates(nearby,rev,true);
     """,check_passive('Outside',90,off=True),700),
+    ("a priority without a measured off-build gain clears the previous target",
+     "document.querySelector('[data-passive-priority=defence]').click()",
+     check_passive('No measured upgrade for this priority.',None,'Defenses',True)),
     ("the chosen priority still works off build",
      "document.querySelector('[data-passive-priority=dps]').click()",check_passive('+25% DPS',90,'DPS',True)),
     ("reopening off build restores its own recommendation and priority", """
@@ -3085,15 +3130,54 @@ passive_checks=[
       api.setPassiveCandidates({unspent:[11,19,77],routes:[{id:11,path:[11]},{id:19,path:[19]},{id:77,path:[77]}]},rev,false);
     """,check_passive('+10% DPS',11,'DPS'),150),
     ("a point spent between openings replaces the old target", """
-     if(window.passiveCalculations!==3)throw Error('Unexpected route recalculation');
+     if(window.passiveCalculations!==2)throw Error('Unexpected route recalculation');
      const api=window.__overexile;
      api.setGamePanel(null,4,null);
      api.setGamePanel(null,4,5);
      const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
      api.setPassiveCandidates({unspent:[19,77],routes:[{id:19,path:[19]},{id:77,path:[77]}]},rev);
     """,check_passive('+7% DPS',77,'DPS'),700),
+    ("a refund starts a parallel comparison while the game tree is visible", """
+     if(window.passiveCalculations!==3)throw Error('Spent point should cause one new calculation');
+     window.heldRouteSignals=[];
+     window.passiveGate=new Promise(resolve=>window.finishPassiveComparison=resolve);
+     const modules=fixtureProfile.modules;
+     fixtureProfile.modules=async()=>{
+       const load=await modules();
+       return id=>id===674706?{O:['low','balanced','turbo','overdrive'],V:()=>2}:load(id);
+     };
+     sendPassiveGuide();
+    """,check_passive("Comparing routes",None,"DPS"),550),
+    ("closing the game tree stops a comparison even with a live browser", """
+     if(heldRouteSignals.length!==3 || heldRouteSignals.some(s=>s.aborted))throw Error('Expected three active workers');
+     window.__overexile.setGamePanel(null,5,null);
+    """,game),
+    ("a hidden overlay rejects late candidates and ignores aborted results", """
+     if(!heldRouteSignals.every(s=>s.aborted))throw Error('Route workers kept running after close');
+     const api=window.__overexile, rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
+     if(api.setPassiveCandidates({unspent:[11,19,77],routes:[{id:11,path:[11]}]},rev))
+       throw Error('Late routes accepted after close');
+     window.finishPassiveComparison();
+     api.refreshLayout();
+    """,game,450),
+    ("closing during the debounce prevents any workers from starting", """
+     const api=window.__overexile;
+     if(heldRouteSignals.length!==3)throw Error('Background job started');
+     api.setGamePanel(null,5,6);
+     sendPassiveGuide();
+     api.refreshLayout();
+     api.setGamePanel(null,6,null);
+    """,game,450),
+    ("reopening waits for the host to confirm the routes", """
+     if(heldRouteSignals.length!==3)throw Error('Debounced job ran after close');
+     window.__overexile.setGamePanel(null,6,7);
+    """,check_passive("Aligning visible tree",None,"DPS"),350),
+    ("verified visible routes can be scored again", """
+     if(heldRouteSignals.length!==3)throw Error('Unconfirmed routes ran');
+     sendPassiveGuide();
+    """,check_passive("+10% DPS",11,"DPS"),550),
     ("changing the build discards the target and rejects late guidance",
-     """if(window.passiveCalculations!==4)throw Error('Spent point should cause one new calculation');
+     """if(heldRouteSignals.length!==6)throw Error('Expected one fresh comparison');
         const key='solved_exile_poe2_display_v1',old=localStorage.getItem(key);
         const rev=window.messages.filter(m=>m.type==='snapshot').at(-1).revision;
         const d=JSON.parse(old);d.shown.view.nodes=[888];d.shown.view.node_modes=[];
@@ -3103,6 +3187,9 @@ passive_checks=[
     ("restore the previous guide","""
       window.__overexile.setGamePanel(null,0,null);
       delete window.sendPassiveGuide;
+      delete window.passiveGate;
+      delete window.finishPassiveComparison;
+      delete window.heldRouteSignals;
       Object.assign(fixtureProfile,window.originalAutoApi);
       window.__seModel=window.originalAutoModel;
       localStorage.setItem('solved_exile_poe2_display_v1',window.originalAutoDisplay);
@@ -3958,8 +4045,8 @@ const container = document.createElement('div');
 container.id='game-pickers'; document.body.append(container);
 window.mountGamePickers = selected => {
   container.replaceChildren();
-  for (const group of ['first-run-game','library-build-game','import-account-game']) {
-    const picker = document.createElement('div'), radio = group==='first-run-game';
+  for (const group of ['first-run-game','builds-game','library-build-game','import-account-game']) {
+    const picker = document.createElement('div'), radio = group!=='import-account-game';
     const attr = radio ? 'aria-checked' : 'aria-pressed';
     if (radio) picker.setAttribute('role','radiogroup');
     for (const game of ['poe1','poe2']) {
@@ -4000,7 +4087,7 @@ def check_game_pickers(which):
         one=which=="poe1"
         controls=state["gameControls"]
         assert controls["hrefs"]==(["/poe1",None] if one else [None,"/poe2"]),controls
-        assert controls["pickers"]==[[[not one,str(one).lower()],[one,str(not one).lower()]]]*3,controls
+        assert controls["pickers"]==[[[not one,str(one).lower()],[one,str(not one).lower()]]]*4,controls
         reason=f"OverExile is following Path of Exile {1 if one else 2}"
         assert controls["pickerTitles"]==([None,reason] if one else [reason,None]),controls
         assert state["s"]["planner_game"]==which,state["s"]
@@ -4714,7 +4801,8 @@ manager.add_script(WebKit2.UserScript.new(
     ("window.setInterval=()=>0;" if "--version-only" in sys.argv else "") +
     "window.messages=[];window.__overexileChannel='a'.repeat(64);window.ipc={postMessage(s){window.messages.push(JSON.parse(s));}};" +
     "window.__overexileVersion='4.12.3-dev.2';" +
-    ("window.__overexileReleaseCapture=true;" if "--passive-shortcut-only" in sys.argv else "") +
+    ("window.__overexileReleaseCapture=true;" if any(flag in sys.argv for flag in
+      ("--passive-shortcut-only","--next-passives-only","--guidance-only")) else "") +
     ("window.__overexileStartMode='planner';" if "--planner" in sys.argv else "") +
     ("window.__overexileCameraSyncEnabled=true;" if "--camera-sync-only" in sys.argv else ""),
     WebKit2.UserContentInjectedFrames.TOP_FRAME,
@@ -4862,7 +4950,9 @@ def loaded(v, event):
 
 view.connect("load-changed", loaded)
 scheduled_waits = sum(case[3] if len(case) > 3 else 400 for case in checks)
-GLib.timeout_add_seconds(max(120, math.ceil(scheduled_waits / 1000) + 35), lambda: fail(RuntimeError("WebKit fixture timed out")))
+# Each check also runs an action and captures the DOM across the WebKit process boundary.
+timeout_seconds = math.ceil((scheduled_waits + 150 * len(checks)) / 1000) + 35
+GLib.timeout_add_seconds(max(120, timeout_seconds), lambda: fail(RuntimeError("WebKit fixture timed out")))
 view.load_html(FIXTURE, "https://app.solvedexile.com/poe2")
 Gtk.main()
 if errors:

@@ -1,8 +1,8 @@
 <PathOfBuilding2>
   <Build targetVersion="0_1" buildName="Guide fixture" level="2" className="Ranger" ascendClassName="None" mainSocketGroup="1"/>
   <Tree activeSpec="1">
-    <Spec treeVersion="0_5" classInternalId="2" ascendClassId="0" nodes="50459,56651"/>
-    <Spec treeVersion="0_5" classInternalId="2" ascendClassId="0" nodes="50459" title="Quick reference"/>
+    <Spec treeVersion="1_0" classInternalId="2" ascendClassId="0" nodes="50459,56651"/>
+    <Spec treeVersion="1_0" classInternalId="2" ascendClassId="0" nodes="50459" title="Quick reference"/>
   </Tree>
   <Items activeItemSet="1">
     <Item id="1">Rarity: RARE

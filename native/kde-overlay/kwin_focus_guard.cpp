@@ -16,6 +16,9 @@ constexpr auto KWinService = "org.kde.KWin";
 constexpr auto ScriptingPath = "/Scripting";
 constexpr auto ScriptingInterface = "org.kde.kwin.Scripting";
 constexpr auto Endpoint = "/FocusGuard";
+// Check for removal after four missed 75 ms polls. Healthy polls keep
+// resetting the timer, so this adds no D-Bus traffic in normal use.
+constexpr int ScriptCheckMs = 350;
 
 QDBusMessage scriptingCall(const QString &method, const QVariantList &arguments = {})
 {
@@ -43,9 +46,14 @@ KWinFocusGuard::KWinFocusGuard(QObject *parent) : QObject(parent)
     leaseWatchdog_.setSingleShot(true);
     connect(&leaseWatchdog_, &QTimer::timeout, this, [this]() {
         if (stopping_ || !target_) return;
-        // Back off while KWin is busy. Never replay an outstanding gesture.
+        // Let an outstanding keyboard request time out without replaying it.
+        if (preparation_.requested()) {
+            leaseWatchdog_.start(2000);
+            return;
+        }
+        // Back off if the compositor itself is unresponsive.
         leaseWatchdog_.start(5000);
-        if (!preparation_.requested()) restoreMissingScript();
+        restoreMissingScript();
     });
 }
 
@@ -63,8 +71,7 @@ void KWinFocusGuard::setTarget(quint32 xid, const QString &output)
     leaseWatchdog_.stop();
     if (!target_ || stopping_) return;
     if (!attempted_) startScript();
-    // Give an existing script a few 75 ms polls to pick up the new game.
-    if (scriptStarted_) leaseWatchdog_.start(350);
+    if (scriptStarted_) leaseWatchdog_.start(ScriptCheckMs);
 }
 
 void KWinFocusGuard::restoreMissingScript()
@@ -74,7 +81,13 @@ void KWinFocusGuard::restoreMissingScript()
         scriptingCall(QStringLiteral("isScriptLoaded"), {plugin_}), QDBus::Block, 350);
     // A delayed reply is not evidence of removal. Only replace a script
     // confirmed absent, using a fresh private endpoint and compositor owner.
-    if (!loaded.isValid() || loaded.value()) return;
+    if (!loaded.isValid()) return;
+    if (loaded.value()) {
+        // The script may still be waiting for a delayed guide reply.
+        // Check again in case its own watchdog subsequently retires it.
+        if (!preparation_.requested()) leaseWatchdog_.start(1000);
+        return;
+    }
     unregisterEndpoint();
     scriptStarted_ = granted_ = unavailable_ = false;
     startScript();
@@ -133,8 +146,7 @@ QString KWinFocusGuard::lease(const QString &token)
 {
     if (!authenticated(token)) return {};
     if (stopping_ || unavailable_) return jsonString({{"stop", true}});
-    // Allow KWin's 1.5 s cleanup watchdog to release its constraints first.
-    if (target_) leaseWatchdog_.start(2000);
+    if (target_) leaseWatchdog_.start(preparation_.requested() ? 2000 : ScriptCheckMs);
     granted_ = granted_ || target_ != 0;
     return jsonString({{"target_id", double(target_)}, {"output", output_},
         {"epoch", QString::number(preparation_.epoch())}, {"interactive", preparation_.requested()},
