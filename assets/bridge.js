@@ -158,6 +158,8 @@
   const POB_HEADER = '[data-testid="pob-top-band"]';
   const POB_SIDE = '[data-testid="pob-sidebar"]';
   const POB_BAR = '[data-testid="pob-tree-bar"]';
+  const BUILD_TITLE = '[data-testid="desk-build-name"], .desk-tb-name, [data-testid="build-name-button"], ' +
+    '[data-testid="build-file-name"] :is([data-part="name"],.se-hdr-name), [data-testid="phone-header"] [data-testid="build-file-name"]';
   const INSPECTOR = 'aside:is([data-testid="desk-right-pane"],.desk-insp)';
   const PANEL_SURFACES = {
     version:'[data-testid="ptr-promo-banner"],[data-testid="ptr-active-banner"],[data-overexile-version-controls]:has([data-overexile-version="collapsed-strip"])',
@@ -167,10 +169,11 @@
   const ENABLED_CONTROL = ':is(button,input,select,textarea):not(:disabled),a[href]';
   const CORE = PANEL_SURFACES.left+', '+INSPECTOR+', [data-testid="ws-status"], ' +
     '[data-testid="ptr-promo-banner"], [data-testid="ptr-active-banner"], ' +
-    '[data-testid="ad-slot-bottom-banner"], [data-testid="alpha-panel-open"]';
+    '[data-testid="ad-slot-bottom-banner"], [data-testid="alpha-panel-open"], [data-testid="discord-community-card"], ' +
+    '[data-testid^="desk-pane-handle-"], [data-testid^="desk-resize-"]';
   const SEARCH_BUTTON = DESK_HEADER+' button[data-testid="desk-search"]';
   const SETTINGS_SHEET = '[data-testid="settings-sheet"]';
-  const SETTINGS_BUTTON = 'button[data-testid="account-menu-button"], button[data-testid="pob-options"]';
+  const SETTINGS_BUTTON = 'button[data-testid="account-menu-button"], button[data-testid="pob-options"], button[data-testid="mobile-more-settings"]';
   const SEARCH_PALETTE = '[data-testid="desk-palette"]';
   const SEARCH_INPUT = SEARCH_PALETTE + ' input[data-testid="desk-palette-input"]';
   const IMPORT_PANEL = '[data-testid="observatory"]';
@@ -179,9 +182,9 @@
   const COMPACT_TREE_TAB = 'button[role="tab"][data-testid="mobile-tab-tree"][aria-controls="tabpanel-tree"]';
   const GAME_PICKERS = ['header-game','pob-game','first-run-game','builds-game','library-build-game','import-account-game'];
   const gameControls = game => GAME_PICKERS.map(id=>'[data-testid="'+id+'-'+game+'"]').join(',');
+  const SWITCH_GAME_LINK = ',a[data-testid="header-more-switch-game"]';
   const GAME_SWITCH = {poe1:gameControls('poe1'),poe2:gameControls('poe2')};
-  const TREE_TOOLS = '[data-tree-hud-band] > [data-tree-hud-tools-col]';
-  const INSPECTOR_TOGGLE = '[data-testid="desk-toggle-inspector"]';
+  const TREE_TOOLS = '[data-tree-hud-band] > :is([data-tree-hud-tools-col],:has(> [data-testid="tree-hud-tools"]))';
   const COMPARE_BAR = '[data-testid="compare-bar"],[data-testid="ws-compare-indicator"]';
   const EXIT_COMPARE = '[data-testid="compare-bar-exit"],[data-testid="ws-compare-stop"],[data-testid="compare-exit"]';
   const TREE_NODE_TIP = '[data-testid="tree-node-tooltip"][data-node]';
@@ -191,7 +194,7 @@
   // even when the region itself has no visible or interactive surface.
   const NOTICE_ACTIONS = ':is([role="alert"],[role="status"]) :is('+ENABLED_CONTROL+',[role="button"]:not([aria-disabled="true"]))';
   const SITE_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
-  const GUIDE_MENUS = '.se-floating-menu, .se-setmenu-panel, [data-overexile-select-menu], body > [role="listbox"]';
+  const GUIDE_MENUS = '.se-floating-menu, .se-setmenu-panel, [data-menu][role="menu"], [data-overexile-select-menu], body > [role="listbox"]';
   const MODIFIER_POPOVER = '[data-testid="mod-inspect-popover"]:not([aria-modal="true"])';
   const ROLLUP_CARD = '[data-rollup-card]';
   const FLOATING_POPUPS = GUIDE_MENUS + ', [data-ss-popover], [data-testid="gem-picker-popover"], [popover]:popover-open, ' + MODIFIER_POPOVER;
@@ -207,7 +210,7 @@
   // panels mounted. Only these content rows, labels and controls get a crop.
   const GUIDE_CONTENT = 'button, [role="button"], a[href], input, select, textarea, summary, header > h1, section > h2, ' +
     'details[open] > :not(summary), [data-testid="skills-empty-cta"] > span, [data-testid="items-stash-empty"], ' +
-    '[data-testid^="items-text-slot-"], [data-testid^="items-text-stash-slot-"], [data-testid^="items-doll-slot-"], ' +
+    '[data-testid^="items-text-slot-"], [data-testid^="items-text-stash-slot-"], [data-testid^="items-doll-slot-"], [data-testid^="gear-slot-"], ' +
     'section[data-testid^="skills-group-"]';
   const GUIDE_PORTALS = FLOATING_POPUPS + ', ' + SITE_NOTICES +
     ', [data-modal-action-host] [role="dialog"], [role="alertdialog"], ' +
@@ -788,6 +791,10 @@
     }
     const name = liveName || savedName;
     const nodes = ids(view.nodes, true);
+    if (ui.compactNodes) {
+      const live=ids(ui.compactNodes,true);
+      if (!live || live.length!==nodes?.length || live.some((id,i)=>id!==nodes[i])) return null;
+    }
     const renamed = game === 'poe2' ? currentRenamedSupports(model,view,gemCatalogue) : null;
     const skills = game === 'poe2' ? nativeGuideSkills(view, gemCatalogue, renamed) : [];
     // PoE1 reports ordinary passive IDs and has no weapon-set allocations.
@@ -1161,7 +1168,8 @@
   const guideTracking = typeof createGuideTracking === 'function' ?
     createGuideTracking(win, post, guideGame, realmPrefix, openSettings,
       value => sourceHash(value) + sourceHash(value,0x050c5d1f), codeSource, savedBaselineSource, i18n, parseModel) : null;
-  const guideImport = typeof createMobalyticsImport === 'function' ? createMobalyticsImport(win, post, guideGame, guideTracking, i18n) : null;
+  const guideImport = typeof createMobalyticsImport === 'function' ? createMobalyticsImport(win, post, guideGame, guideTracking, i18n,
+    () => doc.querySelector(BUILD_TITLE)?.textContent.trim()) : null;
   const currentCharacter = typeof createCharacterComparison === 'function' ?
     createCharacterComparison(win,guideGame,i18n,switchTrack,codeSource,{openDeviceLibrary,deviceBuildCode}) : null;
   const showMissingGems = currentCharacter && gemTracker?.panel(doc,i18n,schedule);
@@ -1170,10 +1178,26 @@
       value=>sourceHash(value)+sourceHash(value,0x050c5d1f)) : null;
   let guidanceSteps=null;
   const CSS = `
+/* Inherit the active planner palette, including live theme and light/dark
+   switches. Keep the older tokens as fallbacks for cached site versions. */
+html {
+  --oe-panel: var(--wb-s1,var(--se-surface-solid));
+  --oe-raised: var(--wb-s2,var(--se-surface-raised));
+  --oe-hover: var(--wb-control-hi,var(--se-surface-hover));
+  --oe-heading: var(--wb-ink-0,var(--se-ink-1));
+  --oe-text: var(--wb-ink-1,var(--se-ink-2));
+  --oe-muted: var(--wb-ink-2,var(--ink-muted));
+  --oe-border: var(--wb-line-hi,var(--border-card));
+  --oe-highlight: var(--wb-accent-ink,var(--se-accent-ink));
+  --oe-selected: var(--wb-sel-bed,var(--accent-wash));
+  --oe-selected-text: var(--wb-ink-0,var(--se-selected-ink));
+  --oe-gain: var(--wb-gain,var(--se-positive));
+  --oe-loss: var(--wb-loss,var(--se-negative));
+}
 [data-overexile-character-settings] { display:grid; gap:6px; margin-block:10px; }
 [data-overexile-character-settings] label { display:flex; align-items:center; gap:8px; }
-[data-overexile-character-settings] input { width:5em; background:var(--se-surface-solid,#202630); color:inherit; border:1px solid var(--border-card,#595662); padding:2px 4px; }
-[data-overexile-character-choice] { width:100%; min-width:0; padding:5px 8px; background:var(--se-surface-solid,#202630); color:inherit; border:1px solid var(--border-card,#595662); border-radius:4px; font:inherit; }
+[data-overexile-character-settings] input { width:5em; background:var(--oe-panel,#202630); color:inherit; border:1px solid var(--oe-border,#595662); padding:2px 4px; }
+[data-overexile-character-choice] { width:100%; min-width:0; padding:5px 8px; background:var(--oe-panel,#202630); color:inherit; border:1px solid var(--oe-border,#595662); border-radius:4px; font:inherit; }
 [data-overexile-character-settings] a { text-decoration:underline; cursor:pointer; }
 [data-overexile-character-settings][hidden], [data-overexile-character-settings] [hidden] { display:none !important; }
 /* Grow the open pane by one column. Native stat rows retain their original
@@ -1198,7 +1222,7 @@ aside.sidebar-chrome:not([inert]) > [data-testid="stats-sidebar-content"]:has([d
 [data-testid="stats-sidebar"]:has([data-overexile-current-heading])::after {
   content:""; position:absolute; inset-block:0; inset-inline-end:0; inline-size:var(--oe-current-column);
   z-index:1; pointer-events:none; background-color:rgb(0 0 0 / 12%);
-  border-inline-start:1px solid color-mix(in srgb,var(--ink-muted,currentColor) 18%,transparent);
+  border-inline-start:1px solid color-mix(in srgb,var(--oe-muted,currentColor) 18%,transparent);
 }
 [data-overexile-current-cell] {
   position:absolute; inset-inline-start:100%; inset-block-start:50%; transform:translateY(-50%);
@@ -1209,11 +1233,11 @@ aside.sidebar-chrome:not([inert]) > [data-testid="stats-sidebar-content"]:has([d
 [data-overexile-current-anchor] { position:relative; }
 [data-overexile-current-cell="headline"] { inset-block-start:0; transform:none; }
 [data-overexile-current-cell][tabindex] { pointer-events:auto; cursor:help; min-block-size:1lh; }
-[data-overexile-current-cell][tabindex]:focus-visible { outline:1px solid var(--se-accent,Highlight); outline-offset:-1px; }
+[data-overexile-current-cell][tabindex]:focus-visible { outline:1px solid var(--oe-highlight,Highlight); outline-offset:-1px; }
 [data-overexile-current-tip] {
   position:fixed; z-index:2147483646; box-sizing:border-box; overflow:auto;
   max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); pointer-events:auto;
-  background:var(--wb-s1,var(--se-surface-raised,#1a202b)); color:var(--wb-ink-1,inherit);
+  background:var(--wb-s1,var(--oe-raised,#1a202b)); color:var(--wb-ink-1,inherit);
 }
 [data-overexile-current-tip] [data-testid="stat-rollup-total"] { position:sticky; top:0; }
 [data-overexile-current-tip] [hidden] { display:none; }
@@ -1232,40 +1256,40 @@ aside.sidebar-chrome:not([inert]) > [data-testid="stats-sidebar-content"]:has([d
 :where([data-overexile-current-toggle]) {
   display:inline-grid; place-items:center; flex:none; width:28px; height:28px; padding:0;
   border:1px solid transparent; border-radius:var(--wb-r,var(--radius-sm,2px)); background:transparent;
-  color:var(--wb-ink-2,var(--ink-muted,currentColor)); cursor:pointer;
+  color:var(--wb-ink-2,var(--oe-muted,currentColor)); cursor:pointer;
 }
 :where([data-overexile-current-toggle][aria-pressed="true"]) { color:var(--wb-ink-1,inherit); }
-:where([data-overexile-current-toggle]:hover) { background:var(--wb-s2,var(--se-surface-raised,transparent)); }
-:where([data-overexile-current-toggle]:focus-visible) { outline:2px solid var(--wb-accent,var(--se-accent,Highlight)); outline-offset:-1px; }
-[data-overexile-current-cell] small { font:inherit; color:var(--ink-muted,inherit); }
+:where([data-overexile-current-toggle]:hover) { background:var(--wb-s2,var(--oe-raised,transparent)); }
+:where([data-overexile-current-toggle]:focus-visible) { outline:2px solid var(--wb-accent,var(--oe-highlight,Highlight)); outline-offset:-1px; }
+[data-overexile-current-cell] small { font:inherit; color:var(--oe-muted,inherit); }
 [data-overexile-current-cell] > span { max-inline-size:100%; overflow:hidden; text-overflow:ellipsis; }
-[data-overexile-current-cell][data-sign="positive"] > span { color:var(--color-positive,var(--positive,#67ce86)); }
-[data-overexile-current-cell][data-sign="negative"] > span { color:var(--color-negative,var(--negative,#fb707a)); }
-[data-overexile-track-guide] {
+[data-overexile-current-cell][data-sign="positive"] > span { color:var(--color-positive,var(--oe-gain,#67ce86)); }
+[data-overexile-current-cell][data-sign="negative"] > span { color:var(--color-negative,var(--oe-loss,#fb707a)); }
+[data-overexile-track-guide]:not([data-oe-kit]) {
   flex: none; align-self: center; white-space: nowrap; padding: 3px 7px; border-radius: 4px;
-  border: 1px solid var(--border-card,#595662); background: transparent; color: inherit;
+  border: 1px solid var(--oe-border,#595662); background: transparent; color: inherit;
   font: inherit; font-size: 12px; cursor: pointer;
 }
-[data-overexile-track-guide][data-guide-update] { color: var(--gold,#e8c477); border-color: currentColor; }
+[data-overexile-track-guide][data-guide-update] { color: var(--oe-highlight,#e8c477); border-color: currentColor; }
 [data-overexile-guide-settings] { display: grid; gap: 6px; margin-block: 10px; }
 [data-overexile-guide-settings] label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-[data-overexile-guide-settings] input { background: var(--se-surface-solid,#24252a); color: inherit;
-  border: 1px solid var(--border-card,#595662); padding: 3px 6px; font: inherit; }
+[data-overexile-guide-settings] input { background: var(--oe-panel,#24252a); color: inherit;
+  border: 1px solid var(--oe-border,#595662); padding: 3px 6px; font: inherit; }
 [data-overexile-guide-settings] input[type=number] { width: 6em; }
 [data-overexile-guide-settings] input[type=url] { flex: 1 1 16em; min-width: 0; }
 [data-overexile-guide-settings] div { display: flex; gap: 6px; flex-wrap: wrap; }
 [data-overexile-guide-settings] [hidden] { display: none !important; }
-[data-overexile-guide-settings] [role=alert] { color: var(--color-danger,#e58c83); }
+[data-overexile-guide-settings] [role=alert] { color: var(--oe-loss,#e58c83); }
 [data-overexile-guide-changes] {
   max-height: 16em; overflow: auto; padding: 8px 10px; overflow-wrap: anywhere;
-  border-inline-start: 2px solid var(--wb-accent,#ba965c); background: var(--se-surface-solid,#24252a);
+  border-inline-start: 2px solid var(--wb-accent,#ba965c); background: var(--oe-panel,#24252a);
 }
 [data-overexile-guide-changes] :is(ul,p) { margin: 4px 0 8px; }
 [data-overexile-guide-changes] ul { padding-inline-start: 1.2em; }
 [data-overexile-guide-changes] li + li { margin-top: 3px; }
 [data-overexile-guide] {
-  margin: 6px 0; padding: 10px 14px; border: 1px solid var(--border-card,#494653);
-  border-radius: 6px; color: var(--se-ink-2,inherit); font: inherit;
+  margin: 6px 0; padding: 10px 14px; border: 1px solid var(--oe-border,#494653);
+  border-radius: 6px; color: var(--oe-text,inherit); font: inherit;
 }
 [data-overexile-guide] summary { cursor: pointer; font-weight: 600; }
 [data-testid="import-source-tabs"]:has(> [data-overexile-guide-tab]) {
@@ -1288,8 +1312,8 @@ aside.sidebar-chrome:not([inert]) > [data-testid="stats-sidebar-content"]:has([d
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
 }
 [data-overexile-guide] :is(input,select,button) {
-  min-width: 0; padding: 5px 9px; border: 1px solid var(--border-card,#595662); border-radius: 4px;
-  background: var(--se-surface-solid,#24252a); color: inherit; font: inherit;
+  min-width: 0; padding: 5px 9px; border: 1px solid var(--oe-border,#595662); border-radius: 4px;
+  background: var(--oe-panel,#24252a); color: inherit; font: inherit;
 }
 [data-overexile-guide] :is(input,select) { flex: 1 1 14em; }
 [data-overexile-guide] button { cursor: pointer; }
@@ -1301,7 +1325,7 @@ aside.sidebar-chrome:not([inert]) > [data-testid="stats-sidebar-content"]:has([d
 }
 #overexile-guide-sources {
   max-height: 12em; margin: 0 0 8px; padding: 6px 10px; overflow: auto;
-  border-inline-start: 2px solid var(--border-card,#595662);
+  border-inline-start: 2px solid var(--oe-border,#595662);
 }
 #overexile-guide-sources strong { margin: 0 0 6px; }
 #overexile-guide-sources dl {
@@ -1312,16 +1336,16 @@ aside.sidebar-chrome:not([inert]) > [data-testid="stats-sidebar-content"]:has([d
 [data-overexile-guide] :focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 [data-overexile-guide] [hidden], #overexile-guide-status:empty { display: none; }
 #overexile-guide-status { margin: 7px 0 0; }
-#overexile-guide-status[role=alert] { color: var(--negative,#f5a59b); }
+#overexile-guide-status[role=alert] { color: var(--oe-loss,#f5a59b); }
 [data-overexile-guide-notice] {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-block: 8px;
-  padding: 9px 12px; background: var(--se-surface-solid,#24252a); color: var(--se-ink-2,#f3eee8);
-  border: 1px solid var(--border-card,#595662); border-inline-start: 3px solid var(--wb-accent,#ba965c);
+  padding: 9px 12px; background: var(--oe-panel,#24252a); color: var(--oe-text,#f3eee8);
+  border: 1px solid var(--oe-border,#595662); border-inline-start: 3px solid var(--wb-accent,#ba965c);
 }
-[data-overexile-guide-notice]:has([role=alert]) { border-inline-start-color: var(--negative,#da8378); }
+[data-overexile-guide-notice]:has([role=alert]) { border-inline-start-color: var(--oe-loss,#da8378); }
 [data-overexile-guide-notice] p { margin: 0; overflow-wrap: anywhere; }
 [data-overexile-guide-notice] button {
-  padding: 3px 8px; border: 1px solid var(--border-card,#595662); border-radius: 3px;
+  padding: 3px 8px; border: 1px solid var(--oe-border,#595662); border-radius: 3px;
   background: transparent; color: inherit; font: inherit; cursor: pointer;
 }
 body > [data-overexile-guide-notice] {
@@ -1331,8 +1355,12 @@ body > [data-overexile-guide-notice] {
 /* Guide updates drive the import controls while the status is visible.
    Keep their layout measurable and leave the unsaved-changes dialog usable. */
 body:has(> [data-overexile-guide-progress]) [data-testid="observatory"],
-body:has(> [data-overexile-guide-progress]) [data-testid="observatory"] * {
+body:has(> [data-overexile-guide-progress]) [data-testid="observatory"] :not([data-testid="unsaved-changes-gate"], [data-testid="unsaved-changes-gate"] *) {
   visibility: hidden !important; pointer-events: none !important;
+}
+/* The planner now nests its confirmation inside the hidden import window. */
+body:has(> [data-overexile-guide-progress]) [data-testid="observatory"] [data-testid="unsaved-changes-gate"] {
+  visibility: visible !important; pointer-events: auto !important;
 }
 /* My builds uses layer 210. Solved Exile gives focus and input to the
    highest modal, so its nested Live/PTR choice must sit one layer higher. */
@@ -1340,13 +1368,13 @@ body:has([data-testid="observatory"]) > [data-modal-action-host]:has(button[data
   z-index: 211 !important;
 }
 [data-overexile-build-error] {
-  padding: 8px 12px; margin: 0 0 6px; border-inline-start: 2px solid var(--negative,#da8378);
-  background: var(--se-surface-solid,#24252a); color: var(--se-ink-2,inherit);
+  padding: 8px 12px; margin: 0 0 6px; border-inline-start: 2px solid var(--oe-loss,#da8378);
+  background: var(--oe-panel,#24252a); color: var(--oe-text,inherit);
 }
 [data-overexile-build-error] p, [data-overexile-build-wait] p { margin: 0 0 5px; }
 [data-overexile-build-wait] { text-align: center; }
 [data-overexile-build-error] button, [data-overexile-build-wait] button {
-  padding: 3px 8px; margin-inline-end: 6px; border: 1px solid var(--border-card,#595662);
+  padding: 3px 8px; margin-inline-end: 6px; border: 1px solid var(--oe-border,#595662);
   border-radius: 3px; color: inherit; font: inherit; cursor: pointer;
 }
 /* Suppress only the embedded page shell's entrance, not site dialogs,
@@ -1357,11 +1385,22 @@ body > .animate-shell-in, [data-build-root].animate-shell-in {
 [data-overexile-game-lock][aria-disabled="true"] {
   opacity: .45 !important; cursor: not-allowed !important;
 }
+/* Keep holiday effects in Planner. The site mounts snowfall outside its
+   shell, where it would otherwise paint over the game and guide cutouts. */
+html[data-overexile-mode]:not([data-overexile-mode="planner"]) [data-testid="holiday-snowfall"] {
+  display: none !important;
+}
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]),
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) body,
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) [data-build-root],
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) [data-overexile-tree-backdrop] {
   background: transparent !important;
+}
+/* The Workstation tab strip normally shares its background with the
+   group. Keep its labels readable after clearing the tree underneath. */
+html:is([data-overexile-mode="game"],[data-overexile-mode="planning"])
+  [data-overexile-tree-backdrop] > [data-ws-strip] {
+  background: var(--oe-panel);
 }
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"])
   body > [role="presentation"][data-modal-inert-exempt]:has(+ [data-ss-popover][data-modal-inert-exempt] [role="listbox"]) {
@@ -1390,8 +1429,8 @@ html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) #tabpanel
    Keep the site's Search and Node power tools clear of those controls.
    Relative positioning preserves their normal flex size and hit testing. */
 html:is([data-overexile-mode="game"],[data-overexile-mode="planning"]) .desk-shell:not([data-insp="true"])
-  #tabpanel-tree [data-tree-hud-band] > [data-tree-hud-tools-col][data-overexile-tools-inset] {
-  left: calc(0px - var(--oe-tools-inset)) !important;
+  #tabpanel-tree [data-overexile-tools-inset] {
+  position: relative !important; left: calc(0px - var(--oe-tools-inset)) !important;
 }
 /* Inactive desk tabs stay mounted to retain their editing state. Never
    expose a parked tab's transition/backing texture through native crops. */
@@ -1412,7 +1451,7 @@ html:not(:is([data-overexile-mode="game"],[data-overexile-mode="planning"])) [da
 html[data-overexile-mode="game"] ${TREE_NODE_TIP} { visibility: hidden !important; }
 html[data-overexile-mode="game"] ${TREE_NODE_TIP}[data-overexile-node-tip]:not([data-left]) {
   visibility: visible !important; pointer-events: none !important; position: fixed !important;
-  box-sizing: border-box !important; background-color: var(--se-surface-solid, var(--panel-solid, #16171c)) !important;
+  box-sizing: border-box !important; background-color: var(--oe-panel, var(--panel-solid, #16171c)) !important;
   border-radius: 0 !important; opacity: 1 !important; transform: none !important;
   left: var(--oe-tip-x) !important; top: var(--oe-tip-y) !important;
   min-width: var(--oe-tip-width) !important; min-height: var(--oe-tip-height) !important;
@@ -1438,55 +1477,107 @@ html[data-overexile-camera-hold] [data-overexile-plan-piece] { cursor: wait !imp
   bottom: 16px !important; left: 50% !important; transform: translateX(-50%) !important;
   max-width: calc(100vw - 24px) !important; box-sizing: border-box !important;
   padding: 6px 10px !important; border-radius: 4px !important;
-  background: var(--se-surface-solid, var(--panel-solid, Canvas)) !important;
-  color: var(--se-ink-2, var(--color-ink-secondary, CanvasText)) !important;
-  border: 1px solid var(--border-card, var(--border-subtle, ButtonText)) !important;
+  background: var(--oe-panel, var(--panel-solid, Canvas)) !important;
+  color: var(--oe-text, var(--color-ink-secondary, CanvasText)) !important;
+  border: 1px solid var(--oe-border, var(--border-subtle, ButtonText)) !important;
   font-family: inherit !important; font-size: .8rem !important; line-height: 1.35 !important; pointer-events: auto !important;
 }
 html[data-overexile-camera-hold] [data-overexile-camera-progress] { display: block !important; }
-[data-overexile-mode-switch], [data-overexile-version], [data-overexile-reload], [data-overexile-report-bug], [data-overexile-restore], [data-overexile-control] button {
+:is([data-overexile-mode-switch],[data-overexile-version],[data-overexile-reload],[data-overexile-report-bug]):not([data-oe-kit]), [data-overexile-restore], [data-overexile-control] button {
   box-sizing: border-box !important; margin: 0 !important; white-space: nowrap !important;
-  color: var(--se-ink-2, var(--color-ink-secondary, ButtonText)) !important;
-  background: var(--se-surface-solid, var(--panel-solid, ButtonFace)) !important;
-  border: 1px solid var(--border-card, var(--border-subtle, ButtonText)) !important;
+  color: var(--oe-text, var(--color-ink-secondary, ButtonText)) !important;
+  background: var(--oe-panel, var(--panel-solid, ButtonFace)) !important;
+  border: 1px solid var(--oe-border, var(--border-subtle, ButtonText)) !important;
   border-radius: var(--radius-sm, 4px) !important; cursor: pointer !important;
   font-family: var(--oe-font, system-ui, sans-serif) !important;
   font-size: var(--oe-font-size, 13px) !important; font-weight: 600 !important;
   line-height: var(--oe-line-height, 1.3) !important;
 }
-[data-overexile-mode-switch] {
+[data-overexile-mode-switch]:not([data-oe-kit]) {
   display: inline-flex !important; align-items: center !important; justify-content: center !important;
   position: fixed !important; z-index: 54 !important; flex: none !important;
   min-height: var(--oe-trigger-height, 28px) !important; height: auto !important;
   min-width: 0 !important; width: max-content !important; padding: 0 9px !important;
 }
-[data-overexile-anchor="toolbar"] {
+[data-overexile-mode-switch][data-overexile-anchor="toolbar"] {
   position: relative !important; inset: auto !important; z-index: 2 !important;
   flex: 0 0 auto !important; align-self: center !important;
 }
 [data-overexile-version-controls] {
   display: inline-flex; flex: none; align-items: center; gap: 3px;
 }
-[data-overexile-reload], [data-overexile-version-controls] > [data-overexile-report-bug] {
+[data-overexile-toolbar] {
+  gap: var(--wb-sp-1,4px); padding-inline-start: var(--wb-sp-2,8px);
+  border-inline-start: 1px solid var(--wb-line-hi,currentColor);
+}
+[data-overexile-toolbar] [data-overexile-version] { padding-inline: var(--wb-sp-2,8px); }
+[data-overexile-toolbar] [data-overexile-track-guide][data-icon] > span,
+[data-overexile-track-guide]:not([data-oe-kit]) > svg { display: none; }
+[data-overexile-toolbar] [data-overexile-mode-switch] { padding-inline: var(--wb-sp-2,8px); justify-self: end; }
+[data-overexile-toolbar="nostalgia"] { gap: 4px; }
+[data-oe-kit="pob"] { height: calc(20 * var(--pob-u,1px)); display:inline-flex; align-items:center; justify-content:center; gap:4px; }
+[data-oe-kit="pob"][data-icon] { width: calc(23 * var(--pob-u,1px)); }
+[data-oe-kit="pob"] > svg { width: 14px; height: 14px; }
+[data-testid="pob-top-band"]:has([data-overexile-toolbar]) {
+  flex-wrap: wrap; row-gap: calc(4 * var(--pob-u));
+}
+[data-testid="pob-top-band"] [data-testid="build-file-title"]:has([data-testid="build-file-save"]) {
+  /* Leave room for both the build library and the disk icon. */
+  min-width: calc(204 * var(--pob-u)) !important;
+}
+[data-testid="pob-top-band"] [data-testid="build-file-save"] {
+  display: inline-flex !important;
+}
+[data-oe-kit][data-overexile-update-ready] { color: var(--wb-accent-ink,Highlight); }
+[data-oe-kit] > svg { flex: none; }
+/* The new Classic header measures the two outside groups to decide which
+   tabs fit. Stack the extra controls before it has to fold Tree into More. */
+@media (max-width: 1699px) {
+  [data-testid="desk-identity"], [data-testid="desk-identity"] > :has(> [data-testid="desk-build-menu-button"]) {
+    min-width: 0 !important;
+  }
+  [data-testid="desk-identity"] > span:empty { display: none; }
+  [data-testid="desk-build-menu-button"] { max-width: clamp(220px, 22vw, 310px); }
+  [data-testid="desk-build-menu-button"] > :has(> [data-testid="desk-build-name"]) { min-width: 0; }
+  [data-testid="desk-toolbar"]:has([data-testid="desk-build-menu-button"]) > :has(> [data-testid="desk-menu-button"]) {
+    gap: 3px;
+  }
+}
+@media (max-width: 1549px) {
+  :is([data-overexile-toolbar="classic"],[data-overexile-toolbar="phone"]) {
+    display:grid; grid-template-columns:auto 1fr auto auto; gap: 2px;
+  }
+  :is([data-overexile-toolbar="classic"],[data-overexile-toolbar="phone"]) [data-overexile-version] { grid-column: 1 / 3; }
+  :is([data-overexile-toolbar="classic"],[data-overexile-toolbar="phone"]) [data-overexile-mode-switch] { grid-column: 2 / -1; }
+  [data-overexile-toolbar="phone"] { border:0; padding:0; gap:1px; }
+  [data-overexile-toolbar="phone"] [data-oe-kit] { height: 24px; }
+}
+@media (max-width: 1239px) {
+  [data-testid="desk-identity"] [data-art] { --name-inset: 12px; }
+  [data-testid="desk-identity"] [data-art] > [aria-hidden="true"] { display: none; }
+  [data-testid="desk-build-menu-button"] { max-width: 176px; }
+}
+[data-overexile-reload]:not([data-oe-kit]), [data-overexile-version-controls] > [data-overexile-report-bug]:not([data-oe-kit]) {
   display: inline-grid; place-items: center; flex: none; width: 24px; height: 22px;
   padding: 0; font: 16px/1 system-ui, sans-serif !important;
 }
-[data-overexile-reload][data-overexile-update-ready] {
+[data-overexile-reload][data-overexile-update-ready]:not([data-oe-kit]) {
   display: inline-flex; align-items: center; justify-content: center; gap: 2px;
   width: auto; min-width: 24px; padding: 0 2px; font-size: 14px !important;
-  border-color: var(--accent, var(--se-accent-ink, Highlight)) !important;
+  border-color: var(--accent, var(--oe-highlight, Highlight)) !important;
 }
 [data-overexile-reload] > span { display: none; }
-[data-overexile-reload][data-overexile-update-ready] > span {
-  display: inline; font: 600 10px/1.2 var(--oe-font, system-ui, sans-serif);
+[data-overexile-reload][data-overexile-update-ready] > span { display: inline; }
+[data-overexile-reload][data-overexile-update-ready]:not([data-oe-kit]) > span {
+  font: 600 10px/1.2 var(--oe-font, system-ui, sans-serif);
 }
 [data-overexile-reload][data-overexile-update-compact] { position: relative; width: 24px; }
 [data-overexile-reload][data-overexile-update-compact] > span { display: none; }
 [data-overexile-reload][data-overexile-update-compact]::after {
   content: ''; position: absolute; right: 2px; top: 2px; width: 5px; height: 5px;
-  border-radius: 50%; background: var(--accent, var(--se-accent-ink, Highlight));
+  border-radius: 50%; background: var(--accent, var(--oe-highlight, Highlight));
 }
-[data-overexile-version] {
+[data-overexile-version]:not([data-oe-kit]) {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   max-width: 42vw; overflow: hidden; text-overflow: ellipsis;
   min-height: 20px; padding: 1px 7px; font-size: 11px !important; line-height: 1.2 !important;
@@ -1509,45 +1600,63 @@ ${DESK_HEADER}[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   order: 1 !important; flex: 1 0 100% !important; justify-content: center !important;
   background: transparent !important; border-color: transparent !important;
 }
-:is([data-overexile-version],[data-overexile-reload],[data-overexile-report-bug]):hover, [data-overexile-control] button:hover {
-  background: var(--bg-hover, var(--se-surface-raised, ButtonFace)) !important;
+:is([data-overexile-version],[data-overexile-reload],[data-overexile-report-bug]):not([data-oe-kit]):hover, [data-overexile-control] button:hover {
+  background: var(--bg-hover, var(--oe-raised, ButtonFace)) !important;
 }
 [data-overexile-control] button[aria-pressed="true"] {
-  background: var(--accent-wash, var(--bg-hover, ButtonFace)) !important;
-  border-color: var(--accent, var(--se-accent-ink, Highlight)) !important;
-  color: var(--se-selected-ink, var(--color-ink, ButtonText)) !important;
+  background: var(--oe-selected, var(--bg-hover, ButtonFace)) !important;
+  border-color: var(--accent, var(--oe-highlight, Highlight)) !important;
+  color: var(--oe-selected-text, var(--color-ink, ButtonText)) !important;
 }
 :is([data-overexile-version],[data-overexile-reload],[data-overexile-report-bug]):focus-visible, [data-overexile-control] button:focus-visible,
 [data-overexile-restore]:focus-visible {
   outline: 2px solid var(--accent, Highlight) !important; outline-offset: 2px !important;
 }
-/* Match the planner's square toggle, including before Settings opens. */
-[data-overexile-mode-switch] {
+/* Game tree is a mode switch. Keep its sliding thumb distinct from the
+   planner's square option checkboxes, including in reduced-motion mode. */
+[data-overexile-mode-switch]:not([data-oe-kit]) {
   gap: 8px !important; padding: 0 4px !important; background: transparent !important;
   border: 0 !important; box-shadow: none !important;
 }
-:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph {
+:is([data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph {
   flex: none; display: inline-flex; box-sizing: border-box; align-items: center; justify-content: center;
-  width: 16px; height: 16px; border: 1px solid var(--wb-line-hi, #384054);
-  border-radius: var(--wb-r, 2px); background: var(--wb-toggle-off-track, #08090c); color: var(--wb-on-accent, #061221);
+  width: 18px; height: 18px; border-radius: var(--wb-r-inner, 2px);
+  background: var(--wb-well, #08090c); color: var(--wb-on-accent, #061221);
+  box-shadow: var(--wb-sink, 0 0 transparent), inset 0 0 0 1px var(--wb-outline, #384054);
 }
-:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph > svg {
+:is([data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph > svg {
   width: 100%; height: 100%; display: block; fill: none; stroke: currentColor; stroke-width: 1.75;
   stroke-linecap: square; opacity: 0;
 }
-:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope])[aria-checked="true"] .se-switch-glyph {
-  border-color: var(--wb-accent, #7cb8f6); background: var(--wb-accent, #7cb8f6);
+:is([data-overexile-control] button[role="switch"],[data-passive-scope])[aria-checked="true"] .se-switch-glyph {
+  background: var(--wb-accent, #7cb8f6); box-shadow: var(--wb-lift, none);
 }
-:is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope])[aria-checked="true"] .se-switch-glyph > svg {
+:is([data-overexile-control] button[role="switch"],[data-passive-scope])[aria-checked="true"] .se-switch-glyph > svg {
   opacity: 1;
 }
 [data-overexile-mode-switch]:focus-visible { outline: none !important; }
-[data-overexile-mode-switch]:focus-visible .se-switch-glyph {
+[data-overexile-mode-track] {
+  box-sizing: border-box; display: inline-flex; align-items: center; flex: none;
+  width: 32px; height: 18px; padding: 3px; border-radius: 99px;
+  background: var(--wb-well,#242a34); box-shadow: inset 0 0 0 1px var(--wb-outline,#747985);
+}
+[data-overexile-mode-track] > span {
+  display: block; width: 12px; height: 12px; border-radius: 50%;
+  background: var(--wb-ink-1,#eef0f5);
+}
+[data-overexile-mode-switch][aria-checked="true"] [data-overexile-mode-track] {
+  background: var(--wb-accent,#7cb8f6); box-shadow: var(--wb-lift,none);
+}
+[data-overexile-mode-switch][aria-checked="true"] [data-overexile-mode-track] > span {
+  background: var(--wb-on-accent,#061221); transform: translateX(14px);
+}
+[data-overexile-mode-switch]:focus-visible [data-overexile-mode-track] {
   outline: 2px solid var(--wb-accent, Highlight); outline-offset: 2px;
 }
 @media (prefers-reduced-motion: no-preference) {
-  html:not(.se-low-perf) :is([data-overexile-mode-switch],[data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph {
-    transition: background-color var(--se-dur-hover, 140ms), border-color var(--se-dur-hover, 140ms);
+  html:not(.se-low-perf) [data-overexile-mode-track] > span { transition: transform 140ms ease; }
+  html:not(.se-low-perf) :is([data-overexile-control] button[role="switch"],[data-passive-scope]) .se-switch-glyph {
+    transition: background-color var(--se-dur-hover, 140ms), box-shadow var(--se-dur-hover, 140ms);
   }
 }
 [data-overexile-mode-switch]:disabled { opacity: .45; cursor: default !important; }
@@ -1556,15 +1665,15 @@ ${DESK_HEADER}[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
 [data-overexile-control] {
   display: flex; flex-direction: column; box-sizing: border-box; gap: 12px;
   width: 100%; min-width: 0; overflow-wrap: anywhere;
-  color: var(--color-ink, var(--se-ink-2, CanvasText));
+  color: var(--color-ink, var(--oe-text, CanvasText));
   font: 13px/1.4 var(--oe-font, system-ui, sans-serif);
 }
 [data-overexile-control] :is(h3,h4) {
   margin: 0; padding: 8px 12px; font: inherit; font-size: 12px;
   font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
-  color: var(--ink, var(--se-ink-1, inherit));
-  background: var(--se-surface-raised, var(--bg-hover, transparent));
-  border-block: 1px solid var(--border-card, var(--border-subtle, CanvasText));
+  color: var(--ink, var(--oe-heading, inherit));
+  background: var(--oe-raised, var(--bg-hover, transparent));
+  border-block: 1px solid var(--oe-border, var(--border-subtle, CanvasText));
 }
 [data-overexile-status]:empty { display: none !important; }
 [data-overexile-actions] { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -1578,7 +1687,7 @@ ${DESK_HEADER}[data-overexile-toolbar-wrap="true"] > nav.desk-seg {
   column-gap: 2px;
 }
 button[data-overexile-item-trade] { width: auto !important; min-width: 3em; padding-inline: 4px !important; }
-[data-overexile-trade-error]:not([hidden]) { flex-basis: 100%; color: var(--se-ink-2,currentColor); }
+[data-overexile-trade-error]:not([hidden]) { flex-basis: 100%; color: var(--oe-text,currentColor); }
 [data-overexile-control] details:has(> [data-overexile-opacity]) > summary { cursor: pointer; font-weight: 600; }
 [data-overexile-opacity] { margin-block: 8px; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(240px,100%),1fr)); gap: 8px 20px; }
 [data-overexile-opacity] label { display: grid; grid-template-columns: minmax(6em,1fr) minmax(55px,1fr) 4ch; gap: 6px; align-items: center; }
@@ -1593,10 +1702,10 @@ html[data-oe-panel-mask] body { mask: var(--oe-panel-mask) !important; }
 [data-overexile-color-row] { display: grid; grid-template-columns: minmax(0,1fr) auto 78px; align-items: center; gap: 5px; }
 [data-overexile-color-row] input[type=text] {
   box-sizing: border-box; width: 100%; min-width: 0; font: 12px/1.5 monospace; padding: 3px 5px;
-  border: 1px solid var(--border-card,GrayText); border-radius: 3px;
-  background: var(--se-surface-raised,Field); color: var(--se-ink-2,FieldText);
+  border: 1px solid var(--oe-border,GrayText); border-radius: 3px;
+  background: var(--oe-raised,Field); color: var(--oe-text,FieldText);
 }
-[data-overexile-color-row] input[aria-invalid="true"] { outline: 2px solid var(--color-danger,#c95151); }
+[data-overexile-color-row] input[aria-invalid="true"] { outline: 2px solid var(--oe-loss,#c95151); }
 [data-overexile-control] button[data-overexile-swatch] {
   box-sizing: border-box; width: 26px; height: 24px; padding: 3px !important;
 }
@@ -1609,8 +1718,8 @@ html[data-oe-panel-mask] body { mask: var(--oe-panel-mask) !important; }
 [data-overexile-wheel] {
   position:fixed !important; z-index:10000; display:grid; grid-auto-columns:minmax(0,1fr);
   gap:6px 10px; padding:8px; box-sizing:border-box; pointer-events:none !important;
-  background:var(--se-surface-raised,#171a21); border:1px solid var(--border-card,#434954);
-  color:var(--se-ink-2,#d7dbe3); font-family:inherit; font-size:.8rem; line-height:1.3;
+  background:var(--oe-raised,#171a21); border:1px solid var(--oe-border,#434954);
+  color:var(--oe-text,#d7dbe3); font-family:inherit; font-size:.8rem; line-height:1.3;
   opacity:var(--oe-projection-opacity,1);
 }
 [data-overexile-wheel] section {grid-row:1;min-width:0;overflow-wrap:anywhere;}
@@ -1626,12 +1735,12 @@ aside:has([data-overexile-guidance-tab][aria-selected="true"]) > .desk-rp-body {
 [data-overexile-guidance] {
   flex:1 1 0%;min-height:0;min-width:0;box-sizing:border-box;display:flex;flex-direction:column;
   gap:9px;overflow:auto;overscroll-behavior:contain;padding:12px;
-  color:var(--se-ink-1,#eef2f8);background:var(--se-surface-raised,#151b26);
+  color:var(--oe-heading,#eef2f8);background:var(--oe-raised,#151b26);
   font:13px/1.4 var(--oe-font,system-ui);overflow-wrap:anywhere;
 }
 [data-overexile-guidance-fullscreen] {
   box-sizing:border-box;width:min(1160px,96vw);height:min(90vh,920px);padding:0;
-  background:var(--se-surface-raised,#151b26);border:1px solid var(--border-card,#404958);
+  background:var(--oe-raised,#151b26);border:1px solid var(--oe-border,#404958);
   margin:auto;border-radius:6px;box-shadow:0 12px 32px #0006;
 }
 [data-overexile-guidance-fullscreen]::backdrop {background:#03060bb3;}
@@ -1640,14 +1749,14 @@ aside:has([data-overexile-guidance-tab][aria-selected="true"]) > .desk-rp-body {
 [data-overexile-guidance-fullscreen] [data-guidance-fullscreen] {display:none !important;}
 [data-overexile-guidance-fullscreen] .oe-upgrade-actions {display:flex;align-items:center;}
 [data-overexile-guidance-fullscreen] .oe-upgrade-actions button {font-size:14px;padding:6px 12px;}
-[data-overexile-guidance] :is(p,small) {font-size:12px;color:var(--se-ink-2,#acb8cb);margin:0;}
+[data-overexile-guidance] :is(p,small) {font-size:12px;color:var(--oe-text,#acb8cb);margin:0;}
 [data-overexile-guidance] button {
   cursor:pointer;font:inherit;line-height:1.35;padding:4px 8px;background:transparent;color:inherit;
-  border:1px solid var(--border-card,#39455a);border-radius:3px;
+  border:1px solid var(--oe-border,#39455a);border-radius:3px;
 }
 [data-overexile-guidance] button:hover {background:#80aff329;}
 [data-overexile-guidance] button:disabled {opacity:.55;cursor:default;}
-[data-overexile-guidance] button[aria-pressed="true"] {color:#091629;background:#80baf6;border-color:#80baf6;}
+[data-overexile-guidance] button[aria-pressed="true"] {color:var(--wb-on-accent,#091629);background:var(--wb-accent,#80baf6);border-color:var(--wb-accent,#80baf6);}
 .oe-guidance-heading,.oe-guidance-modes,.oe-upgrade,.oe-upgrade-stats {display:flex;gap:6px;align-items:center;}
 .oe-guidance-heading > :first-child,.oe-guidance-modes button,.oe-upgrade > :first-child {flex:1;min-width:0;}
 #oe-guidance-title {font-size:16px;}
@@ -1655,30 +1764,30 @@ aside:has([data-overexile-guidance-tab][aria-selected="true"]) > .desk-rp-body {
 .oe-guidance-modes button {font-weight:600;}
 .oe-guidance-list {min-height:70px;overflow-y:auto;overscroll-behavior:contain;}
 .oe-guidance-list summary {padding:9px 3px;cursor:pointer;}
-.oe-upgrade {border-top:1px solid var(--border-card,#343b47);padding:9px;}
+.oe-upgrade {border-top:1px solid var(--oe-border,#343b47);padding:9px;}
 .oe-upgrade strong {display:block;margin:2px 0;font-size:14px;}
 .oe-upgrade-stats {flex-wrap:wrap;gap:3px 12px;font-variant-numeric:tabular-nums;}
 .oe-upgrade-actions {display:grid;gap:3px;text-align:center;}
 .oe-upgrade-actions button {font-size:12px;}
-.oe-next {border-left:3px solid #75baff;background:#75baff15;}
-.oe-gain {color:var(--se-positive,#49cfaa);}
-.oe-loss {color:var(--se-negative,#ff8282);}
+.oe-next {border-left:3px solid var(--wb-accent,#75baff);background:var(--oe-selected,#75baff15);}
+.oe-gain {color:var(--oe-gain,#49cfaa);}
+.oe-loss {color:var(--oe-loss,#ff8282);}
 [data-overexile-passives] {
   position:fixed !important; z-index:9998; pointer-events:none !important;
   display:grid; grid-template-columns:minmax(0,1fr) auto; width:max-content;
-  box-sizing:border-box; padding:3px; border:1px solid var(--border-card,#434954);
-  border-radius:4px; background:var(--se-surface-raised,#171a21);
-  color:var(--se-ink-2,#d7dbe3); font:inherit; font-size:13px; line-height:1.4;
+  box-sizing:border-box; padding:3px; border:1px solid var(--oe-border,#434954);
+  border-radius:4px; background:var(--oe-raised,#171a21);
+  color:var(--oe-text,#d7dbe3); font:inherit; font-size:13px; line-height:1.4;
 }
 [data-overexile-passives] button {
   pointer-events:auto; padding:4px 8px; border:0; border-radius:3px; background:none;
   text-align:left; color:inherit; cursor:pointer; font:inherit; overflow-wrap:anywhere;
 }
 [data-overexile-passives] button:hover,[data-overexile-passives] button:focus-visible,
-[data-overexile-passives] button[aria-pressed=true] {background:var(--se-surface-hover,#303746);}
+[data-overexile-passives] button[aria-pressed=true] {background:var(--oe-hover,#303746);}
 [data-overexile-passives] [role=group] {display:flex;flex-wrap:wrap;gap:2px;}
 [data-overexile-passives] [data-passive-priority] {font-weight:600;font-size:12px;text-align:center;flex:auto;}
-[data-overexile-passives] [aria-pressed=true] {color:var(--se-accent,#8bc3ff);box-shadow:inset 0 -2px currentColor;}
+[data-overexile-passives] [aria-pressed=true] {color:var(--oe-highlight,#8bc3ff);box-shadow:inset 0 -2px currentColor;}
 [data-overexile-passives] [data-passive-clear] {align-self:start;}
 [data-overexile-passives] [data-passive-scope] {
   grid-column:1/-1; display:flex; align-items:center; justify-content:center;
@@ -1686,14 +1795,14 @@ aside:has([data-overexile-guidance-tab][aria-selected="true"]) > .desk-rp-body {
 }
 [data-passive-scope] > span:not(.se-switch-glyph) {flex:1;min-width:0;}
 [data-passive-scope][aria-checked=false] > span:first-child,
-[data-passive-scope][aria-checked=true] > span:last-child {color:var(--se-accent,#8bc3ff);font-weight:600;}
+[data-passive-scope][aria-checked=true] > span:last-child {color:var(--oe-highlight,#8bc3ff);font-weight:600;}
 [data-overexile-passives] output {
   grid-column:1/-1; margin-top:3px; padding:5px 8px; overflow-wrap:anywhere;
-  border-top:1px solid var(--border-card,#434954);
+  border-top:1px solid var(--oe-border,#434954);
 }
 [data-overexile-passives] output strong {display:block;font-weight:600;}
-[data-overexile-passives] output strong::before {content:'◇';color:#ffd36c;margin-right:6px;}
-[data-overexile-passives] output span {float:right;margin-left:8px;color:#ffd36c;font-size:12px;}
+[data-overexile-passives] output strong::before {content:'◇';color:var(--oe-highlight,#ffd36c);margin-right:6px;}
+[data-overexile-passives] output span {float:right;margin-left:8px;color:var(--oe-highlight,#ffd36c);font-size:12px;}
 [data-overexile-passives] output small {display:block;font-size:12px;}
 [data-overexile-older-loadout] {display:none !important;}
 [data-overexile-select-menu] {
@@ -1702,9 +1811,9 @@ aside:has([data-overexile-guidance-tab][aria-selected="true"]) > .desk-rp-body {
   box-sizing: border-box !important; width: max-content !important;
   max-width: calc(100vw - 8px) !important; overflow: auto !important;
   padding: 3px !important; margin: 0 !important;
-  background: var(--se-surface-solid, var(--panel-solid, Canvas)) !important;
-  color: var(--color-ink, var(--se-ink-2, CanvasText)) !important;
-  border: 1px solid var(--border-card, var(--border-subtle, ButtonText)) !important;
+  background: var(--oe-panel, var(--panel-solid, Canvas)) !important;
+  color: var(--color-ink, var(--oe-text, CanvasText)) !important;
+  border: 1px solid var(--oe-border, var(--border-subtle, ButtonText)) !important;
   border-radius: var(--radius-sm, 4px) !important;
   pointer-events: auto !important; visibility: visible !important;
 }
@@ -1718,12 +1827,12 @@ aside:has([data-overexile-guidance-tab][aria-selected="true"]) > .desk-rp-body {
   cursor: pointer !important;
 }
 [data-overexile-select-menu] > button[aria-selected="true"] {
-  background: var(--accent-wash, var(--bg-hover, Highlight)) !important;
-  color: var(--se-selected-ink, var(--color-ink, HighlightText)) !important;
+  background: var(--oe-selected, var(--bg-hover, Highlight)) !important;
+  color: var(--oe-selected-text, var(--color-ink, HighlightText)) !important;
 }
 [data-overexile-select-menu] > button:focus, [data-overexile-select-menu] > button:hover:not(:disabled) {
   outline: 1px solid var(--accent, Highlight) !important; outline-offset: -1px !important;
-  background: var(--bg-hover, var(--se-surface-raised, ButtonFace)) !important;
+  background: var(--bg-hover, var(--oe-raised, ButtonFace)) !important;
 }
 [data-overexile-select-menu] > button:disabled { opacity: .45 !important; cursor: not-allowed !important; }
 [data-overexile-select-group] { padding: 4px 8px !important; font-weight: 600 !important; }
@@ -1732,7 +1841,7 @@ aside:has([data-overexile-guidance-tab][aria-selected="true"]) > .desk-rp-body {
   padding: 4px 7px !important; font-size: 12px !important; line-height: 1.35 !important;
 }
 [data-overexile-status] { display: block !important; flex-basis: 100% !important; max-width: 100% !important;
-  font-size: 11px !important; color: var(--ink-muted, var(--se-ink-3, CanvasText)) !important;
+  font-size: 11px !important; color: var(--oe-muted, var(--se-ink-3, CanvasText)) !important;
   overflow-wrap: anywhere !important; border-top: 1px solid var(--border-subtle, transparent) !important;
   padding-top: 6px !important;
 }
@@ -1773,8 +1882,8 @@ html[data-overexile-mode="guide"] body :not([data-overexile-guide-part], [data-o
 [data-overexile-guide-frame] { display: none !important; }
 html[data-overexile-mode="guide"] [data-overexile-guide-frame]:not([hidden]) {
   display: block !important; position: fixed; z-index: -1; box-sizing: border-box;
-  pointer-events: none !important; border: 1px solid var(--border-card, #b0a07b); border-radius: 0;
-  background: var(--se-surface-solid, var(--panel-solid, #12161e)) padding-box; opacity: .55;
+  pointer-events: none !important; border: 1px solid var(--oe-border, #b0a07b); border-radius: 0;
+  background: var(--oe-panel, var(--panel-solid, #12161e)) padding-box; opacity: .55;
 }
 html[data-overexile-mode="guide"] :is(dialog, [popover])::backdrop {
   background: transparent !important; pointer-events: none !important;
@@ -1805,45 +1914,45 @@ html[data-overexile-mode="guide"] body [data-overexile-guide-pane] ${ITEMS_SCROL
   flex: none !important; height: auto !important; max-height: none !important; overflow: visible !important;
 }
 [data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar { width: 11px !important; }
-[data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar-track { background: var(--se-surface-solid,#25272b); }
+[data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar-track { background: var(--oe-panel,#25272b); }
 [data-overexile-guide-pane] ${ITEMS_SCROLL}::-webkit-scrollbar-thumb {
-  background: var(--se-ink-2,#84765b); border: 2px solid var(--se-surface-solid,#25272b);
+  background: var(--oe-text,#84765b); border: 2px solid var(--oe-panel,#25272b);
 }
 [data-overexile-guide-pane]:has([data-testid="skills-orrery"]) { container: skills-guide / inline-size; }
 [data-overexile-missing-gems] {
-  margin: 0 0 8px; font-size: 13px; line-height: 1.4; color: var(--se-ink-1, #e7e3db);
+  margin: 0 0 8px; font-size: 13px; line-height: 1.4; color: var(--oe-heading, #e7e3db);
   overflow-wrap: anywhere; white-space: normal;
 }
 [data-overexile-missing-gems] > summary {
   cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px;
-  padding: 7px 10px; border: 1px solid var(--border-card,#746e62); border-radius: 5px;
+  padding: 7px 10px; border: 1px solid var(--oe-border,#746e62); border-radius: 5px;
 }
 [data-overexile-missing-gems] > summary::before {
   content: ''; width: 6px; height: 6px; flex: none; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
   transform: rotate(-45deg);
 }
 [data-overexile-missing-gems][open] > summary::before { transform: rotate(45deg); }
-[data-overexile-missing-gems] > summary:hover { border-color: var(--se-accent,#c2aa7a); }
+[data-overexile-missing-gems] > summary:hover { border-color: var(--oe-highlight,#c2aa7a); }
 [data-overexile-missing-gems] > summary > span {
-  margin-inline-start: auto; font-size: 12px; text-align: end; color: var(--se-ink-2,#ccc6bc);
+  margin-inline-start: auto; font-size: 12px; text-align: end; color: var(--oe-text,#ccc6bc);
 }
 [data-overexile-missing-gems] > div { padding: 6px 10px 8px; }
-[data-overexile-missing-gems] p { margin: 2px 0; color: var(--se-ink-2,#ccc6bc); font-size: 12px; }
+[data-overexile-missing-gems] p { margin: 2px 0; color: var(--oe-text,#ccc6bc); font-size: 12px; }
 [data-overexile-missing-gems] > div > div {
-  border-top: 1px solid var(--border-card,#746e62); margin-top: 6px; padding-top: 5px;
+  border-top: 1px solid var(--oe-border,#746e62); margin-top: 6px; padding-top: 5px;
 }
 [data-overexile-missing-gems] > div > div > div {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 8px; padding-block: 1px;
 }
 [data-overexile-missing-gems] > div > div > div > span:last-child {
-  margin-inline-start: auto; color: var(--se-accent-ink,#e3bf82); font-size: 12px;
+  margin-inline-start: auto; color: var(--oe-highlight,#e3bf82); font-size: 12px;
 }
 /* The planner assigns each card an inline grid column and row span. A flex
    column keeps every group in source order as the popup crosses that breakpoint. */
-[data-overexile-guide-pane] [data-skills-cols] {
+[data-overexile-guide-pane] :is([data-skills-cols],[data-skills-section] > :has(> [data-group-row])) {
   display: flex !important; flex-direction: column; align-items: stretch; row-gap: 12px;
 }
-[data-overexile-guide-pane] [data-skills-cols] > [data-group-row] { flex: none; }
+[data-overexile-guide-pane] [data-group-row] { flex: none; }
 [data-overexile-renamed-support="blue"] { --oe-support-color: var(--gem-blue, #6d86ff); }
 [data-overexile-renamed-support="green"] { --oe-support-color: var(--gem-green, #45b96f); }
 [data-overexile-renamed-support="red"] { --oe-support-color: var(--gem-red, #ff1f0e); }
@@ -1851,7 +1960,7 @@ html[data-overexile-mode="guide"] body [data-overexile-guide-pane] ${ITEMS_SCROL
 [data-overexile-renamed-support] [data-gem-mark] .rotate-45 {
   transform: none; rotate: none; border-radius: 50%; background: var(--oe-support-color) !important;
 }
-[data-overexile-guide-pane] [data-group-row] :is([data-head-skill], [data-gem-name], [data-gem-name] > span, [data-testid^="skills-group-label-"]) {
+[data-overexile-guide-pane] [data-group-row] :is([data-head-skill], [data-gem-name], [data-gem-name] > span, [data-testid^="skills-text-gem-name-"], [data-testid^="skills-group-label-"]) {
   min-width: 0 !important; max-width: 100%; white-space: normal !important; overflow-wrap: anywhere;
   text-overflow: clip !important;
 }
@@ -1869,7 +1978,7 @@ html[data-overexile-mode="guide"] body [data-overexile-guide-pane] :has(> [data-
   overflow: hidden auto !important; scrollbar-gutter: stable; overscroll-behavior: contain;
   visibility: visible !important; pointer-events: auto !important; background: transparent !important;
 }
-html[data-overexile-mode="guide"] :is(.ws-body,.ws-combo-slot):has([data-overexile-guide-pane]) {
+html[data-overexile-mode="guide"] [data-testid="ws-dock"] :has([data-overexile-guide-pane]) {
   contain: none !important;
 }
 /* WebEngine retains the Inspector's composited controls after a detail
@@ -1886,14 +1995,15 @@ html[data-overexile-mode="guide"] [data-overexile-guide-detail] {
 html[data-overexile-mode="guide"] [data-overexile-guide-back] {
   position: fixed !important; top: var(--oe-detail-top) !important; left: var(--oe-detail-left) !important;
   transform: translateY(calc(-100% - 4px)) !important; z-index: 200 !important;
-  border: 1px solid var(--border-card,#746e62); padding: 4px 8px; cursor: pointer;
+  border: 1px solid var(--oe-border,#746e62); padding: 4px 8px; cursor: pointer;
+  background: var(--oe-panel,ButtonFace); color: var(--oe-text,ButtonText);
 }
 [data-overexile-guide-back]:not([data-overexile-guide-part]) { display: none !important; }
 html[data-overexile-mode="guide"] [data-overexile-guide-part] {
   visibility: visible !important; pointer-events: auto !important;
 }
 html[data-overexile-mode="guide"] :is([data-overexile-guide-part="content"], [data-overexile-guide-part="detail"]) {
-  background-color: var(--se-surface-solid, var(--panel-solid, #171b24));
+  background-color: var(--oe-panel, var(--panel-solid, #171b24));
 }
 html[data-overexile-mode="guide"] :is(h1, h2, [data-testid="items-stash-empty"])[data-overexile-guide-part] {
   width: fit-content !important; max-width: 100% !important; padding: 2px 6px !important;
@@ -1911,8 +2021,8 @@ html[data-overexile-mode="guide"] [data-overexile-guide-part="tip"] * { pointer-
 [data-overexile-guide-toggle] {
   display: none !important; position: fixed !important; z-index: 2147483646 !important;
   box-sizing: border-box !important; margin: 0 !important; overflow: hidden; text-overflow: ellipsis;
-  border: 1px solid var(--border-card,#a99a74) !important; border-radius: var(--wb-r,0) !important; padding: 5px 10px !important;
-  color: var(--ink,#eee4cf) !important; background: var(--se-surface-solid,#1d1b1a) !important; white-space: nowrap !important;
+  border: 1px solid var(--oe-border,#a99a74) !important; border-radius: var(--wb-r,0) !important; padding: 5px 10px !important;
+  color: var(--oe-text,#eee4cf) !important; background: var(--oe-panel,#1d1b1a) !important; white-space: nowrap !important;
   font-family: inherit !important; font-size: .8125rem !important; font-weight: 600 !important; line-height: 1.25 !important; cursor: pointer !important;
 }
 [data-overexile-guide-toggle]::before { content: '+'; margin-right: .45em; }
@@ -1925,7 +2035,7 @@ html[data-overexile-mode="guide"] [data-overexile-guide-part="tip"] * { pointer-
   [data-overexile-inventory-guide]:enabled > span {
     display: block; white-space: normal; max-height: 1.25em; overflow: hidden;
   }
-  [data-overexile-inventory-guide][aria-expanded="true"] { background: var(--wb-sel-bed,#403525) !important; border-color: var(--accent,#f7dc9f) !important; }
+  [data-overexile-inventory-guide][aria-expanded="true"] { background: var(--wb-sel-bed,#403525) !important; border-color: var(--wb-accent,#f7dc9f) !important; }
 }
 [data-overexile-guide-toggle]:focus-visible { outline: 2px solid var(--accent,#f7dc9f) !important; outline-offset: -3px !important; }
 html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexile-mode="planning"],[data-overexile-mode="planner"]) [data-overexile-guide-toggle]:not([hidden]) {
@@ -2257,7 +2367,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         const id = element.getAttribute('data-node-id') || element.getAttribute('data-passive-id');
         return /^\d+$/.test(id || '') ? Number(id) : 0;
       });
-    const searchInput=doc.querySelector('#tabpanel-tree :is([data-tree-hud-tools-col],'+POB_BAR+') input:is([type="search"],[type="text"],:not([type]))');
+    const searchInput=doc.querySelector('#tabpanel-tree :is([data-tree-search-row],[data-tree-hud-tools-col],'+POB_BAR+') input:is([type="search"],[type="text"],:not([type]))');
     const searchQuery=boundedUtf8(searchInput?.value,MAX_SEARCH_QUERY_BYTES);
     // An empty query wins over retained/stale semantic match attributes.
     const searchIds=searchQuery?ids(collect(
@@ -2267,12 +2377,17 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const sidebar=nostalgia?doc.querySelector(POB_SIDE):doc;
     const skillValue=sidebar?.querySelector('[data-testid="sidebar-selected-skill-select"]')?.getAttribute('data-value');
     const skillGroup=/^(\d{1,4}):/.exec(skillValue||'');
-    const title=nostalgia?header?.querySelector('[data-testid="build-file-name"] .se-hdr-name'):
-      doc.querySelector(DESK_HEADER+' .desk-tb-name, [data-testid="build-name-button"], [data-testid="build-file-name"] .se-hdr-name');
+    // Compact mode unmounts the skill selector with the stats drawer. Use
+    // the settled live calculation only if its full tree also matches.
+    const compact=layout.compact && !skillGroup && win.__seModel;
+    const liveSkill=compact?.loaded && compact.game===selectedGame && !compact.pending && !compact.error &&
+      Number.isSafeInteger(compact.rev) && compact.replyRev===compact.rev && Array.isArray(compact.allocatedNodes) &&
+      compact.skillGroups?.[compact.mainSocketGroup-1] ? compact.mainSocketGroup : undefined;
+    const title=header?.querySelector(BUILD_TITLE) || doc.querySelector(BUILD_TITLE);
     const save=doc.querySelector(DESK_HEADER+' [data-testid="desk-save"]');
     const tab=layout.tab || currentSection(main,nav);
     const tree=main?.querySelector('#tabpanel-tree');
-    const points=tree?.querySelector('[data-testid="tree-points-allocated"]');
+    const points=tree?.querySelector('[data-testid="tree-points-allocated"],[data-testid="tree-hud-points"] [data-tone]');
     const bandPoints=header?.querySelector('[data-testid="pob-points"]');
     const bandMatch=/^\s*(\d{1,4})\s*\/\s*\d{1,4}\s*$/.exec(bandPoints?.textContent||'');
     const pointsText=bandMatch?.[1] ?? boundedText(points?.textContent,8);
@@ -2291,21 +2406,30 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       const index=select?specs.indexOf(select.selectedOptions[0]):0;
       if (index>=0) parkedTree={points:pointCount,index,count:select?specs.length:1};
     }
-    const level=/^Lv\s*(\d{1,3})\b/.exec(text('[data-testid="character-readout-name"]')) ||
-      /^(\d{1,3})$/.exec(header?.querySelector('input[data-testid="pob-level"]')?.value||'');
+    // Classic combines translated level and class text. Use the level field
+    // when the compact header only shows the game's abbreviated readout.
+    const readout=text('[data-testid="character-readout-name"]');
+    const level=/^(\d{1,3})$/.exec(header?.querySelector('input[data-testid="pob-level"]')?.value||'') ||
+      /(?:^|\D)(\d{1,3})(?!\d)/.exec(readout) ||
+      /^(\d{1,3})$/.exec(text('#tabpanel-tree [data-testid="tree-level-value"]')) ||
+      /(\d{1,3})/.exec(text('#tabpanel-tree [data-testid="tree-phone-level"]'));
     const sync=header?.querySelector('[data-testid="build-sync-state"]');
     return {
       game: toolbarGame(),
       name: boundedText(title?.textContent,240),
-      draft: title?.hasAttribute('data-unnamed')===true,
+      draft: title?.hasAttribute('data-unnamed')===true ||
+        title?.matches('[data-testid="desk-build-name"]:not([data-i18n-user])')===true,
       savedIndicator: (visible(save,viewport,false,guideMask) && save.getAttribute('data-tone')==='quiet' &&
-        save.getAttribute('aria-disabled')==='true') || (visible(sync,viewport,false,guideMask) && sync.dataset.state==='saved'),
+        save.getAttribute('aria-disabled')==='true') || (!save && visible(sync,viewport,false,guideMask) &&
+        ['saved','local'].includes(sync.dataset.state)),
       pointsUsed: liveTree?pointCount:undefined, parkedTree,
       level: level?Number(level[1]):undefined,
       ascendancy: text('[data-testid="character-readout-ascendancy"]') ||
-        boundedText(header?.querySelector('[data-testid="pob-ascendancy"]')?.value,240),
+        boundedText(header?.querySelector('[data-testid="pob-ascendancy"]')?.value,240) ||
+        boundedText(readout.split(',')[1],100),
       loading: awaitingImport || visible(doc.querySelector('[data-testid="header-loading-bar"]'), viewport,false,guideMask),
-      skillGroup: skillGroup ? Number(skillGroup[1])+1 : undefined,
+      skillGroup: skillGroup ? Number(skillGroup[1])+1 : liveSkill,
+      compactNodes: liveSkill ? compact.allocatedNodes : undefined,
       offTreeMainSkill: offTree ? /^\d{1,4}:\d{1,4}:([A-Za-z0-9_]{1,160})$/.exec(skillValue||'')?.[1] : undefined,
       skillSetTitle: tab==='skills' ? text('#tabpanel-skills [data-testid="skill-set-door"]') : '',
       searchQuery, searchIds,
@@ -2373,7 +2497,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (header) return {header,main:doc.querySelector(DESK_MAIN),
       nav:header.querySelector('nav[role="tablist"]:has(button[aria-controls="tabpanel-tree"],button[data-desk-view="tree"])')};
     const nav=doc.querySelector(COMPACT_TREE_TAB)?.closest('nav');
-    const compactHeader=nav && doc.querySelector('[data-testid="header-builds-button"]')?.closest('header');
+    const compactHeader=nav && doc.querySelector('[data-testid="phone-header"],[data-testid="header-builds-button"]')?.closest('header');
     return {header:compactHeader,nav,compact:!!compactHeader,
       main:compactHeader && doc.querySelector('main [data-se-tab-region]')?.closest('main')};
   }
@@ -2537,7 +2661,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       inspectorLayout={shell,width:inset.width,gap:Math.max(0,inset.left-stage.right),
         edge:Math.max(0,shellRect.right-inset.right)};
     }
-    const collapsed=!!shell&&!expanded&&header?.querySelector(INSPECTOR_TOGGLE)?.getAttribute('aria-pressed')==='false';
+    const collapsed=!!shell&&!expanded&&(header?.querySelector('[data-testid="desk-toggle-inspector"]')?.getAttribute('aria-pressed')==='false' ||
+      shell.querySelector('[data-testid="desk-pane-handle-insp"]')?.getAttribute('aria-expanded')==='false');
     const tools=pane?.querySelectorAll(TREE_TOOLS)||[];
     const clear=element=>{
       if (element.hasAttribute('data-overexile-tools-inset')) {
@@ -2568,7 +2693,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       const computed=win.getComputedStyle(element);
       const applied=element.hasAttribute('data-overexile-tools-inset');
       const left=parseFloat(computed.left)||0;
-      if (!rect||!bounds||computed.position!=='relative'||(!applied&&left!==0)) {
+      if (!rect||!bounds||!['static','relative'].includes(computed.position)||(!applied&&left!==0)) {
         clear(element);continue;
       }
       // Relative positioning doesn't change the site's flex allocation.
@@ -2676,7 +2801,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
         const keys=e.dataset.testid.slice(7).replace(/^combo:/,'').split('+');
         return keys.includes(name);
       });
-      const main=button?.closest('.ws-group');
+      const main=button?.closest('[data-ws-group],.ws-group');
       return main && {main,button,paneId:'tabpanel-'+name,
         current:()=>main.querySelector('button[role="tab"][aria-selected="true"]')};
     }
@@ -3135,7 +3260,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // The selected site's item row is a translucent blue tint, normally
     // painted over a solid card. Replace that backing only under measured
     // content, so WebEngine never blends a row over old Inspector texels.
-    const surface='var(--se-surface-solid, var(--panel-solid, #10141d))';
+    const surface='var(--oe-panel, var(--panel-solid, #10141d))';
     // The root background propagates to the WebKit canvas outside its clip.
     const backing=gameCutouts.length?measured.visual.flatMap(r=>subtractRects(r,gameCutouts) || []):measured.visual;
     const backgrounds=backing.map(r=>'linear-gradient('+surface+','+surface+') '+
@@ -3379,11 +3504,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   function openSettings(target=controls) {
     const viewport=[win.innerWidth,win.innerHeight];
-    if (!liveRoute() || preferredMode==='collapsed' || websiteLayout(viewport).dialog ||
-        !clickSiteControl(SETTINGS_BUTTON,viewport)) return;
+    if (!liveRoute() || preferredMode==='collapsed' || websiteLayout(viewport).dialog) return;
+    const more=!clickSiteControl(SETTINGS_BUTTON,viewport);
+    if (more && !clickSiteControl('button[data-testid="mobile-tab-more"],button[data-testid="desk-menu-button"]',viewport)) return;
     // The site loads its drawer asynchronously. Focus the requested field
     // once it exists, unless the user has already moved on.
-    settingsRequest={target,until:Date.now()+3000};
+    settingsRequest={target,more,until:Date.now()+3000};
     update();
   }
 
@@ -3411,6 +3537,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     pane.setAttribute('data-overexile-settings-active','');
     controls.hidden=false;
     pane.scrollTop=0;
+    if (pane.matches('nav')) settingsTab.scrollIntoView({block:'start'});
     target.focus({preventScroll:true});
     if (target!==controls) target.scrollIntoView({block:'center'});
   }
@@ -3434,10 +3561,15 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
   function mountSettings(viewport) {
     if (settingsRequest && Date.now()>settingsRequest.until) settingsRequest=null;
+    if (settingsRequest?.more && clickSiteControl(SETTINGS_BUTTON,viewport))
+      settingsRequest.more=false;
     const sheet=doc.querySelector(SETTINGS_SHEET);
     const reference=sheet?.querySelector('nav button[data-testid^="settings-nav-"]');
     const nav=reference?.parentElement;
-    const pane=sheet?.querySelector('[data-testid^="settings-section-"]')?.parentElement;
+    // The narrow sheet starts on a list of links without a second pane.
+    // Keep our settings beside that list so the site still owns navigation.
+    const pane=sheet?.querySelector('[data-testid^="settings-section-"]')?.parentElement ||
+      (reference?.hasAttribute('data-settings-row') ? reference.closest('nav') : null);
     // Search replaces the navigation with results. Give the original
     // page back to Solved Exile on search, dismissal, or a new drawer.
     if (!controls.hidden && (controls.parentElement!==pane || settingsTab.parentElement!==nav ||
@@ -3472,7 +3604,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   function matchGameControls() {
     const other=selectedGame==='poe1'?'poe2':'poe1';
     const reason=lockReason(selectedGame);
-    for (const element of doc.querySelectorAll(GAME_SWITCH[other])) {
+    for (const element of doc.querySelectorAll(GAME_SWITCH[other]+SWITCH_GAME_LINK)) {
       // Retain the site's actual href, role and tab order if it clones a
       // toolbar section while this game switch is locked.
       if (!element.hasAttribute(lockAttribute))
@@ -3532,7 +3664,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     const radioKey=event.type.startsWith('key') &&
       ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key) &&
       target.closest(GAME_SWITCH[selectedGame])?.matches('[role="radio"]');
-    if (!radioKey && (!target.closest(GAME_SWITCH[other]) ||
+    if (!radioKey && (!target.closest(GAME_SWITCH[other]+SWITCH_GAME_LINK) ||
         (event.type.startsWith('key') && !['Enter',' ','Spacebar'].includes(event.key)))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -3634,18 +3766,72 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       '[data-testid="desk-toggle-inspector"],[data-testid="desk-menu-button"],[data-testid="header-more-button"]')?.parentElement;
   }
 
+  function toolbarIcon(path) {
+    const icon=svg('svg',{viewBox:'0 0 24 24',width:18,height:18,fill:'none',stroke:'currentColor',
+      'stroke-width':2.2,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':true,focusable:false});
+    icon.append(svg('path',{d:path}));
+    return icon;
+  }
+
+  // Take the button class from this header, never a generated CSS module
+  // name from a previous release. Keep our own handlers, labels and focus.
+  function styleToolbar(reference,look,width) {
+    const dense=look==='phone' || (look==='classic' && width<1550);
+    const pob=look==='nostalgia';
+    const iconGuide=(look==='workstation' && width<1780) || (look==='classic' && width<1850) || pob || look==='phone';
+    for (const button of versionControls.children) {
+      if (button.tagName!=='BUTTON') continue;
+      if (button.hasAttribute('data-overexile-track-guide') && !button.querySelector('svg'))
+        button.prepend(toolbarIcon('M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1Zm0 0v14'));
+      const icon=button.hasAttribute('data-overexile-report-bug') ||
+        (button===reloadButton && (!readyUpdate || button.hasAttribute('data-overexile-update-compact'))) ||
+        (button.hasAttribute('data-overexile-track-guide') && iconGuide && !button.hasAttribute('data-guide-update'));
+      setAttr(button,'class',reference.classList[0]);
+      setAttr(button,'data-oe-kit',pob?'pob':'wb');
+      button.toggleAttribute('data-icon',icon);
+      if (pob) {
+        for (const attr of ['data-wb-kit','data-variant','data-size']) button.removeAttribute(attr);
+      } else {
+        setAttr(button,'data-wb-kit','button');
+        setAttr(button,'data-variant',button.hasAttribute('data-guide-update')?'secondary':'quiet');
+        setAttr(button,'data-size',dense?'dense':'standard');
+      }
+    }
+  }
+
   function positionVersion(layout,viewport) {
     if (!versionControls) return;
+    // Classic and Workstation use different containers for Save. Nostalgia
+    // nests it in a clipped title field, so add our controls after the field.
+    const save=layout.header?.querySelector('[data-testid="desk-save"][data-wb-kit="button"]');
+    const title=layout.nostalgia && layout.header?.querySelector('[data-testid="build-file-title"]');
+    const phone=layout.compact && layout.header?.querySelector('[data-testid="header-share-button"][data-wb-kit="button"]');
+    const reference=save || phone || (title && layout.header.querySelector('[data-testid="pob-options"]'));
     // A strip faded to zero still owns its buttons and reserves their space.
     const banner=liveRoute() && [...doc.querySelectorAll('[data-testid="ptr-promo-banner"],[data-testid="ptr-active-banner"]')]
       .find(element=>visible(element,viewport) || (opacity.version===0 && box(element,viewport) &&
         win.getComputedStyle(element).visibility==='visible' && visible(element.parentElement,viewport)));
-    const compact=banner?.tagName==='BUTTON' ? banner : null;
+    const compact=!reference && banner?.tagName==='BUTTON' ? banner : null;
     if (compactVersionStrip && compactVersionStrip!==compact) {
       compactVersionStrip.removeAttribute('data-overexile-version-space');
       compactVersionStrip.style.removeProperty('--oe-version-room');
     }
     compactVersionStrip=compact;
+    if (reference && reference.classList.length) {
+      const after=save || phone?.parentElement || title.parentElement;
+      if (after.nextElementSibling!==versionControls) after.after(versionControls);
+      const look=title?'nostalgia':phone?'phone':layout.workstation?'workstation':'classic';
+      setAttr(versionControls,'data-overexile-toolbar',look);
+      setAttr(versionButton,'data-overexile-version','toolbar');
+      if (modeSwitch.parentElement!==versionControls) versionControls.append(modeSwitch);
+      styleToolbar(reference,look,viewport[0]);
+      return;
+    }
+    if (versionControls.hasAttribute('data-overexile-toolbar')) {
+      versionControls.removeAttribute('data-overexile-toolbar');
+      for (const button of versionControls.children)
+        for (const attr of ['data-oe-kit','data-icon','class','data-wb-kit','data-variant','data-size']) button.removeAttribute(attr);
+    }
     if (compact) {
       // The entire collapsed revision strip is a site button. Reserve
       // space for our controls alongside the site's button.
@@ -3704,14 +3890,18 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     if (compareRect)
       setCss(modeSwitch,'--oe-trigger-height',Math.max(24,Math.min(44,Math.round(compareRect.height)))+'px');
     const tablist=compare?.closest('nav[role="tablist"]');
-    const anchor=compareRect&&tablist&&compare.parentElement===tablist ? compare :
+    // Classic now measures its own More overflow inside the tablist. Keep
+    // our switch in the actions group even when Compare is off the edge.
+    const classic=header?.querySelector('[data-testid="desk-build-menu-button"]');
+    const grouped=versionControls?.hasAttribute('data-overexile-toolbar');
+    const anchor=grouped ? null : !classic&&compareRect&&tablist&&compare.parentElement===tablist ? compare :
       visible(legacy,viewport) ? legacy : null;
-    const tools=layout.compact ? (versionControls?.isConnected?versionControls:header) :
-      layout.workstation ? toolbarActions(header) : null;
+    const tools=layout.compact || grouped ? (versionControls?.isConnected?versionControls:header) :
+      layout.workstation || classic ? toolbarActions(header) : null;
     if (anchor || tools) {
       if (anchor && anchor.nextElementSibling!==modeSwitch) anchor.after(modeSwitch);
       if (!anchor && modeSwitch.parentElement!==tools) {
-        if (layout.compact) tools.append(modeSwitch);
+        if (layout.compact || grouped) tools.append(modeSwitch);
         else tools.prepend(modeSwitch);
       }
       setAttr(modeSwitch,'data-overexile-anchor','toolbar');
@@ -3776,7 +3966,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       const radius=node.start?2.7:node.notable?2.8:1.65;
       const marker=svg('circle',{
         cx:node.x*100,cy:node.y*100,r:radius,
-        fill:node.selected?highlight:'var(--se-surface-solid, Canvas)',
+        fill:node.selected?highlight:'var(--oe-panel, Canvas)',
         stroke:node.selected?highlight:'currentColor',
         'stroke-width':node.selected?1.1:.55,opacity:node.observed===false ? .35 : (node.selected||node.start?1:.62),
         ...(node.observed===false?{'stroke-dasharray':'1 .8'}:{}),
@@ -5184,7 +5374,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     tick.setAttribute('viewBox','0 0 12 12');
     tick.setAttribute('focusable','false');
     const path=doc.createElementNS(tick.namespaceURI,'path');
-    path.setAttribute('d','M2.5 6 5 8.5 9.5 3.5');
+    path.setAttribute('d','M2.6 6.2 4.9 8.5 9.4 3.6');
     tick.append(path);track.append(tick);
     return track;
   }
@@ -5220,8 +5410,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   function inspectedItemSource(card,title) {
     const action=card.querySelector('[data-testid^="items-text-stash-delete-"],[data-testid^="items-text-unequip-"]')?.dataset.testid||'';
     const slot=action.match(/^items-text-unequip-(.+)$/)?.[1];
-    let id=Number(action.match(/^items-text-stash-delete-(\d+)$/)?.[1]);
-    if (slot) {
+    let id=Number(card.dataset.inspectorItemId || action.match(/^items-text-stash-delete-(\d+)$/)?.[1]);
+    if (!id && slot) {
       const equipped=doc.querySelector('[data-item-id][data-drop-slot="'+win.CSS.escape(slot)+'"]');
       id=Number(equipped?.dataset.itemId);
       if (!id) {
@@ -5321,8 +5511,12 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
   }
 
   function mountItemTrade() {
-    for (const copy of doc.querySelectorAll('[data-testid="inspector-item"] button[data-testid="inspector-item-copy"]')) {
-      const actions=copy.parentElement;
+    for (const card of doc.querySelectorAll('[data-testid="inspector-item"]')) {
+      // Copy moved into the More menu. Keep Trade on the visible action bar.
+      const anchor=card.querySelector('button[data-testid="inspector-item-copy"]') ||
+        card.querySelector('button[data-testid="inspector-item-trade"]');
+      if (!anchor) continue;
+      const actions=anchor.parentElement;
       // Solved Exile's inspector-item-trade opens Find upgrades. Only a
       // direct official search link replaces our search for this exact item.
       const directSearch=actions.querySelector('a[href*="pathofexile.com/trade/search/"],a[href*="pathofexile.com/trade2/search/"]');
@@ -5333,13 +5527,13 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       }
       if (existing) continue;
       const button=doc.createElement('button'),notice=doc.createElement('span');
-      button.type='button';button.className=copy.className;
+      button.type='button';button.className=anchor.className;
       button.setAttribute('data-overexile-item-trade','');
       bind(button,'textContent','Trade');bind(button,'title','Search for this item on the official trade site');
       bind(button,'aria-label','Search trade for this item');
       button.addEventListener('click',searchItemTrade);
       notice.setAttribute('data-overexile-trade-error','');notice.setAttribute('role','status');notice.hidden=true;
-      copy.after(button,notice);
+      anchor.after(button,notice);
     }
   }
 
@@ -5396,7 +5590,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       return fades;
     }
     measure('dialogs',SITE_DIALOG+', '+SETTINGS_SHEET+','+SEARCH_PALETTE);
-    measure('footer','[data-testid="alpha-panel-open"],[data-testid^="ad-sponsorship-card-"],[data-testid="ad-slot-bottom-banner"],.desk-foot,[data-testid="ws-status"]');
+    measure('footer','[data-testid="alpha-panel-open"],[data-testid="discord-community-card"],[data-testid^="ad-sponsorship-card-"],[data-testid="ad-slot-bottom-banner"],.desk-foot,[data-testid="ws-status"]');
     for (const [key,selector] of Object.entries(PANEL_SURFACES)) {
       if (key==='right') {
         for (const panel of doc.querySelectorAll(selector)) add(rightPanelKey(panel),visibleRect(panel,viewport));
@@ -5407,7 +5601,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       name==='stats'?'left':name==='inspector'?'right':
       Object.hasOwn(PANEL_LABELS,name)?name:'workspace';
     if (layout.dock) {
-      measure('tabs','[data-testid="ws-dock"] .ws-strip');
+      measure('tabs','[data-testid="ws-dock"] :is(.ws-strip,[data-ws-strip])');
       for (const pane of layout.dock.querySelectorAll('[id^="tabpanel-"]')) {
         if (mode==='planner' || pane!==layout.pane)
           add(tabKey(pane.id.slice(9)),visibleRect(pane,viewport));
@@ -5461,8 +5655,10 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // opacity to sibling groups so the two sliders never multiply.
     const mark=element=>{
       const containsTabs=nav && element.contains(nav);
+      // The new tablist uses display:contents. Its parent owns the visible
+      // bounds of both the tabs and the More overflow menu button.
       if (element===header || (containsTabs && element!==nav &&
-          [...element.querySelectorAll('button,a[href]')].some(el=>!nav.contains(el)))) {
+          [...element.querySelectorAll('button:not([data-testid="desk-pages-more"]),a[href]')].some(el=>!nav.contains(el)))) {
         element.removeAttribute('data-oe-bar');
         for (const child of element.children) mark(child);
       } else {
@@ -5588,7 +5784,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       reloadButton.setAttribute('data-overexile-reload','');
       const indicator=doc.createElement('span');
       bind(indicator,'textContent','Update');
-      reloadButton.append('↻',indicator);
+      reloadButton.append(toolbarIcon('M3 12a9 9 0 0 1 15.4-6.4L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.4 6.4L3 16m0 5v-5h5'),indicator);
       refreshReloadButton();
       reloadButton.addEventListener('click',event=>{
         event.stopPropagation();
@@ -5599,12 +5795,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       });
       const bug=reportBugButton();
       bind(bug,'aria-label','Report an OverExile bug');
-      const icon=svg('svg',{viewBox:'0 0 24 24',width:15,height:15,fill:'none',stroke:'currentColor',
-        'stroke-width':2,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':true,focusable:false});
-      icon.append(svg('path',{d:'M7 3l2 3 M17 3l-2 3 M8 10V9a4 4 0 0 1 8 0v1 '+
-        'M7 10h10v5a5 5 0 0 1-10 0z M12 10v10 '+
-        'M3 8l4 3 M3 14h4 M3 20l4-3 M21 8l-4 3 M21 14h-4 M21 20l-4-3'}));
-      bug.append(icon);
+      bug.append(toolbarIcon('M8 2l2 2m6-2-2 2M8 8a4 4 0 0 1 8 0M6 13a6 6 0 0 1 12 0v3a6 6 0 0 1-12 0z '+
+        'M12 16v6M3 7l4 3m14-3-4 3M2 13h4m12 0h4M3 20l4-2m14 2-4-2'));
       versionControls.addEventListener('keydown',event=>{
         if (['Enter',' ','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key))
           event.stopPropagation();
@@ -5617,7 +5809,11 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
       modeSwitch.setAttribute('role','switch');
       bind(modeSwitch,'aria-label','Game tree (off for Planner)');
       modeSwitch.setAttribute('data-overexile-mode-switch','');
-      modeSwitch.append(switchTrack(),doc.createElement('span'));
+      const track=doc.createElement('span');
+      track.setAttribute('data-overexile-mode-track','');
+      track.setAttribute('aria-hidden','true');
+      track.append(doc.createElement('span'));
+      modeSwitch.append(track,doc.createElement('span'));
       modeSwitch.addEventListener('click',event=>{
         event.stopPropagation();
         const mode=modeSwitch.getAttribute('aria-checked')==='true'?'planner':'game';
@@ -5838,11 +6034,14 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     // used. Never resume this one-shot import after user input, never
     // click Save or overwrite a build, and never dismiss a confirmation.
     if (restore.step === 'wait' && !dialog && !visible(test('header-loading-bar'), viewport)) {
-      const open = test('desk-builds-button') || test('pob-back');
+      const open = test('desk-builds-button') || test('pob-back') || test('desk-build-menu-button');
       if (usable(open) && ![...doc.querySelectorAll(DIALOG)].some(e => visible(e, viewport))) {
-        restore.step = 'library';
+        restore.step = open.dataset.testid==='desk-build-menu-button'?'menu':'library';
         open.click();
       }
+    } else if (restore.step === 'menu' && usable(test('desk-builds-button'))) {
+      restore.step = 'library';
+      test('desk-builds-button').click();
     } else if (restore.step === 'library' && usable(dialog)) {
       const browse = test('browse-place-builds');
       if (usable(browse)) {
@@ -6018,8 +6217,8 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
 
     const search_query=mode!=='collapsed'&&layout.tree?ui?.searchQuery||'':'';
     const search_ids=search_query?ui.searchIds:[];
-    const planner_dirty=!!ui&&!!doc.querySelector(DESK_HEADER+' [data-testid="desk-save"] .desk-tb-save-dot, '+
-      POB_HEADER+' [data-testid="build-sync-state"][data-state="unsaved"]');
+    const planner_dirty=!!ui&&!!doc.querySelector(DESK_HEADER+' [data-testid="desk-save"]:is([data-tone="live"],[data-tone="busy"],[data-tone="fail"],:has(.desk-tb-save-dot)), '+
+      ':is('+DESK_HEADER+','+POB_HEADER+',[data-testid="phone-header"]) [data-testid="build-sync-state"][data-state="unsaved"]');
     const planner_game=ui?selectedGame:undefined;
     const wheelChoice=sharedWheelChoice();
     const planner_ptr=planner_game==='poe2'?realmPrefix(win.location.pathname,selectedGame)===PTR_PREFIX:undefined;
@@ -6272,7 +6471,7 @@ html:is([data-overexile-mode="guide"],[data-overexile-mode="game"],[data-overexi
     },{capture:true,passive:true});
     doc.addEventListener('click',event=>{
       if (guidePane?.contains(event.target) && event.target.closest(
-        '[data-testid^="items-text-row-"], [data-testid^="items-doll-slot-"], [data-picker-anchor]')) {
+        '[data-testid^="items-text-row-"], [data-testid^="items-doll-slot-"], [data-testid^="gear-slot-"], [data-picker-anchor]')) {
         guideSession.detail=true;
         schedule();
       }

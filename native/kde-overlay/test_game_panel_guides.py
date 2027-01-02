@@ -28,7 +28,7 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     game_color = (48, 64, 80)
     toggle = 'button[data-overexile-guide-toggle]'
     anchors = {'inventory': [.659, .836], 'skills': [.341, .836]}
-    active_tab = "document.querySelector('main.desk-work')?.dataset.deskTab"
+    active_tab = "document.querySelector('header [data-desk-view][aria-selected=true]')?.dataset.deskView"
 
     def test_id(name):
         return '[data-testid=' + json.dumps(name) + ']'
@@ -227,6 +227,7 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
         assert point, f'The site has no visible {label} gap'
         tinted_gap(*map(round, point), label)
 
+    click(test_id('desk-build-menu-button'))
     click(test_id('desk-builds-button'))
     click(test_id('browse-place-builds'))
     click('[data-build-key="local:b_guide_fixture"] ' + test_id('builds-load'))
@@ -244,6 +245,8 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     context('inventory', opposite_edge=.35)
     closed('inventory')
     open_guide('inventory')
+    if rect(test_id('items-view-list')):
+        checked_click(test_id('items-view-list'))
     boot = '#tabpanel-items ' + test_id('items-text-row-Boots')
     wait_until(lambda: rect(boot) and evaluate('document.querySelector(' + json.dumps(boot) + ")?.innerText.includes('Quiet Tracks')"),
                'The Items guide did not show the equipped fixture boots')
@@ -279,7 +282,8 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     wait_until(lambda: attr(stash, 'aria-expanded') == 'false', 'Stash could not be folded after scrolling')
     context('inventory', opposite_edge=.44)
     wait_until(lambda: snapshot()['guide_frame']['width'] < 530, 'Items did not narrow with the side panels')
-    wait_until(lambda: visible_control(test_id('library-paste-item')), 'Wrapped item toolbar clipped its Paste button')
+    wait_until(lambda: visible_control(test_id('library-paste-item')) or visible_control(test_id('items-add-more')),
+               'Narrow item toolbar clipped its add controls')
     context('inventory', opposite_edge=.35)
     doll = '#tabpanel-items ' + test_id('items-view-doll')
     checked_click(doll)
@@ -329,8 +333,8 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     centered_frame('Skills')
     def stacked_skills():
         return evaluate("""(() => {
-            const lists = [...document.querySelectorAll('#tabpanel-skills [data-skills-cols]')];
-            const names = lists.flatMap(list => [...list.querySelectorAll('[data-head-skill]')].map(el => el.textContent));
+            const lists = [...document.querySelectorAll('#tabpanel-skills [data-skills-section] > :has(> [data-group-row])')];
+            const names = lists.flatMap(list => [...list.querySelectorAll('[data-testid^="skills-group-open-"] [data-testid^="skills-text-gem-name-"]')].map(el => el.textContent));
             const expected = ['Lightning Arrow', 'Entangle', 'Volcano', 'Frost Bomb', 'Ravenous Swarm', 'Bonestorm'];
             return expected.every((name, i) => names[i] === name) && lists.every(list => {
                 const cards = [...list.querySelectorAll(':scope > [data-group-row]')].map(el => el.getBoundingClientRect());
@@ -347,7 +351,7 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     for stage, first_skill in [(2, 'Spark'), (1, 'Lightning Arrow')]:
         checked_click(door)
         checked_click(test_id(f'skillset-rail-{stage}'))
-        wait_until(lambda: evaluate("document.querySelector('#tabpanel-skills [data-head-skill]')?.textContent")
+        wait_until(lambda: evaluate("document.querySelector('#tabpanel-skills [data-testid=skills-text-gem-name-0-0]')?.textContent")
                    == first_skill, f'The game guide did not switch to {first_skill}')
         expected_id = 'Metadata/Items/Gems/SkillGem' + first_skill.replace(' ', '')
         wait_until(lambda: ((snapshot().get('build') or {}).get('skills') or [{}])[0].get('id') == expected_id,
@@ -365,10 +369,14 @@ def exercise(*, evaluate, snapshot, wait_until, rect, click, move_pointer, click
     entangle = '#tabpanel-skills ' + test_id('skills-group-open-1')
     wait_until(lambda: visible_control(entangle), 'Entangle has no native hit or paint region')
     context('skills', opposite_edge=.65)
+    # Granted skills now follow the six guide gems and can extend past the frame.
     wait_until(lambda: evaluate("""(() => {
-        const list = document.querySelector('[data-testid=skills-orrery] [data-skills-list]')?.parentElement;
-        return list && list.scrollHeight <= list.clientHeight + 1;
-    })()"""), 'The short skill list did not fit below its toolbar')
+        const list = document.querySelector('[data-testid=skills-orrery] [data-skills-list]');
+        const main = list?.querySelector('[data-skills-section=main]');
+        if (!main) return false;
+        const port = list.parentElement.getBoundingClientRect(), rows = main.getBoundingClientRect();
+        return rows.top >= port.top && rows.bottom <= port.bottom + 1;
+    })()"""), 'The six guide skills did not fit below their toolbar')
     support = '#tabpanel-skills ' + test_id('skills-text-gem-name-0-1')
     support_name = evaluate('document.querySelector(' + json.dumps(support) + ')?.innerText')
     assert support_name and support_name.split() == ['Multishot', 'I'], support_name

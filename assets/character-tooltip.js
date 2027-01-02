@@ -48,7 +48,12 @@ const characterTooltip = (() => {
       const batch={reply:'many',items:[{reply:'edited'},{reply:'edited'},
         {reply:'breakdowns',structured:true,rows,refused:[]},output,{reply:'many',items:mods,sources}]};
       const version=/\btreeVersion="([^"]{1,32})"/.exec(xml)?.[1];
-      const tree=version ? await load(32716).c(version,'poe2').catch(()=>null) : null;
+      let tree;
+      if (version) {
+        // Node labels are optional. A missing tree loader must not discard
+        // the character's modifier and calculation breakdowns.
+        try { tree=await load(212252).c(version,'poe2'); } catch { /* No source labels. */ }
+      }
       const decoded=await calcs.Y(batch,plan,assets,{nodeName:id=>tree?.nodes?.get(String(id))?.name});
       const map=load(959213).f(decoded,taxonomy).breakdowns;
       return {map:load(883153).$(map,raw.outputs,'poe2'),values:{...raw.outputs,...Object.fromEntries(Object.entries(raw.minion || {}).map(([key,v])=>['Minion'+key,v]))},full:result.full_dps};
@@ -67,7 +72,7 @@ const characterTooltip = (() => {
     const h=load(271645).createElement,createRoot=load(146480).createRoot;
     const styles=load(754001).default,parts=load(262027),layout=load(620327),rollups=load(14639);
     const formatStep=typeof parts.t==='function'?parts.t:(number,mult)=>parts.s(number,{mult});
-    const tr=load(424456).t;
+    const tr=load(216499).f;
     const game=load(184176).e,view=load(17628).B;
     let model;
     try { model=load(85872).u; } catch { /* Older planner bundle. */ }

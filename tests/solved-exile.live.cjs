@@ -113,7 +113,7 @@ test('public Solved Exile still supports the OverExile calculation bridge',{time
     let first;
     for (const [i,name] of [...modes,'Tree closed'].entries()) {
       const open=i<modes.length;
-      if (open) await sheet.getByRole('button',{name,exact:true}).click();
+      if (open) await sheet.getByRole('radio',{name,exact:true}).click();
       const result=await page.evaluate(async treeOpen=>{
         const {characterProfiles:api,passiveScoring}=oeContract;
         const mode=(await api.modules(window))(674706);

@@ -1,8 +1,8 @@
 <PathOfBuilding2>
   <Build targetVersion="0_1" buildName="Campaign guide" level="39" className="Ranger" ascendClassName="None" mainSocketGroup="1" />
   <Tree activeSpec="2">
-    <Spec treeVersion="0_5" classInternalId="2" ascendClassId="0" nodes="50459,56651" title="Early Gear" />
-    <Spec treeVersion="0_5" classInternalId="2" ascendClassId="0" nodes="50459" title="Late Gear" />
+    <Spec treeVersion="1_0" classInternalId="2" ascendClassId="0" nodes="50459,56651" title="Early Gear" />
+    <Spec treeVersion="1_0" classInternalId="2" ascendClassId="0" nodes="50459" title="Late Gear" />
   </Tree>
   <Items activeItemSet="2">
     <Item id="4">Rarity: RARE

@@ -29,7 +29,9 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
     original = hashlib.sha256(xml.encode()).hexdigest()
     updated = hashlib.sha256(changed_xml.encode()).hexdigest()
     track_button = '[data-overexile-track-guide]'
-    picker = '[data-testid="build-loadout-name"]'
+    def open_loadouts():
+        click('[data-testid="desk-build-menu-button"]')
+        click('[data-testid="desk-loadout"]')
     save = '[data-testid="desk-save"]'
 
     def state():
@@ -116,8 +118,8 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
     if rect(welcome):
         click(welcome)
     else:
-        click('[data-testid="desk-builds-button"]')
-        click('[data-testid="builds-import"]')
+        click('[data-testid="desk-build-menu-button"]')
+        click('[data-testid="desk-import-button"]')
     click('[data-overexile-guide] summary')
     type_value('#overexile-guide-url', url)
     initial = request(lambda: click('[data-overexile-guide-load]'), None)
@@ -169,7 +171,7 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
            and s['id'] == build_id and s['notes'] == first['notes'])
 
     click('[data-testid="settings-sheet-close"]')
-    click(picker)
+    open_loadouts()
     click('[data-testid="build-loadout-option-exact:Early Gear"]')
     expect('The open build was not dirty before testing cancellation',
            lambda s: s['loadout'] == 'Early Gear' and s['tone'] == 'live')
@@ -275,7 +277,7 @@ def exercise(*, evaluate, snapshot, wait_until, click, rect, keys, copy, request
 
     # Discard keeps the original save. Save then load must keep the personal stage edit.
     undo_update('Late Gear')
-    click(picker)
+    open_loadouts()
     click('[data-testid="build-loadout-option-exact:Early Gear"]')
     update_dirty_build()
     click('[data-testid="unsaved-gate-save"]')
