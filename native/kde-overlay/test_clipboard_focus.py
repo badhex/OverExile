@@ -326,9 +326,11 @@ def copy_from_external_source(value):
 def open_import():
     welcome = '[data-testid="first-run-import"]'
     if rect(welcome): click(welcome)
-    elif not rect(toggle): click('[data-testid="desk-builds-button"]')
-    wait_until(lambda: rect(toggle) or rect('[data-testid="builds-import"]'), 'Import panel unavailable')
-    if not rect(toggle): click('[data-testid="builds-import"]')
+    elif not rect(toggle) and not rect(field):
+        click('[data-testid="desk-build-menu-button"]')
+        click('[data-testid="desk-import-button"]')
+    wait_until(lambda: rect(toggle) or rect(field) or rect('[data-testid="builds-import"]'), 'Import panel unavailable')
+    if not rect(toggle) and not rect(field): click('[data-testid="builds-import"]')
     if rect(field): click(field)
     else: click(toggle)  # disclosure alone must focus the actual textarea
     wait_until(lambda: native_focus, 'Native keyboard did not follow explicit import click')
@@ -365,18 +367,17 @@ def mobalytics_import():
     open_import()
     full_import = os.getenv('OE_TEST_MOBALYTICS_GUIDE') == 'full'
     if full_import and not rect('[data-overexile-guide-tab]'):
-        # First run has a simpler import form. Load a disposable build to get
-        # the tabbed sheet with a choice of import destinations.
+        # Load a disposable build so the planner offers multiple destinations.
         copy_from_external_source(Path('tests/fixtures/planner-file-import.txt').read_text().strip())
         keys('Control_L', 'v')
         click('[data-testid="build-import-analyze"]')
         wait_until(lambda: latest and 56651 in (latest.get('build') or {}).get('nodes', []),
                    'Initial Ranger build did not load', 25)
-        click('[data-testid="desk-builds-button"]')
-        click('[data-testid="builds-import"]')
+        open_import()
     if full_import:
-        click('[data-testid="import-source-file"]')
-        click('[data-testid="import-dest-current"]')
+        if rect('[data-testid="import-source-file"]'):
+            click('[data-testid="import-source-file"]')
+            click('[data-testid="import-dest-current"]')
         evaluate("""window.guideDestinations=[];
           document.addEventListener('click', e => {
             if (e.target.closest('[data-testid=build-import-analyze]'))
@@ -443,7 +444,8 @@ def mobalytics_import():
         picker='[data-testid="build-loadout-name"]'
         wait_until(lambda: rect(picker) and labels[selected] in evaluate(
             'document.querySelector('+json.dumps(picker)+').textContent'), 'Full guide did not select its active loadout',30)
-        click(picker)
+        click('[data-testid="desk-build-menu-button"]')
+        click('[data-testid="desk-loadout"]')
         wait_until(lambda: rect('[data-testid^="build-loadout-option-exact:"]'),
                    'The loadout menu did not open')
         options=evaluate("""[...document.querySelectorAll('[data-testid^="build-loadout-option-exact:"]')]
@@ -671,6 +673,8 @@ def planner_windows():
         return '[data-testid=' + json.dumps(name) + ']'
 
     def control(name):
+        if name in ('desk-edit-character', 'desk-builds-button', 'desk-loadout', 'desk-new-build-button'):
+            click(testid('desk-build-menu-button'))
         click(testid(name))
 
     def button_label(label, parent='body'):
@@ -707,7 +711,7 @@ def planner_windows():
             print('WINDOWS layout diagnostic', label, evaluate(r"""(() => ({
               mode:document.documentElement.dataset.overexileMode,
               workstation:document.querySelector('.desk-shell')?.dataset.ws,
-              tab:document.querySelector('main.desk-work')?.dataset.deskTab,
+              tab:document.querySelector('header [data-desk-view][aria-selected=true]')?.dataset.deskView,
               canvas:!!document.querySelector('canvas[data-tree-stage="passive"]'),
               treeToggle:document.querySelector('[data-overexile-mode-switch]')?.textContent,
               dialogs:[...document.querySelectorAll('[role=dialog]')].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.dataset.testid)
@@ -729,22 +733,17 @@ def planner_windows():
 
     actual('File import')
     private_screenshot().save(root / 'qa-import-loaded.png')
-    def switch_appearance(selector):
+    def mode_switch_ready(checked):
         return evaluate("""(() => {
-          const control=document.querySelector(SELECTOR);
-          const track=control?.querySelector('.se-switch-glyph') || control;
-          const thumb=track?.firstElementChild;
-          if (!thumb) return null;
-          const styles=e=>{
-            const s=getComputedStyle(e);
-            return [s.width,s.height,s.borderTopLeftRadius,s.backgroundColor,s.boxShadow];
-          };
-          return [styles(track),getComputedStyle(track).borderTopColor,styles(thumb),
-                  Math.round(thumb.getBoundingClientRect().left-track.getBoundingClientRect().left)];
-        })()""".replace('SELECTOR',json.dumps(selector)))
-    tree_switch='[data-overexile-mode-switch]'
-    site_switch='[data-testid="config-changed-toggle"]'
-    game_switch=wait_until(lambda:switch_appearance(tree_switch),'Missing Game tree switch glyph')
+          const button=document.querySelector('[data-overexile-mode-switch]');
+          const track=button?.querySelector('[data-overexile-mode-track]');
+          if (!track?.firstElementChild) return false;
+          const r=track.getBoundingClientRect(), thumb=track.firstElementChild.getBoundingClientRect();
+          return button.getAttribute('aria-checked')===String(CHECKED) && r.width>r.height &&
+            thumb.width===thumb.height && thumb.width<r.height &&
+            (thumb.x+thumb.width/2 > r.x+r.width/2)===CHECKED;
+        })()""".replace('CHECKED',json.dumps(checked)))
+    wait_until(lambda:mode_switch_ready(True),'Game tree switch did not slide on')
     assert evaluate("""(() => {
       const controls=document.querySelectorAll('[data-overexile-mode-switch]');
       return controls.length===1 && controls[0].matches('button[role=switch][aria-checked=true]') &&
@@ -822,23 +821,21 @@ def planner_windows():
     # the old planner texture, not just change its DOM visibility.
     tabs = evaluate(r"""[...document.querySelectorAll('header:is([data-testid=desk-toolbar],.desk-toolbar) button[role="tab"][data-desk-view]')]
       .filter(e=>!e.disabled&&e.getBoundingClientRect().width>0).map(e=>e.dataset.deskView)""")
-    assert {'home', 'tree', 'items', 'skills', 'config', 'calcs', 'trade', 'compare'}.issubset(tabs), tabs
+    assert {'home', 'tree', 'items', 'skills', 'config', 'calcs', 'upgrades', 'compare', 'notes'}.issubset(tabs), tabs
     for view in tabs:
         if view == 'tree':
             continue
         click('header:is([data-testid=desk-toolbar],.desk-toolbar) [data-desk-view=' + json.dumps(view) + ']')
-        wait_until(lambda: evaluate('document.querySelector("main.desk-work")?.dataset.deskTab') == view,
+        wait_until(lambda: evaluate('document.querySelector("header [data-desk-view][aria-selected=true]")?.dataset.deskView') == view,
                    f'{view}: the real tab did not activate')
         full(view, tree=False)
         if view == 'config':
             assert not evaluate("""!!document.querySelector(
                 '#tabpanel-config [data-overexile-control],#tabpanel-config [data-overexile-config-link]')""")
-            wait_until(lambda:switch_appearance(tree_switch)==switch_appearance(site_switch),
-                       'Planner switch does not match the Solved Exile switch in its off state')
-            click(site_switch)
-            wait_until(lambda:switch_appearance(site_switch)==game_switch,
-                       'Game tree switch does not match the Solved Exile switch in its on state')
-            click(site_switch)
+            wait_until(lambda:mode_switch_ready(False),'Planner switch did not slide off')
+            control('config-changed-toggle')
+            assert mode_switch_ready(False), 'Config checkbox changed the Game tree switch'
+            control('config-changed-toggle')
         click('header:is([data-testid=desk-toolbar],.desk-toolbar) [data-desk-view="tree"]')
         actual(view)
         print(f'WINDOWS {view} tab and clean return to Tree passed', flush=True)
@@ -852,7 +849,7 @@ def planner_windows():
 
     for opener, surface in [
         ('tree-timeless-door', testid('timeless-access')),
-        ('character-readout', testid('character-setup-modal')),
+        ('desk-edit-character', testid('character-setup-modal')),
         ('desk-search', testid('desk-palette')),
         ('desk-share-button', testid('share-popover')),
         ('desk-menu-button', testid('desk-menu')),
@@ -861,11 +858,13 @@ def planner_windows():
     ]:
         control(opener)
         wait_until(lambda: rect(surface), f'{opener}: real dialog did not open')
-        if opener == 'sidebar-selected-skill-select':
+        if opener in ('desk-menu-button', 'sidebar-selected-skill-select'):
             actual(opener)
-            x, y, width, height = rect(surface)
-            assert any(r['x'] <= x + width/2 < r['x'] + r['width'] and
-                       r['y'] <= y + height/2 < r['y'] + r['height'] for r in latest['rects']), 'Skill menu lost native input'
+            def menu_ready():
+                x, y, width, height = rect(surface)
+                return any(r['x'] <= x + width/2 < r['x'] + r['width'] and
+                           r['y'] <= y + height/2 < r['y'] + r['height'] for r in latest['rects'])
+            wait_until(menu_ready, f'{opener} menu lost native input')
         else:
             full(opener)
         if opener == 'desk-share-button':
@@ -876,7 +875,7 @@ def planner_windows():
         actual(opener)
         print(f'WINDOWS {opener} dialog and restoration passed', flush=True)
 
-    control('build-loadout-name')
+    control('desk-loadout')
     wait_until(lambda: button_label('Manage loadouts'), 'Loadout menu did not display')
     click_label('Manage loadouts')
     full('Manage loadouts')
@@ -912,7 +911,8 @@ def planner_windows():
     actual('Nostalgia', stage_sample=True)
     enabled_switch = 'button[role=switch][data-overexile-mode-switch]:enabled[aria-checked=true]'
     assert rect(enabled_switch) and latest.get('build'), 'Nostalgia lost its switch or active build'
-    assert rect(testid('pob-tree-bar')), 'Nostalgia tree controls were hidden'
+    wait_until(lambda: rect(testid('pob-tree-bar')+' '+testid('tree-spec-select')),
+               'Nostalgia tree controls were hidden')
     assert evaluate(r"""(() => {
       const p=document.querySelector('[data-testid=pob-game-poe1]');
       return p?.getAttribute('aria-disabled')==='true'&&!p.hasAttribute('href');
@@ -1012,11 +1012,11 @@ def planner_windows():
     keys('BackSpace')
     wait_until(lambda: latest and not latest.get('search_query'), 'Passive-tree search did not clear')
 
-    control('desk-toggle-inspector')
+    control('desk-pane-handle-insp')
     wait_until(lambda: rect('[data-overexile-tools-inset]'), 'Collapsed inspector did not preserve the native UI offset')
-    control('desk-toggle-inspector')
-    control('desk-toggle-side')
-    control('desk-toggle-side')
+    control('desk-pane-handle-insp')
+    control('desk-pane-handle-side')
+    control('desk-pane-handle-side')
     actual('Sidebar collapse and restore')
 
     def enter_color(key, value):

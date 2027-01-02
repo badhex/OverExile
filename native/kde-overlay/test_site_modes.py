@@ -95,9 +95,9 @@ def wait_snapshot(mode, tree=None, timeout=25, matches=None):
         print("SITE DOM diagnostic", evaluate(r"""(() => ({
           path:location.pathname, mode:document.documentElement.dataset.overexileMode,
           header:!!document.querySelector('header:is([data-testid=desk-toolbar],.desk-toolbar)'),
-          main:document.querySelector('main.desk-work')?.getAttribute('data-desk-tab'),
+          main:document.querySelector('header [data-desk-view][aria-selected=true]')?.dataset.deskView,
           pane:!!document.querySelector('#tabpanel-tree'),
-          canvas:!!document.querySelector('canvas.se-tree-bleed-canvas[data-tree-stage="passive"]')
+          canvas:!!document.querySelector('canvas[data-tree-stage="passive"]')
         }))()"""), flush=True)
         raise AssertionError("The live planner did not establish its measured tree layout")
 
@@ -377,11 +377,11 @@ try:
         })()"""), flush=True)
         # Change one composited property at a time in this isolated test
         # document, preserving the actual site's geometry.
-        evaluate("""(()=>{document.querySelector('canvas.se-tree-bleed-canvas[data-tree-stage="passive"]')
+        evaluate("""(()=>{document.querySelector('canvas[data-tree-stage="passive"]')
            .style.setProperty('opacity','0','important');return true})()""")
         probe = screenshot("site-game-canvas-opacity")
         print("SITE diagnostic canvas opacity 0:", central_alpha(probe), flush=True)
-        evaluate("""(()=>{document.querySelector('canvas.se-tree-bleed-canvas[data-tree-stage="passive"]')
+        evaluate("""(()=>{document.querySelector('canvas[data-tree-stage="passive"]')
            .style.removeProperty('opacity');return true})()""")
         send("ready", ready=False)
         probe=screenshot("site-game-host-hidden")
@@ -434,14 +434,19 @@ try:
     w, h = planning["viewport"]
     assert planning["rects"] == planning["panel_rects"] == [{"x": 0, "y": 0, "width": w, "height": h}]
     require_center("planning", screenshot("site-planning"), opaque=True)
-    opened = evaluate(r"""(() => {
-      const header=document.querySelector('header:is([data-testid=desk-toolbar],.desk-toolbar)');
-      const b=[...header.querySelectorAll('button')].find(button=>
-        /Lv\s*\d+\s+Ranger/.test(button.textContent));
-      if (!b) return false;
-      b.click();return true;
-    })()""")
-    assert opened, "Unable to open the actual site's Character dialog"
+    def build_action(action):
+        evaluate("document.querySelector('[data-testid=desk-build-menu-button]').click()")
+        deadline = time.monotonic() + 5
+        while not evaluate(f"""(() => {{
+            const button = document.querySelector('[data-testid="{action}"]');
+            if (!button?.getClientRects().length || button.disabled) return false;
+            button.click();return true;
+        }})()"""):
+            if time.monotonic() > deadline:
+                raise AssertionError(f"Missing build menu action {action}")
+            time.sleep(.1)
+
+    build_action("desk-edit-character")
     wait_snapshot("planner", tree=True, timeout=8)
     require_center("planning-dialog", screenshot("site-dialog"), opaque=True)
     cancelled = evaluate("""(() => {
@@ -474,7 +479,7 @@ try:
     require_center("actual-allocation-again", screenshot("site-game-again"), opaque=False)
 
     # The real New build dialog must be visible in Actual allocation.
-    assert evaluate("(()=>{const b=document.querySelector('[data-testid=desk-new-build-button]');if(!b)return false;b.click();return true})()")
+    build_action("desk-new-build-button")
     wait_snapshot("planner", tree=True, timeout=8)
     require_center("new-build-picker", screenshot("site-new-build"), opaque=True)
     assert evaluate("(()=>{const b=document.querySelector('[data-testid=class-option-Witch]');if(!b)return false;b.click();return true})()")

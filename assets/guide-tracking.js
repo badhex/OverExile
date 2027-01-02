@@ -657,11 +657,11 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
       if (!oldTextarea && !visible(edit)) {
         openedTab = visible(tabs) || visible('[data-testid="pob-mode-notes"],[data-testid="ws-tab-notes"]');
         if (!openedTab) {
-          const toggle = visible('[data-testid="desk-toggle-inspector"]');
+          const toggle = visible('[data-testid="desk-toggle-inspector"],[data-testid="desk-pane-handle-insp"]');
           if (toggle && toggle.getAttribute('aria-expanded') !== 'true') { expanded = toggle; toggle.click(); }
           openedTab = await wait(() => visible(tabs),'Solved Exile’s Notes tab is unavailable.');
         }
-        const group = openedTab.closest('.ws-group,[data-testid="pob-sidebar"]');
+        const group = openedTab.closest('[data-ws-group],.ws-group,[data-testid="pob-sidebar"]');
         oldTab = group ? group.querySelector('[role="tab"][aria-selected="true"],button[data-testid^="pob-mode-"][aria-pressed="true"]') :
           visible('[data-testid^="desk-rp-tab-"][aria-selected="true"],[role="tablist"] [role="tab"][aria-selected="true"][data-testid$="-drawer-tab"]');
         openedTab.click();
@@ -788,7 +788,8 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
     const label = busy === 'undo' ? 'Restoring build…' : busy === 'apply' ? 'Updating guide…' : changed ?
       (record.applied ? 'Update guide' : 'Apply guide') : record?.error ? 'Guide check failed' : record ? 'Guide' : 'Track guide';
     if (button) {
-      setText(button,label);
+      setText(button.querySelector('span'),label);
+      if (button.getAttribute('aria-label') !== t(label)) button.setAttribute('aria-label',t(label));
       const title = changed ? 'Load this guide version into the open build' : 'Open build guide settings';
       if (button.title !== t(title)) button.title = t(title);
       if (button.disabled !== !!busy) button.disabled = !!busy;
@@ -842,15 +843,17 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
       notice?.remove(); notice = null;
     }
     if (ctx.game) { checks.start(); followDraft(ctx); recoverFromNotes(ctx); loadHistory(ctx,checks.read(ctx.key)); }
-    const anchor = ctx.game && visible('button[data-testid="desk-new-build-button"],button[data-testid="ptr-new-build-button"],button[data-testid="pob-back"]');
+    const anchor = ctx.game && (doc.querySelector('[data-overexile-toolbar] > [data-overexile-report-bug]') ||
+      visible('button[data-testid="desk-build-menu-button"],button[data-testid="desk-new-build-button"],button[data-testid="ptr-new-build-button"],button[data-testid="pob-back"]'));
     if (anchor) {
       if (!button) {
-        button = action('Track guide',null,() => {
+        button = action('',null,() => {
           const current = context(), record = checks.read(current.key);
           if (record?.latest && record.latest !== record.applied) applyGuide(current,record);
           else openSettings(settings?.url);
         });
         button.dataset.overexileTrackGuide = '';
+        create('span','',button);
       }
       if (anchor.nextElementSibling !== button) anchor.after(button);
     } else if (button?.isConnected) button.remove();
@@ -923,14 +926,16 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
   // The tabbed importer stages a file until the user submits it. The older
   // paste disclosure imports immediately on change. Both must target the
   // existing library entry and replace the whole guide, including Notes.
-  async function prepareGuideImport(sheet, wait) {
+  async function prepareGuideImport(sheet, wait, stageFile) {
     const panel = () => test('import-source-file',sheet) || test('import-paste-section',sheet);
     const start = await wait(() => panel() || visible('[data-testid="builds-import"]',sheet),
       'The planner’s Import tab is unavailable.');
     if (start.dataset.testid === 'builds-import') start.click();
     const source = await wait(panel,'The planner’s build importer is unavailable.');
-    const staged = source.dataset.testid === 'import-source-file';
-    if (staged) {
+    const tabbed = source.dataset.testid === 'import-source-file';
+    const landing = !tabbed && !!test('import-sources',sheet);
+    const staged = tabbed || landing;
+    if (tabbed) {
       if (source.getAttribute('aria-selected') !== 'true') source.click();
     } else {
       const disclosure = test('import-paste-toggle',source);
@@ -938,13 +943,18 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
         disclosure?.click();
     }
     const file = () => test('build-import-file-input',sheet);
-    await wait(file,'The planner’s file importer is unavailable.');
+    const input = await wait(file,'The planner’s file importer is unavailable.');
+    if (staged && (test('import-file-selected',sheet) || (landing && test('build-import-textarea',sheet)?.value)))
+      throw new Error('The planner’s file importer is unavailable.');
+    // In the single-page importer the file must be present before Update
+    // build and its scope controls exist. Only stage an existing saved build.
+    const filename = landing ? stageFile(input) : null;
     const current = await wait(() => visible('[data-testid="import-dest-current"]',sheet),
       'Solved Exile did not offer to replace the open build.');
     if (current.getAttribute('aria-checked') !== 'true') current.click();
     const replacing = () => test('import-dest-current',sheet)?.getAttribute('aria-checked') === 'true' &&
       test('import-destination',sheet)?.dataset.value === 'current' &&
-      (!staged || test('import-source-file',sheet)?.getAttribute('aria-selected') === 'true');
+      (!tabbed || test('import-source-file',sheet)?.getAttribute('aria-selected') === 'true');
     await wait(replacing,'Solved Exile did not select the open build as the import destination.');
     const scopeError = 'Solved Exile did not enable every part of the guide for import.';
     if (staged) await wait(() => test('import-scope-options',sheet),scopeError);
@@ -967,7 +977,7 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
       if (!shown(sheet) || !replacing()) throw new Error('Solved Exile did not select the open build as the import destination.');
       if (!options.every(([key,value]) => matches(key,value))) throw new Error(scopeError);
     }
-    return {staged, file, verify};
+    return {staged, file, verify, filename};
   }
 
   async function applyGuide(ctx, record, undoSource = null) {
@@ -1040,7 +1050,12 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
       }
       let sheet = visible('[data-testid="observatory"]');
       if (!sheet) {
-        const open = visible('[data-testid="desk-builds-button"],[data-testid="header-import-button"],[data-testid="header-import-cta"],[data-testid="pob-mode-import"]');
+        const menu = visible('[data-testid="desk-build-menu-button"],[data-testid="header-more-button"]');
+        if (menu && menu.getAttribute('aria-expanded') !== 'true') {
+          menu.click();
+          await wait(() => visible('[data-testid="desk-import-button"],[data-testid="header-more-import"]'),'The planner’s Builds button is unavailable.');
+        }
+        const open = visible('[data-testid="desk-import-button"],[data-testid="desk-builds-button"],[data-testid="header-more-import"],[data-testid="header-import-button"],[data-testid="header-import-cta"],[data-testid="pob-mode-import"]');
         if (!open || open.disabled) throw new Error('The planner’s Builds button is unavailable.');
         notice?.remove();
         progress = create('div',undo ? 'Restoring build…' : 'Updating the open build…',doc.body);
@@ -1051,7 +1066,6 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
         sheet = await wait(() => visible('[data-testid="observatory"]'),'Solved Exile did not open Builds.');
         openedSheet = sheet;
       }
-      const importer = await prepareGuideImport(sheet,wait);
       const before = model(ctx);
       if (!before) throw new Error('The open build has not finished loading.');
       const seen = guidePlannerErrors(doc,sheet);
@@ -1067,14 +1081,18 @@ function createGuideTracking(win, post, getGame, realmPrefix, openSettings, hash
         if (code !== original || !sameGuideSave(context(),ctx) ||
             liveModel(ctx.game)?.docEpoch !== beforeEpoch) throw new Error(changedBuild);
       };
+      const stageFile = input => {
+        guard();
+        if (liveModel(ctx.game)?.docEpoch !== beforeEpoch || !sameGuideSave(context(),ctx)) throw new Error(changedBuild);
+        return deliverGuideFile(win,input,result.code,result.title || 'Build guide');
+      };
+      const importer = await prepareGuideImport(sheet,wait,stageFile);
       importer.verify();
-      if (importer.staged && test('import-file-selected',sheet))
-        throw new Error('The planner’s file importer is unavailable.');
-      deliverGuideFile(win,importer.file(),result.code,result.title || 'Build guide');
+      const filename = importer.filename || stageFile(importer.file());
       if (importer.staged) {
         const submit = await wait(() => {
           const button = test('build-import-analyze',sheet);
-          return test('import-file-selected',sheet) && button && !button.disabled &&
+          return test('import-file-selected',sheet)?.textContent.includes(filename) && button && !button.disabled &&
             button.getAttribute('aria-disabled') !== 'true' && button;
         },'The planner’s file importer is unavailable.');
         guard();

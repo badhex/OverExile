@@ -58,10 +58,10 @@ node --test tests/bridge.test.cjs tests/browser-import.test.cjs tests/guide-hist
 python3 scripts/test-release.py
 ```
 
-The offline tests check Solved Exile worker requests, rejected and incomplete results, and the order of independent upgrades. After a Solved Exile update, also run the live compatibility test with Node.js, Playwright and Chromium. It opens a fresh signed-out browser and uses synthetic data. Set `OVEREXILE_CHROMIUM` to use an existing Chromium executable.
+The offline tests check Solved Exile worker requests, rejected and incomplete results, and the order of independent upgrades. After a Solved Exile update, also run the live tests with Node.js, Playwright and Chromium. These use synthetic data in fresh signed-out browsers to check calculations, every available theme, guide imports in all three layouts and smaller windows in both games. Set `OVEREXILE_CHROMIUM` to use an existing Chromium executable.
 
 ```bash
-node --test tests/solved-exile.live.cjs
+node --test tests/solved-exile.live.cjs tests/solved-exile-ui.live.cjs
 ```
 
 The live check exercises the current planner exports, PoE2 calculations and PoE1 passive preview. A missing function or an unexpected response fails the check. Signed-in account and cloud readers are checked for availability only. Their data and error handling are covered with fixtures.

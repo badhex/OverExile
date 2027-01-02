@@ -33,7 +33,7 @@ function guidePlannerErrors(doc, sheet) {
   return errors;
 }
 
-function createMobalyticsImport(win, post, getGame, tracking, i18n) {
+function createMobalyticsImport(win, post, getGame, tracking, i18n, buildName) {
   const doc = win.document;
   const sources = typeof guideSources === 'undefined' ? [] : guideSources;
   const sourceTabs = '[data-testid="import-source-tabs"]';
@@ -128,7 +128,7 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
       message(notice.line, {key:'Opening “{title}”…',values:{title}});
     }
     if (pending.applied && !sheet.getClientRects().length) {
-      const name = doc.querySelector('.desk-tb-name, [data-testid="build-name-button"], [data-testid="build-file-name"] .se-hdr-name')?.textContent.trim();
+      const name = buildName();
       if (name) {
         if (pending.receipt) tracking?.imported(pending.receipt);
         finishNotice({key:'Opened “{name}” from “{title}”. Save it to keep this build.',values:{name,title}}, false);
@@ -205,10 +205,14 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
     const attempt = startNotice(state, title);
     attempt.receipt = tracking?.importReceipt(state.url.value.trim(), build, full, state.title);
     const find = id => state.sheet.querySelector('[data-testid="' + id + '"]');
-    const staged = state.anchor.matches(sourceTabs);
+    const tabbed = state.anchor.matches(sourceTabs);
+    // The single-page importer can open a file immediately on an empty
+    // planner, or mount a destination footer only after receiving the file.
+    const landing = !!find('import-sources') && !tabbed;
+    const staged = tabbed || landing;
     const file = () => state.sheet.querySelector('input[type=file][data-testid="build-import-file-input"]');
     const fileSelected = () => state.activeSource()?.dataset.testid === 'import-source-file';
-    if (staged) {
+    if (tabbed) {
       if (!fileSelected()) {
         // The hidden file input is still the planner's import handoff.
         // Keep the guide request alive while the native panel mounts.
@@ -231,31 +235,32 @@ function createMobalyticsImport(win, post, getGame, tracking, i18n) {
     }
     function deliver() {
       if (pending !== attempt) return;
+      if (landing && filename && !state.sheet.getClientRects().length) return;
       if (!connected(state) || request !== state.request) {
         finishNotice({key:'Import closed or changed before the planner received “{title}”. Open Import to try again.',values:{title}}, true);
         return;
       }
-      if (staged && !fileSelected()) return filename ? unavailable() : wait();
+      if (tabbed && !fileSelected()) return filename ? unavailable() : wait();
       // File mounts its destination controls after leaving Your characters.
       // Choose New once, then stop if the destination changes during staging.
       const destination = find('import-destination');
       const newBuild = find('import-dest-new');
       const isNew = newBuild?.getAttribute('aria-checked') === 'true';
-      if (!filename && !requestedNew && newBuild && !newBuild.disabled && !isNew) {
+      if ((!filename || landing) && !requestedNew && newBuild && !newBuild.disabled && !isNew) {
         requestedNew = true;
         newBuild.click();
         return wait();
       }
-      const ready = staged ? destination?.dataset.value === 'new' && isNew :
-        !destination || destination.dataset.value === 'new';
-      if (!ready) return filename ? unavailable() : wait();
+      const ready = destination ? destination.dataset.value === 'new' && (!staged || isNew) :
+        !staged || (landing && !filename);
+      if (!ready) return filename && destination ? unavailable() : wait();
       // The old disclosure imports on change. The tabbed flow clears the
       // input and stages a named file for a separate submit.
       const selected = find('import-file-selected');
       if (!filename) {
         const input = file();
         if (!input) return wait();
-        if (staged && selected) return unavailable();
+        if (staged && (selected || (landing && find('build-import-textarea')?.value))) return unavailable();
         attempt.seen = guidePlannerErrors(doc, state.sheet);
         try { filename = deliverGuideFile(win, input, build.code, title); }
         catch (_) { return unavailable(); }

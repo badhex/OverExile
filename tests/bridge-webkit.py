@@ -272,8 +272,8 @@ capture = """(() => {
  const hit=document.querySelector('[data-overexile-plan-hit]');
  const show=document.querySelector('[data-overexile-restore]');
  const modes=document.querySelector('[data-overexile-mode-switch]');
- const glyph=modes?.querySelector('.se-switch-glyph');
- const tick=glyph?.querySelector('svg');
+ const glyph=modes?.querySelector('[data-overexile-mode-track]');
+ const thumb=glyph?.firstElementChild;
  const sheet=document.querySelector('[data-testid=settings-sheet]');
  const tabs=[...sheet.querySelectorAll('nav button')];
  const cardToggle=document.querySelector('[data-overexile-show-ascendancy]');
@@ -403,8 +403,8 @@ capture = """(() => {
    switchVisible:realVisible(modes),switchHit:realHit(modes),switchText:modes?.textContent,switchRect:r(modes),
    switchAdjacent:!!modes&&modes.previousElementSibling===compare,switchCount:document.querySelectorAll('[data-overexile-mode-switch]').length,
    switchPosition:modes&&getComputedStyle(modes).position,switchDisabled:modes?.disabled,switchName:modes?.getAttribute('aria-label'),
-   switchGlyph:glyph && tick && {track:r(glyph),tick:r(tick),trackRadius:getComputedStyle(glyph).borderTopLeftRadius,
-     checked:getComputedStyle(tick).opacity==='1',hidden:glyph.getAttribute('aria-hidden')},
+   switchGlyph:glyph && thumb && {track:r(glyph),thumb:r(thumb),trackRadius:getComputedStyle(glyph).borderTopLeftRadius,
+     checked:modes.getAttribute('aria-checked')==='true',hidden:glyph.getAttribute('aria-hidden')},
    switchDeskView:modes?.getAttribute('data-desk-view'),singleSwitch:modes?.matches('button[role=switch]') && !modes.querySelector('button'),
    compareRect:r(compare),sectionVisible:realVisible(options),triggerCount:document.querySelectorAll('[data-overexile-trigger]').length,
    updateVisible:realVisible(updateButton),updateHit:realHit(updateButton),updateRect:r(updateButton),
@@ -420,7 +420,7 @@ capture = """(() => {
    updateCaption:realVisible(updateButton?.querySelector('span')),
    updateDot:updateButton&&updateButton.hasAttribute('data-overexile-update-compact')&&
      parseFloat(getComputedStyle(updateButton,'::after').width)>=4&&parseFloat(getComputedStyle(updateButton,'::after').height)>=4,
-   updateText:updateButton?.textContent,updateTitle:updateButton?.title,
+   updateIcon:!!updateButton?.querySelector('svg[aria-hidden=true]'),updateText:updateButton?.textContent,updateTitle:updateButton?.title,
    updateType:updateButton?.type,updateRole:updateButton?.getAttribute('role'),updateDeskView:updateButton?.getAttribute('data-desk-view'),
    reloadZone:reload?.closest('[data-testid=pob-character-controls]')?'nostalgia':versionButton?.dataset.overexileVersion,
    updateRequests:window.messages.filter(m=>m.type==='install-update'),
@@ -634,17 +634,17 @@ TOOLBAR_BUG_SELECTOR="[data-overexile-version-controls] [data-overexile-report-b
 REPORT_BUG_BUTTON="document.querySelector("+json.dumps(REPORT_BUG_SELECTOR)+")"
 REPORT_BUG_REQUEST={"type":"report-bug","channel":"a"*64,"solved_version":"f00cafe123"}
 
-def square_switch(state, checked):
+def sliding_switch(state, checked):
     glyph=state.get("switchGlyph")
-    assert glyph and glyph["hidden"]=="true", "Missing decorative tree switch and checkmark"
+    assert glyph and glyph["hidden"]=="true", "Missing sliding tree switch and thumb"
     x,y,w,h=glyph["track"]
-    tx,ty,tw,th=glyph["tick"]
-    assert (w,h,tw,th)==(16,16,14,14) and abs(ty-y-1)<1 and abs(tx-x-1)<1, glyph
-    assert glyph["trackRadius"]=="2px" and glyph["checked"]==checked, glyph
+    tx,ty,tw,th=glyph["thumb"]
+    assert w>h and tw==th<h and abs((ty+th/2)-(y+h/2))<1, glyph
+    assert (tx+tw/2>x+w/2)==checked and glyph["checked"]==checked, glyph
 
 def toolbar_closed(state):
     game(state)
-    square_switch(state,True)
+    sliding_switch(state,True)
     assert state["singleSwitch"] and state["triggerCount"]==0, "Expected one tree toggle and no standalone launcher"
     assert state["switchText"]=="Game tree" and state["switchVisible"] and state["switchHit"],state
     assert state["chosenMode"]=="Actual allocation" and state["switchAdjacent"] and state["switchCount"]==1,state
@@ -677,7 +677,7 @@ def report_bug_open(state,requests=0):
 
 def toolbar_planning(state):
     planner(state)
-    square_switch(state,False)
+    sliding_switch(state,False)
     assert not state["sectionVisible"] and state["switchAdjacent"] and state["switchCount"]==1,state
     assert state["chosenMode"]=="Planning",state
     assert not state["planningHit"] and state["markerDisplay"]=="none",state
@@ -2047,7 +2047,7 @@ def update_ready(state, requests=(), version="0.2.0"):
     assert state["updateCount"]==1 and state["updateVisible"] and state["updateHit"],state
     assert state["updateIsReload"],"The ready offer belongs inside the Reload button beside the version"
     assert state["updateType"]=="button" and state["updateRole"] is None and state["updateDeskView"] is None,state
-    assert "↻" in state["updateText"] and "Update" in state["updateText"] and len(state["updateText"])<=10,state["updateText"]
+    assert state["updateIcon"] and state["updateText"]=="Update",state["updateText"]
     assert state["updateCaption"]!=bool(state["updateDot"]),state["updateRect"]
     for label in [state["reload"]["name"],state["updateTitle"]]:
         assert version in label and "update" in label.lower() and "relaunch" in label.lower(),label
@@ -2310,6 +2310,10 @@ update_checks=[
     """,lambda s:update_dirty(s,True)),
     ("saving removes the unsaved-work state",
      "document.querySelector('[data-testid=desk-save] .desk-tb-save-dot').remove()",lambda s:update_dirty(s,False)),
+    ("Classic's live Save button protects edits to an existing build",
+     "document.querySelector('[data-testid=desk-save]').dataset.tone='live'",lambda s:update_dirty(s,True)),
+    ("the quiet Save button clears the unsaved-work state",
+     "document.querySelector('[data-testid=desk-save]').dataset.tone='quiet'",lambda s:update_dirty(s,False)),
     ("remove the fixture Save button",
      "document.querySelector('[data-testid=desk-save]').remove()",update_absent),
     ("malformed release versions and capabilities never create a ready indicator", r"""
@@ -4360,7 +4364,7 @@ def compare_ready(state):
 def current_tree(state):
     snap = state["s"]
     assert snap["tree"] and snap["mode"] == "game", (snap["mode"], snap["tree"])
-    square_switch(state, True)
+    sliding_switch(state, True)
     assert not covers(snap["rects"], 550, 300) and covers(snap["rects"], 20, 20)
     assert state["switchAdjacent"] and state["switchHit"] and state["reload"]["hit"]
 
@@ -4723,6 +4727,18 @@ window.actionResult='waiting';
    const lightning=resistance.querySelector('[data-overexile-current-cell]');
    if (lightning?.textContent!=='+47' || !lightning.getAttribute('aria-label')?.endsWith('75% (+14%)'))
      throw Error('Compact resistance row lost its cap or counted excess resistance in the difference');
+   delete resistance.dataset.breakdownKeys;
+   delete resistance.dataset.breakdownShown;
+   resistance.dataset.row='player:0';
+   ui.mount();
+   if (resistance.querySelector('[data-overexile-current-cell]')?.textContent!=='+47')
+     throw Error('Missing comparison for a stat identified by calculation row ID');
+   delete resistance.dataset.row;
+   resistance.querySelector('span').setAttribute('data-resist-label','');
+   resistance.querySelector('span').style.setProperty('--row-ink','var(--wb-light)');
+   ui.mount();
+   if (resistance.querySelector('[data-overexile-current-cell]')?.textContent!=='+47')
+     throw Error('Missing comparison for compact Lightning resistance');
    const b=button(),native=host.querySelector('[data-testid="desk-toggle-side"]'),heading=host.querySelector('.desk-hd-top');
    if (b.parentElement!==heading || !b.querySelector('svg')?.isEqualNode(native.firstElementChild) ||
        !b.classList.contains('site-panel-icon') || Math.abs(b.getBoundingClientRect().right-heading.getBoundingClientRect().right)>1)

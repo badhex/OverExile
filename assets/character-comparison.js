@@ -407,6 +407,22 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
       full,alt:current.dotCap?.capped};
   }
 
+  // Classic identifies regular rows by calculation ID. Compact rows and
+  // Nostalgia instead identify the stat on the row, its label or its wrapper.
+  const compactStats={
+    'sidebar-attr-str':'Str','sidebar-attr-dex':'Dex','sidebar-attr-int':'Int',
+    'sidebar-vital-life':'Life','sidebar-vital-mana':'Mana','sidebar-vital-spirit':'Spirit',
+    'sidebar-vital-es':'EnergyShield','var(--wb-fire)':'FireResist','var(--wb-cold)':'ColdResist',
+    'var(--wb-light)':'LightningResist','var(--wb-chaos)':'ChaosResist'
+  };
+  function compactStat(row) {
+    const id=row.closest('[data-testid^="sidebar-poe2-"]')?.dataset.testid;
+    if (id) return id.slice('sidebar-poe2-'.length);
+    const attribute=row.querySelector('[data-sidebar-attribute-value]')?.dataset.testid;
+    const resist=row.querySelector('[data-resist-label]')?.style.getPropertyValue('--row-ink').trim();
+    return compactStats[attribute || resist || row.dataset.testid] || row.dataset.breakdownKeys;
+  }
+
   function render() {
     if (!active() || !sidebarVisible) return;
     const model=win.__seModel, used=new Set();
@@ -441,22 +457,25 @@ function createCharacterComparison(win, game, i18n, switchTrack, fingerprint, li
         if (!anchor) continue;
         cell(anchor,true,!collapsed && confirmed && hero?heroStat(hero):null,used);
         if (collapsed) continue;
-        for (const row of side.querySelectorAll('[data-sidebar-stat-row][data-breakdown-shown][data-breakdown-keys]')) {
-          const keys=row.dataset.breakdownKeys, shown=Number(row.dataset.breakdownShown);
-          // Compact attribute and resistance rows expose only their breakdown key.
-          const named=rowsByStat?.get(row.dataset.testid?.replace(/^sidebar-poe2-/,'') || keys);
-          const descriptor=rowsById?.get(row.dataset.row) || (named?.value===shown && keys===named.key ? named:null);
-          const key=descriptor?.key || keys;
+        for (const row of side.querySelectorAll('[data-sidebar-stat-row]')) {
+          const calculated=rowsById?.get(row.dataset.row);
+          const identity=calculated?.key || compactStat(row);
+          const shown=Number(row.dataset.breakdownShown ?? row.dataset.value);
+          const named=rowsByStat?.get(identity);
+          const descriptor=calculated || (named && (!Number.isFinite(shown) || named.value===shown) ? named:null);
+          const key=descriptor?.key || identity;
+          if (!key) continue;
           const source=metrics || ((!selection || profile.base.weapon===selection.weapon) && independent.test(key) ? profile.base:null);
           let stat=null;
           if (confirmed && descriptor) {
             const definition=presentation?.[descriptor.actor]?.[descriptor.id.split(':')[1]];
             stat=rowStat(descriptor,definition,source,i18n.locale,presentation?.fixed);
-          } else if (confirmed && /^(?:Str|Dex|Int|Life|Mana|Spirit|EnergyShield|(?:Fire|Cold|Lightning|Chaos)Resist)$/.test(key) && row.dataset.breakdownShown) {
+          } else if (confirmed && /^(?:Str|Dex|Int|Life|Mana|Spirit|EnergyShield|(?:Fire|Cold|Lightning|Chaos)Resist)$/.test(key) && Number.isFinite(shown)) {
             stat=currentStat(source?.player?.[key],shown,{fmt:key.endsWith('Resist')?'d%%':'d'},i18n.locale);
           }
           cell(row,false,stat && {...stat,source,actor:descriptor?.actor || 'player',
-            label:row.dataset.breakdownLabel || descriptor?.label || key,keys:keys.split(',')},used);
+            label:row.dataset.breakdownLabel || descriptor?.label || key,
+            keys:row.dataset.breakdownKeys?.split(',') || (Array.isArray(descriptor?.keys) && descriptor.keys.length ? descriptor.keys : [key])},used);
         }
       }
     }

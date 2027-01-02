@@ -195,7 +195,7 @@ After a restart, OverExile can reuse a filtered guide when its local record matc
 
 Hover a passive to see Solved Exile’s tooltip. By default it appears on allocated passives and on unallocated passives in your build. The game handles clicks as usual. If the game tooltip hides the allocation, OverExile can still show the Solved Exile card when your settings allow both allocation states for that passive. If OverExile cannot identify the passive or retrieve its card, you see the game tooltip.
 
-Open **Settings → OverExile** or select the **OverExile** version button in the upper-right bar. Closing Settings returns you to the same planner tab or game tree. Use **Show allocated** to show or hide matching nodes and paths.
+Open **Settings → OverExile** or select the **OverExile** version button just to the right of **Save** or **Saved** in the desktop toolbar. The switch at the end of the group slides right for **Game tree** and left for **Planner**. Closing Settings returns you to the same planner tab or game tree. Use **Show allocated** to show or hide matching nodes and paths.
 
 Choose which passives show Solved Exile tooltips using **Allocated in build**, **Unallocated outside build**, **Unallocated in build**, and **Allocated outside build**. Switch a category off to use the game tooltip for those nodes. OverExile saves these four settings separately for PoE1 and PoE2.
 
